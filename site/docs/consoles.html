@@ -99,7 +99,7 @@
     </ul>
     <p>The first start can take a few seconds while uv prepares the environment. Python needs <a href="https://docs.astral.sh/uv/">uv</a>. matplotlib figures go to Mirador (see <a href="plots.html#python-figures">Python figures</a>), and <code>View(df)</code> opens pandas, polars or pyarrow tables.</p>
 
-    <h3>Another Python command</h3>
+    <h3 id="another-python-command">Another Python command</h3>
     <p>To start the Python console with another command, for example with more packages:</p>
     <pre><code><span class="p">$ </span>corral config python_console 'uv run --with ipython --with cloudpickle --with pyarrow --with duckdb --with polars ipython --no-banner -i ~/.local/share/corral-term/py/startup.py'</code></pre>
     <p>Keep <code>-i …/py/startup.py</code> at the end: that file switches Corral on inside IPython. Your command replaces Corral's whole, so keep cloudpickle, pyarrow and duckdb in it: without them there are no checkpoints, pandas tables open slower in <code>View()</code>, and SQL doesn't run.</p>
