@@ -304,9 +304,11 @@ mod tests {
     fn a_process_shows_its_name_arguments_and_environment() {
         let mut child = Command::new("sleep").arg("31").env("CORRAL_TEST_MARK", "here is it").stdin(Stdio::null()).spawn().unwrap();
         let pid = child.id() as i32;
-        // spawn() can return a moment before the kernel has the new program's name and
-        // arguments in place.
-        let started = || name(pid).as_deref() == Some("sleep") && args(pid).is_some_and(|a| a.get(1).is_some_and(|a| a == "31"));
+        // spawn() can return a moment before the kernel has the new program's name,
+        // arguments and environment in place; exec sets the environment's bounds last, an
+        // instant after the name and arguments.
+        let marked = || environ(pid).unwrap_or_default().iter().any(|v| v == "CORRAL_TEST_MARK=here is it");
+        let started = || name(pid).as_deref() == Some("sleep") && args(pid).is_some_and(|a| a.get(1).is_some_and(|a| a == "31")) && marked();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !started() && std::time::Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(5));
