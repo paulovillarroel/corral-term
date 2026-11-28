@@ -2,7 +2,7 @@
 name = "corral"
 version = "0.3.0"
 edition = "2021"
-description = "Corral: an agentic Data Science IDE in your terminal, for R and Python"
+description = "Corral: an agentic Data Science IDE in your terminal, for R, Python and SQL"
 license = "MIT"
 publish = false
 
