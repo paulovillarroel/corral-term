@@ -327,8 +327,12 @@ pub fn which_yours(name: &str) -> Option<PathBuf> {
 }
 
 fn which_yours_in(name: &str, path: &std::ffi::OsStr, tools: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let tools = std::fs::canonicalize(tools).ok();
-    std::env::split_paths(path).map(|d| d.join(name)).filter(|p| p.is_file())
+    // A program, as the shell finds one: a file it may run (a file that isn't runnable
+    // earlier on the PATH doesn't hide a later one).
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    std::env::split_paths(path).map(|d| d.join(name)).filter(|p| runnable(p))
         .find(|p| !tools.as_ref().is_some_and(|t| std::fs::canonicalize(p).is_ok_and(|r| r.starts_with(t))))
 }
 
@@ -631,7 +635,18 @@ mod tests {
         std::os::unix::fs::symlink(tools.join("fresh-0.5.9/fresh"), first.join("fresh")).unwrap();
         let path = std::env::join_paths([&first, &later]).unwrap();
         assert_eq!(which_yours_in("fresh", &path, &tools), None, "only Corral's");
-        std::fs::write(later.join("fresh"), "").unwrap();
+        let runnable = |p: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(p, "").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        runnable(&later.join("fresh"));
+        assert_eq!(which_yours_in("fresh", &path, &tools), Some(later.join("fresh")));
+        // A file that isn't runnable earlier on the PATH doesn't hide yours.
+        let middle = root.join("middle");
+        std::fs::create_dir_all(&middle).unwrap();
+        std::fs::write(middle.join("fresh"), "notes").unwrap();
+        let path = std::env::join_paths([&first, &middle, &later]).unwrap();
         assert_eq!(which_yours_in("fresh", &path, &tools), Some(later.join("fresh")));
         let _ = std::fs::remove_dir_all(&root);
     }
