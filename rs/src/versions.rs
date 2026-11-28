@@ -168,6 +168,48 @@ pub fn uv_python_args(dir: &Path) -> Vec<String> {
     args
 }
 
+/// The Python the console uses in `dir`, as uv finds it with the console's choice
+/// (uv_python_args): its version and path. None without uv, or without a Python uv finds.
+pub fn console_python(dir: &Path) -> Option<(String, PathBuf)> {
+    let uv = env::which("uv")?;
+    let args = uv_python_args(dir);
+    // net: local: `uv python find` only looks at the Pythons already on this machine
+    let mut cmd = Command::new(uv);
+    cmd.current_dir(dir).args(["python", "find"]);
+    // `uv run --python X` is `uv python find X`; the preference is the same flag.
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--python" => { if let Some(v) = it.next() { cmd.arg(v); } }
+            other => { cmd.arg(other); }
+        }
+    }
+    let out = cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let version = crate::install::version_of(&path, "--version");
+    Some((version, path)).filter(|(v, p)| !v.is_empty() && p.is_file())
+}
+
+/// The Python console's packages (console::PYTHON_PACKAGES) as uv's cache has them, with
+/// their versions: offline, outside any project, so nothing is downloaded and no project
+/// environment is touched. None when the cache doesn't have them all yet.
+pub fn console_packages(dir: &Path) -> Option<Vec<(String, String)>> {
+    let uv = env::which("uv")?;
+    let names = console::PYTHON_PACKAGES;
+    let script = format!("import importlib.metadata as m\nfor p in {names:?}: print(p, m.version(p))").replace('[', "(").replace(']', ")");
+    // net: local: --offline, only what uv's cache has
+    let mut cmd = Command::new(uv);
+    cmd.current_dir(dir).args(["run", "--offline", "--no-project"]).args(uv_python_args(&env::home()));
+    for p in names {
+        cmd.args(["--with", p]);
+    }
+    let out = cmd.args(["python", "-c", &script]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .output().ok().filter(|o| o.status.success())?;
+    let found: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout).lines()
+        .filter_map(|l| l.split_once(' ').map(|(p, v)| (p.to_string(), v.trim().to_string()))).collect();
+    (found.len() == names.len()).then_some(found)
+}
+
 /// Whether uv would choose the interpreter itself in `dir`: no virtual environment
 /// active (VIRTUAL_ENV) or in it or above it (a .venv), whose Python is yours to keep,
 /// and no UV_PYTHON_PREFERENCE of your own.
@@ -605,6 +647,18 @@ pub fn run(args: &[String], popup_pane: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints what doctor will show here (run with --ignored --nocapture to look).
+    #[test]
+    #[ignore]
+    fn show_console_versions_here() {
+        let here = std::env::current_dir().unwrap();
+        println!("python: {:?}", console_python(&here));
+        println!("packages: {:?}", console_packages(&here));
+        if let Some(r) = rscript() {
+            println!("r packages: {:?}", crate::setup::r_package_versions(&r, &["httpgd", "jsonlite", "nanoparquet", "nosuchpkg"]));
+        }
+    }
 
     #[test]
     fn reads_rig_list() {
