@@ -1413,6 +1413,10 @@ fn corral_copy(name: &str, shown: &str, v: &str, what: &str, (url, sha): (&str, 
     // is downloaded again).
     let works = exe.is_file() && !version_of(&exe, "--version").is_empty();
     if !works && !download(name, shown, v, what, url, sha, done) {
+        // Without the tested copy, a link to one that doesn't answer goes, so Corral uses the
+        // one on your PATH meanwhile, as the message says; a link to a working copy, older
+        // or not, stays.
+        drop_broken_link(&env::corral_tool(name));
         return;
     }
     if let Err(e) = link(&exe, &env::corral_tool(name)) {
@@ -1429,6 +1433,13 @@ fn corral_copy(name: &str, shown: &str, v: &str, what: &str, (url, sha): (&str, 
         if n.starts_with(&format!("{name}-")) && n != keep && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
+    }
+}
+
+/// A link that leads nowhere, or to a program that doesn't answer --version, removed.
+fn drop_broken_link(link: &Path) {
+    if std::fs::symlink_metadata(link).is_ok() && (!link.is_file() || version_of(link, "--version").is_empty()) {
+        let _ = std::fs::remove_file(link);
     }
 }
 
@@ -3077,6 +3088,28 @@ mod tests {
 
     /// Corral's own copy of a program is the one in its tools folder, linked from its bin;
     /// a program of yours, wherever it is, isn't, so Corral leaves it alone.
+    #[test]
+    fn a_link_to_a_copy_that_doesnt_answer_goes() {
+        let dir = std::env::temp_dir().join(format!("corral-test-broken-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let (good, broken) = (program("good", "#!/bin/sh\necho 1.5.6\n"), program("broken", ""));
+        for (target, kept) in [(good, true), (broken, false), (dir.join("gone"), false)] {
+            let link = dir.join("link");
+            let _ = std::fs::remove_file(&link);
+            symlink(&target, &link).unwrap();
+            drop_broken_link(&link);
+            assert_eq!(std::fs::symlink_metadata(&link).is_ok(), kept, "{}", target.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn corral_knows_the_version_of_its_own_copy() {
         let root = std::env::temp_dir().join(format!("corral-test-owntools-{}", std::process::id()));
