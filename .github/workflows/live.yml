@@ -81,15 +81,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # cran: an R of yours, which Corral uses. rig: no R, and sudo without a password,
+          # so the installer installs R with rig on its own. declined: no R, and a person
+          # at the terminal who answers no: Corral works in Python and SQL.
           - os: macos-15
             package: corral-term-aarch64-macos.tar.gz
             r: cran
+          - os: macos-15
+            package: corral-term-aarch64-macos.tar.gz
+            r: rig
           - os: ubuntu-24.04
             package: corral-term-x86_64-linux.tar.gz
             r: cran
           - os: ubuntu-24.04
             package: corral-term-x86_64-linux.tar.gz
-            r: none
+            r: rig
+          - os: ubuntu-24.04
+            package: corral-term-x86_64-linux.tar.gz
+            r: declined
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -100,7 +109,7 @@ jobs:
 
       # No R: an R the runner's image may bring goes out of the PATH.
       - name: No R
-        if: matrix.r == 'none'
+        if: matrix.r != 'cran'
         run: |
           for program in R Rscript; do
             while found=$(command -v "$program"); do sudo mv "$found" "$found.hidden"; hash -r; done
@@ -130,7 +139,14 @@ jobs:
           export CORRAL_SHA256
           # The default shell (bash -e) has no pipefail: without it, tee's status would hide the installer's.
           set -o pipefail
-          sh "$RUNNER_TEMP/install.sh" < /dev/null | tee "$RUNNER_TEMP/install.out"
+          if [ "${{ matrix.r }}" = declined ]; then
+            # A terminal (script's), where the installer asks whether to install R: the n
+            # waits in the terminal's input until the question reads it.
+            printf 'n\n' | script -qec "sh $RUNNER_TEMP/install.sh" /dev/null | tee "$RUNNER_TEMP/install.out"
+            grep -q "Install R?" "$RUNNER_TEMP/install.out"
+          else
+            sh "$RUNNER_TEMP/install.sh" < /dev/null | tee "$RUNNER_TEMP/install.out"
+          fi
 
       # What a person would do with the closing lines: run the command they name, then
       # corral install. Only when the installer names one: a new Ubuntu lacks httpgd's
@@ -157,8 +173,16 @@ jobs:
             "$program" --version
           done
           "$HOME"/.local/share/corral/ark/*/ark --version
-          if [ "${{ matrix.r }}" = cran ]; then
-            Rscript -e 'for (p in c("jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
+          if [ "${{ matrix.r }}" = declined ]; then
+            ! command -v R
+          else
+            Rscript -e 'for (p in c("pak", "jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
+          fi
+          if [ "${{ matrix.r }}" = rig ]; then
+            # R from rig, for the whole system, where editors look for it.
+            rig list
+            Rscript -e 'cat("R", format(getRversion()), "in", R.home(), "\n")'
+            case "$(command -v R)" in /usr/local/bin/R) ;; *) echo "R isn't rig's: $(command -v R)"; exit 1 ;; esac
           fi
           # Python and SQL are ready without R: the console's packages are in uv's cache.
           uv run --with ipython --with duckdb python -c 'import IPython, duckdb; print("python console:", IPython.__version__, "duckdb", duckdb.__version__)'
