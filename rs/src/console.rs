@@ -31,6 +31,11 @@ pub fn ark_binary(cfg: &Value) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    newest_ark()
+}
+
+/// The newest Ark in Corral's own folder: the one the console runs without `ark_bin`.
+pub fn newest_ark() -> Option<PathBuf> {
     let version = |p: &PathBuf| -> Vec<u64> {
         p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("")
             .split('.').map(|x| x.parse().unwrap_or(0)).collect()

@@ -977,9 +977,11 @@ fn r_with_rig() -> bool {
     // net: r-install: rig downloads R (Posit's build on Linux, CRAN's installer on macOS) and pak
     let added = Command::new(&rig).args(["add", "release"]).stdin(Stdio::null()).stdout(to_log()).stderr(to_log())
         .status().is_ok_and(|s| s.success());
-    let list = if added { crate::versions::rig_versions_at(&rig).unwrap_or_default() } else { Vec::new() };
+    // Looked for even when rig failed: it may have installed R and stopped at a later step
+    // (pak, say). There was no R before, so an R now is rig's.
+    let list = crate::versions::rig_versions_at(&rig).unwrap_or_default();
     let release = list.iter().find(|i| i.detail.split(", ").any(|a| a == "release")).or_else(|| list.iter().find(|i| i.default));
-    let binary = release.and_then(|i| i.binary.clone()).filter(|b| b.is_file()).or_else(|| added.then(|| which("R")).flatten());
+    let binary = release.and_then(|i| i.binary.clone()).filter(|b| b.is_file()).or_else(|| which("R"));
     let Some(binary) = binary else {
         step(&trf!("couldn't install R with rig: Corral works in Python and SQL. What rig said: {}",
                    "no pude instalar R con rig: Corral funciona en Python y SQL. Lo que dijo rig: {}", short(&log)), State::Warn);
@@ -993,7 +995,12 @@ fn r_with_rig() -> bool {
         }
     }
     let version = version_of(&binary, "--version");
-    step(&trf!("R {version} in {}, installed with rig", "R {version} en {}, instalado con rig", short(&binary)), State::Ok);
+    if added {
+        step(&trf!("R {version} in {}, installed with rig", "R {version} en {}, instalado con rig", short(&binary)), State::Ok);
+    } else {
+        step(&trf!("R {version} in {}, though rig stopped before finishing; Corral goes on with it. What rig said: {}",
+                   "R {version} en {}, aunque rig se detuvo antes de terminar; Corral sigue con él. Lo que dijo rig: {}", short(&binary), short(&log)), State::Warn);
+    }
     true
 }
 
@@ -1388,18 +1395,24 @@ fn ark() {
 /// is removed, except the one this Corral was tested with. The names it removed.
 fn remove_unused_arks() -> Vec<String> {
     let cfg = env::config();
-    let in_use: Vec<PathBuf> = [crate::console::ark_binary(&cfg), cfg.get("ark_bin").str().map(PathBuf::from)].into_iter().flatten().collect();
+    // The one the console runs without ark_bin, and ark_bin's: clearing it goes back to the first.
+    let in_use: Vec<PathBuf> = [crate::console::newest_ark(), cfg.get("ark_bin").str().map(PathBuf::from)].into_iter().flatten().collect();
     unused_arks(&data().join("corral/ark"), &in_use).into_iter()
         .filter_map(|d| { let name = d.file_name()?.to_string_lossy().into_owned(); std::fs::remove_dir_all(&d).ok().map(|_| name) }).collect()
 }
 
 /// The version folders under `dir` with an Ark in them that none of `in_use` (Ark
-/// programs) is in, and that aren't the version this Corral was tested with, sorted.
+/// programs) is in, and that aren't the version this Corral was tested with, sorted. A
+/// link there isn't a folder Corral downloaded: neither it nor what it points to is listed.
 fn unused_arks(dir: &Path, in_use: &[PathBuf]) -> Vec<PathBuf> {
     let used: Vec<PathBuf> = in_use.iter().filter_map(|p| p.parent().and_then(|d| std::fs::canonicalize(d).ok())).collect();
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .map(|e| std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path()))
-        .filter(|d| d.join("ark").is_file() && !used.contains(d) && d.file_name().is_some_and(|n| n != ARK_VERSION))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|d| {
+            let real = std::fs::canonicalize(d).unwrap_or_else(|_| d.clone());
+            d.join("ark").is_file() && !used.contains(&real) && d.file_name().is_some_and(|n| n != ARK_VERSION)
+        })
         .collect();
     out.sort();
     out
@@ -2914,9 +2927,15 @@ mod tests {
         }
         let newest = dir.join("0.1.260/ark");
         let chosen = dir.join("0.1.240/ark");
+        // A link to a folder of yours with an Ark in it: neither is touched.
+        let yours = std::env::temp_dir().join(format!("corral-test-arks-yours-{}", std::process::id()));
+        std::fs::create_dir_all(&yours).unwrap();
+        std::fs::write(yours.join("ark"), "").unwrap();
+        symlink(&yours, dir.join("0.1.230")).unwrap();
         let gone: Vec<String> = unused_arks(&dir, &[newest, chosen]).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(gone, ["0.1.250"]);
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&yours);
     }
 
     /// The system a ping names when it isn't WSL.
