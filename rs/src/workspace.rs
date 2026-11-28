@@ -207,7 +207,7 @@ pub fn layout(args: &[String]) -> Result<(), String> {
     let lang = match a.value("--lang") {
         Some(l @ ("r" | "python")) => l,
         Some(other) => return Err(trf!("--lang takes r or python, not {other}", "--lang acepta r o python, no {other}")),
-        None => start_lang(),
+        None => start_lang(Path::new(&cwd)),
     };
     let focus = match a.value("--focus").unwrap_or("agent") {
         f @ ("agent" | "code" | "notebook") => f,
@@ -325,9 +325,31 @@ pub fn layout(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The console a new layout starts with: `corral config start`, R unless it says python.
-pub fn start_lang() -> &'static str {
-    if env::config().get("start").str() == Some("python") { "python" } else { "r" }
+/// The console a new layout starts with, R and Python alike: `corral config start` when
+/// you chose one; else the project's own, by the files that set it up (project_lang);
+/// else the one there is, R when this machine has R and Python otherwise (uv brings it,
+/// and Corral installs without R).
+pub fn start_lang(project: &Path) -> &'static str {
+    match env::config().get("start").str() {
+        Some("python") => "python",
+        Some("r") => "r",
+        _ => project_lang(project).unwrap_or(if crate::versions::rscript().is_some() { "r" } else { "python" }),
+    }
+}
+
+/// A project's language by the files that set one up: pyproject.toml, uv.lock,
+/// requirements.txt, .python-version, Pipfile or environment.yml for Python; an .Rproj,
+/// renv.lock or DESCRIPTION for R. None when it has both or neither.
+fn project_lang(dir: &Path) -> Option<&'static str> {
+    let has = |name: &str| dir.join(name).exists();
+    let python = ["pyproject.toml", "uv.lock", "requirements.txt", ".python-version", "Pipfile", "environment.yml"].iter().any(|n| has(n));
+    let rproj = std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "Rproj"));
+    let r = rproj || ["renv.lock", "DESCRIPTION"].iter().any(|n| has(n));
+    match (r, python) {
+        (true, false) => Some("r"),
+        (false, true) => Some("python"),
+        _ => None,
+    }
 }
 
 // ----------------------------------------------------------------------- drafts
@@ -803,6 +825,31 @@ pub fn mark_console(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new layout starts in the project's language, whichever it is: by the files that
+    /// set the project up, with neither language favoured when it has both or none.
+    #[test]
+    fn a_project_starts_in_its_own_language() {
+        let root = std::env::temp_dir().join(format!("corral-test-projlang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = |name: &str, files: &[&str]| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for f in files {
+                std::fs::write(d.join(f), "").unwrap();
+            }
+            d
+        };
+        assert_eq!(project_lang(&dir("py", &["pyproject.toml", "analysis.py"])), Some("python"));
+        assert_eq!(project_lang(&dir("uv", &["uv.lock"])), Some("python"));
+        assert_eq!(project_lang(&dir("rproj", &["sales.Rproj", "clean.R"])), Some("r"));
+        assert_eq!(project_lang(&dir("renv", &["renv.lock"])), Some("r"));
+        assert_eq!(project_lang(&dir("pkg", &["DESCRIPTION"])), Some("r"));
+        assert_eq!(project_lang(&dir("both", &["pyproject.toml", "renv.lock"])), None);
+        assert_eq!(project_lang(&dir("none", &["notes.md"])), None);
+        assert_eq!(project_lang(&root.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use std::path::PathBuf;
 
     #[test]
