@@ -170,10 +170,15 @@ fn file_lock(name: &str, wait: Duration) -> Option<std::fs::File> {
 /// other window (a document called "Mirador del valle", say) is taken for it.
 pub const MIRADOR_TITLE: &str = "Mirador · Corral";
 
+/// A new Mirador window, asked for outright (corral mirador --open, the palette). It is
+/// placed only when it will be the only one: with a Mirador page already open, the scripts,
+/// which find the window by its title, could take that one, so it is only raised.
 pub fn open_mirador_window(info: &Value) {
-    open_app_window(&with_fit(info.get("url").str().unwrap_or("")));
+    let url = info.get("url").str().unwrap_or("");
+    let alone = !mirador_alive(info, true);
+    open_app_window(&if alone { with_fit(url) } else { url.to_string() });
     let _ = mirador_call(info, "/api/opened", Some(&Value::obj()), Duration::from_secs(3)); // no second window while it loads
-    bring_to_front(MIRADOR_TITLE, true);
+    bring_to_front(MIRADOR_TITLE, alone);
 }
 
 /// Mirador in a new window unless a page already shows it, one caller at a time: R's first
