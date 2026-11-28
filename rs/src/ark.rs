@@ -1580,6 +1580,20 @@ pub fn run() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// A socket file nobody listens on, as an Ark that ended leaves. Dropping the listener
+    /// doesn't close it at once when another test is starting a process: between fork and
+    /// exec the child holds a copy of every descriptor, so for that instant the socket
+    /// still takes connections, and cleanup would see an Ark there. It waits until a
+    /// connection is refused.
+    fn closed_socket(path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+        let end = Instant::now() + Duration::from_secs(5);
+        while std::os::unix::net::UnixStream::connect(path).is_ok() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// A folder a test made, removed when the test ends, passed or failed.
     struct Gone(PathBuf);
 
@@ -1636,7 +1650,7 @@ mod tests {
         remove_stale_sockets(&state);
         assert!(dir2.exists() && conn2.with_extension("sockets").exists() && Path::new(&format!("{ip2}-1")).is_symlink(),
                 "a console still starting keeps its folder and its links");
-        drop(std::os::unix::net::UnixListener::bind(format!("{ip2}:1")).unwrap()); // Ark's, nobody behind it now
+        closed_socket(format!("{ip2}:1")); // Ark's, nobody behind it now
         remove_stale(&state, Duration::ZERO); // as a minute later
         assert!(!dir2.exists() && !conn2.with_extension("sockets").exists(), "the note's folder goes once nothing answers");
     }
@@ -1665,7 +1679,7 @@ mod tests {
         let _dir = Gone(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         link_for_jupyter(&dir.join("kernel-aaaa")).unwrap(); // its console ended
-        drop(UnixListener::bind(dir.join("kernel-aaaa:1")).unwrap());
+        closed_socket(dir.join("kernel-aaaa:1"));
         link_for_jupyter(&dir.join("kernel-bbbb")).unwrap(); // running; its file taken after two days
         let live: Vec<UnixListener> = (1..=5).map(|n| UnixListener::bind(dir.join(format!("kernel-bbbb:{n}"))).unwrap()).collect();
         link_for_jupyter(&dir.join("kernel-cccc")).unwrap(); // running, its file there
@@ -1691,8 +1705,8 @@ mod tests {
         let _dir = Gone(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let live = UnixListener::bind(dir.join("kernel-aaaa:1")).unwrap(); // a running Ark
-        drop(UnixListener::bind(dir.join("kernel-bbbb:1")).unwrap()); // a crashed one, file gone
-        drop(UnixListener::bind(dir.join("kernel-cccc:1")).unwrap()); // a crashed one, file kept
+        closed_socket(dir.join("kernel-bbbb:1")); // a crashed one, file gone
+        closed_socket(dir.join("kernel-cccc:1")); // a crashed one, file kept
         std::fs::write(dir.join("kernel-cccc.json"), "{}").unwrap();
         std::fs::write(dir.join("notes:1"), "").unwrap(); // not Ark's
         remove_stale_sockets(&dir);
