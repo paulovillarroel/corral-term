@@ -32,7 +32,7 @@ Written in Rust. DuckDB for your data.</p>
 | Linux x86_64, macOS (Apple silicon or Intel), or Windows with WSL | On Windows: `wsl --install` in PowerShell, then do everything inside Ubuntu. On a Mac, nothing more. |
 | `curl` and `tar` | Ubuntu and macOS have them; otherwise `sudo apt install curl tar`. |
 | [herdr TUI](https://herdr.dev/tui/) 0.9.5 or newer | herdr's terminal version, not the Herdr App. If it's missing, the installer installs it, and if it's older, updates it with `herdr update`. |
-| R, with the `jsonlite` package | R from [CRAN](https://cloud.r-project.org) (on a Mac, its `.pkg` for your chip) or [rig](https://github.com/r-lib/rig). If R is missing, the installer shows how to install it and waits; jsonlite and httpgd, for the plots, it puts in your R library by itself, with pak if you use it. |
+| R, if you use it, with the `jsonlite` package | Optional: R, Python and SQL are on equal footing, and without R Corral works in Python and SQL. R from [CRAN](https://cloud.r-project.org) (on a Mac, its `.pkg` for your chip) or [rig](https://github.com/r-lib/rig); the installer puts jsonlite and httpgd, for the plots, in your R library by itself, with pak if you use it. Add R later and run `corral install`. |
 
 Optional: an agent (Claude Code, Codex, Gemini CLI, opencode…; the layout opens the first one installed, and the palette chooses another), [uv](https://docs.astral.sh/uv/) for the Python console (the installer brings it when it's missing), and the R package `rlang`.
 
