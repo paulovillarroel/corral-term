@@ -41,9 +41,10 @@ impl Session {
         let errors = writer.try_clone().map_err(|e| e.to_string())?;
         // AI_AGENT is left out: DuckDB 2 changes how it answers when that is set
         // and stdout isn't a terminal, and Corral reads plain JSON whoever started it.
-        let mut child = Command::new("duckdb").arg("-json").env_remove("AI_AGENT")
+        // Corral's own DuckDB, the version it was tested with (env::tool).
+        let mut child = Command::new(env::tool("duckdb")).arg("-json").env_remove("AI_AGENT")
             .stdin(Stdio::piped()).stdout(writer).stderr(errors)
-            .spawn().map_err(|_| tr("DuckDB isn't on the PATH", "DuckDB no está en el PATH").to_string())?;
+            .spawn().map_err(|_| tr("DuckDB isn't installed: corral install brings it", "DuckDB no está instalado: corral install lo trae").to_string())?;
         let input = child.stdin.take().ok_or(tr("DuckDB failed", "DuckDB falló"))?;
         Ok(Session { child, input, output: BufReader::new(reader), mark: format!("corral-end-{}", env::random_hex(6)), n: 0, used: Instant::now() })
     }
@@ -133,7 +134,7 @@ mod tests {
     /// Needs the duckdb CLI; without it, there is nothing to check.
     #[test]
     fn one_duckdb_answers_one_query_after_another() {
-        if env::which("duckdb").is_none() {
+        if !env::has_tool("duckdb") {
             return;
         }
         let first = |v: Value, k: &str| v.arr().first().map(|r| r.get(k).clone()).unwrap_or(Value::Null);

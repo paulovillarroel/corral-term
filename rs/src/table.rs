@@ -533,7 +533,7 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
         let err = Command::new("vd").arg("--config").arg(env::repo().join("lib/corral.visidatarc")).arg(&file).exec();
         return Err(err.to_string());
     }
-    if env::which("duckdb").is_none() {
+    if !env::has_tool("duckdb") {
         message_screen(tr("DuckDB is missing", "Falta DuckDB"),
                        tr("The table viewer reads the file with DuckDB.\nInstall it, or use `corral config table_viewer visidata`.",
                           "El visor de tablas consulta el archivo con DuckDB.\nInstálalo o usa `corral config table_viewer visidata`."));

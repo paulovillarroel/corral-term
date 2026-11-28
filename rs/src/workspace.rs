@@ -239,7 +239,7 @@ pub fn layout(args: &[String]) -> Result<(), String> {
                            "Corral busca Claude Code, Codex, Gemini CLI y opencode; el panel del agente es una shell. Elige uno en la paleta (Agente: …) o con corral config agent."));
             String::new()
         });
-    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| "fresh".into()));
+    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| env::tool_command("fresh")));
     let ratio: Option<f64> = a.value("--ratio").map(|r| r.parse().map_err(|_| trf!("--ratio is not a number: {r}", "--ratio no es un número: {r}"))).transpose()?;
     // The sizes you left in this layout the last time, else Corral's.
     let [width, over_vars, over_console] = layout::sizes(focus);
@@ -440,8 +440,14 @@ pub fn scratch_script(ws: Option<&str>, project: &str, lang: &str) -> Result<Pat
 /// old tabs, and in Corral's language (--locale), unless the command already
 /// names one. A draft goes through `corral _editor`, which throws it away when
 /// the editor ends.
+/// Whether the editor command is Fresh: by name, or Corral's own copy by its full path
+/// (quoted when it has a space, so the last piece still ends in fresh).
+fn is_fresh(editor: &str) -> bool {
+    editor.split_whitespace().any(|t| Path::new(t.trim_matches('\'')).file_name().is_some_and(|n| n == "fresh"))
+}
+
 pub fn editor_command(editor: &str, target: &Path, scratch: bool) -> String {
-    let fresh = editor.split_whitespace().any(|t| Path::new(t).file_name().is_some_and(|n| n == "fresh"));
+    let fresh = is_fresh(editor);
     let extra = match (fresh, editor.contains("--locale")) {
         (true, false) => format!(" --no-restore --locale {}", crate::i18n::lang()),
         (true, true) => " --no-restore".to_string(),
@@ -635,8 +641,9 @@ pub fn script(args: &[String]) -> Result<(), String> {
         let label = console::label(&lang);
         trf!("no {label} console in this workspace", "no hay consola {label} en este workspace")
     })?;
-    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| "fresh".into()));
-    if editor_cmd.split_whitespace().next().and_then(env::which).is_none() {
+    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| env::tool_command("fresh")));
+    let found = if is_fresh(&editor_cmd) { env::has_tool("fresh") } else { editor_cmd.split_whitespace().next().and_then(env::which).is_some() };
+    if !found {
         return Err(trf!("editor '{editor_cmd}' not found", "no encuentro el editor '{editor_cmd}'"));
     }
     let new = herdr::split(&console, "down", Some(0.45), None)?;
@@ -874,6 +881,12 @@ mod tests {
         let line = editor_command("fresh", Path::new("/tmp/a.R"), false);
         assert!(line.contains("fresh --no-restore --locale en"), "{line}");
         // A locale the user chose in CORRAL_EDITOR wins, and isn't doubled.
+        // Corral's own Fresh, by its full path, quoted when the path has a space.
+        for own in ["/home/me/.local/share/corral/tools/bin/fresh", "'/home/my user/.local/share/corral/tools/bin/fresh'"] {
+            assert!(is_fresh(own), "{own}");
+            assert!(editor_command(own, Path::new("/tmp/a.R"), false).contains(" --no-restore --locale "), "{own}");
+        }
+        assert!(!is_fresh("vim") && !is_fresh("/usr/bin/nano"));
         let line = editor_command("fresh --locale ja", Path::new("/tmp/a.R"), false);
         assert_eq!(line.matches("--locale").count(), 1, "{line}");
         // Other editors get nothing added.
