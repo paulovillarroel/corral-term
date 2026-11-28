@@ -174,7 +174,8 @@ jobs:
           done
           "$HOME"/.local/share/corral/ark/*/ark --version
           if [ "${{ matrix.r }}" = declined ]; then
-            ! command -v R
+            # Not `! command -v R`: bash -e doesn't stop on a negated command.
+            if command -v R || command -v Rscript; then echo "R is here, though the answer was no"; exit 1; fi
           else
             Rscript -e 'for (p in c("pak", "jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
           fi
@@ -184,8 +185,12 @@ jobs:
             Rscript -e 'cat("R", format(getRversion()), "in", R.home(), "\n")'
             case "$(command -v R)" in /usr/local/bin/R) ;; *) echo "R isn't rig's: $(command -v R)"; exit 1 ;; esac
           fi
-          # Python and SQL are ready without R: the console's packages are in uv's cache.
-          uv run --with ipython --with duckdb python -c 'import IPython, duckdb; print("python console:", IPython.__version__, "duckdb", duckdb.__version__)'
+          # Python and SQL are ready without R: the console's Python and packages are in uv's
+          # cache, as the installer left them. Offline, as the console runs outside a project,
+          # so a cache the installer didn't fill fails here instead of downloading.
+          (cd "$HOME" && uv run --offline --no-project --python-preference only-managed \
+            --with ipython --with cloudpickle --with pyarrow --with duckdb \
+            python -c 'import IPython, cloudpickle, pyarrow, duckdb; print("python console:", IPython.__version__, "pyarrow", pyarrow.__version__, "duckdb", duckdb.__version__)')
           corral install --check
 
       - name: What R said while installing packages
