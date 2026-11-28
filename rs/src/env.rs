@@ -320,6 +320,18 @@ pub fn has_tool(name: &str) -> bool {
     corral_tool(name).is_file() || which(name).is_some()
 }
 
+/// The first program by that name on the PATH that isn't Corral's own copy or a link to
+/// it: yours, which Corral leaves to you.
+pub fn which_yours(name: &str) -> Option<PathBuf> {
+    which_yours_in(name, &std::env::var_os("PATH")?, &data_dir().join("tools"))
+}
+
+fn which_yours_in(name: &str, path: &std::ffi::OsStr, tools: &Path) -> Option<PathBuf> {
+    let tools = std::fs::canonicalize(tools).ok();
+    std::env::split_paths(path).map(|d| d.join(name)).filter(|p| p.is_file())
+        .find(|p| !tools.as_ref().is_some_and(|t| std::fs::canonicalize(p).is_ok_and(|r| r.starts_with(t))))
+}
+
 /// tool() as a word for a shell command line.
 pub fn tool_command(name: &str) -> String {
     sh_quote(&tool(name).to_string_lossy())
@@ -604,6 +616,25 @@ pub fn sh_split(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Yours is the first on the PATH that isn't Corral's copy, even when Corral's link to
+    /// its copy comes first.
+    #[test]
+    fn your_copy_is_found_past_corrals() {
+        let root = std::env::temp_dir().join(format!("corral-test-yours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (tools, first, later) = (root.join("tools"), root.join("first"), root.join("later"));
+        for d in [&tools.join("fresh-0.5.9"), &first, &later] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tools.join("fresh-0.5.9/fresh"), "").unwrap();
+        std::os::unix::fs::symlink(tools.join("fresh-0.5.9/fresh"), first.join("fresh")).unwrap();
+        let path = std::env::join_paths([&first, &later]).unwrap();
+        assert_eq!(which_yours_in("fresh", &path, &tools), None, "only Corral's");
+        std::fs::write(later.join("fresh"), "").unwrap();
+        assert_eq!(which_yours_in("fresh", &path, &tools), Some(later.join("fresh")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use super::*;
 
     #[test]

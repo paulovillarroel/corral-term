@@ -571,12 +571,14 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     for (name, shown, v, what, ..) in DOWNLOADS {
         // Corral runs its own copy, at the version it was tested with (env::corral_tool),
         // whatever else you have: yours stays yours, and Corral doesn't run it.
-        let yours = which(name).filter(|p| !points_into(p, &tools())).map(|p| {
+        let yours = env::which_yours(name).map(|p| {
             let found = version_of(&p, "--version");
             if found.is_empty() { short(&p) } else { found }
         });
         let also = yours.map(|y| trf!("; yours ({y}) stays yours", "; el tuyo ({y}) sigue siendo tuyo")).unwrap_or_default();
-        let here = tools().join(format!("{name}-{v}")).join(name).is_file();
+        // There and answering, as corral_copy decides.
+        let exe = tools().join(format!("{name}-{v}")).join(name);
+        let here = exe.is_file() && !version_of(&exe, "--version").is_empty();
         match corral_tool_version(name) {
             _ if here => out.push(check("installer", State::Ok, shown, trf!("{v}, Corral's copy{also}", "{v}, la copia de Corral{also}"), &[])),
             Some(own) => out.push(check("installer", State::Download, shown,
@@ -1407,7 +1409,10 @@ fn place(src: &Path) -> Result<PathBuf, String> {
 /// of yours is never shadowed. Other versions of Corral's copy go once this one is in place.
 fn corral_copy(name: &str, shown: &str, v: &str, what: &str, (url, sha): (&str, &str), done: &mut Value) {
     let exe = tools().join(format!("{name}-{v}")).join(name);
-    if !exe.is_file() && !download(name, shown, v, what, url, sha, done) {
+    // A copy already there is used only if it answers (a broken one from an older Corral
+    // is downloaded again).
+    let works = exe.is_file() && !version_of(&exe, "--version").is_empty();
+    if !works && !download(name, shown, v, what, url, sha, done) {
         return;
     }
     if let Err(e) = link(&exe, &env::corral_tool(name)) {
@@ -1458,10 +1463,14 @@ fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str
     };
     let folder = tools().join(format!("{name}-{v}"));
     let _ = std::fs::remove_dir_all(&folder);
-    let exe = folder.join(name);
-    let written = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&exe, program))
-        .and_then(|_| std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)));
+    // Whole or not at all: written and made runnable beside it, then renamed into place,
+    // so a failed write never leaves a program that looks installed.
+    let (exe, part) = (folder.join(name), folder.join(format!(".{name}.part")));
+    let written = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&part, program))
+        .and_then(|_| std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)))
+        .and_then(|_| std::fs::rename(&part, &exe));
     if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&folder);
         step(&format!("{shown}: {e}"), State::Warn);
         return false;
     }

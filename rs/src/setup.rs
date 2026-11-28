@@ -155,8 +155,7 @@ fn shown_at(path: &Path, arg: &str) -> String {
 /// yours on the PATH when there is one, which Corral leaves to you.
 fn tool_detail(name: &str) -> (bool, String) {
     let own = env::corral_tool(name);
-    let tools = std::fs::canonicalize(env::data_dir().join("tools")).ok();
-    let yours = env::which(name).filter(|p| !std::fs::canonicalize(p).ok().zip(tools.as_ref()).is_some_and(|(p, t)| p.starts_with(t)));
+    let yours = env::which_yours(name);
     let yours_text = yours.as_ref().map(|p| shown_at(p, "--version"));
     match (own.is_file(), yours_text) {
         (true, None) => (true, trf!("{}, Corral's copy", "{}, la copia de Corral", shown_at(&own, "--version"))),
