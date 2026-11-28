@@ -631,15 +631,16 @@ mod tests {
         for d in [&tools.join("fresh-0.5.9"), &first, &later] {
             std::fs::create_dir_all(d).unwrap();
         }
-        std::fs::write(tools.join("fresh-0.5.9/fresh"), "").unwrap();
-        std::os::unix::fs::symlink(tools.join("fresh-0.5.9/fresh"), first.join("fresh")).unwrap();
-        let path = std::env::join_paths([&first, &later]).unwrap();
-        assert_eq!(which_yours_in("fresh", &path, &tools), None, "only Corral's");
         let runnable = |p: &Path| {
             use std::os::unix::fs::PermissionsExt;
             std::fs::write(p, "").unwrap();
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
+        // Corral's copy is runnable too: it's skipped for being Corral's, not for its mode.
+        runnable(&tools.join("fresh-0.5.9/fresh"));
+        std::os::unix::fs::symlink(tools.join("fresh-0.5.9/fresh"), first.join("fresh")).unwrap();
+        let path = std::env::join_paths([&first, &later]).unwrap();
+        assert_eq!(which_yours_in("fresh", &path, &tools), None, "only Corral's");
         runnable(&later.join("fresh"));
         assert_eq!(which_yours_in("fresh", &path, &tools), Some(later.join("fresh")));
         // A file that isn't runnable earlier on the PATH doesn't hide yours.
