@@ -132,12 +132,17 @@ pub fn cmd_ark(args: &[String]) -> Result<(), String> {
 
 /// Which of these R packages load (`requireNamespace`), without the user's .Rprofile.
 pub fn r_packages(rscript: &Path, pkgs: &[&str]) -> Vec<bool> {
+    r_package_versions(rscript, pkgs).into_iter().map(|v| v.is_some()).collect()
+}
+
+/// The version of each of `pkgs` that R loads, or None for one it doesn't, in one call.
+pub fn r_package_versions(rscript: &Path, pkgs: &[&str]) -> Vec<Option<String>> {
     let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
-    let probe = format!("cat(sapply(c({list}), requireNamespace, quietly = TRUE))");
-    let out = Command::new(rscript).args(["--no-init-file", "-e", &probe]).output();
+    let probe = format!("for (p in c({list})) cat(if (requireNamespace(p, quietly = TRUE)) format(packageVersion(p)) else \"-\", \"\\n\")");
+    let out = Command::new(rscript).args(["--no-init-file", "-e", &probe]).stdin(std::process::Stdio::null()).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let found: Vec<bool> = text.split_whitespace().map(|w| w == "TRUE").collect();
-    pkgs.iter().enumerate().map(|(i, _)| found.get(i).copied().unwrap_or(false)).collect()
+    let found: Vec<Option<String>> = text.lines().map(|l| Some(l.trim().to_string()).filter(|v| !v.is_empty() && v != "-")).collect();
+    (0..pkgs.len()).map(|i| found.get(i).cloned().flatten()).collect()
 }
 
 /// `corral doctor`: what Corral needs and how it is set up, one line each.
@@ -155,8 +160,15 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
 
     let not_on_path = || tr("not on the PATH", "no está en el PATH").to_string();
     let yes = || tr("yes", "sí").to_string();
+    // "1.5.6 · /path": each program's version, then where it is.
+    let shown = |path: &Path, arg: &str| {
+        let v = crate::install::version_of(path, arg);
+        if v.is_empty() { path.display().to_string() } else { format!("{v} · {}", path.display()) }
+    };
+    let me = std::env::current_exe().ok();
+    check(true, "corral", format!("{} · {}", env!("CARGO_PKG_VERSION"), me.as_deref().map(|p| p.display().to_string()).unwrap_or_default()));
     let herdr_bin = env::which("herdr");
-    check(herdr_bin.is_some(), "herdr", herdr_bin.as_ref().map(|p| p.display().to_string()).unwrap_or_else(not_on_path));
+    check(herdr_bin.is_some(), "herdr", herdr_bin.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
     let inside = env::in_herdr();
     check(inside, tr("inside herdr", "dentro de herdr"),
           if inside { yes() } else { tr("no (corral works the same, without panes)", "no (corral funciona igual, sin paneles)").into() });
@@ -172,11 +184,24 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         }
     }
     let uv = env::which("uv");
-    check(uv.is_some(), tr("uv (Python console)", "uv (consola de Python)"), uv.map(|p| p.display().to_string())
+    check(uv.is_some(), tr("uv (Python console)", "uv (consola de Python)"), uv.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("not on the PATH; https://docs.astral.sh/uv/", "no está en el PATH; https://docs.astral.sh/uv/").into()));
+    // Python, as R below: the one the console uses here, and its packages' versions.
+    if uv.is_some() {
+        let here = std::env::current_dir().unwrap_or_else(|_| env::home());
+        match crate::versions::console_python(&here) {
+            Some((v, path)) => check(true, "Python", format!("{v} · {}", path.display())),
+            None => check(false, "Python", tr("uv finds none yet; the first Python console brings one", "uv todavía no encuentra uno; la primera consola de Python lo trae").into()),
+        }
+        match crate::versions::console_packages(&here) {
+            Some(found) => check(true, tr("Python: packages", "Python: paquetes"), found.iter().map(|(p, v)| format!("{p} {v}")).collect::<Vec<_>>().join(", ")),
+            None => check(false, tr("Python: packages", "Python: paquetes"),
+                          tr("not in uv's cache yet; corral install prepares them, or the first Python console", "todavía no están en la caché de uv; corral install los prepara, o la primera consola de Python").into()),
+        }
+    }
     let cfg = env::config();
     let ark = console::ark_binary(&cfg);
-    check(ark.is_some(), tr("Ark (R console)", "Ark (consola de R)"), ark.map(|p| p.display().to_string())
+    check(ark.is_some(), tr("Ark (R console)", "Ark (consola de R)"), ark.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("corral ark --install  (without Ark, the console is plain R)", "corral ark --install  (sin Ark, la consola es R normal)").into()));
     if console::jupyter_frontend(&cfg) {
         let j = env::which("jupyter-console");
@@ -188,7 +213,7 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let rscript = crate::versions::rscript();
     let r_detail = match (&rscript, cfg.get("r_version").str()) {
         (Some(p), Some(v)) => trf!("{} (R {v}, corral versions r)", "{} (R {v}, corral versions r)", p.display()),
-        (Some(p), None) => p.display().to_string(),
+        (Some(_), None) => crate::versions::r_binary().map(|r| shown(&r, "--version")).unwrap_or_else(|e| e),
         // Optional, as Python and SQL are: Corral works without it.
         (None, Some(_)) => crate::versions::r_binary().err().unwrap_or_else(not_on_path),
         (None, None) => tr("optional; not installed, so Corral works in Python and SQL (install R, then corral install)",
@@ -196,16 +221,18 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     };
     check(rscript.is_some(), "R", r_detail);
     if let Some(r) = &rscript {
-        let has = r_packages(r, &["httpgd", "jsonlite", "arrow", "nanoparquet"]);
-        check(has[0], "R: httpgd", tr("plots", "gráficos").into());
-        check(has[1], "R: jsonlite", tr("variables in Mirador", "variables en Mirador").into());
-        let parquet = if has[3] {
-            Some("nanoparquet".to_string())
-        } else if has[2] {
-            Some(tr("arrow; nanoparquet is faster and keeps R's memory steady", "arrow; nanoparquet es más rápido y mantiene estable la memoria de R").into())
+        let v = r_package_versions(r, &["httpgd", "jsonlite", "arrow", "nanoparquet", "duckdb"]);
+        let with = |i: usize, what: String| match &v[i] { Some(ver) => format!("{ver} · {what}"), None => what };
+        check(v[0].is_some(), "R: httpgd", with(0, tr("plots", "gráficos").into()));
+        check(v[1].is_some(), "R: jsonlite", with(1, tr("variables in Mirador", "variables en Mirador").into()));
+        let parquet = if let Some(ver) = &v[3] {
+            Some(format!("nanoparquet {ver}"))
+        } else if let Some(ver) = &v[2] {
+            Some(trf!("arrow {ver}; nanoparquet is faster and keeps R's memory steady", "arrow {ver}; nanoparquet es más rápido y mantiene estable la memoria de R"))
         } else {
             None
         };
+        check(v[4].is_some(), "R: duckdb", with(4, tr("SQL in R", "SQL en R").into()));
         let ok = parquet.is_some();
         check(ok, "R: parquet", parquet.unwrap_or_else(|| {
             tr("install nanoparquet; until then View() uses CSV", "instala nanoparquet; mientras tanto View() usa CSV").into()
@@ -227,11 +254,15 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let (mode, why) = plots::image_mode();
     let how = if mode == "kitty" { tr("sharp (Kitty)", "nítidos (Kitty)") } else { tr("with characters", "con caracteres") };
     check(mode == "kitty", tr("plots in herdr", "gráficos en herdr"), format!("{how}; {why}"));
+    for (name, what) in [("fresh", tr("Fresh (script editor)", "Fresh (editor de scripts)")), ("air", tr("Air (R formatting)", "Air (formato de R)"))] {
+        let found = env::which(name);
+        check(found.is_some(), what, found.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
+    }
     let vd = env::which("vd");
-    check(vd.is_some(), "VisiData", vd.map(|p| p.display().to_string())
+    check(vd.is_some(), "VisiData", vd.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("optional; tables show in Corral's viewer", "opcional; las tablas se ven con el visor de Corral").into()));
     let duck = env::which("duckdb");
-    check(duck.is_some(), "DuckDB", duck.map(|p| p.display().to_string()).unwrap_or_else(not_on_path));
+    check(duck.is_some(), tr("DuckDB (SQL, View())", "DuckDB (SQL, View())"), duck.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
     let browser = plots::browser_argv("URL");
     let shown = match &browser {
         Some(argv) => {

@@ -262,7 +262,7 @@ fn which(name: &str) -> Option<PathBuf> {
     env::which(name).or_else(|| Some(bin().join(name)).filter(|p| p.is_file()))
 }
 
-fn version_of(program: &Path, arg: &str) -> String {
+pub(crate) fn version_of(program: &Path, arg: &str) -> String {
     let Ok(out) = Command::new(program).arg(arg).output() else { return String::new() };
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|w| w.contains('.') && w.chars().next().is_some_and(|c| c.is_ascii_digit()))
@@ -454,11 +454,14 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         Some(r) => {
             out.push(check("required", State::Ok, "R", version_of(&r, "--version"), &[]));
             let pkgs = ["httpgd", "jsonlite", "nanoparquet", "arrow", "rlang", "duckdb", "DBI", "pak"];
-            let has = setup::r_packages(&r, &pkgs);
+            let vers = setup::r_package_versions(&r, &pkgs);
+            let has: Vec<bool> = vers.iter().map(|v| v.is_some()).collect();
+            // "2.1.4, you already have it": each package that is there, with its version.
+            let have = |i: usize| vers[i].as_deref().map(|v| format!("{v}, ")).unwrap_or_default();
             let _ = HAS_PAK.set(has[7]);
             let missing: Vec<&str> = R_NEEDS.into_iter().filter(|p| !has[pkgs.iter().position(|x| x == p).unwrap_or(0)]).collect();
             if missing.is_empty() {
-                out.push(check("required", State::Ok, tr("R packages", "Paquetes de R"), "jsonlite", &[]));
+                out.push(check("required", State::Ok, tr("R packages", "Paquetes de R"), format!("jsonlite {}", vers[1].as_deref().unwrap_or("")).trim_end(), &[]));
             } else {
                 let cmd = format!("  {}", install_r(&missing));
                 let (list, names) = (missing.join(", "), and_list(&missing));
@@ -477,7 +480,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             // (no plots there), so it doesn't stop the install: the installer puts it in
             // your R library, and if it can't, it says how (r_httpgd).
             if has[0] {
-                out.push(check("installer", State::Ok, "httpgd", tr("you already have it (R's plots)", "ya lo tienes (los gráficos de R)"), &[]));
+                out.push(check("installer", State::Ok, "httpgd", format!("{}{}", have(0), tr("you already have it (R's plots)", "ya lo tienes (los gráficos de R)")), &[]));
             } else {
                 out.push(check("installer", State::Download, "httpgd",
                                tr("will install it in your R library (R's plots, in Mirador and for the agent)",
@@ -487,7 +490,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             // long session R's memory keeps growing with each table (bench/repeat.R).
             // The installer puts it in your R library when it's missing.
             if has[2] {
-                out.push(check("installer", State::Ok, "nanoparquet", tr("you already have it (View()'s tables)", "ya lo tienes (las tablas de View())"), &[]));
+                out.push(check("installer", State::Ok, "nanoparquet", format!("{}{}", have(2), tr("you already have it (View()'s tables)", "ya lo tienes (las tablas de View())")), &[]));
             } else {
                 out.push(check("installer", State::Download, "nanoparquet",
                                tr("will install it in your R library (big tables open faster in View(), R's memory stays steady)",
@@ -497,7 +500,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             // compiled for the systems it builds for (seconds); compiling it takes a
             // long while, so elsewhere it is optional.
             if has[5] && has[6] {
-                out.push(check("installer", State::Ok, "duckdb", tr("you already have it (SQL in R)", "ya lo tienes (SQL en R)"), &[]));
+                out.push(check("installer", State::Ok, "duckdb", format!("{}{}", have(5), tr("you already have it (SQL in R)", "ya lo tienes (SQL en R)")), &[]));
             } else if r_binaries() {
                 out.push(check("installer", State::Download, "duckdb",
                                tr("will install it in your R library, already compiled (SQL in R)",
@@ -548,7 +551,13 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
 
     // Optional -------------------------------------------------------------
     match which("uv") {
-        Some(uv) => out.push(check("optional", State::Ok, "uv", trf!("{} (Python console)", "{} (consola de Python)", version_of(&uv, "--version")), &[])),
+        Some(uv) => {
+            out.push(check("optional", State::Ok, "uv", trf!("{} (Python console)", "{} (consola de Python)", version_of(&uv, "--version")), &[]));
+            // Python, as R above: the version the console uses outside a project.
+            if let Some((v, _)) = crate::versions::console_python(&env::home()) {
+                out.push(check("optional", State::Ok, "Python", trf!("{v}, the console's", "{v}, el de la consola"), &[]));
+            }
+        }
         None if !asks() => out.push(check("installer", State::Download, "uv",
                                trf!("will download {} (the Python console; with Python and its packages, about 400 MB, once)",
                                     "descargo {} (la consola de Python; con Python y sus paquetes, unos 400 MB, una vez)", UV.0), &[])),
@@ -934,6 +943,14 @@ fn bring_uv() -> bool {
     true
 }
 
+/// "httpgd 2.1.4": an R package with the version R now loads, for the steps that put
+/// packages in; just the names when R can't say.
+fn with_versions(r: &Path, pkgs: &[&str]) -> String {
+    let vers = setup::r_package_versions(r, pkgs);
+    and_list(&pkgs.iter().zip(&vers).map(|(p, v)| match v { Some(v) => format!("{p} {v}"), None => p.to_string() }).collect::<Vec<_>>()
+        .iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// jsonlite, if it's missing, into your R library (r_install).
 fn bring_r_packages() -> bool {
     let Some(r) = crate::versions::rscript().or_else(|| which("Rscript")) else { return false };
@@ -946,6 +963,7 @@ fn bring_r_packages() -> bool {
     println!("  {}", trf!("… installing {names} in your R library (seconds; a few minutes if they have to compile)",
                           "… instalo {names} en tu biblioteca de R (segundos; unos minutos si hay que compilarlos)"));
     if r_install(&r, &missing) {
+        let names = with_versions(&r, &missing);
         step(&trf!("{names} in your R library", "{names} en tu biblioteca de R"), State::Ok);
         true
     } else {
@@ -1379,10 +1397,16 @@ fn python_ready() {
     for p in crate::console::PYTHON_PACKAGES {
         c.args(["--with", p]);
     }
-    let ok = c.args(["python", "-c", "import IPython, cloudpickle, pyarrow, duckdb"])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if ok {
-        step(tr("Python console ready: IPython, cloudpickle, pyarrow and duckdb in uv's cache", "consola de Python lista: IPython, cloudpickle, pyarrow y duckdb en la caché de uv"), State::Ok);
+    // It imports them all, then says which Python and which versions it got.
+    let script = "import platform, importlib.metadata as m, IPython, cloudpickle, pyarrow, duckdb\nprint('Python', platform.python_version())\nfor p in ('ipython', 'cloudpickle', 'pyarrow', 'duckdb'): print(p, m.version(p))";
+    let out = c.args(["python", "-c", script]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
+    if let Some(out) = out {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let python = lines.next().unwrap_or("Python").to_string();
+        let pkgs: Vec<String> = lines.map(String::from).collect();
+        let pkgs = and_list(&pkgs.iter().map(String::as_str).collect::<Vec<_>>());
+        step(&trf!("Python console ready: {python} with {pkgs}, in uv's cache", "consola de Python lista: {python} con {pkgs}, en la caché de uv"), State::Ok);
     } else {
         step(tr("couldn't prepare the Python console; its first start downloads what it needs", "no pude preparar la consola de Python; su primer arranque descarga lo que necesita"), State::Warn);
     }
@@ -1614,7 +1638,8 @@ fn r_httpgd() -> Option<&'static str> {
     // didn't work, as any other package (compiled from source where there is no binary).
     let from_cran = cfg!(target_os = "macos") && r_binaries() && run_r(&r, &httpgd_from_cran_code());
     if from_cran || r_install(&r, &["httpgd"]) {
-        step(tr("httpgd in your R library (R's plots in Mirador)", "httpgd en tu biblioteca de R (los gráficos de R en Mirador)"), State::Ok);
+        let names = with_versions(&r, &["httpgd"]);
+        step(&trf!("{names} in your R library (R's plots in Mirador)", "{names} en tu biblioteca de R (los gráficos de R en Mirador)"), State::Ok);
         None
     } else {
         step(&trf!("couldn't install httpgd: Corral works, but R's plots won't reach Mirador or the agent until you install it: {}",
@@ -1640,7 +1665,8 @@ fn r_nanoparquet() -> Option<&'static str> {
                         "… instalo nanoparquet en tu biblioteca de R (segundos; uno o dos minutos si hay que compilarlo)"));
     let ok = r_install(&r, &["nanoparquet"]);
     if ok {
-        step(tr("nanoparquet in your R library", "nanoparquet en tu biblioteca de R"), State::Ok);
+        let names = with_versions(&r, &["nanoparquet"]);
+        step(&trf!("{names} in your R library", "{names} en tu biblioteca de R"), State::Ok);
         None
     } else {
         step(&trf!("couldn't install nanoparquet; View() uses arrow or CSV meanwhile. To try again: {}",
@@ -1664,7 +1690,8 @@ fn r_duckdb() -> Option<&'static str> {
     // repository has no build for this Mac, and that takes a long while.
     let ok = if cfg!(target_os = "macos") { run_r(&r, &r_install_binary_code(&["duckdb", "DBI"])) } else { r_install(&r, &["duckdb", "DBI"]) };
     if ok {
-        step(tr("duckdb in your R library (SQL in R)", "duckdb en tu biblioteca de R (SQL en R)"), State::Ok);
+        let names = with_versions(&r, &["duckdb", "DBI"]);
+        step(&trf!("{names} in your R library (SQL in R)", "{names} en tu biblioteca de R (SQL en R)"), State::Ok);
         None
     } else {
         step(&trf!("couldn't install duckdb; SQL in R needs it. To try again: {}",
@@ -1730,7 +1757,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
                         exe.display(), dest.join("rs").display()));
     }
     link(&exe, &bin().join("corral"))?;
-    step(&trf!("corral command in {}", "comando corral en {}", short(&bin().join("corral"))), State::Ok);
+    step(&trf!("corral {VERSION} command in {}", "comando corral {VERSION} en {}", short(&bin().join("corral"))), State::Ok);
     for (name, shown, v, what, files) in DOWNLOADS {
         if which(name).is_none() {
             let (url, sha) = files[SYSTEM];
