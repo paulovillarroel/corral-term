@@ -310,10 +310,16 @@ fn link(target: &Path, at: &Path) -> Result<(), String> {
     if let Some(d) = at.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    if at.is_symlink() || at.is_file() {
-        let _ = std::fs::remove_file(at);
-    }
-    symlink(target, at).map_err(|e| format!("{}: {e}", at.display()))
+    // Made next to it, then renamed over it in one step: if the new link can't be made,
+    // the old one still works.
+    let name = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let new = at.with_file_name(format!(".{name}.corral-new"));
+    let _ = std::fs::remove_file(&new);
+    symlink(target, &new).map_err(|e| format!("{}: {e}", at.display()))?;
+    std::fs::rename(&new, at).map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        format!("{}: {e}", at.display())
+    })
 }
 
 fn points_into(p: &Path, folder: &Path) -> bool {
@@ -607,6 +613,13 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             let older = !have.is_empty() && as_tuple(&have) < as_tuple(UV.0);
             if older && uv_from(&uv) == UvFrom::Corral {
                 out.push(check("installer", State::Download, "uv", trf!("will update Corral's copy, {have} → {}", "actualizo la copia de Corral, {have} → {}", UV.0), &[]));
+            } else if older && uv_from(&uv) == UvFrom::Placed {
+                // A plain uv in ~/.local/bin that uv's installer didn't put there: uv self
+                // update can't update it, so Corral offers the tested one in its place.
+                let fix = trf!("uv {have} in {} didn't come from uv's installer, so uv self update can't update it; with a terminal, corral install offers to put {} in its place.",
+                               "uv {have} en {} no vino del instalador de uv, así que uv self update no puede actualizarlo; en una terminal, corral install ofrece poner el {} en su lugar.",
+                               short(&bin()), UV.0);
+                out.push(check("optional", State::Warn, "uv", trf!("{have}, yours (Corral was tested with {})", "{have}, el tuyo (Corral probó el {})", UV.0), &[&fix, "  corral install"]));
             } else if older {
                 // Yours: uv's own installer's copy updates itself; any other, the way it came.
                 let cmd = if uv_from(&uv) == UvFrom::Installer { Some("uv self update".to_string()) } else { update_hint("uv", &uv) };
@@ -1030,22 +1043,26 @@ fn bring_rig() -> Option<PathBuf> {
 
 /// Where a uv came from. uv's own installer leaves a receipt naming the folder it wrote
 /// to, and `uv self update` works only for that copy. The uv Corral brings (bring_uv) is
-/// a plain file in ~/.local/bin with no receipt, and follows Corral as its other copies
-/// do. Any other (Homebrew, pip, pipx, cargo, a package) is yours, updated the way it came.
+/// a plain file in ~/.local/bin that Corral marks (uv_mark), and follows Corral as its
+/// other copies do. A plain file there with neither receipt nor mark was put there by
+/// hand, or by a Corral from before the mark: yours, which Corral replaces only if you say
+/// yes (update_yours). Any other (Homebrew, pip, pipx, cargo, a package) is yours, updated
+/// the way it came.
 #[derive(Debug, PartialEq)]
 enum UvFrom {
     Installer,
     Corral,
+    Placed,
     Other,
 }
 
 fn uv_from(uv: &Path) -> UvFrom {
     let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| env::home().join(".config"));
-    uv_from_at(uv, &bin(), &config.join("uv/uv-receipt.json"), &env::home())
+    uv_from_at(uv, &bin(), &config.join("uv/uv-receipt.json"), &env::home(), &uv_mark())
 }
 
-fn uv_from_at(uv: &Path, bin: &Path, receipt: &Path, home: &Path) -> UvFrom {
+fn uv_from_at(uv: &Path, bin: &Path, receipt: &Path, home: &Path, mark: &Path) -> UvFrom {
     let folder = uv.parent().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
     let prefix = std::fs::read_to_string(receipt).ok().and_then(|r| {
         let at = r.find("\"install_prefix\"")?;
@@ -1062,7 +1079,11 @@ fn uv_from_at(uv: &Path, bin: &Path, receipt: &Path, home: &Path) -> UvFrom {
             .any(|d| d.file_name().to_string_lossy().starts_with("uv-") && d.file_name().to_string_lossy().ends_with(".dist-info"))
     });
     let plain = std::fs::symlink_metadata(uv).is_ok_and(|m| m.file_type().is_file());
-    if uv == bin.join("uv") && plain && !from_pip { UvFrom::Corral } else { UvFrom::Other }
+    if uv != bin.join("uv") || !plain || from_pip {
+        return UvFrom::Other;
+    }
+    let marked = std::fs::read_to_string(mark).ok().is_some_and(|m| Some(m.trim().to_string()) == uv_stamp(uv));
+    if marked { UvFrom::Corral } else { UvFrom::Placed }
 }
 
 /// Your own uv and herdr, when older than the versions Corral was tested with (and new
@@ -1072,30 +1093,41 @@ fn uv_from_at(uv: &Path, bin: &Path, receipt: &Path, home: &Path) -> UvFrom {
 /// said how. Corral never downgrades: yours newer than the tested ones stay. herdr is
 /// asked about even when Corral brought it: it's the terminal you may be working in.
 fn update_yours() {
-    let mut list: Vec<(&str, PathBuf, String, &[&str])> = Vec::new();
-    if let Some(uv) = which("uv").filter(|uv| uv_from(uv) == UvFrom::Installer) {
+    // (name, program, version, its own updater's arguments; None: Corral puts the tested one in its place)
+    let mut list: Vec<(&str, PathBuf, String, Option<&[&str]>)> = Vec::new();
+    if let Some(uv) = which("uv") {
         let have = version_of(&uv, "--version");
         if !have.is_empty() && as_tuple(&have) < as_tuple(UV.0) {
-            list.push(("uv", uv, have, &["self", "update"]));
+            match uv_from(&uv) {
+                UvFrom::Installer => list.push(("uv", uv, have, Some(&["self", "update"]))),
+                UvFrom::Placed => list.push(("uv", uv, have, None)),
+                UvFrom::Corral | UvFrom::Other => {}
+            }
         }
     }
     if let Some(h) = which("herdr") {
         let have = version_of(&h, "--version");
         if !have.is_empty() && as_tuple(&have) >= HERDR_MIN && as_tuple(&have) < as_tuple(HERDR.0) {
-            list.push(("herdr", h, have, &["update"]));
+            list.push(("herdr", h, have, Some(&["update"])));
         }
     }
     if list.is_empty() || !can_ask() {
         return;
     }
     let names: Vec<String> = list.iter().map(|(n, _, have, _)| format!("{n} {have}")).collect();
-    println!("\n  {}", trf!("Older than the versions Corral was tested with: {}. They update themselves, in place.",
-                            "Más viejos que las versiones que probó Corral: {}. Se actualizan solos, en su lugar.",
+    println!("\n  {}", trf!("Yours, and older than the versions Corral was tested with: {}.",
+                            "Tuyos, y más viejos que las versiones que probó Corral: {}.",
                             and_list(&names.iter().map(String::as_str).collect::<Vec<_>>())));
     if ask(&format!("  {}", tr("Update yours too?", "¿Actualizo también los tuyos?"))) != Some(true) {
         return;
     }
-    for (name, program, have, args) in list {
+    for (name, program, have, how) in list {
+        let Some(args) = how else {
+            // uv self update can't update it: the tested uv, checked, in its place.
+            println!("  {}", trf!("… uv {have} → {}, in its place", "… uv {have} → {}, en su lugar", UV.0));
+            bring_uv();
+            continue;
+        };
         println!("  … {name} {}", args.join(" "));
         // net: tools: uv's and herdr's own updaters, which fetch their newest release
         let out = Command::new(&program).args(args).stdin(Stdio::null()).output();
@@ -1239,18 +1271,43 @@ fn bring_uv() -> bool {
         step(&trf!("uv {v}: the download isn't a .tar.gz", "uv {v}: lo descargado no es un .tar.gz"), State::Warn);
         return false;
     };
+    // Both out of the archive before either is placed, so a bad archive replaces nothing.
+    let mut programs = Vec::new();
     for name in ["uv", "uvx"] {
         let Some(program) = zip::tar_member(&tar, name) else {
             step(&trf!("uv {v}: the download doesn't contain {name}", "uv {v}: lo descargado no trae {name}"), State::Warn);
             return false;
         };
+        programs.push((name, program));
+    }
+    for (name, program) in programs {
         if let Err(e) = place_in_bin(name, &program) {
             step(&format!("{name}: {e}"), State::Warn);
             return false;
         }
     }
+    mark_uv(&bin().join("uv"), &uv_mark());
     step(&trf!("uv {v} in {}, SHA-256 checked", "uv {v} en {}, SHA-256 comprobado", short(&bin().join("uv"))), State::Ok);
     true
+}
+
+/// Where Corral notes the uv it placed (its size and time), so it knows that copy from one
+/// you put in ~/.local/bin yourself.
+fn uv_mark() -> PathBuf {
+    data().join("corral/uv-placed")
+}
+
+fn uv_stamp(uv: &Path) -> Option<String> {
+    let m = std::fs::symlink_metadata(uv).ok()?;
+    let secs = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{} {secs}", m.len()))
+}
+
+fn mark_uv(uv: &Path, mark: &Path) {
+    if let Some(stamp) = uv_stamp(uv) {
+        let _ = std::fs::create_dir_all(mark.parent().unwrap_or(Path::new(".")));
+        let _ = std::fs::write(mark, stamp);
+    }
 }
 
 /// "httpgd 2.1.4": an R package with the version R now loads, for the steps that put
@@ -1405,7 +1462,11 @@ fn remove_unused_arks() -> Vec<String> {
 /// programs) is in, and that aren't the version this Corral was tested with, sorted. A
 /// link there isn't a folder Corral downloaded: neither it nor what it points to is listed.
 fn unused_arks(dir: &Path, in_use: &[PathBuf]) -> Vec<PathBuf> {
-    let used: Vec<PathBuf> = in_use.iter().filter_map(|p| p.parent().and_then(|d| std::fs::canonicalize(d).ok())).collect();
+    // The folder of each program, through a link to it (ark_bin = ~/.local/bin/ark) and as named.
+    let used: Vec<PathBuf> = in_use.iter().flat_map(|p| [
+        std::fs::canonicalize(p).ok().and_then(|r| r.parent().map(Path::to_path_buf)),
+        p.parent().and_then(|d| std::fs::canonicalize(d).ok()),
+    ]).flatten().collect();
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
@@ -2015,6 +2076,9 @@ fn system_libs_step(r: &Path, pkgs: &[&str]) {
 /// lack of it, for the closing lines: the installation finishes without waiting.
 static HTTPGD_LIBS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// What kept R from being ready, when you said yes to installing it, for the closing lines.
+static R_NOT_READY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn r_httpgd() -> Option<&'static str> {
     let r = crate::versions::rscript().or_else(|| which("Rscript"))?;
     if setup::r_packages(&r, &["httpgd"])[0] {
@@ -2164,8 +2228,14 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     link(&exe, &bin().join("corral"))?;
     step(&trf!("corral {VERSION} command in {}", "comando corral {VERSION} en {}", short(&bin().join("corral"))), State::Ok);
     // R first, while sudo still has your password; then the package Corral needs in it.
-    if want_r && r_with_rig() {
-        bring_r_packages();
+    // If either fails, the closing lines say so (R_NOT_READY).
+    if want_r {
+        let r = r_with_rig();
+        if !r {
+            let _ = R_NOT_READY.set(tr("R wasn't installed", "R no se instaló").into());
+        } else if !bring_r_packages() {
+            let _ = R_NOT_READY.set(tr("jsonlite didn't go in, and Corral needs it in R", "jsonlite no entró, y Corral lo necesita en R").into());
+        }
     }
     for (name, shown, v, what, files) in DOWNLOADS {
         let own = own_tool_version(name);
@@ -2215,6 +2285,10 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     println!("  {n}. {}", trf!("Go to a project folder and type {bold}corral{off}: herdr opens with the agent, the script, the console (R or Python, as the project is) and the variables.",
                                "Entra a la carpeta de un proyecto y escribe {bold}corral{off}: herdr se abre con el agente, el script, la consola (R o Python, según el proyecto) y las variables."));
     println!("  {}. {}", n + 1, trf!("{bold}ctrl+b space{off} shows every shortcut.", "{bold}ctrl+b space{off} muestra todos los atajos."));
+    if let Some(why) = R_NOT_READY.get() {
+        println!("  {}", trf!("R isn't ready in Corral yet: {why}. Python and SQL are. To try again: {bold}corral install{off} (what R and rig said: {})",
+                              "R todavía no está listo en Corral: {why}. Python y SQL sí. Para reintentarlo: {bold}corral install{off} (lo que dijeron R y rig: {})", short(&r_log())));
+    }
     if let Some(cmd) = HTTPGD_LIBS.get() {
         println!("  {}", trf!("For R's plots, httpgd needs some system libraries. Install them, then run {bold}corral install{off}: {bold}{cmd}{off}",
                               "Para los gráficos de R, httpgd necesita unas librerías del sistema. Instálalas y después corre {bold}corral install{off}: {bold}{cmd}{off}"));
@@ -2869,7 +2943,8 @@ mod tests {
     }
 
     /// uv's own installer's copy (its receipt names the folder) updates itself; a plain uv
-    /// in Corral's bin with no receipt is the one Corral brought; anything else is yours.
+    /// in Corral's bin that matches Corral's mark is the one Corral brought; a plain one
+    /// without it was placed by hand; anything else is yours.
     #[test]
     fn corral_tells_where_a_uv_came_from() {
         let home = std::env::temp_dir().join(format!("corral-uv-from-{}", std::process::id()));
@@ -2880,15 +2955,22 @@ mod tests {
         }
         std::fs::write(bin.join("uv"), "").unwrap();
         std::fs::write(other.join("uv"), "").unwrap();
-        let receipt = home.join(".config/uv/uv-receipt.json");
-        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Corral);
-        assert_eq!(uv_from_at(&other.join("uv"), &bin, &receipt, &home), UvFrom::Other);
+        let (receipt, mark) = (home.join(".config/uv/uv-receipt.json"), home.join("uv-placed"));
+        let from = |uv: &Path| uv_from_at(uv, &bin, &receipt, &home, &mark);
+        // A plain uv with no receipt and no mark: put there by hand (or by an older Corral).
+        assert_eq!(from(&bin.join("uv")), UvFrom::Placed);
+        mark_uv(&bin.join("uv"), &mark);
+        assert_eq!(from(&bin.join("uv")), UvFrom::Corral);
+        // Replaced by hand after Corral placed it: the mark no longer matches.
+        std::fs::write(bin.join("uv"), "another uv").unwrap();
+        assert_eq!(from(&bin.join("uv")), UvFrom::Placed);
+        assert_eq!(from(&other.join("uv")), UvFrom::Other);
         std::fs::write(&receipt, format!(r#"{{"binaries":["uv","uvx"],"install_prefix":"{}","version":"0.10.4"}}"#, bin.display())).unwrap();
-        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Installer);
+        assert_eq!(from(&bin.join("uv")), UvFrom::Installer);
         std::fs::remove_file(&receipt).unwrap();
         let pip = home.join(".local/lib/python3.12/site-packages/uv-0.10.4.dist-info");
         std::fs::create_dir_all(&pip).unwrap();
-        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Other);
+        assert_eq!(from(&bin.join("uv")), UvFrom::Other);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2932,8 +3014,12 @@ mod tests {
         std::fs::create_dir_all(&yours).unwrap();
         std::fs::write(yours.join("ark"), "").unwrap();
         symlink(&yours, dir.join("0.1.230")).unwrap();
-        let gone: Vec<String> = unused_arks(&dir, &[newest, chosen]).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let gone: Vec<String> = unused_arks(&dir, &[newest.clone(), chosen.clone()]).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(gone, ["0.1.250"]);
+        // ark_bin through a link elsewhere (~/.local/bin/ark) keeps the version it points to.
+        let linked = yours.join("bin-ark");
+        symlink(dir.join("0.1.250/ark"), &linked).unwrap();
+        assert!(unused_arks(&dir, &[newest, chosen, linked]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&yours);
     }
