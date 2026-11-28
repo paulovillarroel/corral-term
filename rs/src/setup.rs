@@ -145,6 +145,27 @@ pub fn r_package_versions(rscript: &Path, pkgs: &[&str]) -> Vec<Option<String>> 
     (0..pkgs.len()).map(|i| found.get(i).cloned().flatten()).collect()
 }
 
+/// "1.5.6 · /path": a program's version, then where it is.
+fn shown_at(path: &Path, arg: &str) -> String {
+    let v = crate::install::version_of(path, arg);
+    if v.is_empty() { path.display().to_string() } else { format!("{v} · {}", path.display()) }
+}
+
+/// A program Corral downloads (Fresh, Air, DuckDB): the copy Corral runs, its own, and
+/// yours on the PATH when there is one, which Corral leaves to you.
+fn tool_detail(name: &str) -> (bool, String) {
+    let own = env::corral_tool(name);
+    let tools = std::fs::canonicalize(env::data_dir().join("tools")).ok();
+    let yours = env::which(name).filter(|p| !std::fs::canonicalize(p).ok().zip(tools.as_ref()).is_some_and(|(p, t)| p.starts_with(t)));
+    let yours_text = yours.as_ref().map(|p| shown_at(p, "--version"));
+    match (own.is_file(), yours_text) {
+        (true, None) => (true, trf!("{}, Corral's copy", "{}, la copia de Corral", shown_at(&own, "--version"))),
+        (true, Some(y)) => (true, trf!("{}, Corral's copy, the one it runs; yours: {y}", "{}, la copia de Corral, la que usa; la tuya: {y}", shown_at(&own, "--version"))),
+        (false, Some(y)) => (true, trf!("{y}, yours: Corral's own copy is missing (corral install brings it)", "{y}, la tuya: falta la copia de Corral (corral install la trae)")),
+        (false, None) => (false, tr("not installed: corral install brings it", "no está instalado: corral install lo trae").into()),
+    }
+}
+
 /// `corral doctor`: what Corral needs and how it is set up, one line each.
 pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let usage = tr("usage: corral doctor", "uso: corral doctor");
@@ -160,11 +181,7 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
 
     let not_on_path = || tr("not on the PATH", "no está en el PATH").to_string();
     let yes = || tr("yes", "sí").to_string();
-    // "1.5.6 · /path": each program's version, then where it is.
-    let shown = |path: &Path, arg: &str| {
-        let v = crate::install::version_of(path, arg);
-        if v.is_empty() { path.display().to_string() } else { format!("{v} · {}", path.display()) }
-    };
+    let shown = shown_at;
     let me = std::env::current_exe().ok();
     check(true, "corral", format!("{} · {}", env!("CARGO_PKG_VERSION"), me.as_deref().map(|p| p.display().to_string()).unwrap_or_default()));
     let herdr_bin = env::which("herdr");
@@ -254,15 +271,14 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let (mode, why) = plots::image_mode();
     let how = if mode == "kitty" { tr("sharp (Kitty)", "nítidos (Kitty)") } else { tr("with characters", "con caracteres") };
     check(mode == "kitty", tr("plots in herdr", "gráficos en herdr"), format!("{how}; {why}"));
-    for (name, what) in [("fresh", tr("Fresh (script editor)", "Fresh (editor de scripts)")), ("air", tr("Air (R formatting)", "Air (formato de R)"))] {
-        let found = env::which(name);
-        check(found.is_some(), what, found.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
+    for (name, what) in [("fresh", tr("Fresh (script editor)", "Fresh (editor de scripts)")), ("air", tr("Air (R formatting)", "Air (formato de R)")),
+                         ("duckdb", tr("DuckDB (SQL, View())", "DuckDB (SQL, View())"))] {
+        let (ok, detail) = tool_detail(name);
+        check(ok, what, detail);
     }
     let vd = env::which("vd");
     check(vd.is_some(), "VisiData", vd.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("optional; tables show in Corral's viewer", "opcional; las tablas se ven con el visor de Corral").into()));
-    let duck = env::which("duckdb");
-    check(duck.is_some(), tr("DuckDB (SQL, View())", "DuckDB (SQL, View())"), duck.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
     let browser = plots::browser_argv("URL");
     let shown = match &browser {
         Some(argv) => {

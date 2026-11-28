@@ -569,36 +569,22 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     // What the installer brings -------------------------------------------------
     out.push(check("installer", State::Ok, "corral", trf!("{VERSION}, built", "{VERSION}, compilado"), &[]));
     for (name, shown, v, what, ..) in DOWNLOADS {
-        // What Corral downloaded follows Corral: an older copy of its own is replaced by
-        // the version this Corral was tested with. Yours is left, and if it's older than
-        // that version, the checklist says so.
-        let own = own_tool_version(name);
-        match which(name) {
-            Some(_) if own.as_deref().is_some_and(|o| o != v) => {
-                let own = own.unwrap_or_default();
-                out.push(check("installer", State::Download, shown, trf!("will update Corral's copy, {own} → {v}", "actualizo la copia de Corral, {own} → {v}"), &[]));
-            }
-            Some(have) => {
-                let found = version_of(&have, "--version");
-                let older = own.is_none() && !found.is_empty() && as_tuple(&found) < as_tuple(v);
-                if older {
-                    // The command when where it lives says how it was installed; otherwise in words.
-                    let (fix, cmd) = match update_hint(name, &have) {
-                        Some(cmd) => (trf!("{shown} {found} is yours, and older than the {v} Corral was tested with; to update it:",
-                                           "{shown} {found} es tuyo y más viejo que el {v} que probó Corral; para actualizarlo:"), format!("  {cmd}")),
-                        None => (trf!("{shown} {found} is yours, and older than the {v} Corral was tested with: update it the way you installed it, or remove it and corral install brings {v}.",
-                                      "{shown} {found} es tuyo y más viejo que el {v} que probó Corral: actualízalo como lo instalaste, o bórralo y corral install trae el {v}."), String::new()),
-                    };
-                    let lines: Vec<&str> = [fix.as_str(), cmd.as_str()].into_iter().filter(|l| !l.is_empty()).collect();
-                    out.push(check("installer", State::Warn, shown, trf!("{found}, yours (Corral was tested with {v})", "{found}, el tuyo (Corral probó el {v})"), &lines));
-                } else {
-                    let found = if found.is_empty() { tr("installed", "instalado").to_string() } else { found };
-                    out.push(check("installer", State::Ok, shown, trf!("{found}, you already have it", "{found}, ya lo tienes"), &[]));
-                }
-            }
+        // Corral runs its own copy, at the version it was tested with (env::corral_tool),
+        // whatever else you have: yours stays yours, and Corral doesn't run it.
+        let yours = which(name).filter(|p| !points_into(p, &tools())).map(|p| {
+            let found = version_of(&p, "--version");
+            if found.is_empty() { short(&p) } else { found }
+        });
+        let also = yours.map(|y| trf!("; yours ({y}) stays yours", "; el tuyo ({y}) sigue siendo tuyo")).unwrap_or_default();
+        let here = tools().join(format!("{name}-{v}")).join(name).is_file();
+        match corral_tool_version(name) {
+            _ if here => out.push(check("installer", State::Ok, shown, trf!("{v}, Corral's copy{also}", "{v}, la copia de Corral{also}"), &[])),
+            Some(own) => out.push(check("installer", State::Download, shown,
+                                        trf!("will update Corral's copy, {own} → {v}{also}", "actualizo la copia de Corral, {own} → {v}{also}"), &[])),
             None => {
                 let what = tr(what.0, what.1);
-                out.push(check("installer", State::Download, shown, trf!("will download {v} ({what})", "descargo {v} ({what})"), &[]));
+                out.push(check("installer", State::Download, shown,
+                               trf!("will download {v} ({what}), Corral's own copy{also}", "descargo {v} ({what}), la copia de Corral{also}"), &[]));
             }
         }
     }
@@ -1222,19 +1208,17 @@ fn bring_herdr() -> bool {
     true
 }
 
-/// The version of Corral's own copy of a program it downloads (DOWNLOADS), when that copy
-/// is the one on the PATH: ~/.local/bin/fresh linking into Corral's tools folder
-/// (fresh-0.5.9). None when the program is yours: Corral leaves that one alone.
-fn own_tool_version(name: &str) -> Option<String> {
-    tool_version_at(&which(name)?, &bin(), &tools(), name)
+/// The version of Corral's own copy of a program it downloads (DOWNLOADS): the folder
+/// tools/bin/NAME leads to (fresh-0.5.9), or, from a Corral before tools/bin, the one
+/// its link in ~/.local/bin led to. None when it has none yet.
+fn corral_tool_version(name: &str) -> Option<String> {
+    let old = bin().join(name);
+    copy_version(&env::corral_tool(name), name)
+        .or_else(|| std::fs::read_link(&old).is_ok_and(|t| t.starts_with(tools())).then(|| copy_version(&old, name)).flatten())
 }
 
-/// own_tool_version for a program found at `found`, with Corral's bin and tools folders.
-fn tool_version_at(found: &Path, bin: &Path, tools: &Path, name: &str) -> Option<String> {
-    if found != bin.join(name) || !points_into(found, tools) {
-        return None;
-    }
-    let real = std::fs::canonicalize(found).ok()?;
+fn copy_version(link: &Path, name: &str) -> Option<String> {
+    let real = std::fs::canonicalize(link).ok()?;
     real.parent()?.file_name()?.to_str()?.strip_prefix(&format!("{name}-")).map(String::from)
 }
 
@@ -1416,17 +1400,50 @@ fn place(src: &Path) -> Result<PathBuf, String> {
     Ok(d)
 }
 
-fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str, done: &mut Value) {
+/// Corral's own copy of a program, at the version it was tested with: downloaded when it
+/// isn't there, whether or not you have one of your own, and tools/bin/NAME pointed at
+/// it, which is what Corral runs (env::corral_tool). ~/.local/bin/NAME leads there too
+/// when it is Corral's link, or when you have none, so your terminal finds it; a program
+/// of yours is never shadowed. Other versions of Corral's copy go once this one is in place.
+fn corral_copy(name: &str, shown: &str, v: &str, what: &str, (url, sha): (&str, &str), done: &mut Value) {
+    let exe = tools().join(format!("{name}-{v}")).join(name);
+    if !exe.is_file() && !download(name, shown, v, what, url, sha, done) {
+        return;
+    }
+    if let Err(e) = link(&exe, &env::corral_tool(name)) {
+        return step(&e, State::Warn);
+    }
+    let at = bin().join(name);
+    let ours = std::fs::read_link(&at).is_ok_and(|t| t.starts_with(tools()));
+    if ours || (std::fs::symlink_metadata(&at).is_err() && which(name).is_none()) {
+        let _ = link(&env::corral_tool(name), &at);
+    }
+    let keep = format!("{name}-{v}");
+    for e in std::fs::read_dir(tools()).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&format!("{name}-")) && n != keep && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// A program's download, checked against its SHA-256 and written into Corral's tools
+/// folder (tools/NAME-VERSION/NAME). True once it's there.
+fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str, done: &mut Value) -> bool {
     let url = url_t.replace("{v}", v);
     println!("  {}", trf!("… downloading {shown} {v} ({what})", "… descargando {shown} {v} ({what})"));
     // net: tools
     let data = match setup::download(&url) {
         Ok(d) => d,
-        Err(e) => return step(&trf!("couldn't download {shown}: {e}. Install it later and Corral will use it.",
-                                    "no pude descargar {shown}: {e}. Instálalo después y Corral lo usará."), State::Warn),
+        Err(e) => {
+            step(&trf!("couldn't download {shown}: {e}. corral install tries again; meanwhile Corral uses one on your PATH, if you have it.",
+                       "no pude descargar {shown}: {e}. corral install lo reintenta; mientras tanto Corral usa uno de tu PATH, si lo tienes."), State::Warn);
+            return false;
+        }
     };
     if let Err(e) = setup::checked(&format!("{shown} {v}"), &data, sha) {
-        return step(&e, State::Warn);
+        step(&e, State::Warn);
+        return false;
     }
     let program = if url.ends_with(".tar.gz") {
         zip::gunzip(&data).ok().and_then(|tar| zip::tar_member(&tar, name))
@@ -1436,7 +1453,8 @@ fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str
         zip::gunzip(&data).ok()
     };
     let Some(program) = program else {
-        return step(&trf!("{shown}: the download doesn't contain the program", "{shown}: el archivo descargado no trae el programa"), State::Warn);
+        step(&trf!("{shown}: the download doesn't contain the program", "{shown}: el archivo descargado no trae el programa"), State::Warn);
+        return false;
     };
     let folder = tools().join(format!("{name}-{v}"));
     let _ = std::fs::remove_dir_all(&folder);
@@ -1444,15 +1462,14 @@ fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str
     let written = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&exe, program))
         .and_then(|_| std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)));
     if let Err(e) = written {
-        return step(&format!("{shown}: {e}"), State::Warn);
-    }
-    if let Err(e) = link(&exe, &bin().join(name)) {
-        return step(&e, State::Warn);
+        step(&format!("{shown}: {e}"), State::Warn);
+        return false;
     }
     let mut list = done.get("tools").arr().to_vec();
     list.push(name.into());
     done.set("tools", Value::Arr(list));
-    step(&trf!("{shown} {v} in {}, SHA-256 checked", "{shown} {v} en {}, SHA-256 comprobado", short(&bin().join(name))), State::Ok);
+    step(&trf!("{shown} {v}, Corral's copy in {}, SHA-256 checked", "{shown} {v}, la copia de Corral en {}, SHA-256 comprobado", short(&folder)), State::Ok);
+    true
 }
 
 fn ark() {
@@ -1695,6 +1712,11 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
     // With the keys you changed (corral keys, Tab in the palette).
     let keys = crate::shortcuts::apply_editor(ours.get("keybindings").arr().to_vec(), &crate::shortcuts::own_keys());
     ours.set("keybindings", Value::Arr(keys));
+    // R formats with Corral's own Air, so formatting doesn't change with an Air you update yourself.
+    let air = env::corral_tool("air");
+    if air.is_file() {
+        set_formatter(&mut ours, &air.to_string_lossy());
+    }
     if cfg.exists() {
         match std::fs::read_to_string(&cfg).ok().and_then(|t| json::parse(&t).ok()) {
             Some(user @ Value::Obj(_)) => {
@@ -1728,6 +1750,20 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
         step(tr("editor configuration (Fresh)", "configuración del editor (Fresh)"), State::Ok);
     }
     let _ = link(&dest.join("fresh/plugins/corral.ts"), &fresh_dir().join("plugins/corral.ts"));
+}
+
+/// R's formatter command in a Fresh configuration (languages.r.formatter.command).
+fn set_formatter(cfg: &mut Value, command: &str) {
+    let mut languages = cfg.get("languages").clone();
+    let mut r = languages.get("r").clone();
+    let mut formatter = r.get("formatter").clone();
+    if !matches!(formatter, Value::Obj(_)) {
+        return;
+    }
+    formatter.set("command", command.into());
+    r.set("formatter", formatter);
+    languages.set("r", r);
+    cfg.set("languages", languages);
 }
 
 /// The links an older Corral made under the skill's old name, in the places agents read.
@@ -2263,15 +2299,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
         }
     }
     for (name, shown, v, what, files) in DOWNLOADS {
-        let own = own_tool_version(name);
-        if which(name).is_none() || own.as_deref().is_some_and(|o| o != v) {
-            let (url, sha) = files[SYSTEM];
-            download(name, shown, v, tr(what.0, what.1), url, sha, &mut done);
-            // The older copy goes once the new one is in place.
-            if let Some(old) = own.filter(|o| o != v && own_tool_version(name).as_deref() == Some(v)) {
-                let _ = std::fs::remove_dir_all(tools().join(format!("{name}-{old}")));
-            }
-        }
+        corral_copy(name, shown, v, tr(what.0, what.1), files[SYSTEM], &mut done);
     }
     ark();
     // The R packages it puts in by itself and couldn't, for the install's ping.
@@ -2751,6 +2779,10 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         if clean.get("theme").str() == Some("corral") {
             clean.remove("theme");
         }
+        // Corral's own Air goes with it: R's formatter goes back to the air on your PATH.
+        if clean.get("languages").get("r").get("formatter").get("command").str() == Some(env::corral_tool("air").to_string_lossy().as_ref()) {
+            set_formatter(&mut clean, "air");
+        }
         if clean != user {
             backup(&cfg, &mut saved);
             let _ = std::fs::write(&cfg, clean.to_json_pretty(2));
@@ -2955,6 +2987,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Fresh's R formatter points at Corral's Air, and back at air on uninstall; a
+    /// configuration without one is left as it is.
+    #[test]
+    fn fresh_formats_r_with_corrals_air() {
+        let mut cfg = json::parse(r#"{"theme":"dark","languages":{"r":{"formatter":{"command":"air","args":["format"]}}}}"#).unwrap();
+        set_formatter(&mut cfg, "/home/me/.local/share/corral/tools/bin/air");
+        assert_eq!(cfg.get("languages").get("r").get("formatter").get("command").str(), Some("/home/me/.local/share/corral/tools/bin/air"));
+        assert_eq!(cfg.get("languages").get("r").get("formatter").get("args").arr().len(), 1);
+        assert_eq!(cfg.get("theme").str(), Some("dark"));
+        let mut none = json::parse(r#"{"theme":"dark"}"#).unwrap();
+        set_formatter(&mut none, "/x/air");
+        assert_eq!(none, json::parse(r#"{"theme":"dark"}"#).unwrap());
+    }
+
     /// A program of yours gets the command that updates it, by where it lives.
     #[test]
     fn your_programs_update_the_way_they_were_installed() {
@@ -3023,7 +3069,7 @@ mod tests {
     /// Corral's own copy of a program is the one in its tools folder, linked from its bin;
     /// a program of yours, wherever it is, isn't, so Corral leaves it alone.
     #[test]
-    fn corral_tells_its_own_tools_from_yours() {
+    fn corral_knows_the_version_of_its_own_copy() {
         let root = std::env::temp_dir().join(format!("corral-test-owntools-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (bin, tools, mine) = (root.join("bin"), root.join("tools"), root.join("mine"));
@@ -3031,13 +3077,17 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(tools.join("fresh-0.5.8/fresh"), "").unwrap();
-        symlink(tools.join("fresh-0.5.8/fresh"), bin.join("fresh")).unwrap();
-        assert_eq!(tool_version_at(&bin.join("fresh"), &bin, &tools, "fresh").as_deref(), Some("0.5.8"));
-        // Yours: a program elsewhere, or a link in bin to somewhere else.
+        // tools/bin/fresh, what Corral runs, leads to the version folder.
+        std::fs::create_dir_all(tools.join("bin")).unwrap();
+        symlink(tools.join("fresh-0.5.8/fresh"), tools.join("bin/fresh")).unwrap();
+        assert_eq!(copy_version(&tools.join("bin/fresh"), "fresh").as_deref(), Some("0.5.8"));
+        // ~/.local/bin/fresh linked to it says the same.
+        symlink(tools.join("bin/fresh"), bin.join("fresh")).unwrap();
+        assert_eq!(copy_version(&bin.join("fresh"), "fresh").as_deref(), Some("0.5.8"));
+        // Not there, or a program of yours: no version of Corral's.
+        assert_eq!(copy_version(&tools.join("bin/air"), "air"), None);
         std::fs::write(mine.join("air"), "").unwrap();
-        assert_eq!(tool_version_at(&mine.join("air"), &bin, &tools, "air"), None);
-        symlink(mine.join("air"), bin.join("air")).unwrap();
-        assert_eq!(tool_version_at(&bin.join("air"), &bin, &tools, "air"), None);
+        assert_eq!(copy_version(&mine.join("air"), "air"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

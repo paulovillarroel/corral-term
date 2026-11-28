@@ -300,6 +300,31 @@ pub fn agent_name(command: &str) -> String {
     AGENTS.iter().find(|(c, _)| *c == cmd).map(|(_, n)| n.to_string()).unwrap_or_else(|| cmd.to_string())
 }
 
+/// Corral's own tested copy of a program it downloads (Fresh, DuckDB, Air), by a path
+/// that stays the same across versions: the installer points tools/bin/NAME at the version
+/// this Corral was tested with. Corral runs that one, as it runs its own Ark, so a version
+/// you install yourself, or update outside Corral, doesn't change what Corral runs.
+pub fn corral_tool(name: &str) -> PathBuf {
+    data_dir().join("tools/bin").join(name)
+}
+
+/// The program Corral runs: its own copy when it's there, else the one on the PATH (an
+/// installation whose download failed), else the bare name.
+pub fn tool(name: &str) -> PathBuf {
+    let own = corral_tool(name);
+    if own.is_file() { own } else { which(name).unwrap_or_else(|| PathBuf::from(name)) }
+}
+
+/// Whether there is one to run.
+pub fn has_tool(name: &str) -> bool {
+    corral_tool(name).is_file() || which(name).is_some()
+}
+
+/// tool() as a word for a shell command line.
+pub fn tool_command(name: &str) -> String {
+    sh_quote(&tool(name).to_string_lossy())
+}
+
 pub fn which(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(cmd)).find(|p| p.is_file())
