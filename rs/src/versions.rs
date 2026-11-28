@@ -44,7 +44,12 @@ pub struct Installed {
 
 /// The R versions rig has installed (`rig list --json`); None without rig.
 pub fn rig_versions() -> Option<Vec<Installed>> {
-    let out = Command::new("rig").args(["list", "--json"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    rig_versions_at(Path::new("rig"))
+}
+
+/// The same, from a rig that may not be on the PATH yet (the one the installer just unpacked).
+pub fn rig_versions_at(rig: &Path) -> Option<Vec<Installed>> {
+    let out = Command::new(rig).args(["list", "--json"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| parse_rig(&String::from_utf8_lossy(&out.stdout)))
 }
 
