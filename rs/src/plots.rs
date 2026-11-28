@@ -201,8 +201,20 @@ pub fn open_window_once(info: &Value, url: &str) -> bool {
 /// instead of at the size it opens with and again when it is placed. Unchanged when
 /// windows aren't placed (corral config mirador_window free).
 fn with_fit(url: &str) -> String {
-    fit_url(url, if own_window() { window_place() } else { ("", 0.0, 0.0) })
+    let place = if own_window() { window_place() } else { ("", 0.0, 0.0) };
+    if place.0.is_empty() {
+        return url.to_string();
+    }
+    // A mark of its own in the address: the page shows it in its title while it is placed
+    // (Mirador's WIN), and placing looks for that title, so it finds this window and no
+    // other, a Mirador page left open from before included.
+    let mark = env::random_hex(3);
+    *OPENED.lock().unwrap_or_else(|e| e.into_inner()) = Some(mark.clone());
+    format!("{}:win={mark}", fit_url(url, place))
 }
+
+/// The mark of the window this process opened to place (with_fit), for bring_to_front.
+static OPENED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn fit_url(url: &str, (place, w, h): (&str, f64, f64)) -> String {
     if place.is_empty() {
@@ -539,7 +551,15 @@ pub fn bring_to_front(title: &str, place: bool) {
         return; // no windows are being opened, so none to raise
     }
     let (where_, w, h) = window_place();
-    let placing = place && !where_.is_empty() && own_window();
+    // Placed only when this process opened it with a mark (with_fit), and found by the title
+    // that carries the mark: a window it can't tell for sure is only raised.
+    let mark = OPENED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let placing = place && !where_.is_empty() && mark.is_some();
+    let title = match (&mark, placing) {
+        (Some(m), true) => format!("{title} · {m}"),
+        _ => title.to_string(),
+    };
+    let title = title.as_str();
     let extra = if placing { format!(" -Place {where_} -Width {w} -Height {h}") } else { String::new() };
     let place_arg = if placing { where_ } else { "" };
     let cmd = front_command(title, 8.0, &extra).or_else(|| {

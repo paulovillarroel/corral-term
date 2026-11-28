@@ -558,6 +558,14 @@ let stageSize = [0, 0];
 // takes about half a second each time. Placed within a few pixels of that, the drawing
 // stays; not placed within a few seconds, plots fit the window as always.
 const FIT = (location.hash.slice(1).split(":").find((p) => p.startsWith("fit=")) || "").slice(4).split("x").map(Number);
+// The mark Corral put in the address of a window it is about to place (win=…): shown in the
+// title while it is placed, so it finds this window and no other, then the usual title.
+const WIN = (location.hash.slice(1).split(":").find((p) => p.startsWith("win=")) || "").slice(4);
+if (/^[0-9a-f]{4,16}$/.test(WIN)) {
+  const usual = document.title;
+  document.title = `${usual} · ${WIN}`;
+  setTimeout(() => { document.title = usual; }, 15000);
+}
 // performance.now(): a clock that doesn't move when the system's is set.
 let placing = FIT.length === 2 && FIT.every((v) => v > 0 && v <= 1) ? { until: performance.now() + 4000 } : null;
 let drawnFor = null; // the stage size the plot on screen was drawn for
