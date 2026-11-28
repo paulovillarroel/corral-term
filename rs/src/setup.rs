@@ -189,7 +189,10 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let r_detail = match (&rscript, cfg.get("r_version").str()) {
         (Some(p), Some(v)) => trf!("{} (R {v}, corral versions r)", "{} (R {v}, corral versions r)", p.display()),
         (Some(p), None) => p.display().to_string(),
-        (None, _) => crate::versions::r_binary().err().unwrap_or_else(not_on_path),
+        // Optional, as Python and SQL are: Corral works without it.
+        (None, Some(_)) => crate::versions::r_binary().err().unwrap_or_else(not_on_path),
+        (None, None) => tr("optional; not installed, so Corral works in Python and SQL (install R, then corral install)",
+                           "opcional; no está instalado, así que Corral funciona en Python y SQL (instala R y después corral install)").into(),
     };
     check(rscript.is_some(), "R", r_detail);
     if let Some(r) = &rscript {

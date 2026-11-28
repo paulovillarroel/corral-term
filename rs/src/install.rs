@@ -377,9 +377,8 @@ impl Check {
 
 /// How to install R here, line by line (a line starting with two spaces is a command or
 /// an address): CRAN's installer for this Mac's chip, apt on Ubuntu and Debian (WSL
-/// included), CRAN's page for other Linux. R is the one requirement the installer can't
-/// bring, since it takes an administrator's password; with a terminal, it waits for it
-/// (guide_r).
+/// included), CRAN's page for other Linux. The installer can't bring R itself, since it
+/// takes an administrator's password; R is optional, so it says how and goes on.
 fn r_install_steps() -> Vec<String> {
     if cfg!(target_os = "macos") {
         let chip = if setup::SYSTEM == 1 { tr("Apple silicon (arm64)", "Apple silicon (arm64)") } else { tr("Intel (x86_64)", "Intel (x86_64)") };
@@ -396,34 +395,6 @@ fn r_install_steps() -> Vec<String> {
 
 /// CRAN's page with R's installers for macOS.
 const R_MAC_PAGE: &str = "https://cloud.r-project.org/bin/macosx/";
-
-/// R was all that stopped the installation, and there is a terminal: after the steps
-/// (missing_steps), on macOS it opens CRAN's page, then waits for Enter and looks again,
-/// so the installation goes on without running the line again. True when R is there now;
-/// false with q, or when the terminal goes away.
-fn guide_r() -> bool {
-    use std::io::{BufRead, Write};
-    if cfg!(target_os = "macos") {
-        println!("\n  {}", tr("Opening that page in your browser.", "Abro esa página en tu navegador."));
-        let _ = Command::new("open").arg(R_MAC_PAGE).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    loop {
-        print!("\n  {} ", tr("When R is installed, press Enter and I'll check again (q stops):",
-                              "Cuando R esté instalado, aprieta Enter y vuelvo a revisar (q para salir):"));
-        let _ = std::io::stdout().flush();
-        let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else { return false };
-        let mut answer = String::new();
-        if std::io::BufReader::new(tty).read_line(&mut answer).map_or(true, |n| n == 0) || answer.trim().eq_ignore_ascii_case("q") {
-            return false;
-        }
-        if crate::versions::rscript().or_else(|| which("Rscript")).is_some() {
-            step(tr("R is installed", "R está instalado"), State::Ok);
-            return true;
-        }
-        println!("  {}", tr("R isn't there yet (a new terminal finds it if this one doesn't).",
-                            "R todavía no está (si esta terminal no lo encuentra, una nueva sí)."));
-    }
-}
 
 /// On macOS, how to make Option work as Alt in the terminal the installer runs in, where
 /// that terminal needs it (WezTerm already sends Alt): Alt+Enter in the console, Alt+- in
@@ -442,12 +413,6 @@ fn option_as_alt(term_program: Option<&str>, kitty: bool) -> Option<String> {
         ("WezTerm", _) => return None,
         _ => tr("turn on \"Option as Meta (or Alt)\" in your terminal's settings", "activa \"Option como Meta (o Alt)\" en los ajustes de tu terminal").into(),
     })
-}
-
-/// Whether R is the only thing missing that the installer can't bring itself.
-fn only_r_is_manual(rows: &[Check], offer: bool) -> bool {
-    let manual: Vec<&Check> = rows.iter().filter(|r| r.state == State::Missing && !(offer && r.brings.is_some())).collect();
-    !manual.is_empty() && manual.iter().all(|r| r.id == "r")
 }
 
 fn checks(in_place: bool, src: &Path) -> Vec<Check> {
@@ -477,10 +442,14 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         }
     }
     match crate::versions::rscript().or_else(|| which("Rscript")) {
+        // R is optional, as Python and SQL are: without it Corral works in Python and SQL,
+        // and starts there; installing R later and running corral install adds it.
         None => {
-            let fix = r_install_steps();
+            let mut fix = r_install_steps();
+            fix.push(tr("Then run corral install, which adds what R needs.", "Después corre corral install, que agrega lo que R necesita.").into());
             let fix: Vec<&str> = fix.iter().map(String::as_str).collect();
-            out.push(check("required", State::Missing, "R", tr("not installed", "no está instalado"), &fix).id("r"));
+            out.push(check("optional", State::Warn, "R", tr("not installed: Corral works in Python and SQL, and R whenever you add it",
+                                                          "no está instalado: Corral funciona en Python y SQL, y en R cuando lo agregues"), &fix));
         }
         Some(r) => {
             out.push(check("required", State::Ok, "R", version_of(&r, "--version"), &[]));
@@ -594,7 +563,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         None => {
             let cmd = format!("  {}", env::install_command("chafa"));
             out.push(check("optional", State::Warn, "chafa", tr("without chafa, plots show only in Mirador", "sin chafa, los gráficos se ven solo en Mirador"),
-                           &[tr("chafa draws R's plots inside the terminal (ctrl+b f); install it:", "chafa dibuja los gráficos de R dentro de la terminal (ctrl+b f); instálalo:"), &cmd]));
+                           &[tr("chafa draws the plots inside the terminal (ctrl+b f); install it:", "chafa dibuja los gráficos dentro de la terminal (ctrl+b f); instálalo:"), &cmd]));
         }
     }
     let places = and_list(&skill_places().iter().map(|(_, shown)| *shown).collect::<Vec<_>>());
@@ -709,21 +678,12 @@ fn missing_steps(rows: &[Check], again: &str, offer: bool, unchanged: bool) -> b
                 }
             }
         }
-        // R alone, with a terminal: the installer waits for it here (guide_r).
-        let guided = offer && can_ask() && manual.iter().all(|r| r.id == "r");
         if !later.is_empty() {
             let names: Vec<&str> = later.iter().filter_map(|r| r.brings.as_ref().map(|b| b.0.as_str())).collect();
-            if guided {
-                println!("\n  {}", trf!("Then the installer brings {} itself.",
-                                        "Después el instalador pone {} por su cuenta.", and_list(&names)));
-            } else {
-                println!("\n  {}", trf!("When you run it again, the installer brings {} itself.",
-                                        "Cuando lo vuelvas a correr, el instalador pone {} por su cuenta.", and_list(&names)));
-            }
+            println!("\n  {}", trf!("When you run it again, the installer brings {} itself.",
+                                    "Cuando lo vuelvas a correr, el instalador pone {} por su cuenta.", and_list(&names)));
         }
-        if !guided {
-            println!("\n  {}\n     {}{again}{}", tr("Then run the installation again:", "Después vuelve a correr la instalación:"), s.bold, s.off);
-        }
+        println!("\n  {}\n     {}{again}{}", tr("Then run the installation again:", "Después vuelve a correr la instalación:"), s.bold, s.off);
     }
     blocking.is_empty()
 }
@@ -1721,19 +1681,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     // It brings what it can unless it has to ask first (CORRAL_ASK=1) and can't.
     let offer = !asks() || can_ask();
     let mut rows = checks(in_place, src);
-    let mut fine = report(&rows, again, offer);
-    // R, the one requirement the installer can't bring (it takes an administrator's
-    // password): with a terminal, it waits while you install it, and looks again.
-    if !fine && can_ask() && only_r_is_manual(&rows, offer) {
-        if guide_r() {
-            rows = checks(in_place, src);
-            fine = report(&rows, again, offer);
-        } else {
-            let s = style();
-            println!("\n  {}\n     {}{again}{}", tr("Then run the installation again:", "Después vuelve a correr la instalación:"), s.bold, s.off);
-        }
-    }
-    if !fine {
+    if !report(&rows, again, offer) {
         // When all that's missing is what the installer can bring, it brings it (asking
         // first with CORRAL_ASK=1) and checks again; if you say no or something fails, the steps to
         // do it yourself. Anything else missing, report already gave its steps.
@@ -1823,8 +1771,8 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
                                    "Agrega {bold}{PATH_LINE}{off} al final de {rc} y abre una terminal nueva."));
         n += 1;
     }
-    println!("  {n}. {}", trf!("Go to a project folder and type {bold}corral{off}: herdr opens with the agent, the script, the R console and the variables.",
-                               "Entra a la carpeta de un proyecto y escribe {bold}corral{off}: herdr se abre con el agente, el script, la consola de R y las variables."));
+    println!("  {n}. {}", trf!("Go to a project folder and type {bold}corral{off}: herdr opens with the agent, the script, the console (R or Python, as the project is) and the variables.",
+                               "Entra a la carpeta de un proyecto y escribe {bold}corral{off}: herdr se abre con el agente, el script, la consola (R o Python, según el proyecto) y las variables."));
     println!("  {}. {}", n + 1, trf!("{bold}ctrl+b space{off} shows every shortcut.", "{bold}ctrl+b space{off} muestra todos los atajos."));
     if let Some(cmd) = HTTPGD_LIBS.get() {
         println!("  {}", trf!("For R's plots, httpgd needs some system libraries. Install them, then run {bold}corral install{off}: {bold}{cmd}{off}",
