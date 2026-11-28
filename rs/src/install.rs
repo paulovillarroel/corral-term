@@ -475,12 +475,15 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         // and starts there; installing R later and running corral install adds it.
         // With a terminal, corral install offers it (r_question); without one, it installs
         // it where sudo needs no password, and otherwise says how.
+        None if can_ask() && rig_without_sudo() => out.push(check("optional", State::Download, "R",
+            tr("not installed: will offer to install it with your rig, in your home folder (its user mode, no password)",
+               "no está instalado: ofrezco instalarlo con tu rig, en tu carpeta personal (su modo usuario, sin contraseña)"), &[])),
         None if can_ask() => out.push(check("optional", State::Download, "R",
             tr("not installed: will offer to install it with rig, Posit's R installation manager (your password, once)",
                "no está instalado: ofrezco instalarlo con rig, el instalador de R de Posit (tu contraseña, una vez)"), &[])),
-        None if unattended_sudo() => out.push(check("optional", State::Download, "R",
-            tr("not installed: will install it with rig, Posit's R installation manager (sudo needs no password here)",
-               "no está instalado: lo instalo con rig, el instalador de R de Posit (aquí sudo no pide contraseña)"), &[])),
+        None if unattended_sudo() || rig_without_sudo() => out.push(check("optional", State::Download, "R",
+            tr("not installed: will install it with rig, Posit's R installation manager (no password needed here)",
+               "no está instalado: lo instalo con rig, el instalador de R de Posit (aquí no hace falta contraseña)"), &[])),
         None => {
             let fix = r_install_steps();
             let fix: Vec<&str> = fix.iter().map(String::as_str).collect();
@@ -970,11 +973,28 @@ fn r_question() -> bool {
         return false;
     }
     if !can_ask() {
-        return sudo_ok();
+        return sudo_ok() || rig_without_sudo();
     }
     println!("\n  {}", tr("R isn't installed. Corral can install it with rig, Posit's R installation manager: R's current release, where Positron, VS Code and RStudio find it, with pak and Posit's package repository. Without R, Corral works in Python and SQL.",
                           "R no está instalado. Corral puede instalarlo con rig, el instalador de R de Posit: la versión actual de R, donde la encuentran Positron, VS Code y RStudio, con pak y el repositorio de paquetes de Posit. Sin R, Corral funciona en Python y SQL."));
-    ask(&format!("  {}", tr("Install R?", "¿Instalo R?"))) == Some(true) && sudo_now()
+    // Your password only when rig installs for the whole system: a rig of yours in user mode
+    // puts R in your home folder, without sudo.
+    ask(&format!("  {}", tr("Install R?", "¿Instalo R?"))) == Some(true) && (rig_without_sudo() || sudo_now())
+}
+
+/// Whether the rig that would install R does it in your home folder (its user mode, from
+/// RIG_MODE or its configuration), which needs no sudo. Corral's own rig has no
+/// configuration, so it runs in admin mode unless RIG_MODE says user; rig 0.7 has no user mode.
+fn rig_without_sudo() -> bool {
+    match std::env::var("RIG_MODE") {
+        Ok(m) if !m.is_empty() => m == "user",
+        _ => which("rig").is_some_and(|r| rig_user_mode(&r)),
+    }
+}
+
+fn rig_user_mode(rig: &Path) -> bool {
+    Command::new(rig).args(["config", "get", "mode"]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "user")
 }
 
 /// R with rig (yours, or one it brings): `rig add release`, which installs R system-wide,
@@ -1161,7 +1181,10 @@ fn update_hint(name: &str, path: &Path) -> Option<String> {
         Some("curl https://install.duckdb.org | sh".into())
     } else if text.contains("/.cargo/bin/") {
         Some(format!("cargo install {}", if name == "fresh" { "fresh-editor" } else { name }))
-    } else if text.contains("/Cellar/") || text.contains("/homebrew/") || text.contains("/linuxbrew/") {
+    } else if let Some(formula) = text.split("/Cellar/").nth(1).and_then(|t| t.split('/').next()) {
+        // Homebrew's formula, which may not be the program's name (fresh-editor for fresh).
+        Some(format!("brew upgrade {formula}"))
+    } else if text.contains("/homebrew/") || text.contains("/linuxbrew/") {
         Some(format!("brew upgrade {name}"))
     } else {
         None
@@ -2938,8 +2961,29 @@ mod tests {
         assert_eq!(at("/home/me/.duckdb/cli/1.5.6/duckdb").as_deref(), Some("curl https://install.duckdb.org | sh"));
         assert_eq!(at("/home/me/.cargo/bin/fresh").as_deref(), Some("cargo install fresh-editor"));
         assert_eq!(at("/opt/homebrew/Cellar/duckdb/1.5.6/bin/duckdb").as_deref(), Some("brew upgrade duckdb"));
+        assert_eq!(at("/opt/homebrew/Cellar/fresh-editor/0.4.3/bin/fresh").as_deref(), Some("brew upgrade fresh-editor"));
         assert_eq!(at("/home/me/.local/share/pipx/venvs/visidata/bin/vd").as_deref(), Some("pipx upgrade visidata"));
         assert_eq!(at("/usr/local/bin/fresh"), None);
+    }
+
+    /// A rig in user mode installs R in your home folder, so it needs no sudo; any other
+    /// answer (admin, nothing set, a rig without the command) is admin mode.
+    #[test]
+    fn a_user_mode_rig_needs_no_sudo() {
+        let dir = std::env::temp_dir().join(format!("corral-test-rig-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (answer, user) in [("user", true), ("admin", false), ("", false)] {
+            let rig = dir.join(format!("rig-{}", if answer.is_empty() { "unset" } else { answer }));
+            std::fs::write(&rig, format!("#!/bin/sh\necho {answer}\n")).unwrap();
+            std::fs::set_permissions(&rig, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(rig_user_mode(&rig), user, "{answer}");
+        }
+        let failing = dir.join("rig-old");
+        std::fs::write(&failing, "#!/bin/sh\nexit 2\n").unwrap();
+        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!rig_user_mode(&failing));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// uv's own installer's copy (its receipt names the folder) updates itself; a plain uv
