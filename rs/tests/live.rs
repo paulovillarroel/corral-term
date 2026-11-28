@@ -1878,13 +1878,26 @@ fn ordinary_work_stays_on_the_machine() {
 
     let live = Live::start_traced("offline", &[("CORRAL_BROWSER", "print")]);
     let table = live.dir.join("x.parquet");
+    // strace follows every child (-f) and ends when the last one does: a server a step
+    // started would keep it waiting for good, so each step has a time limit.
     let traced = |n: usize, args: &[&str]| {
-        let out = live.command("strace").args(STRACE).arg(live.dir.join(format!("strace-{n}.log"))).arg("corral").args(args)
+        let out = live.command("timeout").arg("120").arg("strace").args(STRACE).arg(live.dir.join(format!("strace-{n}.log"))).arg("corral").args(args)
             .stdin(Stdio::null()).output().unwrap();
         assert!(out.status.success(), "corral {args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     };
     traced(1, &["eval", "x <- data.frame(a = 1:1000, b = sin(1:1000)); summary(x)"]);
     traced(2, &["eval", "plot(x$a, x$b)"]);
+    // The plot starts Mirador on its own (R runs `corral mirador` without waiting), a moment
+    // after eval returns, under herdr's strace. Wait for it, so the next step finds it running
+    // instead of starting another one under its own strace.
+    let info = live.dir.join("state/corral/mirador.json");
+    let answers = || field(&std::fs::read_to_string(&info).unwrap_or_default(), "port").and_then(|p| p.parse::<u16>().ok())
+        .is_some_and(|p| std::net::TcpStream::connect(("127.0.0.1", p)).is_ok());
+    let end = Instant::now() + Duration::from_secs(20);
+    while !answers() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(answers(), "the plot didn't start Mirador within 20 s");
     traced(3, &["mirador", "--url"]);
     traced(4, &["eval", &format!("nanoparquet::write_parquet(x, \"{}\")", table.display())]);
     traced(5, &["_table", "--bench", table.to_str().unwrap(), "b"]);
