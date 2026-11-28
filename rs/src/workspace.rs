@@ -239,7 +239,7 @@ pub fn layout(args: &[String]) -> Result<(), String> {
                            "Corral busca Claude Code, Codex, Gemini CLI y opencode; el panel del agente es una shell. Elige uno en la paleta (Agente: …) o con corral config agent."));
             String::new()
         });
-    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| env::tool_command("fresh")));
+    let (editor_cmd, editor_ok) = editor_choice(a.value("--editor"));
     let ratio: Option<f64> = a.value("--ratio").map(|r| r.parse().map_err(|_| trf!("--ratio is not a number: {r}", "--ratio no es un número: {r}"))).transpose()?;
     // The sizes you left in this layout the last time, else Corral's.
     let [width, over_vars, over_console] = layout::sizes(focus);
@@ -264,7 +264,6 @@ pub fn layout(args: &[String]) -> Result<(), String> {
 
     // Right column: [script (or the agent) over the console] over the variables.
     let vars_pane = vars::split_under(&right, over_vars)?;
-    let editor_ok = !editor_cmd.trim().is_empty() && editor_cmd.split_whitespace().next().and_then(env::which).is_some();
     if code && !editor_ok {
         return Err(tr("the code-first and notebook layouts need the editor (Fresh); corral doctor tells what is missing",
                       "los layouts con foco en el código y notebook necesitan el editor (Fresh); corral doctor dice qué falta").into());
@@ -440,6 +439,20 @@ pub fn scratch_script(ws: Option<&str>, project: &str, lang: &str) -> Result<Pat
 /// old tabs, and in Corral's language (--locale), unless the command already
 /// names one. A draft goes through `corral _editor`, which throws it away when
 /// the editor ends.
+/// The script pane's editor (--editor, else CORRAL_EDITOR, else Corral's own Fresh) and
+/// whether it can start. Corral's Fresh is checked by its path, before it becomes a shell
+/// word (quoted when the path has a space); a command you give, by its first word, as it
+/// is written ('' leaves out the script).
+fn editor_choice(given: Option<&str>) -> (String, bool) {
+    match given.map(String::from).or_else(|| std::env::var("CORRAL_EDITOR").ok()) {
+        Some(cmd) => {
+            let ok = cmd.split_whitespace().next().and_then(env::which).is_some();
+            (cmd, ok)
+        }
+        None => (env::tool_command("fresh"), env::has_tool("fresh")),
+    }
+}
+
 /// Whether the editor command is Fresh: by name, or Corral's own copy by its full path
 /// (quoted when it has a space, so the last piece still ends in fresh).
 fn is_fresh(editor: &str) -> bool {
@@ -641,8 +654,7 @@ pub fn script(args: &[String]) -> Result<(), String> {
         let label = console::label(&lang);
         trf!("no {label} console in this workspace", "no hay consola {label} en este workspace")
     })?;
-    let editor_cmd = a.value("--editor").map(String::from).unwrap_or_else(|| std::env::var("CORRAL_EDITOR").unwrap_or_else(|_| env::tool_command("fresh")));
-    let found = if is_fresh(&editor_cmd) { env::has_tool("fresh") } else { editor_cmd.split_whitespace().next().and_then(env::which).is_some() };
+    let (editor_cmd, found) = editor_choice(a.value("--editor"));
     if !found {
         return Err(trf!("editor '{editor_cmd}' not found", "no encuentro el editor '{editor_cmd}'"));
     }
@@ -887,6 +899,10 @@ mod tests {
             assert!(editor_command(own, Path::new("/tmp/a.R"), false).contains(" --no-restore --locale "), "{own}");
         }
         assert!(!is_fresh("vim") && !is_fresh("/usr/bin/nano"));
+        // A command you give is checked by its first word, as written; '' means no script.
+        assert!(editor_choice(Some("sh -c true")).1);
+        assert!(!editor_choice(Some("")).1);
+        assert!(!editor_choice(Some("/nonexistent/fresh")).1, "a path you name must be there");
         let line = editor_command("fresh --locale ja", Path::new("/tmp/a.R"), false);
         assert_eq!(line.matches("--locale").count(), 1, "{line}");
         // Other editors get nothing added.
