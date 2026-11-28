@@ -434,10 +434,16 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             let update = [tr("Corral needs herdr 0.9.5 or newer. Update it:", "Corral necesita herdr 0.9.5 o más nuevo. Actualízalo:"), "  herdr update"];
             let shown = if v.is_empty() { tr("unknown version", "versión desconocida").to_string() } else { v.clone() };
             let row = check("required", if ok { State::Ok } else { State::Missing }, "herdr", shown.clone(), if ok { &[] } else { &update }).id("herdr_old");
-            // Too old: herdr's own updater brings the latest (bring).
-            out.push(if ok { row } else {
+            out.push(if !ok {
+                // Too old: herdr's own updater brings the latest (bring).
                 row.brings("herdr", trf!("herdr update, from {shown} to its latest version: herdr's own updater, which checks what it downloads",
                                          "herdr update, de {shown} a su última versión: el actualizador del propio herdr, que comprueba lo que descarga"))
+            } else if as_tuple(&v) < as_tuple(HERDR.0) {
+                // Works, but older than the version Corral was tested with: update_yours offers it.
+                let fix = trf!("herdr {v} is older than the {} Corral was tested with; herdr updates itself:", "herdr {v} es más viejo que el {} que probó Corral; herdr se actualiza solo:", HERDR.0);
+                check("required", State::Warn, "herdr", trf!("{v} (Corral was tested with {})", "{v} (Corral probó el {})", HERDR.0), &[&fix, "  herdr update"]).id("herdr_old")
+            } else {
+                row
             });
         }
     }
@@ -543,9 +549,15 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
                 let found = version_of(&have, "--version");
                 let older = own.is_none() && !found.is_empty() && as_tuple(&found) < as_tuple(v);
                 if older {
-                    let fix = trf!("{shown} {found} is yours, and older than the {v} Corral was tested with: update it the way you installed it, or remove it and corral install brings {v}.",
-                                   "{shown} {found} es tuyo y más viejo que el {v} que probó Corral: actualízalo como lo instalaste, o bórralo y corral install trae el {v}.");
-                    out.push(check("installer", State::Warn, shown, trf!("{found}, yours (Corral was tested with {v})", "{found}, el tuyo (Corral probó el {v})"), &[&fix]));
+                    // The command when where it lives says how it was installed; otherwise in words.
+                    let (fix, cmd) = match update_hint(name, &have) {
+                        Some(cmd) => (trf!("{shown} {found} is yours, and older than the {v} Corral was tested with; to update it:",
+                                           "{shown} {found} es tuyo y más viejo que el {v} que probó Corral; para actualizarlo:"), format!("  {cmd}")),
+                        None => (trf!("{shown} {found} is yours, and older than the {v} Corral was tested with: update it the way you installed it, or remove it and corral install brings {v}.",
+                                      "{shown} {found} es tuyo y más viejo que el {v} que probó Corral: actualízalo como lo instalaste, o bórralo y corral install trae el {v}."), String::new()),
+                    };
+                    let lines: Vec<&str> = [fix.as_str(), cmd.as_str()].into_iter().filter(|l| !l.is_empty()).collect();
+                    out.push(check("installer", State::Warn, shown, trf!("{found}, yours (Corral was tested with {v})", "{found}, el tuyo (Corral probó el {v})"), &lines));
                 } else {
                     let found = if found.is_empty() { tr("installed", "instalado").to_string() } else { found };
                     out.push(check("installer", State::Ok, shown, trf!("{found}, you already have it", "{found}, ya lo tienes"), &[]));
@@ -568,9 +580,19 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     match which("uv") {
         Some(uv) => {
             let have = version_of(&uv, "--version");
-            if !have.is_empty() && as_tuple(&have) < as_tuple(UV.0) {
-                let fix = trf!("uv {have} is yours, and older than the {} Corral was tested with; uv updates itself:", "uv {have} es tuyo y más viejo que el {} que probó Corral; uv se actualiza solo:", UV.0);
-                out.push(check("optional", State::Warn, "uv", trf!("{have}, yours (Corral was tested with {})", "{have}, el tuyo (Corral probó el {})", UV.0), &[&fix, "  uv self update"]));
+            let older = !have.is_empty() && as_tuple(&have) < as_tuple(UV.0);
+            if older && uv_from(&uv) == UvFrom::Corral {
+                out.push(check("installer", State::Download, "uv", trf!("will update Corral's copy, {have} → {}", "actualizo la copia de Corral, {have} → {}", UV.0), &[]));
+            } else if older {
+                // Yours: uv's own installer's copy updates itself; any other, the way it came.
+                let cmd = if uv_from(&uv) == UvFrom::Installer { Some("uv self update".to_string()) } else { update_hint("uv", &uv) };
+                let fix = match &cmd {
+                    Some(_) => trf!("uv {have} is yours, and older than the {} Corral was tested with; to update it:", "uv {have} es tuyo y más viejo que el {} que probó Corral; para actualizarlo:", UV.0),
+                    None => trf!("uv {have} is yours, and older than the {} Corral was tested with: update it the way you installed it.", "uv {have} es tuyo y más viejo que el {} que probó Corral: actualízalo como lo instalaste.", UV.0),
+                };
+                let cmd = cmd.map(|c| format!("  {c}")).unwrap_or_default();
+                let lines: Vec<&str> = [fix.as_str(), cmd.as_str()].into_iter().filter(|l| !l.is_empty()).collect();
+                out.push(check("optional", State::Warn, "uv", trf!("{have}, yours (Corral was tested with {})", "{have}, el tuyo (Corral probó el {})", UV.0), &lines));
             } else {
                 out.push(check("optional", State::Ok, "uv", trf!("{have} (Python console)", "{have} (consola de Python)"), &[]));
             }
@@ -869,6 +891,114 @@ fn tar_xz_member(data: &[u8], name: &str) -> Option<Vec<u8>> {
     found
 }
 
+/// Where a uv came from. uv's own installer leaves a receipt naming the folder it wrote
+/// to, and `uv self update` works only for that copy. The uv Corral brings (bring_uv) is
+/// a plain file in ~/.local/bin with no receipt, and follows Corral as its other copies
+/// do. Any other (Homebrew, pip, pipx, cargo, a package) is yours, updated the way it came.
+#[derive(Debug, PartialEq)]
+enum UvFrom {
+    Installer,
+    Corral,
+    Other,
+}
+
+fn uv_from(uv: &Path) -> UvFrom {
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| env::home().join(".config"));
+    uv_from_at(uv, &bin(), &config.join("uv/uv-receipt.json"), &env::home())
+}
+
+fn uv_from_at(uv: &Path, bin: &Path, receipt: &Path, home: &Path) -> UvFrom {
+    let folder = uv.parent().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    let prefix = std::fs::read_to_string(receipt).ok().and_then(|r| {
+        let at = r.find("\"install_prefix\"")?;
+        let rest = r[at..].split_once(':')?.1.trim_start().strip_prefix('"')?;
+        rest.split_once('"').map(|(p, _)| PathBuf::from(p))
+    });
+    let prefix = prefix.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    if prefix.is_some() && prefix == folder {
+        return UvFrom::Installer;
+    }
+    // pip install --user puts a plain uv in ~/.local/bin too, and records it next to Python.
+    let from_pip = std::fs::read_dir(home.join(".local/lib")).into_iter().flatten().flatten().any(|python| {
+        std::fs::read_dir(python.path().join("site-packages")).into_iter().flatten().flatten()
+            .any(|d| d.file_name().to_string_lossy().starts_with("uv-") && d.file_name().to_string_lossy().ends_with(".dist-info"))
+    });
+    let plain = std::fs::symlink_metadata(uv).is_ok_and(|m| m.file_type().is_file());
+    if uv == bin.join("uv") && plain && !from_pip { UvFrom::Corral } else { UvFrom::Other }
+}
+
+/// Your own uv and herdr, when older than the versions Corral was tested with (and new
+/// enough to work: an herdr below HERDR_MIN is required, and brought before this). Both
+/// update themselves in place, so with a terminal one question offers them together, and
+/// Enter says yes; without one, nothing of yours is touched and the checklist already
+/// said how. Corral never downgrades: yours newer than the tested ones stay. herdr is
+/// asked about even when Corral brought it: it's the terminal you may be working in.
+fn update_yours() {
+    let mut list: Vec<(&str, PathBuf, String, &[&str])> = Vec::new();
+    if let Some(uv) = which("uv").filter(|uv| uv_from(uv) == UvFrom::Installer) {
+        let have = version_of(&uv, "--version");
+        if !have.is_empty() && as_tuple(&have) < as_tuple(UV.0) {
+            list.push(("uv", uv, have, &["self", "update"]));
+        }
+    }
+    if let Some(h) = which("herdr") {
+        let have = version_of(&h, "--version");
+        if !have.is_empty() && as_tuple(&have) >= HERDR_MIN && as_tuple(&have) < as_tuple(HERDR.0) {
+            list.push(("herdr", h, have, &["update"]));
+        }
+    }
+    if list.is_empty() || !can_ask() {
+        return;
+    }
+    let names: Vec<String> = list.iter().map(|(n, _, have, _)| format!("{n} {have}")).collect();
+    println!("\n  {}", trf!("Older than the versions Corral was tested with: {}. They update themselves, in place.",
+                            "Más viejos que las versiones que probó Corral: {}. Se actualizan solos, en su lugar.",
+                            and_list(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+    if ask(&format!("  {}", tr("Update yours too?", "¿Actualizo también los tuyos?"))) != Some(true) {
+        return;
+    }
+    for (name, program, have, args) in list {
+        println!("  … {name} {}", args.join(" "));
+        // net: tools: uv's and herdr's own updaters, which fetch their newest release
+        let out = Command::new(&program).args(args).stdin(Stdio::null()).output();
+        let now = version_of(&program, "--version");
+        match out {
+            Ok(o) if o.status.success() && !now.is_empty() => step(&trf!("{name} {have} → {now}", "{name} {have} → {now}"), State::Ok),
+            Ok(o) => {
+                let why = String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                step(&trf!("{name} stays at {have}: {why}", "{name} sigue en {have}: {why}"), State::Warn);
+            }
+            Err(e) => step(&trf!("{name} stays at {have}: {e}", "{name} sigue en {have}: {e}"), State::Warn),
+        }
+    }
+}
+
+/// How to update a program of yours, by where it is: uv's tools (`uv tool upgrade`),
+/// pipx, DuckDB's own install folder (its install script), cargo, Homebrew. None when
+/// the place doesn't say.
+fn update_hint(name: &str, path: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = real.to_string_lossy();
+    let package = |p: &str| -> String {
+        // uv tools: ~/.local/share/uv/tools/<package>/bin/<name>
+        text.split("/uv/tools/").nth(1).and_then(|t| t.split('/').next()).unwrap_or(p).to_string()
+    };
+    if text.contains("/uv/tools/") {
+        Some(format!("uv tool upgrade {}", package(name)))
+    } else if let Some(pkg) = text.split("/pipx/venvs/").nth(1).and_then(|t| t.split('/').next()) {
+        Some(format!("pipx upgrade {pkg}"))
+    } else if text.contains("/.duckdb/cli/") {
+        Some("curl https://install.duckdb.org | sh".into())
+    } else if text.contains("/.cargo/bin/") {
+        Some(format!("cargo install {}", if name == "fresh" { "fresh-editor" } else { name }))
+    } else if text.contains("/Cellar/") || text.contains("/homebrew/") || text.contains("/linuxbrew/") {
+        Some(format!("brew upgrade {name}"))
+    } else {
+        None
+    }
+}
+
 /// herdr into ~/.local/bin, from its GitHub release and checked against HERDR's
 /// SHA-256 before it is written.
 fn bring_herdr() -> bool {
@@ -932,7 +1062,13 @@ fn place_in_bin(name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
 /// right after, gets Python and the console's packages once. A no: the checklist's hint
 /// says how to add it later.
 fn uv_step() {
-    if which("uv").is_some() {
+    if let Some(uv) = which("uv") {
+        // Corral's own copy, older than UV: replaced by the tested one, as its other copies are.
+        let have = version_of(&uv, "--version");
+        if !have.is_empty() && as_tuple(&have) < as_tuple(UV.0) && uv_from(&uv) == UvFrom::Corral {
+            println!("  {}", trf!("… Corral's uv, {have} → {}", "… el uv de Corral, {have} → {}", UV.0));
+            bring_uv();
+        }
         return;
     }
     if asks() {
@@ -1794,6 +1930,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
         }
         step(tr("everything needed is here now", "ya está todo lo necesario"), State::Ok);
     }
+    update_yours();
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
     let before = env::read_json(&manifest());
@@ -2509,6 +2646,42 @@ mod tests {
         assert_eq!(tar_xz_member(&data, "missing"), None);
         assert_eq!(tar_xz_member(b"not a package", "fresh"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program of yours gets the command that updates it, by where it lives.
+    #[test]
+    fn your_programs_update_the_way_they_were_installed() {
+        let at = |p: &str| update_hint(p.rsplit('/').next().unwrap(), Path::new(p));
+        assert_eq!(at("/home/me/.local/share/uv/tools/air-formatter/bin/air").as_deref(), Some("uv tool upgrade air-formatter"));
+        assert_eq!(at("/home/me/.duckdb/cli/1.5.6/duckdb").as_deref(), Some("curl https://install.duckdb.org | sh"));
+        assert_eq!(at("/home/me/.cargo/bin/fresh").as_deref(), Some("cargo install fresh-editor"));
+        assert_eq!(at("/opt/homebrew/Cellar/duckdb/1.5.6/bin/duckdb").as_deref(), Some("brew upgrade duckdb"));
+        assert_eq!(at("/home/me/.local/share/pipx/venvs/visidata/bin/vd").as_deref(), Some("pipx upgrade visidata"));
+        assert_eq!(at("/usr/local/bin/fresh"), None);
+    }
+
+    /// uv's own installer's copy (its receipt names the folder) updates itself; a plain uv
+    /// in Corral's bin with no receipt is the one Corral brought; anything else is yours.
+    #[test]
+    fn corral_tells_where_a_uv_came_from() {
+        let home = std::env::temp_dir().join(format!("corral-uv-from-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (bin, other) = (home.join(".local/bin"), home.join("elsewhere"));
+        for d in [&bin, &other, &home.join(".config/uv")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(bin.join("uv"), "").unwrap();
+        std::fs::write(other.join("uv"), "").unwrap();
+        let receipt = home.join(".config/uv/uv-receipt.json");
+        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Corral);
+        assert_eq!(uv_from_at(&other.join("uv"), &bin, &receipt, &home), UvFrom::Other);
+        std::fs::write(&receipt, format!(r#"{{"binaries":["uv","uvx"],"install_prefix":"{}","version":"0.10.4"}}"#, bin.display())).unwrap();
+        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Installer);
+        std::fs::remove_file(&receipt).unwrap();
+        let pip = home.join(".local/lib/python3.12/site-packages/uv-0.10.4.dist-info");
+        std::fs::create_dir_all(&pip).unwrap();
+        assert_eq!(uv_from_at(&bin.join("uv"), &bin, &receipt, &home), UvFrom::Other);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Corral's own copy of a program is the one in its tools folder, linked from its bin;
