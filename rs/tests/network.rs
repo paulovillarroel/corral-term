@@ -14,7 +14,7 @@ fn repo() -> PathBuf {
 /// The files that make up Corral, with what in each can open a connection.
 fn sources() -> Vec<(PathBuf, &'static [&'static str])> {
     const RUST: &[&str] = &["Command::new(\"curl\")", "which(\"curl\")", "Command::new(\"uv\")", "Command::new(\"uvx\")",
-                            "Command::new(\"gh\")", "Command::new(\"wget\")", "TcpStream::connect", "UdpSocket", "TcpListener::bind",
+                            "Command::new(\"gh\")", "Command::new(\"wget\")", "Command::new(&rig)", "TcpStream::connect", "UdpSocket", "TcpListener::bind",
                             "pak::pak", "install.packages(", "setup::download(", "github_digest(",
                             // The same programs run through a variable that holds their path.
                             "Command::new(uv", "Command::new(&uv", "Command::new(curl", "Command::new(&curl", "Command::new(gh", "Command::new(&gh"];

@@ -89,6 +89,20 @@ const HERDR: (&str, PerSystem) = ("0.9.5", [
 /// which runs on any Linux), checked against the SHA-256 written here. uv and uvx go
 /// where uv's own installer puts them (~/.local/bin), as your uv; uninstalling Corral
 /// leaves them.
+/// rig, Posit's R installation manager, which installs R when you have none: R's current
+/// release, where Positron, VS Code and RStudio look for it (/opt/R on Linux, through the
+/// system's package manager; CRAN's installer on macOS), with pak and Posit's package
+/// repository set up. Its archive, unpacked into ~/.local as rig's install page says;
+/// the SHA-256 of each, as rig's GitHub release lists them.
+const RIG: (&str, PerSystem) = ("0.11.1", [
+    ("https://github.com/r-lib/rig/releases/download/v{v}/rig-linux-x86_64-{v}.tar.gz",
+     "757b5b7886b09a8a97f35ab6e71546b68044d323ffbcaa68adcbe818409af156"),
+    ("https://github.com/r-lib/rig/releases/download/v{v}/rig-macos-arm64-{v}.tar.gz",
+     "ee9b1eceaa99382e2b88a69e14ba4c178d14dcb5c64241bc58ef01d1750afe4b"),
+    ("https://github.com/r-lib/rig/releases/download/v{v}/rig-macos-x86_64-{v}.tar.gz",
+     "8434e9c11205c6606aa0a4fd619a2bb0dafb25c951ad2f3d9dea5f4fc48a579c"),
+]);
+
 const UV: (&str, PerSystem) = ("0.13.9", [
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-x86_64-unknown-linux-musl.tar.gz",
      "58ccf5f1792b8a5a88d01bc910ea131a8b3db4a319a17ad5fad75e0845a3e271"),
@@ -311,10 +325,21 @@ fn points_into(p: &Path, folder: &Path) -> bool {
 
 /// Whether your R has pak: the installer then installs R packages with it, as you
 /// would. The checklist's probe sets it (checks); otherwise R is asked once.
-static HAS_PAK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static HAS_PAK: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+fn set_has_pak(v: bool) {
+    *HAS_PAK.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
 
 fn has_pak() -> bool {
-    *HAS_PAK.get_or_init(|| crate::versions::rscript().or_else(|| which("Rscript")).is_some_and(|r| setup::r_packages(&r, &["pak"])[0]))
+    if let Some(v) = *HAS_PAK.lock().unwrap_or_else(|e| e.into_inner()) {
+        return v;
+    }
+    // Not remembered without R: rig may install it later in this run, pak with it.
+    let Some(r) = crate::versions::rscript().or_else(|| which("Rscript")) else { return false };
+    let v = setup::r_packages(&r, &["pak"])[0];
+    set_has_pak(v);
+    v
 }
 
 /// The command to install these R packages yourself: pak's if your R has it, else
@@ -375,26 +400,18 @@ impl Check {
     }
 }
 
-/// How to install R here, line by line (a line starting with two spaces is a command or
-/// an address): CRAN's installer for this Mac's chip, apt on Ubuntu and Debian (WSL
-/// included), CRAN's page for other Linux. The installer can't bring R itself, since it
-/// takes an administrator's password; R is optional, so it says how and goes on.
+/// How to install R here when the installer can't ask (no terminal, and sudo wants a
+/// password), line by line (a line starting with two spaces is a command): corral install
+/// in a terminal, which offers it, or rig by hand, as its install page says.
 fn r_install_steps() -> Vec<String> {
-    if cfg!(target_os = "macos") {
-        let chip = if setup::SYSTEM == 1 { tr("Apple silicon (arm64)", "Apple silicon (arm64)") } else { tr("Intel (x86_64)", "Intel (x86_64)") };
-        vec![trf!("Install R from CRAN: on this page, the .pkg for {chip}; it asks for your password, as any Mac installer does:",
-                  "Instala R desde CRAN: en esta página, el .pkg para {chip}; pide tu contraseña, como cualquier instalador del Mac:"),
-             format!("  {R_MAC_PAGE}")]
-    } else if which("apt-get").is_some() {
-        vec![tr("Install R (it asks for your password):", "Instala R (pide tu contraseña):").into(), "  sudo apt install r-base".into()]
-    } else {
-        vec![tr("Install R for your distribution, from CRAN's page:", "Instala R para tu distribución, desde la página de CRAN:").into(),
-             "  https://cloud.r-project.org/bin/linux/".into()]
-    }
+    let url = RIG.1[SYSTEM].0.replace("{v}", RIG.0);
+    vec![tr("In a terminal, corral install offers to install R with rig, Posit's R installation manager (your password, once):",
+            "En una terminal, corral install ofrece instalar R con rig, el instalador de R de Posit (tu contraseña, una vez):").into(),
+         "  corral install".into(),
+         tr("Or with rig yourself, then corral install:", "O con rig tú mismo, y después corral install:").into(),
+         format!("  curl -Ls {url} | tar xz -C ~/.local"), // net: text
+         "  ~/.local/bin/rig add release".into()]
 }
-
-/// CRAN's page with R's installers for macOS.
-const R_MAC_PAGE: &str = "https://cloud.r-project.org/bin/macosx/";
 
 /// On macOS, how to make Option work as Alt in the terminal the installer runs in, where
 /// that terminal needs it (WezTerm already sends Alt): Alt+Enter in the console, Alt+- in
@@ -450,9 +467,16 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     match crate::versions::rscript().or_else(|| which("Rscript")) {
         // R is optional, as Python and SQL are: without it Corral works in Python and SQL,
         // and starts there; installing R later and running corral install adds it.
+        // With a terminal, corral install offers it (r_question); without one, it installs
+        // it where sudo needs no password, and otherwise says how.
+        None if can_ask() => out.push(check("optional", State::Download, "R",
+            tr("not installed: will offer to install it with rig, Posit's R installation manager (your password, once)",
+               "no está instalado: ofrezco instalarlo con rig, el instalador de R de Posit (tu contraseña, una vez)"), &[])),
+        None if unattended_sudo() => out.push(check("optional", State::Download, "R",
+            tr("not installed: will install it with rig, Posit's R installation manager (sudo needs no password here)",
+               "no está instalado: lo instalo con rig, el instalador de R de Posit (aquí sudo no pide contraseña)"), &[])),
         None => {
-            let mut fix = r_install_steps();
-            fix.push(tr("Then run corral install, which adds what R needs.", "Después corre corral install, que agrega lo que R necesita.").into());
+            let fix = r_install_steps();
             let fix: Vec<&str> = fix.iter().map(String::as_str).collect();
             out.push(check("optional", State::Warn, "R", tr("not installed: Corral works in Python and SQL, and R whenever you add it",
                                                           "no está instalado: Corral funciona en Python y SQL, y en R cuando lo agregues"), &fix));
@@ -464,7 +488,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             let has: Vec<bool> = vers.iter().map(|v| v.is_some()).collect();
             // "2.1.4, you already have it": each package that is there, with its version.
             let have = |i: usize| vers[i].as_deref().map(|v| format!("{v}, ")).unwrap_or_default();
-            let _ = HAS_PAK.set(has[7]);
+            set_has_pak(has[7]);
             let missing: Vec<&str> = R_NEEDS.into_iter().filter(|p| !has[pkgs.iter().position(|x| x == p).unwrap_or(0)]).collect();
             if missing.is_empty() {
                 out.push(check("required", State::Ok, tr("R packages", "Paquetes de R"), format!("jsonlite {}", vers[1].as_deref().unwrap_or("")).trim_end(), &[]));
@@ -765,15 +789,21 @@ fn said_yes(answer: &str) -> bool {
 
 /// A yes-or-no question on the terminal, where Enter says yes. The answer comes from
 /// /dev/tty, since the install line reads its script from a pipe; None when there is
-/// no terminal to ask in.
+/// no terminal to ask in, or it ends without an answer (Ctrl+D): an empty line is Enter,
+/// the end of input isn't.
 fn ask(question: &str) -> Option<bool> {
     use std::io::{BufRead, Write};
     let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
     print!("{question} {} ", tr("[Y/n]", "[S/n]"));
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
-    std::io::BufReader::new(tty).read_line(&mut answer).ok()?;
-    Some(said_yes(&answer))
+    match std::io::BufReader::new(tty).read_line(&mut answer) {
+        Ok(0) | Err(_) => {
+            println!();
+            None
+        }
+        Ok(_) => Some(said_yes(&answer)),
+    }
 }
 
 /// When all that is missing is what the installer can bring (herdr, or a newer one,
@@ -889,6 +919,106 @@ fn tar_xz_member(data: &[u8], name: &str) -> Option<Vec<u8>> {
     }).flatten();
     let _ = std::fs::remove_dir_all(&dir);
     found
+}
+
+/// Whether the installer may run sudo without asking: you said yes to something that
+/// needs it and gave your password (sudo_now), or there is no terminal and sudo needs no
+/// password (a container, CI), where an installation runs on its own. Then rig installs
+/// R system-wide and pak the system libraries R's packages need (on Linux).
+static SUDO_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sudo_ok() -> bool {
+    SUDO_OK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// No terminal, no CORRAL_ASK, and sudo works without a password (or this is root).
+fn unattended_sudo() -> bool {
+    !can_ask() && !asks() && (crate::os::euid() == 0
+        || Command::new("sudo").args(["-n", "true"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status().is_ok_and(|s| s.success()))
+}
+
+/// Your password, right after you said yes, so what follows runs on its own: sudo keeps
+/// it for some minutes, and rig and pak use it then.
+fn sudo_now() -> bool {
+    let ok = crate::os::euid() == 0 || {
+        println!("  {}", tr("sudo asks for your password, to install as administrator:", "sudo pide tu contraseña, para instalar como administrador:"));
+        Command::new("sudo").arg("-v").status().is_ok_and(|s| s.success())
+    };
+    SUDO_OK.store(ok, std::sync::atomic::Ordering::Relaxed);
+    ok
+}
+
+/// Without R: whether to install it now, with rig. With a terminal, one question (Enter
+/// says yes) and then your password, once; without one, only where sudo needs no
+/// password. Your own R, wherever it is, is the one Corral uses: it never adds another.
+fn r_question() -> bool {
+    if crate::versions::rscript().or_else(|| which("Rscript")).is_some() || which("R").is_some() {
+        return false;
+    }
+    if !can_ask() {
+        return sudo_ok();
+    }
+    println!("\n  {}", tr("R isn't installed. Corral can install it with rig, Posit's R installation manager: R's current release, where Positron, VS Code and RStudio find it, with pak and Posit's package repository. Without R, Corral works in Python and SQL.",
+                          "R no está instalado. Corral puede instalarlo con rig, el instalador de R de Posit: la versión actual de R, donde la encuentran Positron, VS Code y RStudio, con pak y el repositorio de paquetes de Posit. Sin R, Corral funciona en Python y SQL."));
+    ask(&format!("  {}", tr("Install R?", "¿Instalo R?"))) == Some(true) && sudo_now()
+}
+
+/// R with rig (yours, or one it brings): `rig add release`, which installs R system-wide,
+/// running sudo only for what needs it, and sets up pak and Posit's repository. What rig
+/// says goes to the R log. Then the R it added, from `rig list` (rig 0.7 has no --json
+/// for add) or the PATH. True once that R is there.
+fn r_with_rig() -> bool {
+    let Some(rig) = which("rig").or_else(bring_rig) else { return false };
+    println!("  {}", tr("… installing R with rig (a few minutes)", "… instalo R con rig (unos minutos)"));
+    let log = r_log();
+    let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
+    let to_log = || std::fs::OpenOptions::new().create(true).append(true).open(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    // net: r-install: rig downloads R (Posit's build on Linux, CRAN's installer on macOS) and pak
+    let added = Command::new(&rig).args(["add", "release"]).stdin(Stdio::null()).stdout(to_log()).stderr(to_log())
+        .status().is_ok_and(|s| s.success());
+    let list = if added { crate::versions::rig_versions_at(&rig).unwrap_or_default() } else { Vec::new() };
+    let release = list.iter().find(|i| i.detail.split(", ").any(|a| a == "release")).or_else(|| list.iter().find(|i| i.default));
+    let binary = release.and_then(|i| i.binary.clone()).filter(|b| b.is_file()).or_else(|| added.then(|| which("R")).flatten());
+    let Some(binary) = binary else {
+        step(&trf!("couldn't install R with rig: Corral works in Python and SQL. What rig said: {}",
+                   "no pude instalar R con rig: Corral funciona en Python y SQL. Lo que dijo rig: {}", short(&log)), State::Warn);
+        return false;
+    };
+    // rig links R and Rscript into /usr/local/bin; this run finds them even if that isn't on its PATH.
+    if which("R").is_none() {
+        if let Some(dir) = binary.parent() {
+            let path = std::env::var("PATH").unwrap_or_default();
+            std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+        }
+    }
+    let version = version_of(&binary, "--version");
+    step(&trf!("R {version} in {}, installed with rig", "R {version} en {}, instalado con rig", short(&binary)), State::Ok);
+    true
+}
+
+/// rig into ~/.local, from its GitHub release and checked against RIG's SHA-256, unpacked
+/// as rig's install page says (bin/rig and its share folder).
+fn bring_rig() -> Option<PathBuf> {
+    let (v, files) = RIG;
+    let (url, sha) = files[SYSTEM];
+    println!("  {}", trf!("… downloading rig {v}", "… descargando rig {v}"));
+    // net: tools
+    let data = setup::download(&url.replace("{v}", v)).map_err(|e| step(&e, State::Warn)).ok()?;
+    setup::checked(&format!("rig {v}"), &data, sha).map_err(|e| step(&e, State::Warn)).ok()?;
+    let local = bin().parent()?.to_path_buf();
+    let archive = state().join(format!("corral/rig-{v}.tar.gz"));
+    let unpacked = std::fs::create_dir_all(archive.parent()?).and_then(|_| std::fs::create_dir_all(&local))
+        .and_then(|_| std::fs::write(&archive, &data)).is_ok()
+        && Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&local).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&archive);
+    let exe = local.join("bin/rig");
+    if !unpacked || !exe.is_file() {
+        step(&trf!("rig {v}: couldn't unpack it into {}", "rig {v}: no pude desempacarlo en {}", short(&local)), State::Warn);
+        return None;
+    }
+    step(&trf!("rig {v} in {}, SHA-256 checked", "rig {v} en {}, SHA-256 comprobado", short(&exe)), State::Ok);
+    Some(exe)
 }
 
 /// Where a uv came from. uv's own installer leaves a receipt naming the folder it wrote
@@ -1630,7 +1760,34 @@ fn p3m_codename() -> Option<String> {
 /// installs them with pak, as you would, and with install.packages if pak couldn't.
 /// True when R can load them all afterwards.
 fn r_install(r: &Path, pkgs: &[&str]) -> bool {
+    ensure_pak(r);
     (has_pak() && run_r(r, &r_install_code(pkgs, true))) || run_r(r, &r_install_code(pkgs, false))
+}
+
+/// pak installs R's packages: from Posit's package manager, and on Linux with the system
+/// libraries they need when the installer may run sudo. An R without it gets it first,
+/// once, from pak's own repository, built for this system, as pak's install page says;
+/// if that fails, install.packages does the job.
+fn ensure_pak(r: &Path) {
+    static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if has_pak() || TRIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    println!("  {}", tr("… installing pak in your R library, which installs R's packages", "… instalo pak en tu biblioteca de R, que instala los paquetes de R"));
+    if run_r(r, &pak_install_code()) {
+        set_has_pak(true);
+        step(&trf!("{} in your R library", "{} en tu biblioteca de R", with_versions(r, &["pak"])), State::Ok);
+    } else {
+        step(&trf!("couldn't install pak; R's packages go in with install.packages. What R said: {}",
+                   "no pude instalar pak; los paquetes de R entran con install.packages. Lo que dijo R: {}", short(&r_log())), State::Warn);
+    }
+}
+
+fn pak_install_code() -> String {
+    format!(r#"{R_LIB}
+pak_repo <- sprintf("https://r-lib.github.io/p/pak/stable/%s/%s/%s", .Platform$pkgType, R.Version()$os, R.Version()$arch)
+try(install.packages("pak", lib = lib, repos = pak_repo, quiet = TRUE), silent = TRUE) # net: r-packages
+quit(status = if (loads("pak")) 0 else 1)"#)
 }
 
 /// Where R's output goes while the installer puts packages in: kept, so a package that
@@ -1675,13 +1832,19 @@ fn r_binaries() -> bool {
 }
 
 /// The R code r_install runs: into the first library of R_LIBS_USER (yours), from
-/// Posit's compiled packages where there are some, then CRAN. pak runs with
-/// pkg.sysreqs off: it may list system libraries, but it never installs them (that
-/// takes sudo); system_libs_hint says which, when something doesn't load.
+/// Posit's compiled packages where there are some, then CRAN. pak installs the system
+/// libraries they need (on Linux, with sudo) only when the installer may run sudo
+/// (sudo_ok); otherwise system_libs_hint says which, when something doesn't load.
 fn r_install_code(pkgs: &[&str], pak: bool) -> String {
+    r_install_code_with(pkgs, pak, cfg!(target_os = "linux") && sudo_ok())
+}
+
+fn r_install_code_with(pkgs: &[&str], pak: bool, sysreqs: bool) -> String {
     let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
+    let sysreqs = if sysreqs { "TRUE" } else { "FALSE" };
+    let pak_line = format!("options(pkg.sysreqs = {sysreqs})\n  pak::pak(pkgs, lib = lib, upgrade = FALSE, ask = FALSE)"); // net: r-packages
     let install = if pak {
-        "options(pkg.sysreqs = FALSE)\n  pak::pak(pkgs, lib = lib, upgrade = FALSE, ask = FALSE)" // net: r-packages
+        pak_line.as_str()
     } else {
         "install.packages(pkgs, lib = lib, quiet = TRUE)" // net: r-packages
     };
@@ -1810,6 +1973,18 @@ fn with_sudo(text: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" && "))
 }
 
+/// After a package didn't go in for lack of system libraries, on Linux with a terminal
+/// and pak, when sudo isn't allowed yet: one question (Enter says yes) and your password,
+/// so pak installs them. The command pak would run, when you said yes.
+fn system_libs_offer(r: &Path, pkgs: &[&str]) -> Option<String> {
+    if !cfg!(target_os = "linux") || sudo_ok() || !can_ask() || !has_pak() {
+        return None;
+    }
+    let cmd = system_libs_hint(r, pkgs)?;
+    println!("  {}", trf!("{} needs system libraries: {cmd}", "{} necesita librerías del sistema: {cmd}", and_list(pkgs)));
+    (ask(&format!("  {}", tr("Install them with pak?", "¿Las instalo con pak?"))) == Some(true) && sudo_now()).then_some(cmd)
+}
+
 /// After R packages didn't install or load: what pak says they need from the system.
 fn system_libs_step(r: &Path, pkgs: &[&str]) {
     if let Some(cmd) = system_libs_hint(r, pkgs) {
@@ -1841,6 +2016,17 @@ fn r_httpgd() -> Option<&'static str> {
         let names = with_versions(&r, &["httpgd"]);
         step(&trf!("{names} in your R library (R's plots in Mirador)", "{names} en tu biblioteca de R (los gráficos de R en Mirador)"), State::Ok);
         None
+    } else if let Some(cmd) = system_libs_offer(&r, &["httpgd"]) {
+        // You said yes and gave your password: pak installs the libraries, and httpgd again.
+        println!("  {}", trf!("… pak installs what httpgd needs from the system ({cmd}) and httpgd", "… pak instala lo que httpgd necesita del sistema ({cmd}) y httpgd"));
+        if r_install(&r, &["httpgd"]) {
+            let names = with_versions(&r, &["httpgd"]);
+            step(&trf!("{names} in your R library (R's plots in Mirador)", "{names} en tu biblioteca de R (los gráficos de R en Mirador)"), State::Ok);
+            return None;
+        }
+        step(&trf!("couldn't install httpgd: Corral works, but R's plots won't reach Mirador or the agent. What R said: {}",
+                   "no pude instalar httpgd: Corral funciona, pero los gráficos de R no llegan a Mirador ni al agente. Lo que dijo R: {}", short(&r_log())), State::Warn);
+        Some("httpgd")
     } else {
         step(&trf!("couldn't install httpgd: Corral works, but R's plots won't reach Mirador or the agent until you install it: {}",
                    "no pude instalar httpgd: Corral funciona, pero los gráficos de R no llegan a Mirador ni al agente hasta que lo instales: {}",
@@ -1907,6 +2093,9 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
              tr("checking what it needs, without changing anything yet.", "reviso lo que necesita, sin cambiar nada todavía."));
     // It brings what it can unless it has to ask first (CORRAL_ASK=1) and can't.
     let offer = !asks() || can_ask();
+    // Without a terminal, sudo is used where it needs no password (CI, a container); with
+    // one, only after a question you answered yes (sudo_now).
+    SUDO_OK.store(unattended_sudo(), std::sync::atomic::Ordering::Relaxed);
     let mut rows = checks(in_place, src);
     if !report(&rows, again, offer) {
         // When all that's missing is what the installer can bring, it brings it (asking
@@ -1930,6 +2119,8 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
         }
         step(tr("everything needed is here now", "ya está todo lo necesario"), State::Ok);
     }
+    // The questions, together, before anything is installed: after them it runs on its own.
+    let want_r = r_question();
     update_yours();
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
@@ -1959,6 +2150,10 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     }
     link(&exe, &bin().join("corral"))?;
     step(&trf!("corral {VERSION} command in {}", "comando corral {VERSION} en {}", short(&bin().join("corral"))), State::Ok);
+    // R first, while sudo still has your password; then the package Corral needs in it.
+    if want_r && r_with_rig() {
+        bring_r_packages();
+    }
     for (name, shown, v, what, files) in DOWNLOADS {
         let own = own_tool_version(name);
         if which(name).is_none() || own.as_deref().is_some_and(|o| o != v) {
@@ -2922,8 +3117,12 @@ mod tests {
     fn r_packages_go_in_with_pak_when_your_r_has_it() {
         assert_eq!(install_r_with(&["httpgd", "jsonlite"], true), r#"Rscript -e 'pak::pak(c("httpgd", "jsonlite"))'"#);
         assert_eq!(install_r_with(&["rlang"], false), format!(r#"Rscript -e 'install.packages(c("rlang"), repos = "{CRAN}")'"#));
-        let pak = r_install_code(&["httpgd"], true);
+        let pak = r_install_code_with(&["httpgd"], true, false);
         assert!(pak.contains("pak::pak(pkgs, lib = lib, upgrade = FALSE, ask = FALSE)") && pak.contains("pkg.sysreqs = FALSE"), "{pak}");
+        // With sudo allowed (your password, or none needed), pak installs the system libraries.
+        assert!(r_install_code_with(&["httpgd"], true, true).contains("pkg.sysreqs = TRUE"));
+        // An R without pak gets it from pak's own repository, built for its system.
+        assert!(pak_install_code().contains(r#"sprintf("https://r-lib.github.io/p/pak/stable/%s/%s/%s", .Platform$pkgType, R.Version()$os, R.Version()$arch)"#));
         let base = r_install_code(&["httpgd"], false);
         assert!(base.contains("install.packages(pkgs, lib = lib, quiet = TRUE)") && !base.contains("pak"), "{base}");
     }
