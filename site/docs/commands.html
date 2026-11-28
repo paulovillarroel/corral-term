@@ -227,7 +227,7 @@
     <p>Shows whether the R console uses Ark and what is installed. <code>--install [VERSION]</code> downloads Ark (0.1.252 by default, the tested version).</p>
 
     <h3>corral doctor</h3>
-    <p>Checks the dependencies, the herdr plugin, the theme, Mirador, the browser, and which terminal it detects, one line each.</p>
+    <p>Checks the dependencies, each with its version and where it is (Python and R each with the version the console uses and its packages'), the herdr plugin, the theme, Mirador, the browser, and which terminal it detects, one line each.</p>
 
     <h3>corral install</h3>
     <p>Checks the requirements and repairs the installation, without downloading Corral. It installs herdr, uv (for Python) and the R package jsonlite when they are missing, updates herdr when it is too old, and puts <code>~/.local/bin</code> on the PATH, without questions (<code>CORRAL_ASK=1</code> asks first); if R is missing, it shows how to install it and waits. It downloads Ark, Fresh, DuckDB and Air if they are missing, and installs httpgd, nanoparquet and (where already compiled) duckdb by itself; if one fails, Corral works without it. <code>--check</code> only checks.</p>
