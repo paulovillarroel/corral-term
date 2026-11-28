@@ -530,11 +530,26 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     // What the installer brings -------------------------------------------------
     out.push(check("installer", State::Ok, "corral", trf!("{VERSION}, built", "{VERSION}, compilado"), &[]));
     for (name, shown, v, what, ..) in DOWNLOADS {
+        // What Corral downloaded follows Corral: an older copy of its own is replaced by
+        // the version this Corral was tested with. Yours is left, and if it's older than
+        // that version, the checklist says so.
+        let own = own_tool_version(name);
         match which(name) {
+            Some(_) if own.as_deref().is_some_and(|o| o != v) => {
+                let own = own.unwrap_or_default();
+                out.push(check("installer", State::Download, shown, trf!("will update Corral's copy, {own} → {v}", "actualizo la copia de Corral, {own} → {v}"), &[]));
+            }
             Some(have) => {
                 let found = version_of(&have, "--version");
-                let found = if found.is_empty() { tr("installed", "instalado").to_string() } else { found };
-                out.push(check("installer", State::Ok, shown, trf!("{found}, you already have it", "{found}, ya lo tienes"), &[]));
+                let older = own.is_none() && !found.is_empty() && as_tuple(&found) < as_tuple(v);
+                if older {
+                    let fix = trf!("{shown} {found} is yours, and older than the {v} Corral was tested with: update it the way you installed it, or remove it and corral install brings {v}.",
+                                   "{shown} {found} es tuyo y más viejo que el {v} que probó Corral: actualízalo como lo instalaste, o bórralo y corral install trae el {v}.");
+                    out.push(check("installer", State::Warn, shown, trf!("{found}, yours (Corral was tested with {v})", "{found}, el tuyo (Corral probó el {v})"), &[&fix]));
+                } else {
+                    let found = if found.is_empty() { tr("installed", "instalado").to_string() } else { found };
+                    out.push(check("installer", State::Ok, shown, trf!("{found}, you already have it", "{found}, ya lo tienes"), &[]));
+                }
             }
             None => {
                 let what = tr(what.0, what.1);
@@ -552,7 +567,13 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
     // Optional -------------------------------------------------------------
     match which("uv") {
         Some(uv) => {
-            out.push(check("optional", State::Ok, "uv", trf!("{} (Python console)", "{} (consola de Python)", version_of(&uv, "--version")), &[]));
+            let have = version_of(&uv, "--version");
+            if !have.is_empty() && as_tuple(&have) < as_tuple(UV.0) {
+                let fix = trf!("uv {have} is yours, and older than the {} Corral was tested with; uv updates itself:", "uv {have} es tuyo y más viejo que el {} que probó Corral; uv se actualiza solo:", UV.0);
+                out.push(check("optional", State::Warn, "uv", trf!("{have}, yours (Corral was tested with {})", "{have}, el tuyo (Corral probó el {})", UV.0), &[&fix, "  uv self update"]));
+            } else {
+                out.push(check("optional", State::Ok, "uv", trf!("{have} (Python console)", "{have} (consola de Python)"), &[]));
+            }
             // Python, as R above: the version the console uses outside a project.
             if let Some((v, _)) = crate::versions::console_python(&env::home()) {
                 out.push(check("optional", State::Ok, "Python", trf!("{v}, the console's", "{v}, el de la consola"), &[]));
@@ -877,6 +898,22 @@ fn bring_herdr() -> bool {
     true
 }
 
+/// The version of Corral's own copy of a program it downloads (DOWNLOADS), when that copy
+/// is the one on the PATH: ~/.local/bin/fresh linking into Corral's tools folder
+/// (fresh-0.5.9). None when the program is yours: Corral leaves that one alone.
+fn own_tool_version(name: &str) -> Option<String> {
+    tool_version_at(&which(name)?, &bin(), &tools(), name)
+}
+
+/// own_tool_version for a program found at `found`, with Corral's bin and tools folders.
+fn tool_version_at(found: &Path, bin: &Path, tools: &Path, name: &str) -> Option<String> {
+    if found != bin.join(name) || !points_into(found, tools) {
+        return None;
+    }
+    let real = std::fs::canonicalize(found).ok()?;
+    real.parent()?.file_name()?.to_str()?.strip_prefix(&format!("{name}-")).map(String::from)
+}
+
 /// A program into ~/.local/bin, whole or not at all: written next to it as
 /// `.<name>.part`, made executable, then renamed into place.
 fn place_in_bin(name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
@@ -1065,14 +1102,41 @@ fn download(name: &str, shown: &str, v: &str, what: &str, url_t: &str, sha: &str
 
 fn ark() {
     if data().join("corral/ark").join(ARK_VERSION).join("ark").is_file() {
-        return step(&trf!("Ark {ARK_VERSION}, you already had it", "Ark {ARK_VERSION}, ya lo tenías"), State::Ok);
+        step(&trf!("Ark {ARK_VERSION}, you already had it", "Ark {ARK_VERSION}, ya lo tenías"), State::Ok);
+    } else {
+        println!("  {}", trf!("… downloading Ark {ARK_VERSION} (the R console)", "… descargando Ark {ARK_VERSION} (la consola de R)"));
+        match setup::install_ark(ARK_VERSION) {
+            Ok(_) => step(&trf!("Ark {ARK_VERSION}, SHA-256 checked", "Ark {ARK_VERSION}, SHA-256 comprobado"), State::Ok),
+            Err(e) => step(&trf!("{e}. The R console will be plain R; corral ark --install tries again.",
+                                 "{e}. La consola de R será R normal; corral ark --install lo reintenta."), State::Warn),
+        }
     }
-    println!("  {}", trf!("… downloading Ark {ARK_VERSION} (the R console)", "… descargando Ark {ARK_VERSION} (la consola de R)"));
-    match setup::install_ark(ARK_VERSION) {
-        Ok(_) => step(&trf!("Ark {ARK_VERSION}, SHA-256 checked", "Ark {ARK_VERSION}, SHA-256 comprobado"), State::Ok),
-        Err(e) => step(&trf!("{e}. The R console will be plain R; corral ark --install tries again.",
-                             "{e}. La consola de R será R normal; corral ark --install lo reintenta."), State::Warn),
+    let removed = remove_unused_arks();
+    if !removed.is_empty() {
+        step(&trf!("older Ark versions nothing uses, removed: {}", "versiones viejas de Ark que nada usa, borradas: {}", removed.join(", ")), State::Ok);
     }
+}
+
+/// Corral's Ark versions it would never start: the console runs the newest one in its
+/// folder (console::ark_binary) or the one `corral config ark_bin` names, so every other
+/// is removed, except the one this Corral was tested with. The names it removed.
+fn remove_unused_arks() -> Vec<String> {
+    let cfg = env::config();
+    let in_use: Vec<PathBuf> = [crate::console::ark_binary(&cfg), cfg.get("ark_bin").str().map(PathBuf::from)].into_iter().flatten().collect();
+    unused_arks(&data().join("corral/ark"), &in_use).into_iter()
+        .filter_map(|d| { let name = d.file_name()?.to_string_lossy().into_owned(); std::fs::remove_dir_all(&d).ok().map(|_| name) }).collect()
+}
+
+/// The version folders under `dir` with an Ark in them that none of `in_use` (Ark
+/// programs) is in, and that aren't the version this Corral was tested with, sorted.
+fn unused_arks(dir: &Path, in_use: &[PathBuf]) -> Vec<PathBuf> {
+    let used: Vec<PathBuf> = in_use.iter().filter_map(|p| p.parent().and_then(|d| std::fs::canonicalize(d).ok())).collect();
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path()))
+        .filter(|d| d.join("ark").is_file() && !used.contains(d) && d.file_name().is_some_and(|n| n != ARK_VERSION))
+        .collect();
+    out.sort();
+    out
 }
 
 fn herdr_out(args: &[&str]) -> Option<std::process::Output> {
@@ -1759,9 +1823,14 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     link(&exe, &bin().join("corral"))?;
     step(&trf!("corral {VERSION} command in {}", "comando corral {VERSION} en {}", short(&bin().join("corral"))), State::Ok);
     for (name, shown, v, what, files) in DOWNLOADS {
-        if which(name).is_none() {
+        let own = own_tool_version(name);
+        if which(name).is_none() || own.as_deref().is_some_and(|o| o != v) {
             let (url, sha) = files[SYSTEM];
             download(name, shown, v, tr(what.0, what.1), url, sha, &mut done);
+            // The older copy goes once the new one is in place.
+            if let Some(old) = own.filter(|o| o != v && own_tool_version(name).as_deref() == Some(v)) {
+                let _ = std::fs::remove_dir_all(tools().join(format!("{name}-{old}")));
+            }
         }
     }
     ark();
@@ -2439,6 +2508,46 @@ mod tests {
         assert_eq!(tar_xz_member(&data, "fresh").as_deref(), Some(&b"the program"[..]));
         assert_eq!(tar_xz_member(&data, "missing"), None);
         assert_eq!(tar_xz_member(b"not a package", "fresh"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Corral's own copy of a program is the one in its tools folder, linked from its bin;
+    /// a program of yours, wherever it is, isn't, so Corral leaves it alone.
+    #[test]
+    fn corral_tells_its_own_tools_from_yours() {
+        let root = std::env::temp_dir().join(format!("corral-test-owntools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bin, tools, mine) = (root.join("bin"), root.join("tools"), root.join("mine"));
+        for d in [&bin, &tools.join("fresh-0.5.8"), &mine] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tools.join("fresh-0.5.8/fresh"), "").unwrap();
+        symlink(tools.join("fresh-0.5.8/fresh"), bin.join("fresh")).unwrap();
+        assert_eq!(tool_version_at(&bin.join("fresh"), &bin, &tools, "fresh").as_deref(), Some("0.5.8"));
+        // Yours: a program elsewhere, or a link in bin to somewhere else.
+        std::fs::write(mine.join("air"), "").unwrap();
+        assert_eq!(tool_version_at(&mine.join("air"), &bin, &tools, "air"), None);
+        symlink(mine.join("air"), bin.join("air")).unwrap();
+        assert_eq!(tool_version_at(&bin.join("air"), &bin, &tools, "air"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only Ark versions the console would never start go: not the newest (the one it
+    /// runs), not the one ark_bin names, not the one this Corral was tested with.
+    #[test]
+    fn unused_ark_versions_are_the_only_ones_removed() {
+        let dir = std::env::temp_dir().join(format!("corral-test-arks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for v in ["0.1.240", "0.1.250", ARK_VERSION, "0.1.260", "empty"] {
+            std::fs::create_dir_all(dir.join(v)).unwrap();
+            if v != "empty" {
+                std::fs::write(dir.join(v).join("ark"), "").unwrap();
+            }
+        }
+        let newest = dir.join("0.1.260/ark");
+        let chosen = dir.join("0.1.240/ark");
+        let gone: Vec<String> = unused_arks(&dir, &[newest, chosen]).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(gone, ["0.1.250"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
