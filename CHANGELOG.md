@@ -2,6 +2,14 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+R, Python and SQL are on equal footing: none is required, and none comes first.
+
+- **R is optional.** The installer no longer requires R: without it, Corral installs and works in Python (uv brings Python and the console's packages) and SQL (DuckDB), and the checklist shows R as optional, with the step for your system and `corral install` to add it later. Before, a Python user had to install R, the one thing the installer can't do on its own since it takes an administrator's password. CI installs Corral, unattended, on a new Ubuntu with no R at all.
+- **A new layout starts in the project's language.** A `pyproject.toml`, `uv.lock`, `requirements.txt`, `.python-version`, `Pipfile` or `environment.yml` start it in Python; an `.Rproj`, `renv.lock` or `DESCRIPTION`, in R. With both or neither, it starts in R if R is installed and in Python if not. `corral config start` (the palette's "Layout: start with …") still makes one the rule. Before, every layout started in R unless you had set Python.
+- `corral doctor` shows a missing R as optional, the installer's closing lines name "the console (R or Python, as the project is)", and the docs no longer say "R first".
+
 ## 0.3.0
 
 Corral runs on macOS, on Apple silicon and on Intel, installed by the same line as on Linux and WSL, and the three give the same experience. The installer runs on its own: it brings everything it can without questions and guides what it can't. Mirador opens in your default browser everywhere, and a new key runs an unfinished line in any terminal.
