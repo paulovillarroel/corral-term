@@ -481,7 +481,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         None if can_ask() => out.push(check("optional", State::Download, "R",
             tr("not installed: will offer to install it with rig, Posit's R installation manager (your password, once)",
                "no está instalado: ofrezco instalarlo con rig, el instalador de R de Posit (tu contraseña, una vez)"), &[])),
-        None if unattended_sudo() || rig_without_sudo() => out.push(check("optional", State::Download, "R",
+        None if unattended_sudo() || (!asks() && rig_without_sudo()) => out.push(check("optional", State::Download, "R",
             tr("not installed: will install it with rig, Posit's R installation manager (no password needed here)",
                "no está instalado: lo instalo con rig, el instalador de R de Posit (aquí no hace falta contraseña)"), &[])),
         None => {
@@ -972,8 +972,10 @@ fn r_question() -> bool {
     if crate::versions::rscript().or_else(|| which("Rscript")).is_some() || which("R").is_some() {
         return false;
     }
+    // No terminal: on its own only without CORRAL_ASK=1, which means "ask first" (sudo_ok
+    // already holds that).
     if !can_ask() {
-        return sudo_ok() || rig_without_sudo();
+        return sudo_ok() || (!asks() && rig_without_sudo());
     }
     println!("\n  {}", tr("R isn't installed. Corral can install it with rig, Posit's R installation manager: R's current release, where Positron, VS Code and RStudio find it, with pak and Posit's package repository. Without R, Corral works in Python and SQL.",
                           "R no está instalado. Corral puede instalarlo con rig, el instalador de R de Posit: la versión actual de R, donde la encuentran Positron, VS Code y RStudio, con pak y el repositorio de paquetes de Posit. Sin R, Corral funciona en Python y SQL."));
