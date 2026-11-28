@@ -29,10 +29,10 @@ Written in Rust. DuckDB for your data.</p>
 
 | You need | How to get it |
 |---|---|
-| Linux x86_64, or Windows with WSL | On Windows: `wsl --install` in PowerShell, then do everything inside Ubuntu. The macOS version is in development. |
-| `curl` and `tar` | Ubuntu has them; otherwise `sudo apt install curl tar`. |
+| Linux x86_64, macOS (Apple silicon or Intel), or Windows with WSL | On Windows: `wsl --install` in PowerShell, then do everything inside Ubuntu. On a Mac, nothing more. |
+| `curl` and `tar` | Ubuntu and macOS have them; otherwise `sudo apt install curl tar`. |
 | [herdr TUI](https://herdr.dev/tui/) 0.9.5 or newer | herdr's terminal version, not the Herdr App. If it's missing, the installer installs it, and if it's older, updates it with `herdr update`. |
-| R, with the `jsonlite` package | R from [CRAN](https://cloud.r-project.org) or [rig](https://github.com/r-lib/rig). If R is missing, the installer shows how to install it and waits; jsonlite and httpgd, for the plots, it puts in your R library by itself, with pak if you use it. |
+| R, with the `jsonlite` package | R from [CRAN](https://cloud.r-project.org) (on a Mac, its `.pkg` for your chip) or [rig](https://github.com/r-lib/rig). If R is missing, the installer shows how to install it and waits; jsonlite and httpgd, for the plots, it puts in your R library by itself, with pak if you use it. |
 
 Optional: an agent (Claude Code, Codex, Gemini CLI, opencode…; the layout opens the first one installed, and the palette chooses another), [uv](https://docs.astral.sh/uv/) for the Python console (the installer brings it when it's missing), and the R package `rlang`.
 
@@ -113,7 +113,7 @@ Data science runs on records about people, and agents run code in your real sess
 
 ## Problems and ideas
 
-If something doesn't work, or you have an idea, please [open an issue](https://github.com/paulovillarroel/corral-term/issues). It helps to include `corral --version`, your system (Linux or WSL) and what `corral doctor` prints; for an installation problem, the output of the install line with `sh -s -- --check` at the end.
+If something doesn't work, or you have an idea, please [open an issue](https://github.com/paulovillarroel/corral-term/issues). It helps to include `corral --version`, your system (Linux, macOS or WSL) and what `corral doctor` prints; for an installation problem, the output of the install line with `sh -s -- --check` at the end.
 
 ## Telemetry
 
@@ -121,4 +121,4 @@ For transparency: the installer sends one anonymous ping when an installation fi
 
 ---
 
-Version 0.2.2 · Linux and WSL; macOS in development · [MIT license](LICENSE).
+Version 0.2.2 · Linux, macOS and WSL · [MIT license](LICENSE).
