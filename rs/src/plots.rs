@@ -400,23 +400,45 @@ fn mac_default_in(plist: &Value) -> String {
         .and_then(|h| h.get("LSHandlerRoleAll").str()).unwrap_or("com.apple.safari").to_string()
 }
 
-/// How to run Linux's default browser directly, by its desktop file, only for the standard
-/// ones a browser package installs: its command then is the browser itself, with no
-/// arguments of its own. Any other (firefox-work.desktop, a Flatpak's) may carry a profile
-/// or a sandbox in its Exec line, so it opens through xdg-open, as the desktop does.
+/// How to run Linux's default browser directly, by its desktop file: only a standard one a
+/// browser package installs, and only when the entry the desktop uses (yours first, in
+/// ~/.local/share/applications, then the system's) runs the browser with no arguments of
+/// its own. Any other (firefox-work.desktop, a Flatpak's, a firefox.desktop of yours with
+/// a profile) opens through xdg-open, as the desktop does, so nothing of it is dropped.
 fn linux_launch(desktop: &str) -> Option<(Kind, PathBuf)> {
     const STANDARD: &[(&str, &[&str])] = &[
         ("firefox.desktop", &["firefox"]),
         ("firefox-esr.desktop", &["firefox-esr"]),
         ("google-chrome.desktop", &["google-chrome", "google-chrome-stable"]),
         ("microsoft-edge.desktop", &["microsoft-edge", "microsoft-edge-stable"]),
-        ("brave-browser.desktop", &["brave-browser"]),
+        ("brave-browser.desktop", &["brave-browser", "brave-browser-stable"]),
         ("chromium.desktop", &["chromium"]),
         ("chromium-browser.desktop", &["chromium-browser", "chromium"]),
     ];
     let (_, commands) = STANDARD.iter().find(|(d, _)| *d == desktop)?;
-    let cmd = commands.iter().find_map(|c| env::which(c))?;
-    Some((kind_of(desktop), cmd))
+    let home = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| env::home().join(".local/share"));
+    let system = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let dirs: Vec<PathBuf> = std::iter::once(home).chain(system.split(':').map(PathBuf::from)).collect();
+    let exec = desktop_exec(desktop, &dirs)?;
+    let command = commands.iter().find(|c| plain_exec(&exec, c))?;
+    Some((kind_of(desktop), env::which(command)?))
+}
+
+/// The Exec line of the desktop entry the desktop uses: the first of `dirs`/applications
+/// that has it, and its [Desktop Entry] section (not its actions').
+fn desktop_exec(desktop: &str, dirs: &[PathBuf]) -> Option<String> {
+    let text = dirs.iter().map(|d| d.join("applications").join(desktop)).find(|p| p.is_file())
+        .and_then(|p| std::fs::read_to_string(p).ok())?;
+    text.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.trim_start().starts_with('['))
+        .find_map(|l| l.strip_prefix("Exec=")).map(|e| e.trim().to_string())
+}
+
+/// Whether an Exec line runs just `command` (by name or path) with nothing but the field
+/// codes the address takes (%u, %U, %f, %F).
+fn plain_exec(exec: &str, command: &str) -> bool {
+    let mut words = exec.split_whitespace();
+    let Some(program) = words.next().map(|w| w.trim_matches('"')) else { return false };
+    (program == command || program.rsplit('/').next() == Some(command)) && words.all(|w| matches!(w, "%u" | "%U" | "%f" | "%F"))
 }
 
 /// Linux's default browser, as xdg-settings names it (firefox.desktop).
@@ -1139,6 +1161,31 @@ mod tests {
             let want = match *name { "firefox" => Kind::Firefox, "safari" => Kind::Other, _ => Kind::Chromium };
             assert_eq!(named_kind(name), want, "{name}");
         }
+    }
+
+    /// On Linux a browser runs directly only when the desktop entry in use runs just it: yours
+    /// overrides the system's, and one with a profile or other arguments goes through xdg-open.
+    #[test]
+    fn linux_desktop_entries_that_run_the_browser_as_it_is() {
+        assert!(plain_exec("firefox %u", "firefox"));
+        assert!(plain_exec("/usr/bin/google-chrome-stable %U", "google-chrome-stable"));
+        assert!(!plain_exec("firefox -P work %u", "firefox"));
+        assert!(!plain_exec("env MOZ_ENABLE_WAYLAND=1 firefox %u", "firefox"));
+        assert!(!plain_exec("flatpak run org.mozilla.firefox %u", "firefox"));
+        let root = std::env::temp_dir().join(format!("corral-test-desktop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mine, system) = (root.join("home"), root.join("usr"));
+        for d in [&mine, &system] {
+            std::fs::create_dir_all(d.join("applications")).unwrap();
+        }
+        let entry = |exec: &str| format!("[Desktop Entry]\nName=Firefox\nExec={exec}\n\n[Desktop Action new-window]\nExec=firefox --new-window %u\n");
+        std::fs::write(system.join("applications/firefox.desktop"), entry("firefox %u")).unwrap();
+        let dirs = vec![mine.clone(), system.clone()];
+        assert_eq!(desktop_exec("firefox.desktop", &dirs).as_deref(), Some("firefox %u"));
+        std::fs::write(mine.join("applications/firefox.desktop"), entry("firefox -P work %u")).unwrap();
+        assert_eq!(desktop_exec("firefox.desktop", &dirs).as_deref(), Some("firefox -P work %u"));
+        assert_eq!(desktop_exec("missing.desktop", &dirs), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Windows' default browser comes from its open command in the registry, as reg.exe prints it.
