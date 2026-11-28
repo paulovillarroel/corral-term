@@ -73,7 +73,7 @@
     <thead><tr><th>Key</th><th>Values</th><th>Default</th><th>What it does</th></tr></thead>
     <tbody>
     <tr><td><code>language</code></td><td><code>en</code>, <code>es</code></td><td><code>en</code></td><td>The language of Corral's windows, messages and Mirador: English or Spanish. It switches at once; the script editor when you open it again. Commands and options stay in English. The palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>) has it too: "Language: English" and "Idioma: español".</td></tr>
-    <tr><td><code>start</code></td><td><code>r</code>, <code>python</code></td><td><code>r</code></td><td>The console a new layout starts with, and the language of its draft. In the palette: "Layout: start with R" and "Layout: start with Python".</td></tr>
+    <tr><td><code>start</code></td><td><code>r</code>, <code>python</code></td><td>the project's</td><td>The console a new layout starts with, and the language of its draft. Unset, it follows the project (its <code>pyproject.toml</code> or <code>.Rproj</code>, say; see <a href="layouts.html">Layouts</a>), and the one installed when the project doesn't say. In the palette: "Layout: start with R" and "Layout: start with Python".</td></tr>
     <tr><td><code>agents</code></td><td><code>ask</code>, <code>on</code>, <code>off</code></td><td><code>ask</code></td><td>What agents may do with <code>corral eval</code>: run after you approve each request in a popup, run without asking, or nothing. Any other value asks. See the <a href="security.html">Security model</a>.</td></tr>
     <tr><td><code>agent_output</code></td><td><code>full</code>, <code>review</code>, <code>structure</code></td><td><code>full</code></td><td>What an agent gets back: everything printed; what you choose to share after seeing it; or only whether it worked and the shape of the objects, without their values (keep <code>agents ask</code> with it: the agent writes the code, see <a href="security.html">Security model</a>). <code>corral_sensitive()</code> makes a session <code>ask</code>, with <code>review</code> or <code>structure</code>. <code>corral profile</code> sets it and <code>agents</code> in one step (<a href="profiles.html">profiles</a>).</td></tr>
     <tr><td><code>projects</code></td><td>folders and profiles</td><td>none</td><td>Security profiles for project folders, written by <code>corral profile NAME --project</code> rather than by hand: every session that starts or runs in one of them gets its rules, the stricter of them and the global settings winning (<a href="profiles.html">Profiles</a>).</td></tr>
@@ -174,7 +174,7 @@
 </div>
 
 <footer class="foot">
-  <span>Corral · R, Python and SQL, R first</span>
+  <span>Corral · R, Python and SQL</span>
   <span><a href="../">Home</a><a href="install.html">Install</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a></span>
 </footer>
 
