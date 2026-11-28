@@ -184,4 +184,18 @@ jobs:
             sleep 0.2
           done
           python3 -c 'import json, sys; v = json.loads(sys.argv[1]); sys.exit(0 if v["title"] == "Mirador · Corral" and v["state"] == "object" and v["tabs"] > 0 and v["sizes"] > 0 else 1)' "$got"
+          # A window Corral is about to place carries a mark in its address, which the page
+          # shows in its title, so placing finds that window and no other. A page loaded anew
+          # (about:blank first): a change of the # alone wouldn't load it again.
+          curl -fsS -X POST "$wd/session/$session/url" -H 'Content-Type: application/json' -d '{"url":"about:blank"}' >/dev/null
+          curl -fsS -X POST "$wd/session/$session/url" -H 'Content-Type: application/json' -d "{\"url\":\"$url#win=c0ffee\"}" >/dev/null
+          title='return document.title'
+          for _ in $(seq 50); do
+            got=$(curl -fsS -X POST "$wd/session/$session/execute/sync" -H 'Content-Type: application/json' \
+              -d "$(python3 -c 'import json, sys; print(json.dumps({"script": sys.argv[1], "args": []}))' "$title")" | python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])')
+            [ "$got" = "Mirador · Corral · c0ffee" ] && break
+            sleep 0.2
+          done
+          echo "title: $got"
+          [ "$got" = "Mirador · Corral · c0ffee" ]
           curl -fsS -X DELETE "$wd/session/$session" >/dev/null
