@@ -70,7 +70,8 @@ jobs:
         run: cargo test --release --locked --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1 --skip cost_report --skip restore_time_report
 
   # A new machine, as someone installing Corral has it: R from CRAN and nothing else of
-  # Corral's (no herdr, Fresh, DuckDB, Air, uv or R packages), on macOS and on Ubuntu.
+  # Corral's (no herdr, Fresh, DuckDB, Air, uv or R packages), on macOS and on Ubuntu;
+  # and an Ubuntu without R at all, for Python and SQL, since R is optional.
   # The installer runs on a package built here as the release builds it, the way the
   # install line gets one, and with no terminal at all: an installation must run on its
   # own, so anything that waits for an answer fails here. Then every program it brought
@@ -82,14 +83,29 @@ jobs:
         include:
           - os: macos-15
             package: corral-term-aarch64-macos.tar.gz
+            r: cran
           - os: ubuntu-24.04
             package: corral-term-x86_64-linux.tar.gz
+            r: cran
+          - os: ubuntu-24.04
+            package: corral-term-x86_64-linux.tar.gz
+            r: none
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        if: matrix.r == 'cran'
+
+      # No R: an R the runner's image may bring goes out of the PATH.
+      - name: No R
+        if: matrix.r == 'none'
+        run: |
+          for program in R Rscript; do
+            while found=$(command -v "$program"); do sudo mv "$found" "$found.hidden"; hash -r; done
+          done
+          ! command -v R
 
       - name: The package, as the release builds it
         env:
@@ -125,7 +141,7 @@ jobs:
           CORRAL_LANG: en
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          cmd=$(grep -o 'sudo apt install [a-z0-9 .+-]*[a-z0-9]' "$RUNNER_TEMP/install.out" | tail -n 1 || true)
+          cmd=$(grep "httpgd needs some system libraries" "$RUNNER_TEMP/install.out" | grep -o 'sudo apt install [a-z0-9 .+-]*[a-z0-9]' | tail -n 1 || true)
           if [ -n "$cmd" ]; then
             echo "The installer said: $cmd"
             sudo apt-get update -q
@@ -141,7 +157,11 @@ jobs:
             "$program" --version
           done
           "$HOME"/.local/share/corral/ark/*/ark --version
-          Rscript -e 'for (p in c("jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
+          if [ "${{ matrix.r }}" = cran ]; then
+            Rscript -e 'for (p in c("jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
+          fi
+          # Python and SQL are ready without R: the console's packages are in uv's cache.
+          uv run --with ipython --with duckdb python -c 'import IPython, duckdb; print("python console:", IPython.__version__, "duckdb", duckdb.__version__)'
           corral install --check
 
       - name: What R said while installing packages
