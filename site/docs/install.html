@@ -54,10 +54,10 @@
 
   <main class="content">
     <h1>Install</h1>
-    <p class="intro">Before you start you need a Linux system (or Windows with WSL) and R. The installer brings everything else by itself, without questions, and checks all of it before it changes anything: herdr (or a newer one), the R packages, uv for Python, and the line that puts <code>~/.local/bin</code> on your PATH. R is the one thing it can't install, since that takes your password: if it's missing, it shows the step for your system, waits while you do it, and goes on.</p>
+    <p class="intro">Before you start you need Linux, macOS or Windows with WSL, and R. The installer brings everything else by itself, without questions, and checks all of it before it changes anything: herdr (or a newer one), the R packages, uv for Python, and the line that puts <code>~/.local/bin</code> on your PATH. R is the one thing it can't install, since that takes your password: if it's missing, it shows the step for your system, waits while you do it, and goes on.</p>
 
     <h2 id="windows">On Windows: set up WSL first</h2>
-    <p>Corral runs on Linux. On Windows it runs inside WSL (Windows Subsystem for Linux), which gives you a real Ubuntu next to Windows, with no virtual machine to manage. You set it up once, in about ten minutes, and you don't need to know Linux for it: copy each command, paste it, and press <kbd>Enter</kbd>. On Linux, skip to <a href="#before-you-install">Before you install</a>.</p>
+    <p>Corral runs on Linux. On Windows it runs inside WSL (Windows Subsystem for Linux), which gives you a real Ubuntu next to Windows, with no virtual machine to manage. You set it up once, in about ten minutes, and you don't need to know Linux for it: copy each command, paste it, and press <kbd>Enter</kbd>. On a Mac, see <a href="#macos">On a Mac</a>; on Linux, skip to <a href="#before-you-install">Before you install</a>.</p>
     <ol>
     <li><p><strong>Check your Windows.</strong> You need Windows 11, or Windows 10 version 2004 or later. To see yours, press <kbd>Win</kbd>+<kbd>R</kbd>, type <code>winver</code> and press <kbd>Enter</kbd>.</p></li>
     <li><p><strong>Install WSL with Ubuntu.</strong> In the Start menu, type <code>PowerShell</code>, right-click it and choose <em>Run as administrator</em>. Paste this and press <kbd>Enter</kbd>:</p>
@@ -80,15 +80,31 @@
     <li><strong>Your Windows browser does the rest.</strong> Mirador and R's help pages open in it.</li>
     </ul>
 
+    <h2 id="macos">On a Mac</h2>
+    <p>Corral runs on macOS, on Apple silicon and on Intel. You need only R; the install line brings everything else, already compiled for your Mac: no Xcode, no Homebrew, no <code>sudo</code>.</p>
+    <ol>
+    <li><p><strong>Install R</strong> from CRAN: on <a href="https://cloud.r-project.org/bin/macosx/">its macOS page</a>, the <code>.pkg</code> for your Mac, <em>arm64</em> for Apple silicon (M1 and later) or <em>x86_64</em> for Intel (Apple menu → About This Mac says which). It asks for your password, as any Mac installer does. If you skip this step, the installer opens that page and waits for you.</p></li>
+    <li><p><strong>Install Corral</strong> with the line in <a href="#install-with-one-line">Install with one line</a>, in Terminal or the terminal you use. It installs herdr, the editor, the R packages, uv for Python and the rest by itself, and puts <code>~/.local/bin</code> on your PATH in <code>~/.zshrc</code>.</p></li>
+    <li><p><strong>Open a new terminal</strong>, go to a project folder and type <code>corral</code>.</p></li>
+    </ol>
+
+    <h3>Working on a Mac</h3>
+    <ul>
+    <li><strong>Your terminal.</strong> As on Linux, Ghostty, kitty and WezTerm show R's plots sharp inside herdr. With Terminal or iTerm2 they show in Mirador, or with characters in the terminal once you have <code>chafa</code> (<code>brew install chafa</code>).</li>
+    <li><strong>Control and Option.</strong> Corral's shortcuts use <kbd>Control</kbd>, not <kbd>Command</kbd>. The ones with <kbd>Alt</kbd> need <kbd>Option</kbd> to work as Alt in your terminal: the installer says how for yours, and <a href="keys.html#terminals-that-drop-keys">Keyboard shortcuts</a> lists them. Until then, <kbd>Ctrl</kbd>+<kbd>J</kbd> and <kbd>Ctrl</kbd>+<kbd>L</kbd> do the same.</li>
+    <li><strong>Mirador</strong> opens in your default browser, as an app window with Chrome, Edge or Brave. To put it on the right of the screen, as on Windows, macOS asks once to let your terminal control the computer (System Settings → Privacy &amp; Security → Accessibility); without that, it opens where the browser puts it.</li>
+    <li><strong>R's packages</strong> come compiled for macOS. With R from Homebrew instead of CRAN they compile from source, which takes Xcode's command line tools and a while; CRAN's R is the simple way.</li>
+    </ul>
+
     <h2 id="before-you-install">Before you install</h2>
     <p>You don't need to check these by hand: the installer does. It installs herdr and the R package jsonlite when they are missing, and updates herdr when it is older than Corral needs. R it can't install for you: it shows the step for your system (<code>sudo apt install r-base</code> on Ubuntu and Debian), waits until you press <kbd>Enter</kbd>, checks again and goes on, without running the line again. <code>CORRAL_ASK=1</code> makes it ask before each thing it brings.</p>
     <table>
     <thead><tr><th>You need</th><th>How to get it</th></tr></thead>
     <tbody>
-    <tr><td><strong>Linux x86_64</strong>, or <strong>Windows with WSL</strong></td><td>On Windows, install WSL with Ubuntu (<code>wsl --install</code> in PowerShell) and do everything else inside it: <a href="#windows">step by step</a>. The macOS version is in development.</td></tr>
-    <tr><td><code>curl</code> and <code>tar</code></td><td>Ubuntu has them. If not: <code>sudo apt install curl tar</code>.</td></tr>
+    <tr><td><strong>Linux x86_64</strong>, <strong>macOS</strong> (Apple silicon or Intel), or <strong>Windows with WSL</strong></td><td>On Windows, install WSL with Ubuntu (<code>wsl --install</code> in PowerShell) and do everything else inside it: <a href="#windows">step by step</a>. On a Mac, nothing more: <a href="#macos">step by step</a>.</td></tr>
+    <tr><td><code>curl</code> and <code>tar</code></td><td>Ubuntu and macOS have them. If not: <code>sudo apt install curl tar</code>.</td></tr>
     <tr><td><a href="https://herdr.dev/tui/">herdr TUI</a> 0.9.5 or newer</td><td>The terminal workspace Corral lives in: herdr TUI, the version of herdr that runs in your terminal, not the Herdr App. If you don't have it, the installer installs it in <code>~/.local/bin</code>, where herdr's own installer puts it; or install it yourself from <a href="https://herdr.dev/tui/">herdr.dev/tui</a>. <code>herdr update</code> updates it, and if yours is older than 0.9.5 the installer runs it. A herdr you already have is never replaced by another.</td></tr>
-    <tr><td><strong>R</strong>, with the <code>jsonlite</code> package</td><td>R from <a href="https://cloud.r-project.org">CRAN</a> (or <a href="https://github.com/r-lib/rig">rig</a>). jsonlite carries the variables to Corral; the installer puts it in your R library, without <code>sudo</code>, and with pak if you use it. httpgd, for the plots, it installs by itself (next section). To install both yourself (with pak, <code>pak::pak(c("httpgd", "jsonlite"))</code>):</td></tr>
+    <tr><td><strong>R</strong>, with the <code>jsonlite</code> package</td><td>R from <a href="https://cloud.r-project.org">CRAN</a> (on a Mac, its <code>.pkg</code> for your chip) or <a href="https://github.com/r-lib/rig">rig</a>. jsonlite carries the variables to Corral; the installer puts it in your R library, without <code>sudo</code>, and with pak if you use it. httpgd, for the plots, it installs by itself (next section). To install both yourself (with pak, <code>pak::pak(c("httpgd", "jsonlite"))</code>):</td></tr>
     </tbody>
     </table>
     <pre><code><span class="p">$ </span>Rscript -e 'install.packages(c("httpgd", "jsonlite"), repos = "https://cloud.r-project.org")'</code></pre>
@@ -154,7 +170,7 @@
     </figure>
 <p>The installer speaks English. To read it in Spanish, set <code>CORRAL_LANG=es</code>; an update already speaks the language you chose with <code>corral config language</code>.</p>
     <pre><code><span class="p">$ </span>curl -LsSf https://corral-term.dev/install.sh | CORRAL_LANG=es sh</code></pre>
-    <p>First it prints a checklist of everything above: what you have (<code>✓</code>), what is missing (<code>✗</code>), what it will download (<code>↓</code>) and what is optional (<code>!</code>). Under each missing item it shows the command that fixes it. If anything required is missing, it changes nothing and stops: fix those and run the same line again. This is what it looks like when everything is there:</p>
+    <p>First it prints a checklist of everything above: what you have (<code>✓</code>), what is missing (<code>✗</code>), what it will download (<code>↓</code>) and what is optional (<code>!</code>). Under each missing item it shows the command that fixes it. What it can bring itself, it brings; if R is missing, it shows how to install it and waits, and anything else it can't fix it names and stops, changing nothing, until you run the line again. This is what it looks like when everything is there:</p>
     <pre><code>Downloading Corral 0.2.2...
 ✓ SHA-256 checked
 ✓ Attestation checked: built by paulovillarroel/corral-term's GitHub workflow
@@ -178,6 +194,7 @@ Provided by the installer
 
 Optional
   ✓ uv                0.13.9 (Python console)
+  ✓ chafa             plots inside the terminal (ctrl+b f)
   ✓ Agent             Claude Code in the agent pane; also opencode: the palette chooses (Agent: …)
   ✓ Skill for agents  goes in ~/.agents/skills (Codex, opencode and other agents) and ~/.claude/skills (Claude Code)
   ✓ Browser           the Windows one, for Mirador
@@ -266,9 +283,6 @@ Optional
     <p>The package appears on the release a few minutes after the tag, when the workflow finishes; until then the installer keeps installing the previous version. A version without its package or its SHA-256 doesn't install: the installer stops and says so, and never builds from <code>main</code> instead.</p>
     <p>When Fresh, DuckDB, Air or Ark move to a new version, their SHA-256s change too, one per system: put them next to the version in <code>rs/src/install.rs</code> (<code>rs/src/setup.rs</code> for Ark). GitHub shows them on the release page, and this prints them:</p>
     <pre><code><span class="p">$ </span>gh api repos/posit-dev/air/releases/tags/0.13.0 --jq '.assets[] | .name + "  " + .digest'</code></pre>
-
-    <h2 id="macos">macOS</h2>
-    <div class="note warn"><p>The macOS version, for Apple silicon and Intel, is in development. Corral's code runs on a Mac and its tests pass there, and a Mac in the project's tests installs it from scratch with only R from CRAN, but no version with macOS packages is published yet. Until one is, the install line stops on a Mac and says so.</p></div>
 
     <nav class="pager" aria-label="Pages"></nav>
   </main>
