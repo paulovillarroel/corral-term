@@ -554,11 +554,7 @@ pub fn bring_to_front(title: &str, place: bool) {
     // Placed only when this process opened it with a mark (with_fit), and found by the title
     // that carries the mark: a window it can't tell for sure is only raised.
     let mark = OPENED.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let placing = place && !where_.is_empty() && mark.is_some();
-    let title = match (&mark, placing) {
-        (Some(m), true) => format!("{title} · {m}"),
-        _ => title.to_string(),
-    };
+    let (placing, title) = front_target(title, place && !where_.is_empty(), mark.as_deref());
     let title = title.as_str();
     let extra = if placing { format!(" -Place {where_} -Width {w} -Height {h}") } else { String::new() };
     let place_arg = if placing { where_ } else { "" };
@@ -577,6 +573,16 @@ pub fn bring_to_front(title: &str, place: bool) {
     });
     if let Some(mut cmd) = cmd {
         let _ = env::spawn_detached(&mut cmd, None);
+    }
+}
+
+/// Whether to place the window, and the title to look for: placed only when asked to and
+/// this process opened it with a mark, found then by the title that carries the mark (no
+/// other window has it); otherwise raised, found by Mirador's usual title.
+fn front_target(title: &str, place: bool, mark: Option<&str>) -> (bool, String) {
+    match mark {
+        Some(m) if place => (true, format!("{title} · {m}")),
+        _ => (false, title.to_string()),
     }
 }
 
@@ -1183,7 +1189,7 @@ mod tests {
         let log = dir.join("calls");
         std::fs::write(dir.join("wmctrl"), format!(r#"#!/bin/sh
 case "$1" in
-  -l) printf '0x01  0 host Mirador del valle.docx - Writer\n0x02  0 host Mirador · Corral — Mozilla Firefox\n' ;;
+  -l) printf '0x01  0 host Mirador del valle.docx - Writer\n0x02  0 host Mirador · Corral — Mozilla Firefox\n0x03  0 host Mirador · Corral · c0ffee — Mozilla Firefox\n' ;;
   -d) printf '0  * DG: 1920x1080  VP: 0,0  WA: 0,27 1920x1053  Workspace 1\n' ;;
   *) echo "$*" >> {} ;;
 esac
@@ -1191,15 +1197,21 @@ esac
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("wmctrl"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:/usr/bin:/bin", dir.display());
-        let status = Command::new("sh").args(["-c", LINUX_FRONT, "sh", MIRADOR_TITLE, "1", "right", "0.5", "0.85"])
+        // A document named like it, an older Mirador page (0x02, left from before a restart)
+        // and the window just opened with its mark (0x03): only the new one moves.
+        let (placing, title) = front_target(MIRADOR_TITLE, true, Some("c0ffee"));
+        assert!(placing);
+        let status = Command::new("sh").args(["-c", LINUX_FRONT, "sh", &title, "1", "right", "0.5", "0.85"])
             .env("PATH", &path).status().unwrap();
         assert!(status.success());
         let calls = std::fs::read_to_string(&log).unwrap();
         // 960 x 895 at 1920 - 960 - 23 = 937, 27 + (1053 - 895) / 2 = 106.
-        assert_eq!(calls, "-i -r 0x02 -b remove,maximized_vert,maximized_horz\n-i -r 0x02 -e 0,937,106,960,895\n-i -a 0x02\n");
-        // Without placing, only raised.
+        assert_eq!(calls, "-i -r 0x03 -b remove,maximized_vert,maximized_horz\n-i -r 0x03 -e 0,937,106,960,895\n-i -a 0x03\n");
+        // Without a mark (a window this process didn't open), nothing is placed: only raised.
         std::fs::remove_file(&log).unwrap();
-        Command::new("sh").args(["-c", LINUX_FRONT, "sh", MIRADOR_TITLE, "1", "", "0.5", "0.85"]).env("PATH", &path).status().unwrap();
+        let (placing, title) = front_target(MIRADOR_TITLE, true, None);
+        assert!(!placing);
+        Command::new("sh").args(["-c", LINUX_FRONT, "sh", &title, "1", "", "0.5", "0.85"]).env("PATH", &path).status().unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "-i -a 0x02\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
