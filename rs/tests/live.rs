@@ -1279,6 +1279,24 @@ fn r_objects_survive_a_crash() {
     assert!(matches!((notice, output), (Some(n), Some(o)) if n < o), "the notice came after the command:\n{screen}");
 }
 
+/// Every new plot reaches the agent, and at once. httpgd at times answers in full and then
+/// keeps the connection open for seconds: Corral read until it closed, gave up at its 10 s
+/// timeout with the answer lost, and the agent got no plot (7 of 20 with 0.3.2), so it went
+/// looking for the image on disk. Twenty plots in a row, each with output after it, as an
+/// agent's request usually has: each must come back, numbered, in a few seconds.
+#[test]
+#[ignore]
+fn every_new_plot_reaches_the_agent() {
+    let live = Live::start_with("plotsall", &[("CORRAL_BROWSER", "print")]);
+    for i in 1..=20 {
+        let start = Instant::now();
+        let (code, text) = live.eval(&[&format!("plot(1:{}, main = \"plot {i}\"); x <- {i}; x", i + 2)]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(&format!("[corral] plot {i} saved to ")), "plot {i} didn't reach the agent:\n{text}");
+        assert!(start.elapsed() < Duration::from_secs(8), "plot {i} took {:?} to reach the agent", start.elapsed());
+    }
+}
+
 #[test]
 #[ignore]
 fn r_plots_survive_a_crash() {
