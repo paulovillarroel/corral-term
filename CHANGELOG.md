@@ -4,6 +4,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## Unreleased
 
+- **`corral doctor` marks what is newer than tested.** What you work with and Corral can't pin (herdr, uv, R, Python, R's packages and the Python console's) is marked `!` when it is newer than the version Corral was tested with, compared by major and minor version, so a patch release doesn't count: it usually works, and it's the first place to look if something fails after an update. A line at the end says what `!` means. The tested versions are set in the code with each release.
 - **uv 0.13.10.** The uv the installer brings, and the version it checks yours against, move from 0.13.9 to 0.13.10, which fixes a low-severity advisory in how uv reads wheels ([GHSA-vjvj-3m3f-fgmm](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm): a ZIP whose sizes disagree could hide what it holds). Corral's own uv moves on the next `corral install` or update; a uv of yours older than 0.13.10 gets the usual question to update itself.
 
 ## 0.3.1
