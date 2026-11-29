@@ -75,7 +75,7 @@ const DOWNLOADS: [Download; 3] = [
 /// herdr's own GitHub release, checked against the SHA-256 written here like the
 /// downloads above. It goes where herdr's own installer puts it (~/.local/bin/herdr),
 /// as your herdr: `herdr update` keeps it current, and `corral uninstall` leaves it.
-const HERDR: (&str, PerSystem) = ("0.9.5", [
+pub(crate) const HERDR: (&str, PerSystem) = ("0.9.5", [
     ("https://github.com/herdrdev/herdr/releases/download/v{v}/herdr-linux-x86_64",
      "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d"),
     ("https://github.com/herdrdev/herdr/releases/download/v{v}/herdr-macos-aarch64",
@@ -103,7 +103,7 @@ const RIG: (&str, PerSystem) = ("0.11.1", [
      "8434e9c11205c6606aa0a4fd619a2bb0dafb25c951ad2f3d9dea5f4fc48a579c"),
 ]);
 
-const UV: (&str, PerSystem) = ("0.13.10", [
+pub(crate) const UV: (&str, PerSystem) = ("0.13.10", [
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-x86_64-unknown-linux-musl.tar.gz",
      "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2"),
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-aarch64-apple-darwin.tar.gz",

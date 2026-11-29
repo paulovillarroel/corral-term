@@ -165,6 +165,86 @@ fn tool_detail(name: &str) -> (bool, String) {
     }
 }
 
+/// The versions of what you work with that Corral can't pin, as this Corral was tested
+/// with them (its live tests, here and on Linux and macOS in CI), by major.minor: a patch
+/// release doesn't change what Corral relies on. Yours newer than these usually works;
+/// doctor marks it, so that if something fails after an update you know where to look
+/// first. herdr's and uv's are the installer's own (HERDR, UV). Set with each version of
+/// Corral, to what its live tests ran with (install.html, "Publish a version").
+pub const TESTED: &[(&str, &str)] = &[
+    ("R", "4.6"),
+    ("R: httpgd", "2.1"),
+    ("R: jsonlite", "2.0"),
+    ("R: nanoparquet", "0.5"),
+    ("R: duckdb", "2.0"),
+    ("Python", "3.14"),
+    ("Python: ipython", "9.19"),
+    ("Python: cloudpickle", "3.1"),
+    ("Python: pyarrow", "26.0"),
+    ("Python: duckdb", "2.0"),
+];
+
+/// The version Corral was tested with for one of TESTED's names, or herdr's and uv's.
+fn tested(name: &str) -> Option<&'static str> {
+    match name {
+        "herdr" => Some(crate::install::HERDR.0),
+        "uv" => Some(crate::install::UV.0),
+        _ => TESTED.iter().find(|(n, _)| *n == name).map(|(_, v)| *v),
+    }
+}
+
+/// (major, minor) of "4.6.1": what versions are compared by.
+fn major_minor(v: &str) -> (u32, u32) {
+    let mut it = v.trim_start_matches('v').split('.').map(|x| x.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+/// "4.7 (Corral was tested with 4.6)" when `found` is newer than the tested version, by
+/// major.minor; None when it isn't, or there is nothing to compare.
+fn newer_than_tested(name: &str, found: &str) -> Option<String> {
+    let t = tested(name)?;
+    (!found.is_empty() && major_minor(found) > major_minor(t)).then(|| t.to_string())
+}
+
+/// doctor's lines: ✓ fine, ✗ missing or wrong, ! works but newer than what Corral was
+/// tested with.
+#[derive(Default)]
+struct Report {
+    rows: Vec<(char, String, String)>,
+}
+
+impl Report {
+    fn check(&mut self, ok: bool, name: &str, detail: String) {
+        self.rows.push((if ok { '✓' } else { '✗' }, name.to_string(), detail));
+    }
+
+    /// check, with the versions it found (TESTED's names): any newer than Corral was tested
+    /// with turns ✓ into !, and says so after the detail.
+    fn versioned(&mut self, ok: bool, name: &str, detail: String, versions: &[(&str, &str)]) {
+        let newer: Vec<String> = versions.iter().filter_map(|(n, v)| newer_than_tested(n, v).map(|t| {
+            let short = n.rsplit(": ").next().unwrap_or(n);
+            trf!("{short} {v} (Corral was tested with {t})", "{short} {v} (Corral probó el {t})")
+        })).collect();
+        if !ok || newer.is_empty() {
+            return self.check(ok, name, detail);
+        }
+        let note = trf!("newer than tested: {}; if something fails, start here", "más nuevo que lo probado: {}; si algo falla, empieza por aquí", newer.join(", "));
+        self.rows.push(('!', name.to_string(), format!("{detail} · {note}")));
+    }
+
+    fn print(&self) {
+        let width = self.rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+        for (mark, name, detail) in &self.rows {
+            let pad = width - name.chars().count();
+            println!("{mark} {name}{}  {detail}", " ".repeat(pad));
+        }
+        if self.rows.iter().any(|r| r.0 == '!') {
+            println!("{}", tr("! works, but is newer than the version this Corral was tested with: a likely place to look if something fails after an update.",
+                             "! funciona, pero es más nuevo que la versión que probó Corral: un buen lugar para mirar si algo falla después de una actualización."));
+        }
+    }
+}
+
 /// `corral doctor`: what Corral needs and how it is set up, one line each.
 pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let usage = tr("usage: corral doctor", "uso: corral doctor");
@@ -175,18 +255,18 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     if let Some(bad) = args.first() {
         return Err(trf!("unknown option {bad}\n{usage}", "opción desconocida {bad}\n{usage}"));
     }
-    let mut rows: Vec<(bool, String, String)> = Vec::new();
-    let mut check = |ok: bool, name: &str, detail: String| rows.push((ok, name.to_string(), detail));
+    let mut report = Report::default();
 
     let not_on_path = || tr("not on the PATH", "no está en el PATH").to_string();
     let yes = || tr("yes", "sí").to_string();
     let shown = shown_at;
     let me = std::env::current_exe().ok();
-    check(true, "corral", format!("{} · {}", env!("CARGO_PKG_VERSION"), me.as_deref().map(|p| p.display().to_string()).unwrap_or_default()));
+    report.check(true, "corral", format!("{} · {}", env!("CARGO_PKG_VERSION"), me.as_deref().map(|p| p.display().to_string()).unwrap_or_default()));
     let herdr_bin = env::which("herdr");
-    check(herdr_bin.is_some(), "herdr", herdr_bin.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path));
+    let herdr_v = herdr_bin.as_ref().map(|p| crate::install::version_of(p, "--version")).unwrap_or_default();
+    report.versioned(herdr_bin.is_some(), "herdr", herdr_bin.as_ref().map(|p| shown(p, "--version")).unwrap_or_else(not_on_path), &[("herdr", &herdr_v)]);
     let inside = env::in_herdr();
-    check(inside, tr("inside herdr", "dentro de herdr"),
+    report.check(inside, tr("inside herdr", "dentro de herdr"),
           if inside { yes() } else { tr("no (corral works the same, without panes)", "no (corral funciona igual, sin paneles)").into() });
     if herdr_bin.is_some() {
         let label = tr("plugin linked", "plugin enlazado");
@@ -194,37 +274,42 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
             Ok(list) => {
                 let linked = list.get("plugins").arr().iter()
                     .any(|p| p.get("plugin_id").str() == Some("corral") || p.get("id").str() == Some("corral"));
-                check(linked, label, if linked { yes() } else { format!("herdr plugin link {}", env::repo().join("herdr").display()) });
+                report.check(linked, label, if linked { yes() } else { format!("herdr plugin link {}", env::repo().join("herdr").display()) });
             }
-            Err(e) => check(false, label, e),
+            Err(e) => report.check(false, label, e),
         }
     }
     let uv = env::which("uv");
-    check(uv.is_some(), tr("uv (Python console)", "uv (consola de Python)"), uv.as_ref().map(|p| shown(p, "--version"))
-        .unwrap_or_else(|| tr("not on the PATH; https://docs.astral.sh/uv/", "no está en el PATH; https://docs.astral.sh/uv/").into()));
+    let uv_v = uv.as_ref().map(|p| crate::install::version_of(p, "--version")).unwrap_or_default();
+    report.versioned(uv.is_some(), tr("uv (Python console)", "uv (consola de Python)"), uv.as_ref().map(|p| shown(p, "--version"))
+        .unwrap_or_else(|| tr("not on the PATH; https://docs.astral.sh/uv/", "no está en el PATH; https://docs.astral.sh/uv/").into()), &[("uv", &uv_v)]);
     // Python, as R below: the one the console uses here, and its packages' versions.
     if uv.is_some() {
         let here = std::env::current_dir().unwrap_or_else(|_| env::home());
         match crate::versions::console_python(&here) {
-            Some((v, path)) => check(true, "Python", format!("{v} · {}", path.display())),
-            None => check(false, "Python", tr("uv finds none yet; the first Python console brings one", "uv todavía no encuentra uno; la primera consola de Python lo trae").into()),
+            Some((v, path)) => report.versioned(true, "Python", format!("{v} · {}", path.display()), &[("Python", &v)]),
+            None => report.check(false, "Python", tr("uv finds none yet; the first Python console brings one", "uv todavía no encuentra uno; la primera consola de Python lo trae").into()),
         }
         match crate::versions::console_packages(&here) {
-            Some(found) => check(true, tr("Python: packages", "Python: paquetes"), found.iter().map(|(p, v)| format!("{p} {v}")).collect::<Vec<_>>().join(", ")),
-            None => check(false, tr("Python: packages", "Python: paquetes"),
+            Some(found) => {
+                let versions: Vec<(String, &str)> = found.iter().map(|(p, v)| (format!("Python: {p}"), v.as_str())).collect();
+                let keyed: Vec<(&str, &str)> = versions.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                report.versioned(true, tr("Python: packages", "Python: paquetes"), found.iter().map(|(p, v)| format!("{p} {v}")).collect::<Vec<_>>().join(", "), &keyed)
+            }
+            None => report.check(false, tr("Python: packages", "Python: paquetes"),
                           tr("not in uv's cache yet; corral install prepares them, or the first Python console", "todavía no están en la caché de uv; corral install los prepara, o la primera consola de Python").into()),
         }
     }
     let cfg = env::config();
     let ark = console::ark_binary(&cfg);
-    check(ark.is_some(), tr("Ark (R console)", "Ark (consola de R)"), ark.as_ref().map(|p| shown(p, "--version"))
+    report.check(ark.is_some(), tr("Ark (R console)", "Ark (consola de R)"), ark.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("corral ark --install  (without Ark, the console is plain R)", "corral ark --install  (sin Ark, la consola es R normal)").into()));
     if console::jupyter_frontend(&cfg) {
         let j = env::which("jupyter-console");
-        check(j.is_some(), tr("jupyter-console (for Ark)", "jupyter-console (para Ark)"),
+        report.check(j.is_some(), tr("jupyter-console (for Ark)", "jupyter-console (para Ark)"),
               j.map(|p| p.display().to_string()).unwrap_or_else(|| "uv tool install jupyter-console".into()));
     }
-    check(true, tr("R console", "consola de R"),
+    report.check(true, tr("R console", "consola de R"),
           if console::r_flavor(&cfg) == "ark" { "Ark".into() } else { tr("plain R (corral config r_console)", "R normal (corral config r_console)").into() });
     let rscript = crate::versions::rscript();
     let r_detail = match (&rscript, cfg.get("r_version").str()) {
@@ -235,12 +320,14 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         (None, None) => tr("optional; not installed, so Corral works in Python and SQL (install R, then corral install)",
                            "opcional; no está instalado, así que Corral funciona en Python y SQL (instala R y después corral install)").into(),
     };
-    check(rscript.is_some(), "R", r_detail);
+    let r_v = crate::versions::r_binary().map(|r| crate::install::version_of(&r, "--version")).unwrap_or_default();
+    report.versioned(rscript.is_some(), "R", r_detail, &[("R", &r_v)]);
     if let Some(r) = &rscript {
         let v = r_package_versions(r, &["httpgd", "jsonlite", "arrow", "nanoparquet", "duckdb"]);
         let with = |i: usize, what: String| match &v[i] { Some(ver) => format!("{ver} · {what}"), None => what };
-        check(v[0].is_some(), "R: httpgd", with(0, tr("plots", "gráficos").into()));
-        check(v[1].is_some(), "R: jsonlite", with(1, tr("variables in Mirador", "variables en Mirador").into()));
+        let ver = |i: usize| v[i].as_deref().unwrap_or("");
+        report.versioned(v[0].is_some(), "R: httpgd", with(0, tr("plots", "gráficos").into()), &[("R: httpgd", ver(0))]);
+        report.versioned(v[1].is_some(), "R: jsonlite", with(1, tr("variables in Mirador", "variables en Mirador").into()), &[("R: jsonlite", ver(1))]);
         let parquet = if let Some(ver) = &v[3] {
             Some(format!("nanoparquet {ver}"))
         } else if let Some(ver) = &v[2] {
@@ -248,35 +335,36 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         } else {
             None
         };
-        check(v[4].is_some(), "R: duckdb", with(4, tr("SQL in R", "SQL en R").into()));
+        report.versioned(v[4].is_some(), "R: duckdb", with(4, tr("SQL in R", "SQL en R").into()), &[("R: duckdb", ver(4))]);
         let ok = parquet.is_some();
-        check(ok, "R: parquet", parquet.unwrap_or_else(|| {
+        let nano = ver(3).to_string();
+        report.versioned(ok, "R: parquet", parquet.unwrap_or_else(|| {
             tr("install nanoparquet; until then View() uses CSV", "instala nanoparquet; mientras tanto View() usa CSV").into()
-        }));
+        }), &[("R: nanoparquet", &nano)]);
     }
     let wanted = theme::palette().get("name").str().unwrap_or("").to_string();
     let applied = env::read_json(&theme::palette_file());
     let same = applied.get("name").str() == Some(wanted.as_str());
     let source = if theme::own_theme().is_some() { tr("Corral theme", "tema de Corral") } else { tr("from herdr", "desde herdr") };
     let fix = if same { "" } else { tr("; run `corral theme`", "; corre `corral theme`") };
-    check(same, tr("theme", "tema"), format!("{wanted} {source}{fix}"));
+    report.check(same, tr("theme", "tema"), format!("{wanted} {source}{fix}"));
     let state = env::state_dir();
     let private = env::is_private(&state);
-    check(private, tr("Corral's files", "archivos de Corral"), if private {
+    report.check(private, tr("Corral's files", "archivos de Corral"), if private {
         trf!("{}, only you can open it", "{}, solo tú puedes abrirla", state.display())
     } else {
         trf!("{} is open to others: chmod 700 {}", "{} está abierta a otros: chmod 700 {}", state.display(), state.display())
     });
     let (mode, why) = plots::image_mode();
     let how = if mode == "kitty" { tr("sharp (Kitty)", "nítidos (Kitty)") } else { tr("with characters", "con caracteres") };
-    check(mode == "kitty", tr("plots in herdr", "gráficos en herdr"), format!("{how}; {why}"));
+    report.check(mode == "kitty", tr("plots in herdr", "gráficos en herdr"), format!("{how}; {why}"));
     for (name, what) in [("fresh", tr("Fresh (script editor)", "Fresh (editor de scripts)")), ("air", tr("Air (R formatting)", "Air (formato de R)")),
                          ("duckdb", tr("DuckDB (SQL, View())", "DuckDB (SQL, View())"))] {
         let (ok, detail) = tool_detail(name);
-        check(ok, what, detail);
+        report.check(ok, what, detail);
     }
     let vd = env::which("vd");
-    check(vd.is_some(), "VisiData", vd.as_ref().map(|p| shown(p, "--version"))
+    report.check(vd.is_some(), "VisiData", vd.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("optional; tables show in Corral's viewer", "opcional; las tablas se ven con el visor de Corral").into()));
     let browser = plots::browser_argv("URL");
     let shown = match &browser {
@@ -287,24 +375,45 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         }
         None => tr("only shows the URL (CORRAL_BROWSER)", "solo muestra la URL (CORRAL_BROWSER)").into(),
     };
-    check(browser.is_some(), tr("plot window", "ventana de gráficos"), shown);
+    report.check(browser.is_some(), tr("plot window", "ventana de gráficos"), shown);
     let info = plots::mirador_info();
     let up = plots::mirador_alive(&info, false);
-    check(true, "Mirador", if up { info.get("url").str().unwrap_or("").to_string() } else {
+    report.check(true, "Mirador", if up { info.get("url").str().unwrap_or("").to_string() } else {
         tr("stopped; it starts with the first plot or with `corral mirador`", "detenido; se inicia con el primer gráfico o con `corral mirador`").into()
     });
 
-    let width = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
-    for (ok, name, detail) in rows {
-        let pad = width - name.chars().count();
-        println!("{} {name}{}  {detail}", if ok { "✓" } else { "✗" }, " ".repeat(pad));
-    }
+    report.print();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newer_is_by_major_minor_only() {
+        assert_eq!(major_minor("4.6.1"), (4, 6));
+        assert_eq!(major_minor("v0.13.10"), (0, 13));
+        assert_eq!(major_minor("26.0.1"), (26, 0));
+        assert_eq!(major_minor("9.19.1.dev3"), (9, 19));
+        // A patch release isn't newer; a minor or major one is; nothing to compare, nothing said.
+        assert_eq!(newer_than_tested("R", "4.6.9"), None);
+        assert_eq!(newer_than_tested("R", "4.7.0").as_deref(), Some("4.6"));
+        assert_eq!(newer_than_tested("Python: pyarrow", "27.0.0").as_deref(), Some("26.0"));
+        assert_eq!(newer_than_tested("R", "4.5.2"), None, "older isn't marked here");
+        assert_eq!(newer_than_tested("R", ""), None);
+        assert_eq!(newer_than_tested("something else", "9.9"), None);
+        // herdr's and uv's come from the installer.
+        assert_eq!(tested("uv"), Some(crate::install::UV.0));
+        assert!(newer_than_tested("herdr", "99.0.0").is_some());
+    }
+
+    #[test]
+    fn every_tested_version_is_major_minor() {
+        for (name, v) in TESTED {
+            assert!(v.split('.').count() == 2 && v.split('.').all(|p| p.parse::<u32>().is_ok()), "{name}: {v}");
+        }
+    }
 
     #[test]
     fn checked_compares_the_sha256() {
