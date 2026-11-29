@@ -180,10 +180,12 @@ fn chunks_complete(mut data: &[u8]) -> bool {
             return rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n");
         }
         // Each chunk's data ends with CRLF; anything else is a broken reply, never a whole one.
-        if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
+        // A size no reply could have (it comes from the other end) is broken, not a panic.
+        let Some(end) = size.checked_add(2) else { return false };
+        if rest.len() < end || &rest[size..end] != b"\r\n" {
             return false;
         }
-        data = &rest[size + 2..];
+        data = &rest[end..];
     }
     false
 }
@@ -196,7 +198,7 @@ fn unchunk(mut data: &[u8]) -> Vec<u8> {
             break;
         }
         let start = eol + 2;
-        let end = (start + size).min(data.len());
+        let end = start.saturating_add(size).min(data.len());
         out.extend_from_slice(&data[start..end]);
         data = &data[(end + 2).min(data.len())..];
     }
@@ -1137,6 +1139,9 @@ mod tests {
         assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n").as_bytes()));
         assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n0\r\n").as_bytes()));
         assert!(reply_complete(format!("{chunked}4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").as_bytes()));
+        // A chunk size no reply could have is broken, without overflowing.
+        assert!(!reply_complete(format!("{chunked}ffffffffffffffff\r\nWiki\r\n0\r\n\r\n").as_bytes()));
+        assert!(unchunk(b"ffffffffffffffff\r\nWiki\r\n0\r\n\r\n").len() <= 16);
         // A chunk whose data doesn't end with CRLF is broken, not whole.
         assert!(!reply_complete(format!("{chunked}4\r\nWikiXX0\r\n\r\n").as_bytes()));
         // Without a length, only the server closing the connection ends it.
