@@ -55,7 +55,10 @@ fn gather() -> Value {
         let found = if in_herdr { console::session(lang, ws.as_deref()) } else { Err(String::new()) };
         let entry = match found {
             Ok((pane, s)) => {
-                let rules = crate::profile::session_rules(Path::new(s.get("dir").str().unwrap_or("")), &s);
+                let dir = Path::new(s.get("dir").str().unwrap_or(""));
+                let rules = crate::profile::session_rules(dir, &s);
+                // What the user allowed for the rest of this session (balanced only).
+                let allows = if rules.access == "balanced" { crate::profile::session_allows(dir) } else { Vec::new() };
                 let (sensitive, acc, out) = (rules.sensitive, rules.access, rules.output);
                 let version = s.get(if lang == "python" { "python_version" } else { "r_version" }).clone();
                 obj(vec![("running", true.into()), ("pane", pane.into()), ("session", s.get("id").clone()),
@@ -64,7 +67,8 @@ fn gather() -> Value {
                          // A session from before this field was written: unknown.
                          ("sql", s.get("sql").clone()),
                          ("sensitive", sensitive.into()), ("access", acc.into()), ("output", out.into()),
-                         ("profile", rules.profile.into())])
+                         ("profile", rules.profile.into()),
+                         ("allowed", Value::Arr(allows.iter().map(|k| Value::from(k.as_str())).collect()))])
             }
             Err(why) => {
                 let mut v = vec![("running", false.into())];
@@ -137,6 +141,10 @@ fn words(ctx: &Value) -> String {
                 Value::Bool(false) => tr("SQL: no (needs duckdb)", "SQL: no (falta duckdb)").into(),
                 _ => tr("SQL: unknown", "SQL: no se sabe").into(),
             });
+            let allows: Vec<String> = c.get("allowed").arr().iter().filter_map(|k| k.str().map(String::from)).collect();
+            if !allows.is_empty() {
+                parts.push(trf!("allowed this session: {}", "permitido en esta sesión: {}", crate::profile::allows_words(&allows)));
+            }
             if c.get("sensitive") == &Value::Bool(true) {
                 parts.push(trf!("sensitive: agents {}, {}", "sensible: los agentes {}, {}",
                                 access_words(c.get("access").str().unwrap_or("ask")),

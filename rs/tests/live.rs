@@ -537,23 +537,69 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert_eq!(code, 0, "{text}");
     assert!(request.contains("write.csv") && request.contains("\"why\""), "{request}");
     assert!(target.exists(), "the approved write didn't run");
-    // Deleting one, refused: nothing runs.
+    assert!(request.contains("\"allow\":\"writing files\""), "the popup should offer `a` for a write: {request}");
+    // `a` on the popup: it runs, and writing files stops asking for the rest of the session.
+    let second = live.dir.join("second.csv");
+    let write2 = format!("write.csv(data.frame(b = 2), \"{}\")", second.display());
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&write2]));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains("\"allow\":\"writing files\""), "the popup didn't offer `a`: {request}");
+    assert!(second.exists(), "the write allowed for the session didn't run");
+    let third = live.dir.join("third.csv");
+    let write3 = format!("write.csv(data.frame(c = 3), \"{}\")", third.display());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| done_tx.send(live.eval(&[&write3])).unwrap());
+        let (code, text) = done_rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("a write asked again after `a` allowed writing files for the session")
+        });
+        assert_eq!(code, 0, "{text}");
+    });
+    assert!(third.exists());
+    let profile = live.run("corral", &["profile", "--json"]);
+    assert!(profile.contains("\"session_allows\":[\"files\"]"), "{profile}");
+    // Deleting one still asks, without `a`: refused, nothing runs.
     let kept = live.dir.join("kept.txt");
     std::fs::write(&kept, "keep me").unwrap();
     let delete = format!("unlink(\"{}\")", kept.display());
-    let (code, text) = std::thread::scope(|s| {
+    let ((code, text), request) = std::thread::scope(|s| {
         let asking = s.spawn(|| live.eval(&[&delete]));
-        live.answer_popup(&[], "refuse");
-        asking.join().unwrap()
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
     });
     assert_eq!(code, 3, "{text}");
     assert!(kept.exists(), "a refused request ran");
-    // The audit log: an empty risk for what ran unasked, the reason for what asked.
+    assert!(request.contains("deletes files") && !request.contains("\"allow\""), "{request}");
+    // corral profile --forget: writing asks again.
+    live.run("corral", &["profile", "--forget"]);
+    let fourth = live.dir.join("fourth.csv");
+    let write4 = format!("write.csv(data.frame(d = 4), \"{}\")", fourth.display());
+    let (code, text) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&write4]));
+        live.answer_popup(&[], "run");
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 0, "{text}");
+    // The audit log: an empty risk for what ran unasked, the reason for what asked, what
+    // the user allowed for the session and what ran because of it, with the session.
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     let lines: Vec<&str> = audit.lines().filter(|l| l.contains("\"access\":\"balanced\"")).collect();
-    assert!(lines.iter().any(|l| l.contains("sort(x)") && l.contains("\"risk\":[]")), "{audit}");
-    assert!(lines.iter().any(|l| l.contains("write.csv") && l.contains("\"decision\":\"ran\"") && l.contains("write.csv\"]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("sort(x)") && l.contains("\"risk\":[]") && l.contains("\"session\":")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("out.csv") && l.contains("\"decision\":\"ran\"") && l.contains("\"asked\":true")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("second.csv") && l.contains("\"granted\":[\"files\"]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("third.csv") && l.contains("\"allowed\":[\"files\"]") && !l.contains("\"asked\"")), "{audit}");
     assert!(lines.iter().any(|l| l.contains("unlink") && l.contains("\"decision\":\"refused\"")), "{audit}");
+    // The digest of the session: what ran unasked, your decisions, what you allowed.
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("What agents did in this R session"), "{summary}");
+    assert!(summary.contains("7 requests") && summary.contains("3 approved by you") && summary.contains("1 refused"), "{summary}");
+    assert!(summary.contains("You allowed for the rest of the session") && summary.contains("writing files"), "{summary}");
+    assert!(summary.contains("refused      deletes files: unlink"), "{summary}");
 }
 
 /// Past its timeout the agent stops waiting, but the code keeps running and its

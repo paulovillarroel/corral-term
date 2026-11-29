@@ -16,7 +16,7 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const KITTY_TERMINALS: [&str; 3] = ["wezterm", "kitty", "ghostty"];
@@ -563,6 +563,53 @@ pub fn front_command(title: &str, wait: f64, extra: &str) -> Option<Command> {
     env::windows_env(&mut cmd);
     Some(cmd)
 }
+
+/// A notice on your desktop, outside herdr: Windows' notifications from WSL
+/// (lib/notify.ps1), macOS's, or notify-send on a Linux desktop. Started and left to
+/// finish on its own, so it never holds up the caller; nothing where there is no desktop
+/// (a server over ssh), and nothing with CORRAL_BROWSER=print, which opens no windows.
+pub fn desktop_notice(title: &str, body: &str) {
+    if std::env::var("CORRAL_BROWSER").as_deref() == Ok("print") {
+        return;
+    }
+    let windows = (std::env::var_os("WSL_DISTRO_NAME").is_some() && env::which("powershell.exe").is_some())
+        .then(|| std::fs::read_to_string(env::repo().join("lib/notify.ps1")).ok()).flatten()
+        .map(|script| {
+            let quote = |s: &str| s.replace('\'', "''");
+            let command = format!("& {{ {script} }} -Title '{}' -Body '{}'", quote(title), quote(body));
+            let utf16: Vec<u8> = command.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64(&utf16)]).current_dir("/mnt/c");
+            env::windows_env(&mut cmd);
+            cmd
+        });
+    let cmd = windows.or_else(|| {
+        if cfg!(target_os = "macos") {
+            let mut c = Command::new("osascript");
+            c.args(["-l", "JavaScript", "-e", MAC_NOTICE, title, body]);
+            Some(c)
+        } else if (std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()) && env::which("notify-send").is_some() {
+            let mut c = Command::new("notify-send");
+            c.args(["--app-name=Corral", title, body]);
+            Some(c)
+        } else {
+            None
+        }
+    });
+    let Some(mut cmd) = cmd else { return };
+    if let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// macOS's notification, with the title and the body as arguments (never in the script).
+const MAC_NOTICE: &str = r#"function run(argv) {
+  const app = Application.currentApplication();
+  app.includeStandardAdditions = true;
+  app.displayNotification(argv[1], { withTitle: argv[0], soundName: "Glass" });
+}"#;
 
 /// Windows opens windows from background processes behind the active one: wait
 /// for Mirador's window and bring it forward (WSL only; best effort). With

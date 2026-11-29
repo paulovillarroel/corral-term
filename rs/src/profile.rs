@@ -138,6 +138,49 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
     rules
 }
 
+/// What you allowed for the rest of a console session from the approval popup (its `a`
+/// key): kinds of risk (crate::risk::allowable, writing files and installing packages)
+/// that stop asking in the balanced profile. They live in the session's folder, so a new
+/// session asks again; `corral profile --forget` asks again sooner.
+pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
+    let mut kinds: Vec<String> = env::read_json(&dir.join("allowed.json")).get("kinds").arr().iter()
+        .filter_map(|k| k.str()).filter(|k| crate::risk::allowable(k).is_some()).map(String::from).collect();
+    kinds.dedup();
+    kinds
+}
+
+/// Add `kinds` to what the session allows (only those that can be allowed).
+pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) {
+    let mut all = session_allows(dir);
+    for k in kinds.iter().filter(|k| crate::risk::allowable(k).is_some()) {
+        if !all.iter().any(|a| a == k) {
+            all.push(k.to_string());
+        }
+    }
+    env::write_json(&dir.join("allowed.json"), &obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect()))]));
+}
+
+/// What a session allows, in words: "writing files, installing packages".
+pub(crate) fn allows_words(kinds: &[String]) -> String {
+    kinds.iter().filter_map(|k| crate::risk::allowable(k)).collect::<Vec<_>>().join(", ")
+}
+
+/// `corral profile --forget`: the console in view asks again for everything it allowed.
+fn forget() -> Result<(), String> {
+    let s = console_here().ok_or(tr("no Corral console here", "aquí no hay una consola de Corral"))?;
+    let dir = PathBuf::from(s.get("dir").str().unwrap_or(""));
+    let had = session_allows(&dir);
+    let _ = std::fs::remove_file(dir.join("allowed.json"));
+    if had.is_empty() {
+        env::notify(tr("Nothing to forget", "Nada que olvidar"),
+                    tr("This session didn't allow anything for the rest of it.", "Esta sesión no permitió nada por el resto de ella."));
+    } else {
+        env::notify(tr("Asks again", "Vuelve a preguntar"),
+                    &trf!("This session asks again before {}.", "Esta sesión vuelve a preguntar antes de {}.", allows_words(&had)));
+    }
+    Ok(())
+}
+
 /// The rules for a session that would start in `folder` now.
 pub(crate) fn folder_rules(folder: &Path) -> Rules {
     combine(&env::config(), &[folder.to_path_buf()], false)
@@ -153,7 +196,7 @@ fn console_folder() -> Option<PathBuf> {
 
 /// The console the palette speaks of: the one in view, and only in this workspace (with
 /// none here, pick_session falls back to another workspace's, which isn't this one).
-fn console_here() -> Option<Value> {
+pub(crate) fn console_here() -> Option<Value> {
     let s = crate::console::pick_session()?;
     match env::current_workspace().filter(|_| env::in_herdr()) {
         Some(ws) if s.get("workspace_id").str() != Some(ws.as_str()) => None,
@@ -349,8 +392,8 @@ fn project_folder(given: Option<&String>) -> Result<PathBuf, String> {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral profile [open|balanced|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --json",
-       "uso: corral profile [open|balanced|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --json")
+    tr("usage: corral profile [open|balanced|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --forget | --json",
+       "uso: corral profile [open|balanced|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --forget | --json")
 }
 
 /// What a profile means, for the notice and the approval popup.
@@ -371,12 +414,15 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
         println!("{}", usage());
         return Ok(());
     }
-    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !["--project", "--clear", "--json"].contains(&a.as_str())) {
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !["--project", "--clear", "--json", "--forget"].contains(&a.as_str())) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", usage()));
     }
     let project = args.iter().any(|a| a == "--project");
     let clear = args.iter().any(|a| a == "--clear");
     let json = args.iter().any(|a| a == "--json");
+    if args.iter().any(|a| a == "--forget") {
+        return if args.len() == 1 { forget() } else { Err(usage().into()) };
+    }
     let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let name = rest.first().map(|s| s.as_str()).filter(|n| PROFILES.iter().any(|(p, _, _)| p == n));
     // With --project, what follows the profile (or stands alone) is the folder.
@@ -455,6 +501,8 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
         Value::Obj(p) => p.iter().map(|(k, v)| obj(vec![("folder", k.as_str().into()), ("profile", v.clone())])).collect(),
         _ => Vec::new(),
     };
+    // What the console in view allows for the rest of its session (the popup's `a`).
+    let allows = console_here().map(|s| session_allows(Path::new(s.get("dir").str().unwrap_or("")))).unwrap_or_default();
     if json {
         println!("{}", obj(vec![
             ("global", global.profile.into()),
@@ -462,6 +510,7 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
             ("project", rules.project.as_ref().map(|(d, n)| obj(vec![("folder", d.as_str().into()), ("profile", n.as_str().into())])).unwrap_or(Value::Null)),
             ("profile", rules.profile.into()), ("access", rules.access.into()), ("output", rules.output.into()), ("sensitive", rules.sensitive.into()),
             ("projects", Value::Arr(projects)),
+            ("session_allows", Value::Arr(allows.iter().map(|k| Value::from(k.as_str())).collect())),
         ]).to_json());
         return Ok(());
     }
@@ -471,6 +520,10 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
         None => println!("{}", trf!("This project ({}): no profile of its own", "Este proyecto ({}): sin perfil propio", short(&here))),
     }
     println!("{}", trf!("Here: {} · {}", "Aquí: {} · {}", shown(rules.profile), meaning(rules.profile)));
+    if !allows.is_empty() {
+        println!("{}", trf!("This session also allows, without asking: {} (corral profile --forget asks again)",
+                            "Esta sesión además permite, sin preguntar: {} (corral profile --forget vuelve a preguntar)", allows_words(&allows)));
+    }
     if !projects.is_empty() {
         println!("\n{}", tr("Projects with a profile:", "Proyectos con perfil:"));
         for p in &projects {

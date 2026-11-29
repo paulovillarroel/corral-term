@@ -1,10 +1,13 @@
 //! `corral _approve`: the popups that ask you about an agent's request.
 //!
 //! - approve (before): the code exactly as it will run, when `corral config agents
-//!   ask` is set or the session is marked sensitive (`corral_sensitive()`). Control
-//!   and invisible characters show (␛, ␍, <U+202E>), with a warning, and long lines
-//!   wrap: nothing the terminal would hide or cut stays out of sight.
-//!   Enter or y runs it; n, Esc or q refuses.
+//!   ask` is set or the session is marked sensitive (`corral_sensitive()`), and in the
+//!   balanced profile when the code is risky, with why. Control and invisible
+//!   characters show (␛, ␍, <U+202E>), with a warning, and long lines wrap: nothing the
+//!   terminal would hide or cut stays out of sight.
+//!   Enter or y runs it; n, Esc or q refuses. When all it asks about can be allowed for
+//!   the rest of the session (writing files, installing packages), a runs it and stops
+//!   asking about those until the session ends.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
 //!   gets only its structure.
@@ -66,6 +69,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // In the balanced profile, why this request asks: what crate::risk found in it.
     let why: Vec<String> = r.get("why").arr().iter().filter_map(|w| w.str().map(String::from)).collect();
     let why = (!why.is_empty()).then(|| trf!("Asks because it {}", "Pregunta porque {}", why.join("; ")));
+    // What `a` would allow for the rest of the session, when the request offers it.
+    let allow = r.get("allow").str().filter(|_| !(reviewing || changing)).map(String::from);
     let plots = r.get("plots").num().unwrap_or(0.0) as usize;
     if reviewing && plots > 0 {
         body += &format!("\n\n{}", trf!("+ {plots} new plot(s), shared as PNG if you share this", "+ {plots} gráfico(s) nuevo(s), que se comparten como PNG si compartes esto"));
@@ -86,6 +91,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The lines cut to the popup's width, with each line's number on its first row.
     let mut rows_for: (usize, Vec<(Option<usize>, String)>) = (usize::MAX, Vec::new());
 
+    let answer_session = || {
+        let _ = std::fs::write(&decision, "run-session");
+    };
     let answer = |yes: bool| {
         let word = match (reviewing, changing, yes) {
             (_, true, true) => "allow",
@@ -178,7 +186,14 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             } else {
                 (tr("run it", "ejecutarlo"), tr("refuse", "rechazarlo"))
             };
-            f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {}{BOLD}n{RESET}{} {no}{more}{RESET}", rows.saturating_sub(1),
+            // `a` says what it allows, or, when the line would be too long, just that it allows.
+            let session = allow.as_ref().map(|what| {
+                let long = trf!("run it, and allow {what} this session", "ejecutarlo y permitir {what} en esta sesión");
+                let plain = format!("Enter {yes}   a {long}   n {no}{more}");
+                let words = if plain.chars().count() <= w { long } else { tr("allow this session", "permitir en esta sesión").to_string() };
+                format!("{}{BOLD}a{RESET}{} {words}   ", c.text, c.muted)
+            }).unwrap_or_default();
+            f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {session}{}{BOLD}n{RESET}{} {no}{more}{RESET}", rows.saturating_sub(1),
                           c.text, c.muted, c.text, c.muted);
             out(&f);
         }
@@ -188,7 +203,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             continue;
         };
-        let answering = matches!(key.as_str(), "enter" | "y" | "Y" | "n" | "N" | "esc" | "q" | "quit");
+        let answering = matches!(key.as_str(), "enter" | "y" | "Y" | "n" | "N" | "esc" | "q" | "quit" | "a" | "A");
         if answering && opened.elapsed() < GUARD {
             continue; // typed for the pane you were in, before this popup showed up
         }
@@ -199,6 +214,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             "n" | "N" | "esc" | "q" | "quit" => {
                 answer(false);
+                return Ok(());
+            }
+            "a" | "A" if allow.is_some() => {
+                answer_session();
                 return Ok(());
             }
             "down" | "j" => top += 1,

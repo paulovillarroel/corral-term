@@ -223,6 +223,10 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("output-full", Group::Security, "Results: full", "Resultados: completos"),
     ("output-review", Group::Security, "Results: you review them first", "Resultados: los revisas tú primero"),
     ("output-structure", Group::Security, "Results: only the structure, without values", "Resultados: solo la estructura, sin valores"),
+    ("audit-summary", Group::Security, "Audit: what the agents did in this session", "Auditoría: lo que hicieron los agentes en esta sesión"),
+    ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
+    ("approval-notice-on", Group::Security, "Approvals: a notice when one waits (on your desktop too)", "Aprobaciones: un aviso cuando una espera (también en tu escritorio)"),
+    ("approval-notice-off", Group::Security, "Approvals: no notice, only the popup", "Aprobaciones: sin aviso, solo la ventana"),
     ("audit-30", Group::Security, "Audit: keep the log 30 days", "Auditoría: guardar el registro 30 días"),
     ("audit-90", Group::Security, "Audit: keep the log 90 days (the default)", "Auditoría: guardar el registro 90 días (lo predeterminado)"),
     ("audit-365", Group::Security, "Audit: keep the log a year", "Auditoría: guardar el registro un año"),
@@ -340,12 +344,18 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
         Some(a) => a.split_whitespace().next().unwrap_or("").to_string(),
         None => env::first_agent(|cmd| env::which(cmd).is_some()).unwrap_or("none").to_string(),
     };
-    mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent);
+    let notice = env::config().get("approval_notice").str() != Some("off");
+    let allows = crate::profile::console_here()
+        .map(|s| crate::profile::session_allows(std::path::Path::new(s.get("dir").str().unwrap_or(""))))
+        .unwrap_or_default();
+    mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows);
 }
 
 /// mark_in_effect, given what is in effect: the profile and project, the audit log's
 /// days (None: forever) and the agent's command.
-fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64>, agent: &str) {
+/// `notice`: whether a waiting approval gets a notice; `allows`: what the console in view
+/// allowed for the rest of its session.
+fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64>, agent: &str, notice: bool, allows: &[String]) {
     let (global, console) = (now.global, now.console);
     let same = global == console;
     let active = tr("● active", "● activo");
@@ -409,6 +419,18 @@ fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64
                         p => trf!("Project {folder}: remove its profile (back to {})", "Proyecto {folder}: quitar su perfil (vuelve al {})", crate::profile::shown(p)),
                     };
                 }
+            }
+            // Only with something to forget: what the console in view allowed for its session.
+            "profile-forget" => {
+                if allows.is_empty() {
+                    continue;
+                }
+                let what = crate::profile::allows_words(allows);
+                e.desc = trf!("Requests: ask again before {what} (allowed for this session)",
+                              "Peticiones: volver a preguntar antes de {what} (permitido en esta sesión)");
+            }
+            "approval-notice-on" | "approval-notice-off" => {
+                e.current = if notice == id.ends_with("on") { "●" } else { "" };
             }
             _ => {
                 e.current = if let Some(a) = id.strip_prefix("agents-") {
@@ -1169,10 +1191,14 @@ mod tests {
     /// The Security and Agent entries as the palette lists them, marked for `now`:
     /// (id, mark, description).
     fn marked(now: &InEffect, audit: Option<i64>, agent: &str) -> Vec<(String, &'static str, String)> {
+        marked_with(now, audit, agent, true, &[])
+    }
+
+    fn marked_with(now: &InEffect, audit: Option<i64>, agent: &str, notice: bool, allows: &[String]) -> Vec<(String, &'static str, String)> {
         let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| matches!(a.1, Group::Security | Group::Agent)).map(|a| Entry {
             group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
         }).collect();
-        mark(&mut list, now, audit, agent);
+        mark(&mut list, now, audit, agent, notice, allows);
         list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current, e.desc)).collect()
     }
 
@@ -1193,7 +1219,7 @@ mod tests {
     fn the_palette_marks_what_is_in_effect() {
         let standard = InEffect { global: STANDARD, console: STANDARD, project: None };
         let list = marked(&standard, Some(90), "claude");
-        assert_eq!(on(&list), pairs(&[("profile-standard", "● active"), ("agents-ask", "●"), ("output-full", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
+        assert_eq!(on(&list), pairs(&[("profile-standard", "● active"), ("agents-ask", "●"), ("output-full", "●"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
         // Without a console here, no project entries: their action would have no folder.
         assert!(!list.iter().any(|(id, _, _)| id.starts_with("profile-project")), "{list:?}");
         // Kept forever: no audit entry is in effect; a shell in the agent's pane.
@@ -1203,10 +1229,20 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_offers_to_forget_only_what_the_session_allowed() {
+        let standard = InEffect { global: STANDARD, console: STANDARD, project: None };
+        assert!(!marked(&standard, Some(90), "claude").iter().any(|(id, _, _)| id == "profile-forget"));
+        let list = marked_with(&standard, Some(90), "claude", false, &["files".to_string()]);
+        let forget = list.iter().find(|(id, _, _)| id == "profile-forget").expect("the entry shows");
+        assert!(forget.2.contains("writing files"), "{forget:?}");
+        assert!(on(&list).contains(&("approval-notice-off".into(), "●")) && !on(&list).iter().any(|(id, _)| id == "approval-notice-on"));
+    }
+
+    #[test]
     fn a_mix_that_is_no_profile_shows_as_custom() {
         let review = mix("ask", "review", "custom");
         let list = marked(&InEffect { global: review, console: review, project: None }, Some(30), "codex");
-        assert_eq!(on(&list), pairs(&[("profile-custom", "● active"), ("agents-ask", "●"), ("output-review", "●"), ("audit-30", "●"), ("agent-codex", "●")]));
+        assert_eq!(on(&list), pairs(&[("profile-custom", "● active"), ("agents-ask", "●"), ("output-review", "●"), ("approval-notice-on", "●"), ("audit-30", "●"), ("agent-codex", "●")]));
         assert!(list[0].2.contains("you review results"), "{:?}", list[0]);
         assert_eq!(list[1].0, "profile-open");
     }
@@ -1218,7 +1254,7 @@ mod tests {
         let list = marked(&InEffect { global: OPEN, console: SENSITIVE, project: project(Some("sensitive"), Some("sensitive"), OPEN) }, Some(90), "claude");
         assert_eq!(on(&list), pairs(&[("profile-open", "● global"), ("profile-sensitive", "● active"), ("profile-project-sensitive", "●"),
                                       ("agents-ask", "● active"), ("agents-on", "● global"), ("output-full", "● global"),
-                                      ("output-structure", "● active"), ("audit-90", "●"), ("agent-claude", "●")]));
+                                      ("output-structure", "● active"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
         // A standard project under an open global profile: the standard profile is active.
         let list = marked(&InEffect { global: OPEN, console: STANDARD, project: project(Some("standard"), Some("standard"), OPEN) }, Some(90), "claude");
         let profiles: Vec<_> = on(&list).into_iter().filter(|(id, _)| id.starts_with("profile-")).collect();

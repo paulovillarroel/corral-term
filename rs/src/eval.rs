@@ -5,9 +5,10 @@
 //! in view or was quit is started or brought into view first.
 //!
 //! What agents may do is the user's call, and Corral enforces it here, whatever the
-//! agent was told: `corral config agents off|ask|on` (off refuses, ask shows every
-//! request in a popup first, see approve.rs, and is the default; on runs it without
-//! asking) and `corral config agent_output
+//! agent was told: `corral config agents off|ask|balanced|on` (off refuses; ask shows
+//! every request in a popup first, see approve.rs; balanced, the default, shows only
+//! those crate::risk finds risky, minus what the user allowed for the rest of the
+//! session; on runs it without asking) and `corral config agent_output
 //! full|review|structure` (review shows you the result before the agent gets it;
 //! structure returns no values, only whether it worked and the shape of the
 //! objects). A session marked with corral_sensitive() is always ask, plus review or
@@ -45,8 +46,18 @@ struct Opts {
     check: bool,
     replace: bool,
     /// In the balanced profile, what in the code needs approval (crate::risk), for the
-    /// audit log: empty when it ran without asking. None in the other profiles.
+    /// audit log: empty when there was nothing risky. None in the other profiles.
     risk: Option<Vec<String>>,
+    /// Kinds of risk it didn't ask about, because the user allowed them for the session.
+    allowed: Vec<String>,
+    /// Kinds the user allowed for the rest of the session on this request (the popup's `a`).
+    granted: Vec<String>,
+    /// Whether the approval popup asked the user about it, and why (the reasons it showed
+    /// in the balanced profile).
+    asked: bool,
+    why: Vec<String>,
+    /// The console session it ran in, for `corral audit --summary`.
+    session: Option<String>,
 }
 
 fn usage() -> &'static str {
@@ -56,7 +67,8 @@ fn usage() -> &'static str {
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
-                       max_chars: 20000, check: false, replace: false, risk: None };
+                       max_chars: 20000, check: false, replace: false, risk: None,
+                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -202,8 +214,24 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
         ("output", output.into()),
         ("code", code.into()),
     ]);
+    let list = |v: &[String]| Value::Arr(v.iter().map(|r| Value::from(r.as_str())).collect());
     if let Some(risk) = &o.risk {
-        e.set("risk", Value::Arr(risk.iter().map(|r| Value::from(r.as_str())).collect()));
+        e.set("risk", list(risk));
+    }
+    if !o.allowed.is_empty() {
+        e.set("allowed", list(&o.allowed));
+    }
+    if !o.granted.is_empty() {
+        e.set("granted", list(&o.granted));
+    }
+    if o.asked {
+        e.set("asked", true.into());
+    }
+    if !o.why.is_empty() {
+        e.set("why", list(&o.why));
+    }
+    if let Some(sid) = &o.session {
+        e.set("session", sid.as_str().into());
     }
     e
 }
@@ -218,7 +246,14 @@ pub(crate) enum NoAnswer {
 /// Open one of Corral's question popups (approve.rs) and wait for the answer:
 /// true for yes (run it, share it). herdr shows one popup at a time, so while the
 /// user has another one open (the palette, a viewer), wait for it instead of failing.
-pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<bool, NoAnswer> {
+pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value) -> Result<bool, NoAnswer> {
+    ask_user_for(edir, rid, entrypoint, request).map(|word| matches!(word.as_str(), "run" | "run-session" | "share" | "allow"))
+}
+
+/// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
+/// for the rest of the session), refuse, share, keep, allow.
+fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<String, NoAnswer> {
+    let notice = waiting_notice(entrypoint, request.get("lang").str());
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
     let decision = edir.join(format!("{rid}.{entrypoint}.decision"));
     request.set("kind", entrypoint.into());
@@ -234,14 +269,51 @@ pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, mut request: Va
             Err(e) => return Err(NoAnswer::Failed(e)),
         }
     }
+    // Unanswered for a while, the user may be in another window: tell them, once.
+    let notice_at = Instant::now() + NOTICE_AFTER;
+    let mut noticed = !notices_on();
     while Instant::now() < end {
         if let Ok(answer) = std::fs::read_to_string(&decision) {
-            return Ok(matches!(answer.trim(), "run" | "share" | "allow"));
+            return Ok(answer.trim().to_string());
+        }
+        if !noticed && Instant::now() >= notice_at {
+            noticed = true;
+            let (title, body) = &notice;
+            let _ = herdr::call("notification.show", obj(vec![("title", title.as_str().into()), ("body", body.as_str().into()),
+                                                              ("sound", "request".into())]));
+            crate::plots::desktop_notice(title, body);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = std::fs::write(&decision, "expired"); // the popup sees it and closes
     Err(NoAnswer::Timeout)
+}
+
+/// How long a question waits before Corral tells you about it outside its popup.
+const NOTICE_AFTER: Duration = Duration::from_secs(10);
+
+/// Whether a question that waits gets a notice (`corral config approval_notice`, on by default).
+fn notices_on() -> bool {
+    env::config().get("approval_notice").str() != Some("off")
+}
+
+/// The notice for a question nobody has answered yet: what kind of question, never its
+/// code or its result, which a notification can show on a locked screen.
+fn waiting_notice(entrypoint: &str, lang: Option<&str>) -> (String, String) {
+    let lang = match lang {
+        Some("python") => "Python",
+        Some("sql") => "SQL",
+        _ => "R",
+    };
+    let body = match entrypoint {
+        "review" => tr("A result waits for your review before the agent gets it. Answer in herdr.",
+                       "Un resultado espera tu revisión antes de llegar al agente. Responde en herdr.").to_string(),
+        "setting" => tr("It wants to change one of Corral's rules. Answer in herdr.",
+                        "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
+        _ if lang == "SQL" => tr("It wants to run SQL in your session. Answer in herdr.", "Quiere ejecutar SQL en tu sesión. Responde en herdr.").to_string(),
+        _ => trf!("It wants to run code in your {lang} console. Answer in herdr.", "Quiere ejecutar código en tu consola de {lang}. Responde en herdr."),
+    };
+    (tr("Corral: an agent is waiting for you", "Corral: un agente te espera").to_string(), body)
 }
 
 /// An agent asks to loosen the harness (`corral config agents on`, say):
@@ -273,13 +345,31 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
     }
 }
 
-/// Ask before the code runs; true when the user lets it run.
-fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String]) -> Result<bool, String> {
+/// The user's answer to the approval popup.
+#[derive(PartialEq)]
+enum Approval {
+    Run,
+    /// Run it, and stop asking about its kinds of risk for the rest of the session.
+    RunForSession,
+    Refused,
+}
+
+/// Ask before the code runs. `offer`: the kinds of risk the popup's `a` would allow for
+/// the rest of the session (empty: no `a`).
+fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[&str]) -> Result<Approval, String> {
     let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    ask_user(edir, rid, "approve", request).map_err(|why| match why {
+    let words: Vec<&str> = offer.iter().filter_map(|k| crate::risk::allowable(k)).collect();
+    if !words.is_empty() {
+        request.set("allow", words.join(tr(" and ", " e ")).into());
+    }
+    ask_user_for(edir, rid, "approve", request).map(|word| match word.as_str() {
+        "run" => Approval::Run,
+        "run-session" if !offer.is_empty() => Approval::RunForSession,
+        _ => Approval::Refused,
+    }).map_err(|why| match why {
         NoAnswer::Busy => tr("another Corral window stayed open in herdr, so the user couldn't be asked; nothing ran",
                              "otra ventana de Corral siguió abierta en herdr, así que no pude preguntarle al usuario; no se ejecutó nada").into(),
         NoAnswer::Failed(e) => trf!("couldn't ask the user ({e}); nothing ran", "no pude preguntarle al usuario ({e}); no se ejecutó nada"),
@@ -430,18 +520,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // (a sensitive session always asks and never gives full output): crate::profile.
     let rules = crate::profile::session_rules(&sdir, &session);
     let (access, output_mode) = (rules.access, rules.output);
+    o.session = Some(sid.clone()).filter(|s| !s.is_empty());
     let secs = now() as u64;
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
     // balanced: only code that reaches outside the session, hides what it runs or
-    // destroys work waits for approval, with the reasons on the popup and in the log.
-    let why = if access == "balanced" { crate::risk::reasons(&written, &written_lang) } else { Vec::new() };
+    // destroys work waits for approval, with the reasons on the popup and in the log;
+    // not what the user allowed for the rest of this session (the popup's `a`).
+    let found = if access == "balanced" { crate::risk::reasons(&written, &written_lang) } else { Vec::new() };
+    let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
+    let (skipped, asking): (Vec<_>, Vec<_>) = found.iter().partition(|r| allows.iter().any(|a| a == r.kind));
     if access == "balanced" {
-        o.risk = Some(why.clone());
+        o.risk = Some(found.iter().map(|r| r.text.clone()).collect());
+        o.allowed = skipped.iter().map(|r| r.kind.to_string()).collect();
     }
+    let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
+    // `a` only when all it asks about can be allowed: never for one that also deletes.
+    let offer: Vec<&str> = if !asking.is_empty() && asking.iter().all(|r| crate::risk::allowable(r.kind).is_some()) {
+        asking.iter().map(|r| r.kind).collect()
+    } else {
+        Vec::new()
+    };
     if access == "ask" || !why.is_empty() {
-        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why) {
-            Ok(true) => {}
-            Ok(false) => {
+        o.asked = true;
+        o.why = why.clone();
+        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer) {
+            Ok(Approval::Run) => {}
+            Ok(Approval::RunForSession) => {
+                crate::profile::allow_for_session(&sdir, &offer);
+                o.granted = offer.iter().map(|k| k.to_string()).collect();
+            }
+            Ok(Approval::Refused) => {
                 audit::record(audit_entry(&o, &code, access, output_mode, "refused"));
                 println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",
                                   "[corral] el usuario rechazó esta petición: no se ejecutó nada. No la repitas salvo que te lo pida."));
@@ -665,7 +773,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{access_from, prints_something};
+    use super::{access_from, prints_something, waiting_notice};
 
     #[test]
     fn asks_unless_told_otherwise() {
@@ -675,6 +783,16 @@ mod tests {
         assert_eq!(access_from(Some("yes")), "ask");
         assert_eq!(access_from(Some("on")), "on");
         assert_eq!(access_from(Some("off")), "off");
+    }
+
+    #[test]
+    fn a_waiting_notice_says_what_kind_of_question_and_never_the_code() {
+        let (title, body) = waiting_notice("approve", Some("python"));
+        assert!(title.contains("waiting for you"), "{title}");
+        assert!(body.contains("code in your Python console") && body.contains("herdr"), "{body}");
+        assert!(waiting_notice("approve", Some("sql")).1.contains("SQL"));
+        assert!(waiting_notice("review", Some("r")).1.contains("review"));
+        assert!(waiting_notice("setting", None).1.contains("rules"));
     }
 
     #[test]

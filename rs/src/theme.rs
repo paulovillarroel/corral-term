@@ -733,7 +733,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
                                          ("images", &["auto", "kitty", "symbols"]), ("mirador_window", &["right", "free"]),
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "off"]),
-                                         ("terminal_tab", &["on", "off"])];
+                                         ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"])];
     if let Some((_, values)) = allowed.iter().find(|(k, _)| k == key) {
         if !values.contains(&value.as_str()) {
             let mut v = values.to_vec();
@@ -757,6 +757,8 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         ("checkpoints", "off") => Some((tr("Checkpoints: off", "Respaldos: desactivados").to_string(), tr("A crash loses the session's objects. Copies of consoles that have ended are deleted now; each running console deletes its own at its next command.", "Una caída pierde los objetos de la sesión. Los respaldos de consolas que terminaron se borran ahora; cada consola abierta borra el suyo en su próximo comando.").to_string())),
         ("start", "r") => Some((tr("Corral starts with R", "Corral parte con R").to_string(), tr("New layouts open the R console and an R draft.", "Los layouts nuevos abren la consola de R y un borrador de R.").to_string())),
         ("start", "python") => Some((tr("Corral starts with Python", "Corral parte con Python").to_string(), tr("New layouts open the Python console and a Python draft.", "Los layouts nuevos abren la consola de Python y un borrador de Python.").to_string())),
+        ("approval_notice", "on") => Some((tr("Approvals: with a notice", "Aprobaciones: con aviso").to_string(), tr("When a request waits 10 seconds for your answer, herdr shows a notice with a sound, and so does your desktop, without the code.", "Cuando una petición espera tu respuesta 10 segundos, herdr muestra un aviso con sonido, y también tu escritorio, sin el código.").to_string())),
+        ("approval_notice", "off") => Some((tr("Approvals: no notice", "Aprobaciones: sin aviso").to_string(), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.").to_string())),
         ("terminal_tab", "on") => Some((tr("Terminal tab: on", "Pestaña terminal: activada").to_string(), tr("A new layout opens a tab named terminal next to it, with a shell in the project folder.", "Un layout nuevo abre junto a él una pestaña llamada terminal, con una shell en la carpeta del proyecto.").to_string())),
         ("terminal_tab", "off") => Some((tr("Terminal tab: off", "Pestaña terminal: desactivada").to_string(), tr("New layouts open without the terminal tab; corral layout --shell adds a shell next to the variables.", "Los layouts nuevos abren sin la pestaña terminal; corral layout --shell agrega una shell junto a las variables.").to_string())),
         ("telemetry", "on") => Some((tr("Install count: on", "Conteo de instalaciones: activado").to_string(), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país).").to_string())),
