@@ -16,10 +16,19 @@
 
 use crate::i18n::tr;
 
-/// Why a request needs your approval in the balanced profile: one line per kind of
-/// risk, naming what was found ("writes or deletes files: write.csv"). Empty when it
-/// can run without asking. `lang` is the language of `code`: r, python or sql.
-pub fn reasons(code: &str, lang: &str) -> Vec<String> {
+/// One reason a request needs your approval in the balanced profile: its kind (`files`,
+/// `network`…, what the audit log and the session's allowances keep) and the line the
+/// popup shows, naming what was found ("writes or moves files: write.csv").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reason {
+    pub kind: &'static str,
+    pub text: String,
+}
+
+/// Why a request needs your approval in the balanced profile: one reason per kind of
+/// risk. Empty when it can run without asking. `lang` is the language of `code`: r,
+/// python or sql.
+pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
     let found = match lang {
         "sql" => sql_findings(code),
         "python" => python_findings(code),
@@ -34,12 +43,26 @@ pub fn reasons(code: &str, lang: &str) -> Vec<String> {
         }
     }
     out.sort_by_key(|(k, _)| *k as u8);
-    out.into_iter().map(|(kind, what)| format!("{}: {}", kind.words(), what.join(", "))).collect()
+    out.into_iter().map(|(kind, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")) }).collect()
+}
+
+/// The kinds you can allow for the rest of a session from the popup, and what the popup
+/// calls them: writing files and installing packages, which an analysis repeats (each
+/// saved plot, each package) and which undo easily. Never deleting files, system commands,
+/// the network, credentials, sending data out, hidden code, removing objects, choices
+/// that can bias the analysis or SQL that changes data: each of those asks every time.
+pub fn allowable(kind: &str) -> Option<&'static str> {
+    match kind {
+        "files" => Some(tr("writing files", "escribir archivos")),
+        "packages" => Some(tr("installing packages", "instalar paquetes")),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Files,
+    Deletes,
     System,
     Network,
     Packages,
@@ -55,7 +78,8 @@ enum Kind {
 impl Kind {
     fn words(self) -> &'static str {
         match self {
-            Kind::Files => tr("writes, moves or deletes files", "escribe, mueve o borra archivos"),
+            Kind::Files => tr("writes or moves files", "escribe o mueve archivos"),
+            Kind::Deletes => tr("deletes files", "borra archivos"),
             Kind::System => tr("runs system commands", "ejecuta comandos del sistema"),
             Kind::Network => tr("reaches the network", "se conecta a la red"),
             Kind::Packages => tr("installs or removes packages", "instala o quita paquetes"),
@@ -66,6 +90,23 @@ impl Kind {
             Kind::Dynamic => tr("runs code it builds or hides", "ejecuta código que arma u oculta"),
             Kind::Destroys => tr("removes objects or ends the session", "borra objetos o termina la sesión"),
             Kind::Bias => tr("drops, invents or samples data, which can bias the analysis", "descarta, inventa o muestrea datos, lo que puede sesgar el análisis"),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Kind::Files => "files",
+            Kind::Deletes => "deletes",
+            Kind::System => "system",
+            Kind::Network => "network",
+            Kind::Packages => "packages",
+            Kind::Environment => "environment",
+            Kind::Database => "database",
+            Kind::Secrets => "secrets",
+            Kind::Exports => "exports",
+            Kind::Dynamic => "dynamic",
+            Kind::Destroys => "destroys",
+            Kind::Bias => "bias",
         }
     }
 }
@@ -242,14 +283,15 @@ fn string_findings(strings: &[String], out: &mut Findings) {
 /// is write_csv); the packages after them are matched whole.
 const R_CALLS: &[(Kind, &[&str])] = &[
     (Kind::Files, &["write.csv", "write.csv2", "write.table", "write.xlsx", "write_xlsx", "writeLines", "writeBin", "writeChar", "write",
-                    "saveRDS", "save", "save.image", "sink", "file.create", "file.remove", "file.rename", "file.copy", "file.append",
-                    "file.symlink", "file.link", "unlink", "dir.create", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "fwrite",
+                    "saveRDS", "save", "save.image", "sink", "file.create", "file.rename", "file.copy", "file.append",
+                    "file.symlink", "file.link", "dir.create", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "fwrite",
                     "write_csv", "write_csv2", "write_tsv", "write_delim", "write_rds", "write_lines", "write_file", "write_excel_csv",
                     "write_parquet", "write_feather", "write_ipc_file", "write_ipc_stream", "write_dataset", "write_sav", "write_dta",
                     "write_sas", "write_xpt", "write_json", "write_ods", "saveWorkbook", "ggsave", "png", "pdf", "jpeg", "svg", "tiff",
                     "bmp", "cairo_pdf", "cairo_ps", "postscript", "svglite", "dev.copy", "dev.print", "saveWidget", "render", "knit",
-                    "zip", "unzip", "untar", "tar", "file_delete", "dir_delete", "file_move", "file_copy", "file_create", "dir_create",
+                    "zip", "unzip", "untar", "tar", "file_move", "file_copy", "file_create", "dir_create",
                     "file_chmod", "link_create", "file_touch"]),
+    (Kind::Deletes, &["file.remove", "unlink", "file_delete", "dir_delete"]),
     (Kind::System, &["system", "system2", "shell", "shell.exec", ".Internal", ".Call", ".External", ".C", ".Fortran", "dyn.load"]),
     (Kind::Network, &["download.file", "url", "curl", "curl_download", "curl_fetch_memory", "socketConnection"]),
     (Kind::Packages, &["install.packages", "remove.packages", "update.packages", "install_github", "install_cran", "install_local",
@@ -457,8 +499,8 @@ const PY_METHODS: &[(Kind, &[&str])] = &[
     (Kind::Files, &["to_csv", "to_parquet", "to_excel", "to_pickle", "to_feather", "to_hdf", "to_stata", "to_orc", "to_file",
                     "write_csv", "write_parquet", "write_ipc", "write_ipc_stream", "write_json", "write_ndjson", "write_excel",
                     "write_avro", "write_delta", "write_table", "write_dataset", "sink_parquet", "sink_csv", "sink_ipc", "sink_ndjson",
-                    "savefig", "save", "savez", "savez_compressed", "savetxt", "tofile", "write_text", "write_bytes", "unlink", "rmdir",
-                    "mkdir", "makedirs", "touch", "symlink_to", "hardlink_to", "dump", "write", "writelines"]),
+                    "savefig", "save", "savez", "savez_compressed", "savetxt", "tofile", "write_text", "write_bytes", "mkdir", "makedirs", "touch", "symlink_to", "hardlink_to", "dump", "write", "writelines"]),
+    (Kind::Deletes, &["unlink", "rmdir"]),
     (Kind::Database, &["to_sql", "write_database"]),
     (Kind::Exports, &["to_clipboard"]),
 ];
@@ -472,8 +514,9 @@ const PY_BIAS_FUNCTIONS: &[&str] = &["SimpleImputer", "KNNImputer", "IterativeIm
 
 /// Module functions, by their full dotted name.
 const PY_FUNCTIONS: &[(Kind, &[&str])] = &[
-    (Kind::Files, &["os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.rename", "os.renames", "os.replace", "os.mkdir",
-                    "os.makedirs", "os.chmod", "os.chown", "os.symlink", "os.link", "os.truncate", "os.utime"]),
+    (Kind::Deletes, &["os.remove", "os.unlink", "os.rmdir", "os.removedirs", "shutil.rmtree"]),
+    (Kind::Files, &["os.rename", "os.renames", "os.replace", "os.mkdir", "os.makedirs", "os.chmod", "os.chown", "os.symlink",
+                    "os.link", "os.truncate", "os.utime"]),
     (Kind::System, &["os.system", "os.popen", "os.startfile", "os.fork", "os.posix_spawn", "get_ipython"]),
     (Kind::Environment, &["os.chdir", "os.putenv", "os.unsetenv", "os.environ.update", "os.environ.pop", "os.environ.setdefault",
                           "os.environ.clear"]),
@@ -813,7 +856,7 @@ mod tests {
         assert_eq!(kinds("write.csv(df, \"out.csv\")", "r"), [Kind::Files]);
         assert_eq!(kinds("readr::write_csv(df, 'out.csv')", "r"), [Kind::Files]);
         assert_eq!(kinds("cat(x, file = \"log.txt\")", "r"), [Kind::Files]);
-        assert_eq!(kinds("sapply(list.files(), unlink)", "r"), [Kind::Files]);
+        assert_eq!(kinds("sapply(list.files(), unlink)", "r"), [Kind::Deletes]);
         assert_eq!(kinds("system(\"ls\")", "r"), [Kind::System]);
         assert_eq!(kinds("processx::run(\"ls\")", "r"), [Kind::System]);
         assert_eq!(kinds("x <- read.csv(\"https://example.org/a.csv\")", "r"), [Kind::Network]);
@@ -851,7 +894,8 @@ mod tests {
         assert_eq!(kinds("fig.savefig('a.png')", "python"), [Kind::Files]);
         assert_eq!(kinds("with open('out.txt', 'w') as f:\n    f.write(s)", "python"), [Kind::Files]);
         assert_eq!(kinds("open(p, mode='a')", "python"), [Kind::Files]);
-        assert_eq!(kinds("shutil.rmtree('build')", "python"), [Kind::Files]);
+        assert_eq!(kinds("shutil.rmtree('build')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("shutil.copy('a.csv', 'b.csv')", "python"), [Kind::Files]);
         assert_eq!(kinds("subprocess.run(['ls'])", "python"), [Kind::System]);
         assert_eq!(kinds("os.system('ls')", "python"), [Kind::System]);
         assert_eq!(kinds("!ls -la", "python"), [Kind::System]);
@@ -916,8 +960,27 @@ mod tests {
     fn reasons_say_what_and_why() {
         let r = reasons("write.csv(a, 'a.csv'); write.csv(b, 'b.csv'); system('ls')", "r");
         assert_eq!(r.len(), 2, "{r:?}");
-        assert!(r[0].ends_with(": write.csv"), "{r:?}");
-        assert!(r[1].ends_with(": system"), "{r:?}");
+        assert_eq!((r[0].kind, r[1].kind), ("files", "system"));
+        assert!(r[0].text.ends_with(": write.csv"), "{r:?}");
+        assert!(r[1].text.ends_with(": system"), "{r:?}");
         assert!(reasons("summary(fit)", "r").is_empty());
+    }
+
+    #[test]
+    fn deleting_is_not_writing() {
+        assert_eq!(kinds("file.remove('a.csv')", "r"), [Kind::Deletes]);
+        assert_eq!(kinds("fs::dir_delete('out')", "r"), [Kind::Deletes]);
+        assert_eq!(kinds("file.rename('a.csv', 'b.csv')", "r"), [Kind::Files]);
+        assert_eq!(kinds("os.remove('a.csv')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("Path('a.csv').unlink()", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("Path('out').mkdir()", "python"), [Kind::Files]);
+    }
+
+    #[test]
+    fn only_writing_files_and_installing_packages_can_be_allowed_for_a_session() {
+        let allowed: Vec<&str> = ["files", "deletes", "system", "network", "packages", "environment", "database", "secrets",
+                                  "exports", "dynamic", "destroys", "bias"].into_iter().filter(|k| allowable(k).is_some()).collect();
+        assert_eq!(allowed, ["files", "packages"]);
+        assert_eq!(reasons("install.packages('dplyr')", "r")[0].kind, "packages");
     }
 }

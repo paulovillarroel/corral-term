@@ -1,7 +1,9 @@
 //! The local audit log: every request an agent makes with `corral eval` (what it
 //! ran, in which console, whether you approved it, what came back), one JSON line
 //! each in ~/.local/state/corral/audit.jsonl. Nothing leaves your machine.
-//! `corral audit` shows the latest ones; `--json` prints the lines as they are.
+//! `corral audit` shows the latest ones; `--json` prints the lines as they are;
+//! `--summary` sums up a session: what ran without asking, what you approved, allowed
+//! for the rest of the session or refused, and why each one asked.
 //! Entries older than `corral config audit_days` (90 by default) go away.
 
 use crate::env;
@@ -81,23 +83,42 @@ pub fn record(mut entry: Value) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json]", "uso: corral audit [--last N] [--json]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today]",
+       "uso: corral audit [--last N] [--json] | corral audit --summary [--today]")
 }
 
-/// `corral audit [--last N] [--json]`.
-pub fn run(args: &[String]) -> Result<(), String> {
-    let (mut last, mut raw) = (20usize, false);
+/// `corral audit [--last N] [--json]`, `corral audit --summary [--today]`; `corral _audit
+/// --summary` is the palette's popup.
+pub fn run(args: &[String], popup: bool) -> Result<(), String> {
+    let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--last" => last = it.next().and_then(|n| n.parse().ok()).ok_or(usage())?,
             "--json" => raw = true,
+            "--summary" => sum = true,
+            "--today" => today = true,
             "-h" | "--help" => {
                 println!("{}", usage());
                 return Ok(());
             }
             other => return Err(trf!("unknown option {other}\n{}", "opción desconocida {other}\n{}", usage())),
         }
+    }
+    if sum {
+        // From the palette there is no terminal to print to: a popup has one.
+        if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
+            return crate::vars::open_popup("audit", &[]);
+        }
+        print!("{}", summary(today));
+        if popup {
+            println!("\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+        return Ok(());
+    }
+    if today {
+        return Err(usage().into());
     }
     let text = std::fs::read_to_string(file()).unwrap_or_default();
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -128,9 +149,149 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The digest `corral audit --summary` prints: for the console in view's session, or,
+/// with `today` or without a console that made requests, for today's.
+fn summary(today: bool) -> String {
+    let text = std::fs::read_to_string(file()).unwrap_or_default();
+    let entries: Vec<Value> = text.lines().filter_map(|l| json::parse(l).ok()).collect();
+    let session = if today { None } else { crate::profile::console_here() };
+    let sid = session.as_ref().and_then(|s| s.get("id").str().map(String::from));
+    let mine: Vec<&Value> = entries.iter().filter(|e| sid.is_some() && e.get("session").str() == sid.as_deref()).collect();
+    if let (Some(s), false) = (&session, mine.is_empty()) {
+        let lang = if s.get("lang").str() == Some("python") || !s.get("python_version").is_null() { "Python" } else { "R" };
+        let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
+        let title = trf!("What agents did in this {lang} session ({cwd})", "Lo que hicieron los agentes en esta sesión de {lang} ({cwd})");
+        return digest(&title, &mine);
+    }
+    let (y, mo, d, ..) = env::local_now();
+    let day = format!("{y:04}-{mo:02}-{d:02}");
+    let todays: Vec<&Value> = entries.iter().filter(|e| e.get("time").str().is_some_and(|t| t.starts_with(&day))).collect();
+    let mut title = trf!("What agents did today ({day}), in every console", "Lo que hicieron los agentes hoy ({day}), en todas las consolas");
+    if !today && session.is_some() {
+        title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
+    }
+    digest(&title, &todays)
+}
+
+/// Whether the user was asked about an entry: the popup showed it (newer entries say so),
+/// they refused it or didn't answer, or, before entries said so, every request asked.
+fn was_asked(e: &Value) -> bool {
+    e.get("asked") == &Value::Bool(true)
+        || matches!(e.get("decision").str(), Some("refused") | Some("not approved"))
+        || (e.get("asked").is_null() && e.get("access").str() == Some("ask") && e.get("decision").str() == Some("ran"))
+}
+
+/// The digest of `entries`, oldest first, under `title`.
+fn digest(title: &str, entries: &[&Value]) -> String {
+    let mut out = format!("{title}\n");
+    if entries.is_empty() {
+        out += tr("\nNo agent requests.\n", "\nNo hay peticiones de agentes.\n");
+        return out;
+    }
+    let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..16)).unwrap_or("").to_string();
+    let decision = |e: &Value| e.get("decision").str().unwrap_or("").to_string();
+    let ran = entries.iter().filter(|e| decision(e) == "ran").count();
+    let asked: Vec<&&Value> = entries.iter().filter(|e| was_asked(e)).collect();
+    let approved = asked.iter().filter(|e| decision(e) == "ran").count();
+    let refused = entries.iter().filter(|e| decision(e) == "refused").count();
+    let unanswered = entries.iter().filter(|e| decision(e) == "not approved").count();
+    let errors = entries.iter().filter(|e| decision(e) == "ran" && e.get("status").str() == Some("error")).count();
+    let other = entries.len() - ran - refused - unanswered;
+    let mut counts = vec![trf!("{} ran without asking", "{} sin preguntar", ran - approved)];
+    counts.push(trf!("{approved} approved by you", "{approved} aprobadas por ti"));
+    if refused > 0 {
+        counts.push(trf!("{refused} refused", "{refused} rechazadas"));
+    }
+    if unanswered > 0 {
+        counts.push(trf!("{unanswered} unanswered", "{unanswered} sin respuesta"));
+    }
+    if other > 0 {
+        counts.push(trf!("{other} didn't run (blocked, a busy console…)", "{other} no corrieron (bloqueadas, consola ocupada…)"));
+    }
+    let span = match (entries.first(), entries.last()) {
+        (Some(a), Some(b)) if time(a) != time(b) => trf!(", {} to {}", ", de {} a {}", time(a), time(b)),
+        (Some(a), _) => trf!(", at {}", ", a las {}", time(a)),
+        _ => String::new(),
+    };
+    out += &trf!("\n{} requests{span}: {}", "\n{} peticiones{span}: {}", entries.len(), counts.join(", "));
+    if errors > 0 {
+        out += &trf!(" · {errors} ended in an error", " · {errors} terminaron con error");
+    }
+    out += "\n";
+    // What you allowed for the rest of the session, and what ran because of it.
+    let granted: Vec<(String, Vec<String>)> = entries.iter()
+        .filter(|e| !e.get("granted").arr().is_empty())
+        .map(|e| (time(e), e.get("granted").arr().iter().filter_map(|k| k.str().map(String::from)).collect()))
+        .collect();
+    let by_allowance = entries.iter().filter(|e| !e.get("allowed").arr().is_empty()).count();
+    if !granted.is_empty() {
+        out += &format!("\n{}\n", tr("You allowed for the rest of the session", "Permitiste por el resto de la sesión"));
+        for (t, kinds) in &granted {
+            out += &format!("  {t}  {}\n", crate::profile::allows_words(kinds));
+        }
+        if by_allowance > 0 {
+            out += &trf!("  {by_allowance} request(s) ran without asking because of it\n",
+                         "  {by_allowance} petición(es) corrieron sin preguntar por eso\n");
+        }
+    }
+    // Your decisions, the latest ones, each with why it asked and its code's first line.
+    const SHOWN: usize = 12;
+    if !asked.is_empty() {
+        out += &format!("\n{}\n", tr("Your decisions", "Tus decisiones"));
+        if asked.len() > SHOWN {
+            out += &trf!("  … {} earlier ones: corral audit --last {}\n", "  … {} anteriores: corral audit --last {}\n",
+                         asked.len() - SHOWN, entries.len());
+        }
+        for e in asked.iter().skip(asked.len().saturating_sub(SHOWN)) {
+            let what = match decision(e).as_str() {
+                "ran" if e.get("status").str() == Some("error") => tr("approved, error", "aprobada, con error"),
+                "ran" => tr("approved", "aprobada"),
+                "refused" => tr("refused", "rechazada"),
+                _ => tr("no answer", "sin respuesta"),
+            };
+            let why: Vec<&str> = e.get("why").arr().iter().filter_map(|w| w.str()).collect();
+            let why = if why.is_empty() { tr("every request asks", "cada petición pregunta").to_string() } else { why.join("; ") };
+            out += &format!("  {}  {what:<12} {why}\n", time(e));
+            let code = e.get("code").str().unwrap_or("");
+            let mut first = code.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            if code.trim().lines().count() > 1 {
+                first += " …";
+            }
+            let first: String = if first.chars().count() > 90 { first.chars().take(89).collect::<String>() + "…" } else { first };
+            out += &format!("         {first}\n");
+        }
+    }
+    out += &format!("\n{}\n", tr("Every request, with its code: corral audit (--json for every field).",
+                                 "Cada petición, con su código: corral audit (--json para todos los campos)."));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_summary_counts_and_lists_your_decisions() {
+        let lines = [
+            r#"{"decision":"ran","access":"balanced","risk":[],"code":"summary(fit)","status":"ok","time":"2026-11-29 14:02:10"}"#,
+            r#"{"decision":"ran","access":"balanced","risk":["writes or moves files: write.csv"],"asked":true,"why":["writes or moves files: write.csv"],"granted":["files"],"code":"write.csv(m, 'm.csv')","status":"ok","time":"2026-11-29 14:31:00"}"#,
+            r#"{"decision":"ran","access":"balanced","risk":["writes or moves files: ggsave"],"allowed":["files"],"code":"ggsave('p.png')","status":"ok","time":"2026-11-29 14:35:00"}"#,
+            r#"{"decision":"refused","access":"balanced","asked":true,"why":["deletes files: unlink"],"code":"unlink('out',
+ recursive = TRUE)","time":"2026-11-29 14:44:00"}"#,
+            r#"{"decision":"ran","access":"ask","code":"x <- 1","status":"error","time":"2026-11-29 14:48:00"}"#,
+        ];
+        let entries: Vec<Value> = lines.iter().map(|l| json::parse(l).unwrap()).collect();
+        let refs: Vec<&Value> = entries.iter().collect();
+        let d = digest("Session", &refs);
+        assert!(d.contains("5 requests, 14:02 to 14:48: 2 ran without asking, 2 approved by you, 1 refused"), "{d}");
+        assert!(d.contains("1 ended in an error"), "{d}");
+        assert!(d.contains("14:31  writing files") && d.contains("1 request(s) ran without asking because of it"), "{d}");
+        assert!(d.contains("14:31  approved     writes or moves files: write.csv"), "{d}");
+        assert!(d.contains("14:44  refused      deletes files: unlink") && d.contains("unlink('out', …"), "{d}");
+        assert!(d.contains("14:48  approved, error every request asks"), "{d}");
+        assert!(!d.contains("summary(fit)"), "requests that ran without asking aren't listed: {d}");
+        assert!(digest("Empty", &[]).contains("No agent requests."));
+    }
 
     #[test]
     fn days_count_from_1970() {

@@ -213,6 +213,33 @@ contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "agent_output", "structure"]
 
 # How long the audit log (what agents ran, and what came back) is kept.
+# What the agents did in the console's session: the digest of the audit log.
+[[actions]]
+id = "audit-summary"
+title = "Corral: what the agents did in this session"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "audit", "--summary"]
+
+# What the approval popup's `a` allowed for the rest of the session, asked again.
+[[actions]]
+id = "profile-forget"
+title = "Corral: ask again for what this session allowed"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "profile", "--forget"]
+
+# A notice outside herdr (and its sound) when an approval waits 10 seconds.
+[[actions]]
+id = "approval-notice-on"
+title = "Corral: tell me when an approval waits"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "approval_notice", "on"]
+
+[[actions]]
+id = "approval-notice-off"
+title = "Corral: no notice when an approval waits, only the popup"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "approval_notice", "off"]
+
 [[actions]]
 id = "audit-30"
 title = "Corral: keep the audit log 30 days"
@@ -418,6 +445,14 @@ height = "80%"
 command = ["../rs/target/release/corral", "_keys"]
 
 # What an agent sees here: consoles, SQL and its rules (corral context).
+[[panes]]
+id = "audit"
+title = "Corral: what the agents did"
+placement = "popup"
+width = "84%"
+height = "70%"
+command = ["../rs/target/release/corral", "_audit", "--summary"]
+
 [[panes]]
 id = "context"
 title = "Corral: what your agent sees"
