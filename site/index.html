@@ -155,12 +155,12 @@
         <p>When your agent runs code in your session, it goes through <code>corral eval</code>: the code is typed into the console you are looking at, and its objects, tables and plots stay there for both of you to inspect and build on. Corral Harness is the set of rules around each request that makes this joint work safe, enforced in Corral's own code, whatever the model was told. Commands an agent runs with its own tools, outside Corral, are up to its own permissions.</p>
         <ul class="points">
           <li><b>In plain sight</b><span>you watch each request run in your console, one at a time</span></li>
-          <li><b>Your call</b><span>the agent works freely; anything with consequences waits for your yes, showing the exact code and why it asks</span></li>
+          <li><b>Your call</b><span>the agent works freely; anything with consequences waits for your yes, showing the exact code and why it asks, with a notice if you are in another window</span></li>
           <li><b>What it reads</b><span>full results, your review first, or only their structure</span></li>
           <li><b>Profiles</b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
           <li><b>It knows the rules</b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
           <li><b>No loosening</b><span>an agent can't give itself more room: that needs your yes too</span></li>
-          <li><b>Recorded</b><span>every request, and every change it asks for, in a local audit log</span></li>
+          <li><b>Recorded</b><span>every request, and every change it asks for, in a local audit log, with a digest of each session</span></li>
           <li><b>Any agent</b><span>Claude Code, Codex, Gemini, opencode: shell commands and an open Agent Skills skill</span></li>
         </ul>
         <p class="more-links"><a href="docs/agents.html#the-agent-harness">How the harness works</a><a href="docs/security.html">Security model</a></p>
@@ -493,7 +493,7 @@
       <ul class="points">
         <li><b>The session</b><span>the agent works in your live session, not in a script you run again to get its objects back</span></li>
         <li><b>A harness</b><span>no chat and no model of its own: the agent you already use, with rules around it</span></li>
-        <li><b>Seen, approved</b><span>every request is typed in your console, and by default waits for your approval</span></li>
+        <li><b>Seen, and your call</b><span>every request is typed in your console; by default, those with consequences wait for your approval and say why</span></li>
         <li><b>Light</b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
         <li><b>Where it fits</b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
       </ul>
