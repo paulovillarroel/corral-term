@@ -98,8 +98,8 @@
     <table>
     <thead><tr><th>Control</th><th>What it decides</th><th>Details</th></tr></thead>
     <tbody>
-    <tr><td><code>corral profile open|standard|sensitive</code></td><td>Both of the next two in one step, for all your work or for one project folder; the stricter wins</td><td><a href="profiles.html">Security profiles</a></td></tr>
-    <tr><td><code>agents</code>: <code>ask</code>, <code>on</code>, <code>off</code></td><td>Whether each request waits for your approval, runs at once, or doesn't run</td><td><a href="security.html#access-levels">Access levels</a></td></tr>
+    <tr><td><code>corral profile open|balanced|standard|sensitive</code></td><td>Both of the next two in one step, for all your work or for one project folder; the stricter wins</td><td><a href="profiles.html">Security profiles</a></td></tr>
+    <tr><td><code>agents</code>: <code>balanced</code>, <code>ask</code>, <code>on</code>, <code>off</code></td><td>Whether only risky requests wait for your approval, each one does, they run at once, or they don't run</td><td><a href="security.html#access-levels">Access levels</a></td></tr>
     <tr><td><code>agent_output</code>: <code>full</code>, <code>review</code>, <code>structure</code></td><td>What comes back: everything, what you choose to share, or only the shape of results</td><td><a href="security.html#restricted-output">Restricted output</a>, <a href="security.html#review-mode">Review mode</a></td></tr>
     <tr><td><code>corral_sensitive()</code></td><td>One session stricter than the rest, until that console ends</td><td><a href="security.html#sensitive-sessions">Sensitive sessions</a></td></tr>
     <tr><td><code>audit_days</code></td><td>How long the audit log keeps each request (90 days by default)</td><td><a href="security.html#audit-log">Audit log</a></td></tr>
