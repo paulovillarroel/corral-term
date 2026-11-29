@@ -70,7 +70,7 @@ Exit codes:
 
 ## Plots
 
-Each new plot is saved as PNG and reported as `[corral] plot N saved to <path>`. Read that file to see the plot before describing or adjusting it. The user sees it in Mirador (it opens on the first plot of a session; `ctrl+b f` brings it to the front). In Python, matplotlib figures (and plotnine or seaborn, which draw with it) go to Mirador at the end of each request; don't call `plt.savefig` to show them. The current figure stays open between requests, so later code can add to it and Mirador redraws the same plot: start each new plot with `plt.subplots()` or `plt.figure()`.
+Each new plot is saved as PNG and reported as `[corral] plot N saved to <path>`. Read that file to see the plot before describing or adjusting it. If your code drew a plot and no such line came back, don't search for the image (in Corral's folders, temporary folders or caches) or save it somewhere to read it: tell the user the plot is in Mirador and that you couldn't see it, and describe it only from the data. The user sees it in Mirador (it opens on the first plot of a session; `ctrl+b f` brings it to the front). In Python, matplotlib figures (and plotnine or seaborn, which draw with it) go to Mirador at the end of each request; don't call `plt.savefig` to show them. The current figure stays open between requests, so later code can add to it and Mirador redraws the same plot: start each new plot with `plt.subplots()` or `plt.figure()`.
 
 Every drawing stays in the user's plot history. When you redraw to fix a plot your previous `corral eval` drew (labels overlapping, wrong scale, a typo), add `--replace`: the new version replaces your draft, so the user sees one plot instead of near-identical copies.
 
