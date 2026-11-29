@@ -87,10 +87,10 @@
     <ol>
       <li><strong>The agent asks.</strong> To look, <code>corral vars --json</code> and <code>corral context --json</code>, which run nothing. To run code, <code>corral eval</code>.</li>
       <li><strong>Corral works out the rules for that session:</strong> your global profile, the project's, and the session's own mark, the stricter winning. It reads the folder the session is in from the process itself, so a <code>setwd()</code> counts at once.</li>
-      <li><strong>You approve it, if the rules say so.</strong> With <code>ask</code>, a popup shows the exact code, which agent asks and what it will see back: <kbd>Enter</kbd> runs it, <kbd>n</kbd> refuses it, and with no answer in 5 minutes nothing runs. With <code>off</code>, nothing runs at all.</li>
+      <li><strong>You approve it, if the rules say so.</strong> With <code>balanced</code>, the default, only a risky request asks; with <code>ask</code>, every one. A popup shows the exact code, why it asks, which agent asks and what it will see back: <kbd>Enter</kbd> runs it, <kbd>n</kbd> refuses it, <kbd>a</kbd> runs it and allows writing files or installing packages for the rest of the session, and with no answer in 5 minutes nothing runs. After 10 seconds without an answer, herdr and your desktop tell you it waits. With <code>off</code>, nothing runs at all.</li>
       <li><strong>It runs where you see it.</strong> The code is typed into the console you are looking at, after a <code># corral eval</code> line, one request at a time; several agents queue.</li>
       <li><strong>The agent gets what the rules allow:</strong> everything printed, your review of it first, or only whether it worked and the shape of the objects. If the code moved the session into a stricter project, that request's result already comes back as the stricter project allows (its approval was asked under the old rules).</li>
-      <li><strong>It is recorded</strong> in the audit log on your machine: when, which agent, the code, and whether it ran.</li>
+      <li><strong>It is recorded</strong> in the audit log on your machine: when, which agent, the code, whether it ran, and why it asked. <code>corral audit --summary</code> sums up a session.</li>
     </ol>
 
     <h2 id="who-decides">Who decides what</h2>
@@ -102,6 +102,8 @@
     <tr><td><code>agents</code>: <code>balanced</code>, <code>ask</code>, <code>on</code>, <code>off</code></td><td>Whether only risky requests wait for your approval, each one does, they run at once, or they don't run</td><td><a href="security.html#access-levels">Access levels</a></td></tr>
     <tr><td><code>agent_output</code>: <code>full</code>, <code>review</code>, <code>structure</code></td><td>What comes back: everything, what you choose to share, or only the shape of results</td><td><a href="security.html#restricted-output">Restricted output</a>, <a href="security.html#review-mode">Review mode</a></td></tr>
     <tr><td><code>corral_sensitive()</code></td><td>One session stricter than the rest, until that console ends</td><td><a href="security.html#sensitive-sessions">Sensitive sessions</a></td></tr>
+    <tr><td><code>corral profile --forget</code></td><td>The session asks again for what you allowed with the popup's <kbd>a</kbd></td><td><a href="profiles.html#allow-session">Allow it for the rest of the session</a></td></tr>
+    <tr><td><code>approval_notice</code>: <code>on</code>, <code>off</code></td><td>Whether a request that waits 10 seconds for you gets a notice in herdr and on your desktop</td><td><a href="profiles.html#notice">When a request waits</a></td></tr>
     <tr><td><code>audit_days</code></td><td>How long the audit log keeps each request (90 days by default)</td><td><a href="security.html#audit-log">Audit log</a></td></tr>
     </tbody>
     </table>
@@ -114,7 +116,7 @@
       <li><strong>In plain sight.</strong> Nothing runs in a hidden process; characters that would hide part of the code are written out, in the console and in the popup.</li>
       <li><strong>One at a time.</strong> Requests to a console queue; several agents never interleave.</li>
       <li><strong>Bounded.</strong> The agent stops waiting after a time limit (the code keeps running in your console), and the output is clipped before it reaches the agent.</li>
-      <li><strong>Recorded.</strong> Every request, and every loosening of the rules an agent asked you for, in the local audit log: <code>corral audit</code>.</li>
+      <li><strong>Recorded.</strong> Every request, and every loosening of the rules an agent asked you for, in the local audit log: <code>corral audit</code>, and <code>corral audit --summary</code> for a session's digest.</li>
       <li><strong>Any agent.</strong> Claude Code, Codex, Gemini CLI, opencode or another: the harness is shell commands and a skill in the open Agent Skills format.</li>
     </ul>
 
