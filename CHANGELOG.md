@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **uv 0.13.10.** The uv the installer brings, and the version it checks yours against, move from 0.13.9 to 0.13.10, which fixes a low-severity advisory in how uv reads wheels ([GHSA-vjvj-3m3f-fgmm](https://github.com/astral-sh/uv/security/advisories/GHSA-vjvj-3m3f-fgmm): a ZIP whose sizes disagree could hide what it holds). Corral's own uv moves on the next `corral install` or update; a uv of yours older than 0.13.10 gets the usual question to update itself.
+
 ## 0.3.1
 
 R, Python and SQL are on equal footing: none is required, and none comes first. Anyone can install Corral from scratch: the installer brings everything, R included (through rig, with your password once), and asks only what it must. And Corral runs its own tested copies of Fresh, DuckDB and Air, so an update you make to yours doesn't change it.
