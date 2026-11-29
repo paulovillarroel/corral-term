@@ -63,6 +63,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     } else {
         r.get(if reviewing { "text" } else { "code" }).str().unwrap_or("").to_string()
     };
+    // In the balanced profile, why this request asks: what crate::risk found in it.
+    let why: Vec<String> = r.get("why").arr().iter().filter_map(|w| w.str().map(String::from)).collect();
+    let why = (!why.is_empty()).then(|| trf!("Asks because it {}", "Pregunta porque {}", why.join("; ")));
     let plots = r.get("plots").num().unwrap_or(0.0) as usize;
     if reviewing && plots > 0 {
         body += &format!("\n\n{}", trf!("+ {plots} new plot(s), shared as PNG if you share this", "+ {plots} gráfico(s) nuevo(s), que se comparten como PNG si compartes esto"));
@@ -101,9 +104,12 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn = (0, 0, usize::MAX);
+    // A line for the reasons and one for hidden characters: when both show, the code
+    // starts a line lower.
+    let extra = usize::from(why.is_some() && hidden);
     loop {
         let (cols, rows) = scr.size();
-        let area = rows.saturating_sub(7).max(1);
+        let area = rows.saturating_sub(7 + extra).max(1);
         let w = cols.saturating_sub(4);
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
         if rows_for.0 != text_w {
@@ -134,6 +140,11 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let mut f = String::from("\x1b[2J");
             f += &format!("\x1b[2;3H{}{BOLD}{}{RESET}", c.accent, clip(title, w));
             f += &format!("\x1b[3;3H{}{}{RESET}", c.muted, clip(&sub, w));
+            let mut line = 4;
+            if let Some(why) = &why {
+                f += &format!("\x1b[{line};3H{}{BOLD}{}{RESET}", c.accent, clip(why, w));
+                line += 1;
+            }
             if hidden {
                 let warn = if reviewing {
                     tr("⚠ This result has control or invisible characters: here they show as ␛, ␍ or <U+…>",
@@ -142,14 +153,14 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                     tr("⚠ This code has control or invisible characters: here they show as ␛, ␍ or <U+…>",
                        "⚠ Este código tiene caracteres de control o invisibles: aquí se ven como ␛, ␍ o <U+…>")
                 };
-                f += &format!("\x1b[4;3H{}{BOLD}{}{RESET}", c.accent, clip(warn, w));
+                f += &format!("\x1b[{line};3H{}{BOLD}{}{RESET}", c.accent, clip(warn, w));
             }
             for (i, (n, text)) in shown.iter().skip(top).take(area).enumerate() {
                 if numbered {
                     let n = n.map(|n| n.to_string()).unwrap_or_default();
-                    f += &format!("\x1b[{};3H{}{n:>numw$}{RESET}  {}{text}{RESET}", 5 + i, c.dim, c.text);
+                    f += &format!("\x1b[{};3H{}{n:>numw$}{RESET}  {}{text}{RESET}", 5 + extra + i, c.dim, c.text);
                 } else {
-                    f += &format!("\x1b[{};3H{}{text}{RESET}", 5 + i, c.text);
+                    f += &format!("\x1b[{};3H{}{text}{RESET}", 5 + extra + i, c.text);
                 }
             }
             let below = shown.len().saturating_sub(top + area);

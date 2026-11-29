@@ -3,9 +3,10 @@
 //! approve a request) and `agent_output` (what comes back), and `sensitive` also marks
 //! every session that starts in its project, as corral_sensitive() does.
 //!
-//!   open       agents on,  output full        public or synthetic data
-//!   standard   agents ask, output full        the default
-//!   sensitive  agents ask, output structure   personal or clinical data
+//!   open       agents on,       output full        public or synthetic data
+//!   balanced   agents balanced, output full        asks only for risky requests (crate::risk)
+//!   standard   agents ask,      output full        the default
+//!   sensitive  agents ask,      output structure   personal or clinical data
 //!
 //! The global profile writes `agents` and `agent_output`. A project's profile is kept
 //! in Corral's settings (`projects`, by folder), never in the repository, and applies to
@@ -18,14 +19,15 @@ use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::path::{Path, PathBuf};
 
-pub(crate) const PROFILES: [(&str, &str, &str); 3] = [
+pub(crate) const PROFILES: [(&str, &str, &str); 4] = [
     ("open", "on", "full"),
+    ("balanced", "balanced", "full"),
     ("standard", "ask", "full"),
     ("sensitive", "ask", "structure"),
 ];
 
 fn access_rank(a: &str) -> u8 {
-    match a { "off" => 0, "on" => 2, _ => 1 }
+    match a { "off" => 0, "on" => 3, "balanced" => 2, _ => 1 }
 }
 
 /// The stricter of two output modes.
@@ -38,13 +40,14 @@ fn output_rank(o: &str) -> u8 {
 }
 
 fn profile_rank(name: &str) -> u8 {
-    match name { "sensitive" => 0, "standard" => 1, _ => 2 }
+    match name { "sensitive" => 0, "standard" => 1, "balanced" => 2, _ => 3 }
 }
 
 /// A profile's name in the user's language.
 pub(crate) fn shown(name: &str) -> &'static str {
     match name {
         "open" => tr("open", "abierto"),
+        "balanced" => tr("balanced", "equilibrado"),
         "standard" => tr("standard", "estándar"),
         "sensitive" => tr("sensitive", "sensible"),
         _ => tr("custom", "a medida"),
@@ -317,6 +320,7 @@ pub(crate) fn sync_herdr(cfg: &Value) {
 pub(crate) fn mix_in_words(access: &str, output: &str) -> String {
     let a = match access {
         "on" => tr("run without asking", "ejecutan sin preguntar"),
+        "balanced" => tr("ask only for risky requests", "preguntan solo por lo riesgoso"),
         "off" => tr("can't run code", "no ejecutan código"),
         _ => tr("ask", "preguntan"),
     };
@@ -345,14 +349,16 @@ fn project_folder(given: Option<&String>) -> Result<PathBuf, String> {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral profile [open|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --json",
-       "uso: corral profile [open|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --json")
+    tr("usage: corral profile [open|balanced|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --json",
+       "uso: corral profile [open|balanced|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --json")
 }
 
 /// What a profile means, for the notice and the approval popup.
 fn meaning(name: &str) -> &'static str {
     match name {
         "open" => tr("Agents run code without asking and see full results.", "Los agentes ejecutan código sin preguntar y ven los resultados completos."),
+        "balanced" => tr("Agents do the work without asking; a request waits for your approval when it writes or deletes files, runs system commands, reaches the network, installs packages, changes the working folder, reads credentials, sends data out, hides what it runs, removes objects, drops, imputes or samples data it keeps, or is SQL that isn't a query. They see full results.",
+                         "Los agentes hacen el trabajo sin preguntar; una petición espera tu aprobación cuando escribe o borra archivos, ejecuta comandos del sistema, se conecta a la red, instala paquetes, cambia la carpeta de trabajo, lee credenciales, saca datos, oculta lo que ejecuta, borra objetos, descarta, imputa o muestrea datos que conserva, o es SQL que no es una consulta. Ven los resultados completos."),
         "sensitive" => tr("Each request waits for your approval, results come back without values, every session is sensitive, and neither Corral nor herdr connects to the internet of its own accord.",
                           "Cada petición espera tu aprobación, los resultados vuelven sin valores, cada sesión es sensible, y ni Corral ni herdr se conectan a internet por su cuenta."),
         _ => tr("Each request waits for your approval; agents see full results.", "Cada petición espera tu aprobación; los agentes ven los resultados completos."),

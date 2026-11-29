@@ -177,6 +177,12 @@ contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "agents", "on"]
 
 [[actions]]
+id = "agents-balanced"
+title = "Corral: agents ask only for risky requests"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "agents", "balanced"]
+
+[[actions]]
 id = "agents-ask"
 title = "Corral: agents ask before each request"
 contexts = ["global", "workspace", "tab", "pane"]
@@ -309,6 +315,12 @@ id = "profile-open"
 title = "Corral: open profile"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "profile", "open"]
+
+[[actions]]
+id = "profile-balanced"
+title = "Corral: balanced profile"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "profile", "balanced"]
 
 [[actions]]
 id = "profile-standard"

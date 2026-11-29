@@ -1051,6 +1051,25 @@ fn bring_rig() -> Option<PathBuf> {
     Some(exe)
 }
 
+/// New installations start in the balanced profile: only risky requests wait for your
+/// approval. One from before it, which never set `agents`, asked for every request; an
+/// update keeps that, written out, instead of loosening it unasked.
+fn keep_approvals(before: &Value) {
+    let mut cfg = env::config();
+    if !keeps_ask(before, &cfg) {
+        return;
+    }
+    cfg.set("agents", "ask".into());
+    crate::theme::write_config(&cfg);
+    step(tr("approvals as they were: every agent request asks (corral profile balanced asks only for risky ones)",
+            "aprobaciones como estaban: cada petición de un agente pregunta (corral profile balanced pregunta solo por lo riesgoso)"), State::Ok);
+}
+
+/// An update (the install record has a version) whose settings never chose `agents`.
+fn keeps_ask(before: &Value, cfg: &Value) -> bool {
+    before.get("version").str().is_some() && cfg.get("agents").str().is_none()
+}
+
 /// Where a uv came from. uv's own installer leaves a receipt naming the folder it wrote
 /// to, and `uv self update` works only for that copy. The uv Corral brings (bring_uv) is
 /// a plain file in ~/.local/bin that Corral marks (uv_mark), and follows Corral as its
@@ -2283,6 +2302,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
     let before = env::read_json(&manifest());
+    keep_approvals(&before);
     let mut done = Value::obj();
     done.set("version", VERSION.into());
     let (y, mo, d, h, mi, _) = env::local_now();
@@ -3019,6 +3039,16 @@ mod tests {
         let mut none = json::parse(r#"{"theme":"dark"}"#).unwrap();
         set_formatter(&mut none, "/x/air");
         assert_eq!(none, json::parse(r#"{"theme":"dark"}"#).unwrap());
+    }
+
+    /// An update from before the balanced default keeps every request asking; a new
+    /// installation, or settings that chose, are left as they are.
+    #[test]
+    fn an_update_keeps_its_approvals() {
+        let old = json::parse(r#"{"version":"0.3.2"}"#).unwrap();
+        assert!(keeps_ask(&old, &json::parse("{}").unwrap()));
+        assert!(!keeps_ask(&old, &json::parse(r#"{"agents":"on"}"#).unwrap()), "a choice stays");
+        assert!(!keeps_ask(&Value::obj(), &json::parse("{}").unwrap()), "a new installation starts balanced");
     }
 
     /// A program of yours gets the command that updates it, by where it lives.

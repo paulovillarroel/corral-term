@@ -44,6 +44,9 @@ struct Opts {
     max_chars: usize,
     check: bool,
     replace: bool,
+    /// In the balanced profile, what in the code needs approval (crate::risk), for the
+    /// audit log: empty when it ran without asking. None in the other profiles.
+    risk: Option<Vec<String>>,
 }
 
 fn usage() -> &'static str {
@@ -53,7 +56,7 @@ fn usage() -> &'static str {
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
-                       max_chars: 20000, check: false, replace: false };
+                       max_chars: 20000, check: false, replace: false, risk: None };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -143,8 +146,10 @@ fn not_run(o: &Opts, code: &str, access: &str, output: &str, why: &str, exit: i3
     fail(exit, msg)
 }
 
-/// off, ask (the default) or on: `corral config agents`. Anything but an explicit
-/// `on` asks, so a missing or mistyped setting never runs code unseen.
+/// off, ask, balanced (the default) or on: `corral config agents`. balanced asks only
+/// for what crate::risk finds in the code; a mistyped setting asks for everything, so a
+/// typo never loosens the rules. An installation from before balanced keeps ask
+/// (install::keep_approvals).
 fn access_mode() -> &'static str {
     access_from(env::config().get("agents").str())
 }
@@ -166,6 +171,7 @@ pub(crate) fn access_from(setting: Option<&str>) -> &'static str {
     match setting {
         Some("off") => "off",
         Some("on") => "on",
+        Some("balanced") | None => "balanced",
         _ => "ask",
     }
 }
@@ -187,7 +193,7 @@ fn audit_entry(o: &Opts, code: &str, access: &str, output: &str, decision: &str)
 }
 
 fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str) -> Value {
-    obj(vec![
+    let mut e = obj(vec![
         ("decision", decision.into()),
         ("lang", asked_lang(o).into()),
         ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
@@ -195,7 +201,11 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
         ("access", access.into()),
         ("output", output.into()),
         ("code", code.into()),
-    ])
+    ]);
+    if let Some(risk) = &o.risk {
+        e.set("risk", Value::Arr(risk.iter().map(|r| Value::from(r.as_str())).collect()));
+    }
+    e
 }
 
 /// Why the user couldn't be asked, or didn't answer.
@@ -264,8 +274,11 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
 }
 
 /// Ask before the code runs; true when the user lets it run.
-fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str) -> Result<bool, String> {
-    let request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
+fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String]) -> Result<bool, String> {
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
+    if !why.is_empty() {
+        request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
     ask_user(edir, rid, "approve", request).map_err(|why| match why {
         NoAnswer::Busy => tr("another Corral window stayed open in herdr, so the user couldn't be asked; nothing ran",
                              "otra ventana de Corral siguió abierta en herdr, así que no pude preguntarle al usuario; no se ejecutó nada").into(),
@@ -371,6 +384,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if code.trim().is_empty() {
         fail(1, tr("no code to run", "no hay código que ejecutar"));
     }
+    // What the balanced profile looks at: the code as the agent wrote it, SQL as SQL.
+    let (written, written_lang) = (code.clone(), if o.sql { "sql".to_string() } else { o.lang.clone() });
     let code = if o.sql { console::sql_call(&o.lang, &code) } else { code };
     let access = access_mode();
     if access == "off" {
@@ -417,8 +432,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (access, output_mode) = (rules.access, rules.output);
     let secs = now() as u64;
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
-    if access == "ask" {
-        match approve(&edir, &rid, &code, asked_lang(&o), output_mode) {
+    // balanced: only code that reaches outside the session, hides what it runs or
+    // destroys work waits for approval, with the reasons on the popup and in the log.
+    let why = if access == "balanced" { crate::risk::reasons(&written, &written_lang) } else { Vec::new() };
+    if access == "balanced" {
+        o.risk = Some(why.clone());
+    }
+    if access == "ask" || !why.is_empty() {
+        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why) {
             Ok(true) => {}
             Ok(false) => {
                 audit::record(audit_entry(&o, &code, access, output_mode, "refused"));
@@ -648,7 +669,7 @@ mod tests {
 
     #[test]
     fn asks_unless_told_otherwise() {
-        assert_eq!(access_from(None), "ask");
+        assert_eq!(access_from(None), "balanced");
         assert_eq!(access_from(Some("ask")), "ask");
         assert_eq!(access_from(Some("On")), "ask");
         assert_eq!(access_from(Some("yes")), "ask");

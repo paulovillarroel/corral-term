@@ -96,6 +96,8 @@ fn gather() -> Value {
 fn access_words(access: &str) -> &'static str {
     match access {
         "on" => tr("run code without asking", "ejecutan código sin preguntar"),
+        "balanced" => tr("run code without asking, except requests that write or delete files, run system commands, reach the network, install packages, change the working folder or environment, read credentials, send data out by the clipboard or email, hide what they run, remove objects, drop, impute or sample data they keep, or run SQL that isn't a query: those wait for the user's approval",
+                         "ejecutan código sin preguntar, salvo peticiones que escriben o borran archivos, ejecutan comandos del sistema, se conectan a la red, instalan paquetes, cambian la carpeta de trabajo o el entorno, leen credenciales, sacan datos por el portapapeles o el correo, ocultan lo que ejecutan, borran objetos, descartan, imputan o muestrean datos que conservan, o ejecutan SQL que no es una consulta: esas esperan la aprobación del usuario"),
         "off" => tr("can't run code", "no pueden ejecutar código"),
         _ => tr("ask before each request", "preguntan antes de cada petición"),
     }

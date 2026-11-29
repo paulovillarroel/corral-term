@@ -525,7 +525,7 @@ fn config_usage() -> &'static str {
 /// how much of the record it keeps (fewer days, less record).
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
-        "agents" => Some(match value { Some("off") => 0, Some("on") => 2, _ => 1 }),
+        "agents" => Some(match value { Some("off") => 0, Some("on") => 3, Some("balanced") | None => 2, _ => 1 }),
         "agent_output" => Some(match value { Some("structure") => 0, Some("review") => 1, _ => 2 }),
         "audit_days" => Some(match value {
             Some("forever") => i64::MIN,
@@ -541,7 +541,7 @@ fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
     let current = cfg.get(key).str().map(String::from)
         .or_else(|| cfg.get(key).num().map(|n| format!("{n}")));
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "ask".into(), "agent_output" => "full".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
@@ -590,6 +590,7 @@ fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
     match (key, value) {
         ("agents", "on") => m(tr("Agents: on", "Agentes: activados"), tr("They run code in your console without asking.", "Ejecutan código en tu consola sin preguntar.")),
         ("agents", "ask") => m(tr("Agents: ask", "Agentes: preguntan"), tr("Each request waits until you approve it.", "Cada petición espera hasta que la apruebes.")),
+        ("agents", "balanced") => m(tr("Agents: balanced", "Agentes: equilibrado"), tr("Only risky requests wait for your approval: files, system commands, the network, packages, the working folder, credentials, sending data out, hidden code, removing objects, dropping or imputing data, SQL that isn't a query.", "Solo las peticiones riesgosas esperan tu aprobación: archivos, comandos del sistema, la red, paquetes, la carpeta de trabajo, credenciales, sacar datos, código oculto, borrar objetos, descartar o imputar datos, SQL que no es una consulta.")),
         ("agents", "off") => m(tr("Agents: off", "Agentes: desactivados"), tr("They can't run code in your consoles.", "No pueden ejecutar código en tus consolas.")),
         ("agent_output", "full") => m(tr("Agent output: full", "Salida para agentes: completa"), tr("They see what their code prints, and new plots.", "Ven lo que imprime su código, y los gráficos nuevos.")),
         ("agent_output", "review") => m(tr("Agent output: review", "Salida para agentes: revisar"), tr("You see each result first, and decide whether they get it.", "Ves cada resultado primero y decides si lo reciben.")),
@@ -722,13 +723,13 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
     // Projects' profiles are a map, set one folder at a time with `corral profile`,
     // which asks before loosening: a value here would replace all of them unasked.
     if key == "projects" {
-        return Err(tr("a project's profile is set with corral profile open|standard|sensitive --project (or --project --clear)",
-                      "el perfil de un proyecto se fija con corral profile open|standard|sensitive --project (o --project --clear)").into());
+        return Err(tr("a project's profile is set with corral profile open|balanced|standard|sensitive --project (or --project --clear)",
+                      "el perfil de un proyecto se fija con corral profile open|balanced|standard|sensitive --project (o --project --clear)").into());
     }
     if key == "checkpoint_max_mb" && !value.parse::<u64>().is_ok_and(|mb| mb >= 1) {
         return Err(tr("checkpoint_max_mb takes a size in MB (1 or more)", "checkpoint_max_mb acepta un tamaño en MB (1 o más)").into());
     }
-    let allowed: &[(&str, &[&str])] = &[("agents", &["off", "ask", "on"]), ("checkpoints", &["on", "off"]), ("agent_output", &["full", "review", "structure"]),
+    let allowed: &[(&str, &[&str])] = &[("agents", &["off", "ask", "balanced", "on"]), ("checkpoints", &["on", "off"]), ("agent_output", &["full", "review", "structure"]),
                                          ("images", &["auto", "kitty", "symbols"]), ("mirador_window", &["right", "free"]),
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "off"]),
@@ -800,7 +801,11 @@ mod harness_tests {
     #[test]
     fn missing_settings_count_as_their_defaults() {
         let c = cfg("{}");
-        assert_eq!(loosens(&c, "agents", "on"), Some(("ask".into(), "on".into())));
+        // balanced is the default: on loosens it; ask tightens it; balanced changes nothing.
+        assert_eq!(loosens(&c, "agents", "on"), Some(("balanced".into(), "on".into())));
+        assert_eq!(loosens(&c, "agents", "ask"), None, "tightening");
+        assert_eq!(loosens(&c, "agents", "balanced"), None, "no change");
+        assert_eq!(loosens(&cfg(r#"{"agents":"ask"}"#), "agents", "balanced"), Some(("ask".into(), "balanced".into())));
         assert_eq!(loosens(&c, "agent_output", "full"), None, "full is already the default");
         assert_eq!(loosens(&c, "audit_days", "7"), Some(("90".into(), "7".into())));
         let forever = cfg(r#"{"audit_days":"forever"}"#);

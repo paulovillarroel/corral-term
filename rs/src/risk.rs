@@ -1,0 +1,923 @@
+//! What in an agent's request the balanced profile asks about (`agents balanced`): code
+//! that reaches outside the session (files, system commands, the network, packages, the
+//! working folder or the environment), that reads credentials, that sends data out by
+//! the clipboard or email, that hides what it runs (eval, do.call, exec, __import__…),
+//! that removes objects or ends the session, that drops, invents or samples data (which
+//! can bias the analysis unseen), and SQL that isn't a query. Everything else, which is
+//! most of an analysis (reading, transforming, modelling, plotting, creating and
+//! changing objects), runs without asking. Choices that only context can judge (a filter
+//! that changes the population, recoding, a threshold picked after seeing results) are
+//! the agent's to propose, by the skill's rules.
+//!
+//! It reads the code: comments and the contents of strings are set aside first, so a
+//! word in a title or a comment doesn't count, and then the calls are matched by name.
+//! That makes it a convenience, not a barrier: code bent on hiding a write can get past
+//! it, which is why the sensitive profile keeps asking for every request.
+
+use crate::i18n::tr;
+
+/// Why a request needs your approval in the balanced profile: one line per kind of
+/// risk, naming what was found ("writes or deletes files: write.csv"). Empty when it
+/// can run without asking. `lang` is the language of `code`: r, python or sql.
+pub fn reasons(code: &str, lang: &str) -> Vec<String> {
+    let found = match lang {
+        "sql" => sql_findings(code),
+        "python" => python_findings(code),
+        _ => r_findings(code),
+    };
+    let mut out: Vec<(Kind, Vec<String>)> = Vec::new();
+    for (kind, what) in found {
+        match out.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, list)) if !list.contains(&what) => list.push(what),
+            Some(_) => {}
+            None => out.push((kind, vec![what])),
+        }
+    }
+    out.sort_by_key(|(k, _)| *k as u8);
+    out.into_iter().map(|(kind, what)| format!("{}: {}", kind.words(), what.join(", "))).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Files,
+    System,
+    Network,
+    Packages,
+    Environment,
+    Database,
+    Secrets,
+    Exports,
+    Dynamic,
+    Destroys,
+    Bias,
+}
+
+impl Kind {
+    fn words(self) -> &'static str {
+        match self {
+            Kind::Files => tr("writes, moves or deletes files", "escribe, mueve o borra archivos"),
+            Kind::System => tr("runs system commands", "ejecuta comandos del sistema"),
+            Kind::Network => tr("reaches the network", "se conecta a la red"),
+            Kind::Packages => tr("installs or removes packages", "instala o quita paquetes"),
+            Kind::Environment => tr("changes the working folder or the environment", "cambia la carpeta de trabajo o el entorno"),
+            Kind::Database => tr("changes data or files through SQL", "cambia datos o archivos con SQL"),
+            Kind::Secrets => tr("reads credentials or secret files", "lee credenciales o archivos secretos"),
+            Kind::Exports => tr("sends data out by the clipboard or email", "saca datos por el portapapeles o el correo"),
+            Kind::Dynamic => tr("runs code it builds or hides", "ejecuta código que arma u oculta"),
+            Kind::Destroys => tr("removes objects or ends the session", "borra objetos o termina la sesión"),
+            Kind::Bias => tr("drops, invents or samples data, which can bias the analysis", "descarta, inventa o muestrea datos, lo que puede sesgar el análisis"),
+        }
+    }
+}
+
+type Findings = Vec<(Kind, String)>;
+
+// ----------------------------------------------------------------------- reading code
+
+/// Code with its comments taken out and each string's contents set aside: `text` keeps
+/// the code's shape (a string becomes "" in place), `strings` the contents, in order.
+struct Read {
+    text: String,
+    strings: Vec<String>,
+}
+
+/// R and Python: `#` comments; '…' and "…" strings with backslash escapes; Python's
+/// triple quotes and r/b/f/u prefixes; R's raw strings r"(…)".
+fn read_code(code: &str, python: bool) -> Read {
+    let c: Vec<char> = code.chars().collect();
+    let (mut text, mut strings) = (String::new(), Vec::new());
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '#' {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // R's raw string: r"(...)", R'[...]', with dashes allowed before the bracket.
+        if !python && (ch == 'r' || ch == 'R') && i + 2 < c.len() && (c[i + 1] == '"' || c[i + 1] == '\'')
+            && !prev_is_ident(&c, i) {
+            let quote = c[i + 1];
+            let mut j = i + 2;
+            let mut dashes = 0;
+            while j < c.len() && c[j] == '-' {
+                dashes += 1;
+                j += 1;
+            }
+            if j < c.len() && matches!(c[j], '(' | '[' | '{') {
+                let close = match c[j] { '(' => ')', '[' => ']', _ => '}' };
+                let end: String = std::iter::once(close).chain(std::iter::repeat('-').take(dashes)).chain(std::iter::once(quote)).collect();
+                let rest: String = c[j + 1..].iter().collect();
+                let (body, skip) = match rest.find(&end) {
+                    Some(at) => (rest[..at].to_string(), rest[..at].chars().count() + end.chars().count()),
+                    None => (rest.clone(), rest.chars().count()),
+                };
+                strings.push(body);
+                text.push_str("\"\"");
+                i = j + 1 + skip;
+                continue;
+            }
+        }
+        // Python's string prefixes, then the quote.
+        let mut q = i;
+        if python {
+            while q < c.len() && q - i < 2 && matches!(c[q], 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U') {
+                q += 1;
+            }
+            if q > i && (q >= c.len() || !(c[q] == '"' || c[q] == '\'') || prev_is_ident(&c, i)) {
+                q = i;
+            }
+        }
+        if q < c.len() && (c[q] == '"' || c[q] == '\'') {
+            let quote = c[q];
+            let triple = python && q + 2 < c.len() && c[q + 1] == quote && c[q + 2] == quote;
+            let raw = python && c[i..q].iter().any(|p| matches!(p, 'r' | 'R'));
+            let mut j = q + if triple { 3 } else { 1 };
+            let mut body = String::new();
+            loop {
+                if j >= c.len() {
+                    break;
+                }
+                if c[j] == '\\' && !raw && j + 1 < c.len() {
+                    body.push(c[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                if triple {
+                    if c[j] == quote && j + 2 < c.len() && c[j + 1] == quote && c[j + 2] == quote {
+                        j += 3;
+                        break;
+                    }
+                } else if c[j] == quote {
+                    j += 1;
+                    break;
+                }
+                body.push(c[j]);
+                j += 1;
+            }
+            strings.push(body);
+            text.push_str("\"\"");
+            i = j;
+            continue;
+        }
+        text.push(ch);
+        i += 1;
+    }
+    Read { text, strings }
+}
+
+fn prev_is_ident(c: &[char], i: usize) -> bool {
+    i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_' || c[i - 1] == '.')
+}
+
+/// A name and whether a call follows it: `write.csv(`, `readr::write_csv (`, `os.remove(`.
+/// R names keep their dots and `pkg::`; Python's dotted names stay whole.
+fn names(text: &str) -> Vec<(String, bool)> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let start_ok = c[i].is_alphabetic() || c[i] == '_' || (c[i] == '.' && i + 1 < c.len() && c[i + 1].is_alphabetic());
+        if start_ok && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_' || c[i - 1] == '$' || c[i - 1] == '@')) {
+            let s = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.' || c[i] == ':') {
+                i += 1;
+            }
+            let name: String = c[s..i].iter().collect::<String>().trim_end_matches(['.', ':']).to_string();
+            let mut j = i;
+            while j < c.len() && (c[j] == ' ' || c[j] == '\t') {
+                j += 1;
+            }
+            out.push((name, j < c.len() && c[j] == '('));
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A string that is an address on the network: http, https, ftp, s3, gs, az, hf.
+fn is_url(s: &str) -> bool {
+    let s = s.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "ftp://", "ftps://", "s3://", "gs://", "gcs://", "az://", "abfs://", "hf://"].iter().any(|p| s.starts_with(p))
+}
+
+/// A name that says it holds a secret: password, token, secret, API key… The same
+/// words Corral hides values by (secret_name in r/corral.R, SECRET_NAME in Python).
+fn is_secret_name(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    ["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "api.key", "access_key", "access-key", "accesskey",
+     "private_key", "private-key", "credential", "bearer"].iter().any(|w| s.contains(w))
+}
+
+/// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
+fn is_secret_path(s: &str) -> bool {
+    let s = s.trim().to_ascii_lowercase();
+    s.contains(".ssh/") || s.ends_with(".ssh") || s.contains("id_rsa") || s.contains("id_ed25519") || s.contains(".aws/")
+        || s.ends_with(".aws") || s.ends_with(".netrc") || s.ends_with(".renviron") || s.ends_with(".pgpass")
+        || s.ends_with(".git-credentials") || s.ends_with("/.env") || s == ".env" || s.ends_with("credentials.json")
+}
+
+/// What the strings in R or Python code say: an address on the network, or SQL that
+/// changes data or files (in a string, only as SQL reads: "DELETE FROM", "CREATE TABLE",
+/// not a title that starts with Update).
+fn string_findings(strings: &[String], out: &mut Findings) {
+    for s in strings {
+        if is_secret_path(s) {
+            out.push((Kind::Secrets, s.trim().chars().take(40).collect()));
+        }
+        if is_url(s) {
+            let shown: String = s.trim().chars().take(40).collect();
+            out.push((Kind::Network, shown));
+        } else if let Some(word) = sql_change(s, true) {
+            out.push((Kind::Database, word));
+        }
+    }
+}
+
+// ----------------------------------------------------------------------- R
+
+/// R calls, by what they do. Names are matched without their package (readr::write_csv
+/// is write_csv); the packages after them are matched whole.
+const R_CALLS: &[(Kind, &[&str])] = &[
+    (Kind::Files, &["write.csv", "write.csv2", "write.table", "write.xlsx", "write_xlsx", "writeLines", "writeBin", "writeChar", "write",
+                    "saveRDS", "save", "save.image", "sink", "file.create", "file.remove", "file.rename", "file.copy", "file.append",
+                    "file.symlink", "file.link", "unlink", "dir.create", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "fwrite",
+                    "write_csv", "write_csv2", "write_tsv", "write_delim", "write_rds", "write_lines", "write_file", "write_excel_csv",
+                    "write_parquet", "write_feather", "write_ipc_file", "write_ipc_stream", "write_dataset", "write_sav", "write_dta",
+                    "write_sas", "write_xpt", "write_json", "write_ods", "saveWorkbook", "ggsave", "png", "pdf", "jpeg", "svg", "tiff",
+                    "bmp", "cairo_pdf", "cairo_ps", "postscript", "svglite", "dev.copy", "dev.print", "saveWidget", "render", "knit",
+                    "zip", "unzip", "untar", "tar", "file_delete", "dir_delete", "file_move", "file_copy", "file_create", "dir_create",
+                    "file_chmod", "link_create", "file_touch"]),
+    (Kind::System, &["system", "system2", "shell", "shell.exec", ".Internal", ".Call", ".External", ".C", ".Fortran", "dyn.load"]),
+    (Kind::Network, &["download.file", "url", "curl", "curl_download", "curl_fetch_memory", "socketConnection"]),
+    (Kind::Packages, &["install.packages", "remove.packages", "update.packages", "install_github", "install_cran", "install_local",
+                       "install_version", "pkg_install"]),
+    (Kind::Environment, &["setwd", "Sys.setenv", "Sys.unsetenv", "Sys.setlocale"]),
+    (Kind::Database, &["dbExecute", "dbSendStatement", "dbWriteTable", "dbRemoveTable", "dbAppendTable", "dbCreateTable"]),
+    (Kind::Exports, &["writeClipboard", "write_clip", "send_email", "smtp_send", "send_message", "gm_send_message", "sendmail"]),
+    (Kind::Dynamic, &["eval", "evalq", "parse", "str2lang", "str2expression", "do.call", "get", "get0", "mget", "match.fun", "source",
+                      "sys.source", "dynGet"]),
+    (Kind::Destroys, &["rm", "remove", "q", "quit", ".rs.restartR"]),
+];
+
+/// R calls that drop, invent or sample data: they count only in a statement that keeps
+/// the result (an assignment), not in one that only looks (head(drop_na(d))).
+const R_BIAS: &[&str] = &["na.omit", "drop_na", "complete.cases", "sample", "sample_n", "sample_frac", "slice_sample", "Winsorize",
+                          "winsorize", "SMOTE", "upSample", "downSample", "ovun.sample", "impute", "kNN", "missForest",
+                          "na_interpolation", "na.approx", "na.locf", "fill"];
+const R_BIAS_PACKAGES: &[&str] = &["mice", "missForest", "imputeTS", "simputation", "ROSE", "themis"];
+/// recipes' steps that impute, drop missing values or rebalance classes.
+const R_BIAS_STEPS: &[&str] = &["step_impute", "step_naomit", "step_smote", "step_upsample", "step_downsample", "step_rose", "step_adasyn"];
+
+/// Packages any call from which counts.
+const R_PACKAGES: &[(Kind, &[&str])] = &[
+    (Kind::System, &["processx", "callr", "sys"]),
+    (Kind::Network, &["httr", "httr2", "curl", "RCurl"]),
+    (Kind::Packages, &["pak", "remotes", "devtools", "renv", "BiocManager", "pacman"]),
+    (Kind::Secrets, &["keyring"]),
+    (Kind::Exports, &["clipr", "blastula", "gmailr", "sendmailR", "mailR", "emayili"]),
+];
+
+/// Names that count even without a call, passed to lapply, Map or do.call as a function:
+/// sapply(files, unlink). Only names no one uses for a variable.
+const R_AS_VALUES: &[&str] = &["file.remove", "file.rename", "file.copy", "unlink", "system", "system2", "file.create", "dir.create",
+                               "writeLines", "saveRDS", "write.csv", "download.file", "install.packages"];
+
+fn r_findings(code: &str) -> Findings {
+    let read = read_code(code, false);
+    let mut out = Findings::new();
+    for (name, call) in names(&read.text) {
+        let (pkg, func) = match name.rfind("::") {
+            Some(at) => (Some(name[..at].trim_end_matches(':').to_string()), name[at + 2..].to_string()),
+            None => (None, name.clone()),
+        };
+        if let Some(p) = &pkg {
+            if let Some((kind, _)) = R_PACKAGES.iter().find(|(_, list)| list.contains(&p.as_str())) {
+                out.push((*kind, name.clone()));
+                continue;
+            }
+        }
+        if call {
+            if let Some((kind, _)) = R_CALLS.iter().find(|(_, list)| list.contains(&func.as_str())) {
+                out.push((*kind, func.clone()));
+            }
+        } else if R_AS_VALUES.contains(&func.as_str()) {
+            let kind = R_CALLS.iter().find(|(_, list)| list.contains(&func.as_str())).map(|(k, _)| *k).unwrap_or(Kind::Files);
+            out.push((kind, func.clone()));
+        }
+    }
+    // cat(..., file = ) writes a file; cat alone prints.
+    if calls_with_argument(&read.text, "cat", "file") {
+        out.push((Kind::Files, "cat(file = )".into()));
+    }
+    // Dropping, inventing or sampling data, in a statement that keeps the result.
+    for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false)) {
+        for (name, call) in names(statement) {
+            let (pkg, func) = match name.rfind("::") {
+                Some(at) => (Some(name[..at].trim_end_matches(':')), &name[at + 2..]),
+                None => (None, name.as_str()),
+            };
+            let by_package = pkg.is_some_and(|p| R_BIAS_PACKAGES.contains(&p));
+            if by_package || (call && (R_BIAS.contains(&func) || R_BIAS_STEPS.iter().any(|p| func.starts_with(p)))) {
+                out.push((Kind::Bias, func.to_string()));
+            }
+        }
+    }
+    // An environment variable whose name says it's a secret, or all of them at once.
+    let reads_env = read.text.contains("Sys.getenv(");
+    if reads_env && read.strings.iter().any(|s| is_secret_name(s)) {
+        out.push((Kind::Secrets, "Sys.getenv".into()));
+    }
+    if read.text.contains("Sys.getenv()") {
+        out.push((Kind::Secrets, "Sys.getenv()".into()));
+    }
+    string_findings(&read.strings, &mut out);
+    out
+}
+
+/// Whether a call to `func` has the named argument `arg` (cat(x, file = "a.txt")).
+fn calls_with_argument(text: &str, func: &str, arg: &str) -> bool {
+    let c: Vec<char> = text.chars().collect();
+    let f: Vec<char> = func.chars().collect();
+    let mut i = 0;
+    while i + f.len() < c.len() {
+        let before_ok = i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_' || c[i - 1] == '.');
+        if before_ok && c[i..i + f.len()] == f[..] {
+            let mut j = i + f.len();
+            while j < c.len() && c[j] == ' ' {
+                j += 1;
+            }
+            if j < c.len() && c[j] == '(' {
+                // The call's arguments, to its closing parenthesis.
+                let (mut depth, mut k) = (0, j);
+                let mut args = String::new();
+                while k < c.len() {
+                    match c[k] {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if depth == 1 && k > j {
+                        args.push(c[k]);
+                    }
+                    k += 1;
+                }
+                let named = args.split(',').any(|a| {
+                    let a = a.trim_start();
+                    a.strip_prefix(arg).is_some_and(|rest| rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("=="))
+                });
+                if named {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Code split into statements: a newline or ; ends one, unless it is inside brackets or
+/// the line ends in an operator that continues it (|>, %>%, +, ",", <-…; a backslash in
+/// Python), so a pipeline over several lines stays one statement.
+fn statements(text: &str, python: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if (ch == '\n' || ch == ';') && depth <= 0 {
+            let t = current.trim_end();
+            let continues = if python {
+                t.ends_with('\\')
+            } else {
+                ["%>%", "|>", "+", "-", "*", "/", ",", "=", "<-", "&", "|", "~", "%"].iter().any(|op| t.ends_with(op))
+            };
+            if !continues {
+                if !t.trim().is_empty() {
+                    out.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+                continue;
+            }
+        }
+        current.push(ch);
+    }
+    if !current.trim().is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Whether a statement keeps what it computes: an assignment (<-, ->, =, :=, +=…, outside
+/// any call's arguments, where = names an argument) or, in Python, inplace=True.
+fn assigns(statement: &str, python: bool) -> bool {
+    if python && statement.replace(' ', "").contains("inplace=True") {
+        return true;
+    }
+    if !python && (statement.contains("<-") || statement.contains("->") || statement.contains(":=")) {
+        return true;
+    }
+    let c: Vec<char> = statement.chars().collect();
+    let mut depth = 0i32;
+    for i in 0..c.len() {
+        match c[i] {
+            '(' | '{' => depth += 1,
+            ')' | '}' => depth -= 1,
+            '=' if depth <= 0 => {
+                let prev = if i > 0 { c[i - 1] } else { ' ' };
+                let next = c.get(i + 1).copied().unwrap_or(' ');
+                if next != '=' && !matches!(prev, '=' | '!' | '<' | '>') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+// ----------------------------------------------------------------------- Python
+
+/// Methods that write wherever they are called: df.to_csv(), fig.savefig(), path.unlink().
+/// Not rename or replace or remove: pandas' rename, str.replace and list.remove are
+/// everyday analysis.
+const PY_METHODS: &[(Kind, &[&str])] = &[
+    (Kind::Files, &["to_csv", "to_parquet", "to_excel", "to_pickle", "to_feather", "to_hdf", "to_stata", "to_orc", "to_file",
+                    "write_csv", "write_parquet", "write_ipc", "write_ipc_stream", "write_json", "write_ndjson", "write_excel",
+                    "write_avro", "write_delta", "write_table", "write_dataset", "sink_parquet", "sink_csv", "sink_ipc", "sink_ndjson",
+                    "savefig", "save", "savez", "savez_compressed", "savetxt", "tofile", "write_text", "write_bytes", "unlink", "rmdir",
+                    "mkdir", "makedirs", "touch", "symlink_to", "hardlink_to", "dump", "write", "writelines"]),
+    (Kind::Database, &["to_sql", "write_database"]),
+    (Kind::Exports, &["to_clipboard"]),
+];
+
+/// Python's methods and functions that drop, invent or sample data: they count only in
+/// a statement that keeps the result (an assignment, or inplace=True).
+const PY_BIAS_METHODS: &[&str] = &["dropna", "fillna", "interpolate", "ffill", "bfill", "sample", "drop_nulls", "fill_null", "fill_nan",
+                                   "fit_resample"];
+const PY_BIAS_FUNCTIONS: &[&str] = &["SimpleImputer", "KNNImputer", "IterativeImputer", "SMOTE", "ADASYN", "RandomOverSampler",
+                                     "RandomUnderSampler", "resample", "winsorize"];
+
+/// Module functions, by their full dotted name.
+const PY_FUNCTIONS: &[(Kind, &[&str])] = &[
+    (Kind::Files, &["os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.rename", "os.renames", "os.replace", "os.mkdir",
+                    "os.makedirs", "os.chmod", "os.chown", "os.symlink", "os.link", "os.truncate", "os.utime"]),
+    (Kind::System, &["os.system", "os.popen", "os.startfile", "os.fork", "os.posix_spawn", "get_ipython"]),
+    (Kind::Environment, &["os.chdir", "os.putenv", "os.unsetenv", "os.environ.update", "os.environ.pop", "os.environ.setdefault",
+                          "os.environ.clear"]),
+    (Kind::Database, &["sqlite3.connect", "create_engine"]),
+    (Kind::Destroys, &["os.kill", "os._exit", "sys.exit", "exit", "quit"]),
+    (Kind::Dynamic, &["exec", "eval", "compile", "__import__", "getattr"]),
+];
+
+/// Modules any call from which counts: subprocess.run, shutil.rmtree, requests.get.
+const PY_MODULES: &[(Kind, &[&str])] = &[
+    (Kind::Files, &["shutil"]),
+    (Kind::System, &["subprocess", "sh", "plumbum", "pexpect"]),
+    (Kind::Network, &["requests", "urllib", "httpx", "http", "socket", "aiohttp", "ftplib", "paramiko", "boto3", "botocore"]),
+    (Kind::Exports, &["pyperclip", "smtplib", "yagmail"]),
+    (Kind::Secrets, &["keyring"]),
+    (Kind::Packages, &["pip"]),
+    (Kind::Dynamic, &["importlib", "ctypes"]),
+];
+
+/// IPython's magics that reach outside the session: %pip, %%bash, %cd, %%writefile…
+const PY_MAGICS: &[(Kind, &[&str])] = &[
+    (Kind::Packages, &["pip", "conda", "mamba", "uv"]),
+    (Kind::System, &["sx", "system", "bash", "sh", "script"]),
+    (Kind::Files, &["writefile", "save", "store"]),
+    (Kind::Environment, &["cd", "env", "set_env"]),
+    (Kind::Dynamic, &["run", "load_ext"]),
+    (Kind::Destroys, &["reset"]),
+];
+
+fn python_findings(code: &str) -> Findings {
+    let read = read_code(code, true);
+    let mut out = Findings::new();
+    for (name, call) in names(&read.text) {
+        let parts: Vec<&str> = name.split('.').collect();
+        let last = *parts.last().unwrap_or(&"");
+        if call {
+            if let Some((kind, _)) = PY_FUNCTIONS.iter().find(|(_, list)| list.contains(&name.as_str())) {
+                out.push((*kind, name.clone()));
+                continue;
+            }
+            if parts.len() > 1 {
+                if let Some((kind, _)) = PY_METHODS.iter().find(|(_, list)| list.contains(&last)) {
+                    out.push((*kind, format!(".{last}")));
+                    continue;
+                }
+            }
+            // os.exec* and os.spawn*: every variant.
+            if parts.len() == 2 && parts[0] == "os" && (last.starts_with("exec") || last.starts_with("spawn")) {
+                out.push((Kind::System, name.clone()));
+                continue;
+            }
+        }
+        if let Some((kind, _)) = PY_MODULES.iter().find(|(_, list)| list.contains(&parts[0])) {
+            if parts.len() > 1 || call {
+                out.push((*kind, name.clone()));
+            }
+        }
+    }
+    // open(path, "w"): the mode is a short string of r, w, a, x, b, t and +.
+    if opens_to_write(&read) {
+        out.push((Kind::Files, "open(…, \"w\")".into()));
+    }
+    // os.environ["X"] = …
+    if read.text.contains("os.environ[") && assigns_after(&read.text, "os.environ[") {
+        out.push((Kind::Environment, "os.environ[…] =".into()));
+    }
+    for line in read.text.lines() {
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix('!') {
+            let word = rest.split_whitespace().next().unwrap_or("");
+            let kind = if matches!(word, "pip" | "pip3" | "uv" | "conda" | "mamba") { Kind::Packages } else { Kind::System };
+            out.push((kind, format!("!{word}")));
+        } else if let Some(rest) = l.strip_prefix('%') {
+            let rest = rest.trim_start_matches('%');
+            let word = rest.split_whitespace().next().unwrap_or("");
+            if let Some((kind, _)) = PY_MAGICS.iter().find(|(_, list)| list.contains(&word)) {
+                out.push((*kind, format!("%{word}")));
+            }
+        } else if let Some(rest) = l.strip_prefix("del ") {
+            let what = rest.split([',', ';']).next().unwrap_or("").trim();
+            out.push((Kind::Destroys, format!("del {what}")));
+        }
+    }
+    if read.text.contains("globals().clear(") {
+        out.push((Kind::Destroys, "globals().clear()".into()));
+    }
+    // Dropping, inventing or sampling data, in a statement that keeps the result.
+    for statement in statements(&read.text, true).iter().filter(|s| assigns(s, true)) {
+        for (name, call) in names(statement) {
+            let last = name.rsplit('.').next().unwrap_or(&name);
+            if call && ((name.contains('.') && PY_BIAS_METHODS.contains(&last)) || PY_BIAS_FUNCTIONS.contains(&last)) {
+                out.push((Kind::Bias, if name.contains('.') && PY_BIAS_METHODS.contains(&last) { format!(".{last}") } else { last.to_string() }));
+            }
+        }
+    }
+    // An environment variable whose name says it's a secret, or all of them at once.
+    let reads_env = ["os.getenv(", "os.environ.get(", "os.environ["].iter().any(|p| read.text.contains(p));
+    if reads_env && read.strings.iter().any(|s| is_secret_name(s)) {
+        out.push((Kind::Secrets, "os.environ".into()));
+    }
+    let whole_env = names(&read.text).iter().any(|(n, call)| n == "os.environ" && !call)
+        && read.text.match_indices("os.environ").any(|(i, _)| !read.text[i + "os.environ".len()..].starts_with(['[', '.']));
+    if whole_env {
+        out.push((Kind::Secrets, "os.environ".into()));
+    }
+    string_findings(&read.strings, &mut out);
+    out
+}
+
+/// Whether some open( call has a write mode: one of the string literals among its
+/// arguments is short and made of mode letters, with w, a, x or +.
+fn opens_to_write(read: &Read) -> bool {
+    let c: Vec<char> = read.text.chars().collect();
+    let mut string_index = 0;
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '"' && i + 1 < c.len() && c[i + 1] == '"' {
+            string_index += 1;
+            i += 2;
+            continue;
+        }
+        let at_open = c[i..].starts_with(&['o', 'p', 'e', 'n']) && !prev_is_ident(&c, i);
+        if at_open {
+            let mut j = i + 4;
+            while j < c.len() && c[j] == ' ' {
+                j += 1;
+            }
+            if j < c.len() && c[j] == '(' {
+                let (mut depth, mut k, mut idx) = (0, j, string_index);
+                while k < c.len() {
+                    match c[k] {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        '"' if k + 1 < c.len() && c[k + 1] == '"' => {
+                            let s = read.strings.get(idx).map(String::as_str).unwrap_or("");
+                            let mode = !s.is_empty() && s.len() <= 3 && s.chars().all(|m| "rwabxt+".contains(m));
+                            if mode && s.chars().any(|m| "wax+".contains(m)) {
+                                return true;
+                            }
+                            idx += 1;
+                            k += 2;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether `at`[…] is followed by an assignment (= but not ==).
+fn assigns_after(text: &str, at: &str) -> bool {
+    text.match_indices(at).any(|(i, _)| {
+        let rest = &text[i + at.len()..];
+        let Some(close) = rest.find(']') else { return false };
+        let after = rest[close + 1..].trim_start();
+        after.starts_with('=') && !after.starts_with("==")
+    })
+}
+
+// ----------------------------------------------------------------------- SQL
+
+/// SQL statements that only read.
+const SQL_READS: &[&str] = &["SELECT", "WITH", "FROM", "SHOW", "DESCRIBE", "DESC", "SUMMARIZE", "EXPLAIN", "VALUES", "TABLE", "PIVOT",
+                             "UNPIVOT", "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "END"];
+
+/// Words that change data, files or settings when a statement starts with them, or
+/// anywhere in a WITH or EXPLAIN.
+const SQL_CHANGES: &[&str] = &["CREATE", "DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "COPY", "ATTACH", "DETACH", "INSTALL", "LOAD",
+                               "EXPORT", "IMPORT", "TRUNCATE", "MERGE"];
+
+fn sql_findings(code: &str) -> Findings {
+    let mut out = Findings::new();
+    let (text, strings) = read_sql(code);
+    for statement in text.split(';') {
+        if let Some(word) = statement_change(statement, false) {
+            out.push((Kind::Database, word));
+        }
+        // DuckDB's samples: USING SAMPLE, TABLESAMPLE.
+        let upper = statement.to_ascii_uppercase();
+        if upper.contains("TABLESAMPLE") || upper.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w == ["USING", "SAMPLE"]) {
+            out.push((Kind::Bias, "SAMPLE".into()));
+        }
+    }
+    for s in &strings {
+        if is_url(s) {
+            out.push((Kind::Network, s.trim().chars().take(40).collect()));
+        }
+    }
+    out
+}
+
+/// SQL with its comments out and its '…' strings set aside; "…" identifiers keep their
+/// name.
+fn read_sql(code: &str) -> (String, Vec<String>) {
+    let c: Vec<char> = code.chars().collect();
+    let (mut text, mut strings) = (String::new(), Vec::new());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '-' && i + 1 < c.len() && c[i + 1] == '-' {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c[i] == '/' && i + 1 < c.len() && c[i + 1] == '*' {
+            i += 2;
+            while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if c[i] == '\'' {
+            let mut j = i + 1;
+            let mut body = String::new();
+            while j < c.len() {
+                if c[j] == '\'' {
+                    if j + 1 < c.len() && c[j + 1] == '\'' {
+                        body.push('\'');
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                body.push(c[j]);
+                j += 1;
+            }
+            strings.push(body);
+            text.push_str("''");
+            i = j + 1;
+            continue;
+        }
+        if c[i] == '"' {
+            let mut j = i + 1;
+            while j < c.len() && c[j] != '"' {
+                text.push(c[j]);
+                j += 1;
+            }
+            i = j + 1;
+            continue;
+        }
+        text.push(c[i]);
+        i += 1;
+    }
+    (text, strings)
+}
+
+/// The word that makes a SQL text change something, or None when it only reads.
+/// `strict` is for a string inside R or Python code, which may be any text: it counts
+/// only when it reads as SQL (DELETE FROM, CREATE TABLE, INSERT INTO, UPDATE x SET…).
+fn sql_change(text: &str, strict: bool) -> Option<String> {
+    let (stripped, _) = read_sql(text);
+    stripped.split(';').find_map(|s| statement_change(s, strict))
+}
+
+fn statement_change(statement: &str, strict: bool) -> Option<String> {
+    let words: Vec<String> = statement.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase()).collect();
+    let first = words.first()?;
+    let has = |w: &str| words.iter().any(|x| x == w);
+    let next = |n: usize| words.get(n).map(String::as_str).unwrap_or("");
+    const OBJECTS: &[&str] = &["TABLE", "VIEW", "SCHEMA", "INDEX", "SEQUENCE", "MACRO", "FUNCTION", "TYPE", "SECRET", "DATABASE", "OR",
+                               "TEMP", "TEMPORARY", "UNIQUE", "PERSISTENT"];
+    if strict {
+        let reads_as_sql = match first.as_str() {
+            "CREATE" | "DROP" | "ALTER" => OBJECTS.contains(&next(1)),
+            "DELETE" => next(1) == "FROM",
+            "INSERT" => matches!(next(1), "INTO" | "OR"),
+            "UPDATE" => words.iter().take(5).any(|w| w == "SET"),
+            "COPY" => has("TO") || has("FROM"),
+            "ATTACH" | "DETACH" => words.len() >= 2,
+            "INSTALL" | "LOAD" => (2..=4).contains(&words.len()),
+            "EXPORT" | "IMPORT" => next(1) == "DATABASE",
+            "TRUNCATE" => next(1) == "TABLE" || words.len() == 2,
+            "MERGE" => next(1) == "INTO",
+            _ => false,
+        };
+        return reads_as_sql.then(|| first.clone());
+    }
+    if SQL_CHANGES.contains(&first.as_str()) {
+        return Some(first.clone());
+    }
+    if matches!(first.as_str(), "WITH" | "EXPLAIN") {
+        return words.iter().find(|w| SQL_CHANGES.contains(&w.as_str())).cloned();
+    }
+    if SQL_READS.contains(&first.as_str()) {
+        return None;
+    }
+    // Anything else (SET, PRAGMA, CALL, USE, CHECKPOINT…) changes a setting or the database.
+    Some(first.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(code: &str, lang: &str) -> Vec<Kind> {
+        let found = match lang {
+            "sql" => sql_findings(code),
+            "python" => python_findings(code),
+            _ => r_findings(code),
+        };
+        let mut k: Vec<Kind> = found.into_iter().map(|(k, _)| k).collect();
+        k.dedup();
+        k
+    }
+
+    #[test]
+    fn everyday_r_runs_without_asking() {
+        for code in [
+            "library(dplyr)\nsales <- read.csv(\"data/sales.csv\")\ncount(sales, region, wt = amount)",
+            "fit <- lm(amount ~ region + product, sales)\nsummary(fit)$r.squared",
+            "x <- x %>% mutate(y = log(z)) %>% filter(!is.na(y))",
+            "ggplot(df, aes(x, y)) + geom_point() + labs(title = \"Update the plan\")",
+            "# writeLines(x, 'f.txt') is commented out\nmean(x)",
+            "cat(\"total:\", n, \"\\n\")",
+            "df$source <- 'web'; url_col <- df$url; get_ids <- function(d) d$id",
+            "rlang::eval_tidy(expr, data)",
+            "corral_sql(\"SELECT region, sum(amount) FROM sales GROUP BY 1\")",
+        ] {
+            assert!(r_findings(code).is_empty(), "{code}: {:?}", r_findings(code));
+        }
+    }
+
+    #[test]
+    fn risky_r_asks() {
+        assert_eq!(kinds("write.csv(df, \"out.csv\")", "r"), [Kind::Files]);
+        assert_eq!(kinds("readr::write_csv(df, 'out.csv')", "r"), [Kind::Files]);
+        assert_eq!(kinds("cat(x, file = \"log.txt\")", "r"), [Kind::Files]);
+        assert_eq!(kinds("sapply(list.files(), unlink)", "r"), [Kind::Files]);
+        assert_eq!(kinds("system(\"ls\")", "r"), [Kind::System]);
+        assert_eq!(kinds("processx::run(\"ls\")", "r"), [Kind::System]);
+        assert_eq!(kinds("x <- read.csv(\"https://example.org/a.csv\")", "r"), [Kind::Network]);
+        assert_eq!(kinds("install.packages(\"glue\")", "r"), [Kind::Packages]);
+        assert_eq!(kinds("pak::pak(\"glue\")", "r"), [Kind::Packages]);
+        assert_eq!(kinds("setwd(\"/tmp\")", "r"), [Kind::Environment]);
+        assert_eq!(kinds("eval(parse(text = s))", "r"), [Kind::Dynamic]);
+        assert_eq!(kinds("do.call(\"unlink\", list(f))", "r"), [Kind::Dynamic]);
+        assert_eq!(kinds("rm(list = ls())", "r"), [Kind::Destroys]);
+        assert_eq!(kinds("q(save = \"no\")", "r"), [Kind::Destroys]);
+        assert_eq!(kinds("DBI::dbExecute(con, \"DELETE FROM t\")", "r"), [Kind::Database]);
+        assert_eq!(kinds("corral_sql(\"CREATE TABLE t AS SELECT 1\")", "r"), [Kind::Database]);
+        // A raw string's contents are a string too.
+        assert!(r_findings("x <- r\"(C:\\path\\system(x))\"").is_empty());
+    }
+
+    #[test]
+    fn everyday_python_runs_without_asking() {
+        for code in [
+            "import pandas as pd\ndf = pd.read_csv('data/sales.csv')\ndf.groupby('region').amount.sum()",
+            "df = df.rename(columns={'a': 'b'})\ns = s.str.replace('x', 'y')\nitems.remove(3)",
+            "with open('data.txt') as f:\n    rows = f.readlines()",
+            "print(df.to_markdown())\njson.dumps(d)",
+            "import os\npath = os.path.join(base, 'x.csv')",
+            "fig, ax = plt.subplots(); ax.plot(x, y)  # then fig.savefig('a.png')",
+            "title = \"Delete the outliers first\"",
+        ] {
+            assert!(python_findings(code).is_empty(), "{code}: {:?}", python_findings(code));
+        }
+    }
+
+    #[test]
+    fn risky_python_asks() {
+        assert_eq!(kinds("df.to_csv('out.csv')", "python"), [Kind::Files]);
+        assert_eq!(kinds("fig.savefig('a.png')", "python"), [Kind::Files]);
+        assert_eq!(kinds("with open('out.txt', 'w') as f:\n    f.write(s)", "python"), [Kind::Files]);
+        assert_eq!(kinds("open(p, mode='a')", "python"), [Kind::Files]);
+        assert_eq!(kinds("shutil.rmtree('build')", "python"), [Kind::Files]);
+        assert_eq!(kinds("subprocess.run(['ls'])", "python"), [Kind::System]);
+        assert_eq!(kinds("os.system('ls')", "python"), [Kind::System]);
+        assert_eq!(kinds("!ls -la", "python"), [Kind::System]);
+        assert_eq!(kinds("%pip install glue", "python"), [Kind::Packages]);
+        assert_eq!(kinds("requests.get(u)", "python"), [Kind::Network]);
+        assert_eq!(kinds("pd.read_csv(\"https://example.org/a.csv\")", "python"), [Kind::Network]);
+        assert_eq!(kinds("os.chdir('/tmp')", "python"), [Kind::Environment]);
+        assert_eq!(kinds("os.environ['X'] = '1'", "python"), [Kind::Environment]);
+        assert_eq!(kinds("exec(code)", "python"), [Kind::Dynamic]);
+        assert_eq!(kinds("getattr(os, 'remove')(p)", "python"), [Kind::Dynamic]);
+        assert_eq!(kinds("del df", "python"), [Kind::Destroys]);
+        assert_eq!(kinds("df.to_sql('t', con)", "python"), [Kind::Database]);
+        assert_eq!(kinds("duckdb.sql(\"DROP TABLE t\")", "python"), [Kind::Database]);
+    }
+
+    #[test]
+    fn sql_asks_for_anything_but_a_query() {
+        for q in ["SELECT * FROM sales", "with t as (select 1) select * from t", "FROM sales LIMIT 5", "SUMMARIZE sales",
+                  "DESCRIBE sales", "select 'DROP TABLE x' as s", "-- DELETE FROM t\nSELECT 1"] {
+            assert!(sql_findings(q).is_empty(), "{q}: {:?}", sql_findings(q));
+        }
+        for (q, word) in [("CREATE TABLE t AS SELECT 1", "CREATE"), ("drop table t", "DROP"), ("DELETE FROM t", "DELETE"),
+                          ("COPY t TO 'out.csv'", "COPY"), ("INSTALL httpfs", "INSTALL"), ("SET threads = 2", "SET"),
+                          ("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", "INSERT"), ("SELECT 1; DROP TABLE t", "DROP")] {
+            assert_eq!(sql_findings(q), vec![(Kind::Database, word.to_string())], "{q}");
+        }
+        assert_eq!(kinds("SELECT * FROM read_csv('https://example.org/a.csv')", "sql"), [Kind::Network]);
+    }
+
+    #[test]
+    fn secrets_exports_and_bias_ask() {
+        assert_eq!(kinds("key <- Sys.getenv(\"OPENAI_API_KEY\")", "r"), [Kind::Secrets]);
+        assert_eq!(kinds("print(Sys.getenv())", "r"), [Kind::Secrets]);
+        assert_eq!(kinds("readLines(\"~/.aws/credentials\")", "r"), [Kind::Secrets]);
+        assert_eq!(kinds("token = os.environ.get('GITHUB_TOKEN')", "python"), [Kind::Secrets]);
+        assert_eq!(kinds("print(os.environ)", "python"), [Kind::Secrets]);
+        assert_eq!(kinds("keyring.get_password('db', 'me')", "python"), [Kind::Secrets]);
+        assert_eq!(kinds("clipr::write_clip(df)", "r"), [Kind::Exports]);
+        assert_eq!(kinds("df.to_clipboard()", "python"), [Kind::Exports]);
+        assert_eq!(kinds("blastula::smtp_send(msg, to = 'a@b.c')", "r"), [Kind::Exports]);
+        assert_eq!(kinds("df <- na.omit(df)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df <- tidyr::drop_na(df)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("imp <- mice::mice(df)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("rec <- recipe(y ~ ., d) |> step_impute_mean(all_numeric())", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df = df.dropna()", "python"), [Kind::Bias]);
+        assert_eq!(kinds("df['x'] = df['x'].fillna(0)", "python"), [Kind::Bias]);
+        assert_eq!(kinds("X2, y2 = SMOTE().fit_resample(X, y)", "python"), [Kind::Bias]);
+        assert_eq!(kinds("SELECT * FROM sales USING SAMPLE 10%", "sql"), [Kind::Bias]);
+        // Kept over several lines, or in place: still asks.
+        assert_eq!(kinds("clean <- sales |>\n  drop_na(amount) |>\n  mutate(x = 1)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df.dropna(inplace=True)", "python"), [Kind::Bias]);
+        assert_eq!(kinds("df = (df\n      .dropna()\n      .reset_index())", "python"), [Kind::Bias]);
+        // Only looking: no question.
+        assert!(r_findings("head(drop_na(sales))\nsales |> slice_sample(n = 5)\nnrow(na.omit(df))").is_empty());
+        assert!(python_findings("df.sample(5)\nprint(df.dropna().shape)").is_empty());
+        // Not these: an environment variable that isn't a secret, a filter, a column named sample.
+        assert!(r_findings("home <- Sys.getenv(\"HOME\")\nd <- filter(d, age > 18)\nd$sample_id").is_empty());
+        assert!(python_findings("lang = os.environ.get('LANG')\nd = d[d.age > 18]").is_empty());
+    }
+
+    #[test]
+    fn reasons_say_what_and_why() {
+        let r = reasons("write.csv(a, 'a.csv'); write.csv(b, 'b.csv'); system('ls')", "r");
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(r[0].ends_with(": write.csv"), "{r:?}");
+        assert!(r[1].ends_with(": system"), "{r:?}");
+        assert!(reasons("summary(fit)", "r").is_empty());
+    }
+}
