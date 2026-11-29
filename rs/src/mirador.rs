@@ -102,6 +102,10 @@ pub(crate) fn http_get(host: &str, target: &str) -> Option<(Vec<u8>, String)> {
     s.set_read_timeout(Some(Duration::from_secs(10))).ok();
     write!(s, "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").ok()?;
     let raw = read_reply(&mut s).ok()?;
+    // Cut short or broken (the server closed it before the end): a failure, not a plot.
+    if !reply_complete(&raw) && raw.windows(4).position(|w| w == b"\r\n\r\n").is_some_and(|split| framed(&raw[..split])) {
+        return None;
+    }
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let mut body = raw[split + 4..].to_vec();
@@ -154,6 +158,17 @@ fn reply_complete(raw: &[u8]) -> bool {
     header("content-length").and_then(|v| v.parse::<usize>().ok()).is_some_and(|len| body.len() >= len)
 }
 
+/// Whether a reply's head says how long it is (Content-Length or chunks): then only a
+/// whole body counts.
+fn framed(head: &[u8]) -> bool {
+    String::from_utf8_lossy(head).lines().skip(1).any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("content-length")
+                || (k.trim().eq_ignore_ascii_case("transfer-encoding") && v.trim().eq_ignore_ascii_case("chunked"))
+        })
+    })
+}
+
 fn chunks_complete(mut data: &[u8]) -> bool {
     while let Some(eol) = data.windows(2).position(|w| w == b"\r\n") {
         let Ok(size) = usize::from_str_radix(String::from_utf8_lossy(&data[..eol]).split(';').next().unwrap_or("").trim(), 16) else {
@@ -164,7 +179,8 @@ fn chunks_complete(mut data: &[u8]) -> bool {
             // Trailers, if any, and the blank line that ends them.
             return rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n");
         }
-        if rest.len() < size + 2 {
+        // Each chunk's data ends with CRLF; anything else is a broken reply, never a whole one.
+        if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
             return false;
         }
         data = &rest[size + 2..];
@@ -1121,8 +1137,28 @@ mod tests {
         assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n").as_bytes()));
         assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n0\r\n").as_bytes()));
         assert!(reply_complete(format!("{chunked}4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").as_bytes()));
+        // A chunk whose data doesn't end with CRLF is broken, not whole.
+        assert!(!reply_complete(format!("{chunked}4\r\nWikiXX0\r\n\r\n").as_bytes()));
         // Without a length, only the server closing the connection ends it.
         assert!(!reply_complete(format!("{head}\r\nsome body").as_bytes()));
+    }
+
+    /// A reply the server cut short, shorter than its length or its chunks say, is a failure:
+    /// no partial PNG saved as the agent's plot.
+    #[test]
+    fn a_reply_cut_short_is_a_failure() {
+        for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"active\":", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            let sent = reply.to_string();
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                s.write_all(sent.as_bytes()).unwrap();
+            });
+            assert!(http_get(&host, "/state").is_none(), "{reply:?}");
+        }
     }
 
     /// httpgd at times answers in full and keeps the connection open for seconds: the reply
