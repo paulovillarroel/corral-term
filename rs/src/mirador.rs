@@ -101,8 +101,7 @@ pub(crate) fn http_get(host: &str, target: &str) -> Option<(Vec<u8>, String)> {
     let mut s = TcpStream::connect(host).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(10))).ok();
     write!(s, "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").ok()?;
-    let mut raw = Vec::new();
-    s.read_to_end(&mut raw).ok()?;
+    let raw = read_reply(&mut s).ok()?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let mut body = raw[split + 4..].to_vec();
@@ -118,6 +117,59 @@ pub(crate) fn http_get(host: &str, target: &str) -> Option<(Vec<u8>, String)> {
         body = unchunk(&body);
     }
     Some((body, header("content-type").unwrap_or_else(|| "application/octet-stream".into())))
+}
+
+/// An HTTP reply, read until it is whole: as long as its Content-Length says, up to its
+/// last chunk, or, without either, until the server closes the connection. httpgd at
+/// times keeps the connection open for seconds after a whole reply, despite `Connection:
+/// close`: waiting for it to close ran into the read timeout and lost the reply, and with
+/// it the agent's new plot.
+pub(crate) fn read_reply(s: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 65536];
+    while !reply_complete(&raw) {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(raw)
+}
+
+/// Whether `raw` holds a whole reply: its headers, then as many bytes as Content-Length
+/// says, or chunks up to the last, empty one and the blank line after it.
+fn reply_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = &raw[split + 4..];
+    let header = |name: &str| head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    });
+    if header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        return chunks_complete(body);
+    }
+    header("content-length").and_then(|v| v.parse::<usize>().ok()).is_some_and(|len| body.len() >= len)
+}
+
+fn chunks_complete(mut data: &[u8]) -> bool {
+    while let Some(eol) = data.windows(2).position(|w| w == b"\r\n") {
+        let Ok(size) = usize::from_str_radix(String::from_utf8_lossy(&data[..eol]).split(';').next().unwrap_or("").trim(), 16) else {
+            return false;
+        };
+        let rest = &data[eol + 2..];
+        if size == 0 {
+            // Trailers, if any, and the blank line that ends them.
+            return rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n");
+        }
+        if rest.len() < size + 2 {
+            return false;
+        }
+        data = &rest[size + 2..];
+    }
+    false
 }
 
 fn unchunk(mut data: &[u8]) -> Vec<u8> {
@@ -1057,6 +1109,42 @@ pub fn serve() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_reply_is_whole_by_its_length_or_its_last_chunk() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+        assert!(!reply_complete(b"HTTP/1.1 200 OK\r\nContent-Len"));
+        assert!(!reply_complete(format!("{head}Content-Length: 10\r\n\r\n{{\"a\":").as_bytes()));
+        assert!(reply_complete(format!("{head}Content-Length: 7\r\n\r\n{{\"a\":1}}").as_bytes()));
+        assert!(reply_complete(format!("{head}Content-Length: 0\r\n\r\n").as_bytes()));
+        let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n");
+        assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n").as_bytes()));
+        assert!(!reply_complete(format!("{chunked}4\r\nWiki\r\n0\r\n").as_bytes()));
+        assert!(reply_complete(format!("{chunked}4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").as_bytes()));
+        // Without a length, only the server closing the connection ends it.
+        assert!(!reply_complete(format!("{head}\r\nsome body").as_bytes()));
+    }
+
+    /// httpgd at times answers in full and keeps the connection open for seconds: the reply
+    /// counts as soon as it is whole, not when the read times out.
+    #[test]
+    fn a_whole_reply_is_read_without_waiting_for_the_connection_to_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 34\r\n\r\n{\"active\":true,\"hsize\":2,\"upid\":9}").unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let start = Instant::now();
+        let (body, kind) = http_get(&host, "/state").expect("the reply was lost");
+        assert!(start.elapsed() < Duration::from_secs(2), "it waited {:?} for the connection to close", start.elapsed());
+        assert_eq!(String::from_utf8_lossy(&body), "{\"active\":true,\"hsize\":2,\"upid\":9}");
+        assert_eq!(kind, "application/json");
+    }
+
     use super::*;
 
     /// A page that asked lately counts; so does a window Corral opened that may still be
