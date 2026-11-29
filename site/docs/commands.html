@@ -171,13 +171,15 @@
     <pre><code><span class="p">$ </span>corral profile
 <span class="p">$ </span>corral profile open|balanced|standard|sensitive
 <span class="p">$ </span>corral profile sensitive --project [FOLDER]
-<span class="p">$ </span>corral profile --project --clear [FOLDER]</code></pre>
-    <p>Security profiles for agents, for all your work or for one project folder; the stricter wins. Without a name it shows the global profile, this project's and the rules that result (<code>--json</code> for scripts). Details in <a href="profiles.html">Profiles</a>.</p>
+<span class="p">$ </span>corral profile --project --clear [FOLDER]
+<span class="p">$ </span>corral profile --forget</code></pre>
+    <p>Security profiles for agents, for all your work or for one project folder; the stricter wins. Without a name it shows the global profile, this project's, the rules that result and what the session in view allows for the rest of it (<code>--json</code> for scripts). <code>--forget</code> makes that session ask again for what you allowed with the approval popup's <kbd>a</kbd> (<a href="profiles.html#allow-session">allow it for the rest of the session</a>). Details in <a href="profiles.html">Profiles</a>.</p>
 
     <h3>corral audit</h3>
     <pre><code><span class="p">$ </span>corral audit
-<span class="p">$ </span>corral audit --last 100 --json</code></pre>
-    <p>What agents asked to run in your consoles, newest last: when, the outcome (ok, error, timeout, console ended, expired, refused, blocked, not approved, not run; for an agent's change to a setting, allowed, refused or not asked), the language, the agent's pane and the code. <code>--json</code> prints the log's lines as they are. It shows the last 20 requests; <code>--last N</code> shows more. See the <a href="security.html">Security model</a>.</p>
+<span class="p">$ </span>corral audit --last 100 --json
+<span class="p">$ </span>corral audit --summary [--today]</code></pre>
+    <p>What agents asked to run in your consoles, newest last: when, the outcome (ok, error, timeout, console ended, expired, refused, blocked, not approved, not run; for an agent's change to a setting, allowed, refused or not asked), the language, the agent's pane and the code. <code>--json</code> prints the log's lines as they are. It shows the last 20 requests; <code>--last N</code> shows more. <code>--summary</code> sums up the session of the console in view: how many requests ran without asking, how many you approved, refused or left unanswered, how many ended in an error, what you allowed for the rest of the session, and your latest decisions, each with why it asked and its code's first line; <code>--today</code>, or a session with no requests yet, sums up today's in every console. The palette's "Audit: what the agents did in this session" shows it in a window. See the <a href="security.html#audit-log">Security model</a>.</p>
 
     <h3>corral vars</h3>
     <p>The variables of the console in view, over the terminal (<kbd>ctrl+b</kbd> <kbd>d</kbd>).</p>
