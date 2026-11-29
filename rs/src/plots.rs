@@ -12,7 +12,7 @@ use crate::json::{self, obj, Value};
 use crate::mirador::plots_json;
 use crate::term::{self, clip, out, Screen};
 use crate::vars::{message_screen, open_popup};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -97,8 +97,7 @@ fn mirador_call(info: &Value, path: &str, body: Option<&Value>, timeout: Duratio
     let method = if body.is_some() { "POST" } else { "GET" };
     write!(s, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Corral-Token: {token}\r\nContent-Type: application/json\r\n\
                Content-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(|e| trf!("Mirador isn't responding ({e})", "Mirador no responde ({e})"))?;
+    let raw = crate::mirador::read_reply(&mut s).map_err(|e| trf!("Mirador isn't responding ({e})", "Mirador no responde ({e})"))?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(tr("incomplete reply from Mirador", "respuesta de Mirador incompleta"))?;
     let text = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
     Ok(json::parse(text.trim()).unwrap_or_else(|_| Value::obj()))
