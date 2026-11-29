@@ -103,13 +103,13 @@ const RIG: (&str, PerSystem) = ("0.11.1", [
      "8434e9c11205c6606aa0a4fd619a2bb0dafb25c951ad2f3d9dea5f4fc48a579c"),
 ]);
 
-const UV: (&str, PerSystem) = ("0.13.9", [
+const UV: (&str, PerSystem) = ("0.13.10", [
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-x86_64-unknown-linux-musl.tar.gz",
-     "58ccf5f1792b8a5a88d01bc910ea131a8b3db4a319a17ad5fad75e0845a3e271"),
+     "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2"),
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-aarch64-apple-darwin.tar.gz",
-     "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"),
+     "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d"),
     ("https://github.com/astral-sh/uv/releases/download/{v}/uv-x86_64-apple-darwin.tar.gz",
-     "617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041"),
+     "153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4"),
 ]);
 
 /// The R package Corral can't work without: jsonlite carries the variables (the
