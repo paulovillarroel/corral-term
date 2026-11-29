@@ -9,18 +9,18 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Why Corral · Corral docs</title>
-<meta name="description" content="The idea behind Corral: the live session as the unit of work, a harness rather than an AI, code you see and approve, and lightness for a day's work.">
+<meta name="description" content="The idea behind Corral: pair programming for data science, the live session as the unit of work, a harness rather than an AI, code you see and approve, and lightness for a day's work.">
 <link rel="canonical" href="https://corral-term.dev/docs/philosophy.html">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Why Corral · Corral docs">
-<meta property="og:description" content="The idea behind Corral: the live session as the unit of work, a harness rather than an AI, code you see and approve, and lightness for a day's work.">
+<meta property="og:description" content="The idea behind Corral: pair programming for data science, the live session as the unit of work, a harness rather than an AI, code you see and approve, and lightness for a day's work.">
 <meta property="og:url" content="https://corral-term.dev/docs/philosophy.html">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: R, Python and SQL in your terminal, next to your agent">
+<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live R, Python or SQL session">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -63,6 +63,7 @@
     <h2>The session is the unit of work</h2>
     <p>Coding agents grew up in software engineering: they edit files, run tests and hand you a diff. Analysis works differently. It is exploratory and it has state: the work in progress is the objects in memory, the data you loaded, the model you fitted a minute ago. Copying code from a chat into a console, or running an agent's script again to get its objects back, breaks that flow.</p>
     <p>In Corral the agent runs its code in your console, with <code>corral eval</code>. What it creates lands in your session next to what you created, and you can look at it, change it or plot it at once. It is the old habit of R and S, working at the prompt, carried over to working with agents.</p>
+    <p>It is pair programming for data science. In software, pair programming means two people on the same code, one typing and one reviewing. Here the pair is you and your agent, and what you share is more than code: the session itself, with its objects, models and plots. The pair isn't even, and that's on purpose: the agent proposes and runs, and you decide what it may run, what of the results it gets back, and what the analysis concludes. And a pair only works if your partner doesn't slow you down, which is why Corral stays light (<a href="#light">below</a>).</p>
 
     <h2>A harness, not an AI</h2>
     <p>Corral has no chat and no model of its own. The agent is the one you already use (Claude Code, Codex, Gemini CLI, opencode…), in its own pane. Corral provides what sits between it and your session: a few shell commands, a skill in the open Agent Skills format that teaches the agent to use them, and rules that live in Corral's code, so they hold whatever the model was told. Any agent that can run a shell command can work with it.</p>
@@ -70,8 +71,9 @@
     <h2>You see it, and you approve it</h2>
     <p>The code an agent runs is typed into your console, one request at a time, and written to a local audit log. Seeing code go by is not the same as reading it, so by default every request waits in a popup until you approve it (<code>agents ask</code>). If you prefer speed, <code>corral config agents on</code> lets the agent run without asking, still in plain sight. The <a href="security.html">Security model</a> has the details.</p>
     <p>The roles stay clear. You control the code, the data, the sessions and the analytic decisions; the agent explores, runs, transforms, models and proposes. The conclusions are still yours.</p>
+    <p>Working this way, you learn as you go: you see the approaches the agent tries, and you build judgment by checking, questioning and correcting them. Corral doesn't set out to teach; it follows from doing the work where both of you can see it. The agent, for its part, takes your corrections as context for what it does next in the session.</p>
 
-    <h2>Light, for a day's work</h2>
+    <h2 id="light">Light, for a day's work</h2>
     <p>If your work already happens in the terminal with an agent, a desktop IDE of several gigabytes next to it is mostly weight. Corral is one Rust binary with no dependencies, its own processes use a few megabytes each, and a layout has R ready in under half a second. Those figures are measured, and the <a href="performance.html">Performance</a> page shows how and what they leave out.</p>
     <p>An IDE is for working all day, not for opening and closing, so what counts most is that Corral behaves the same in the evening as in the morning: <code>View()</code> as fast the twentieth time as the first, R's memory steady, and temporary files that don't pile up.</p>
 
