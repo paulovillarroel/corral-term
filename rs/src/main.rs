@@ -21,6 +21,7 @@ mod mirador;
 mod os;
 mod plots;
 mod profile;
+mod risk;
 mod send;
 mod setup;
 mod sha256;

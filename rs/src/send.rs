@@ -78,7 +78,7 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
             ("lang", lang.as_deref().unwrap_or("auto").into()),
             ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(crate::json::Value::from).unwrap_or(crate::json::Value::Null)),
             ("workspace", env::current_workspace().map(crate::json::Value::from).unwrap_or(crate::json::Value::Null)),
-            ("access", cfg.get("agents").str().unwrap_or("ask").into()),
+            ("access", crate::eval::access_from(cfg.get("agents").str()).into()),
             ("output", cfg.get("agent_output").str().unwrap_or("full").into()),
             ("status", "corral send from an agent".into()),
             ("code", text.as_str().into()),

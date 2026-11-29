@@ -510,6 +510,52 @@ fn a_request_keeps_its_turn_while_the_user_decides() {
     assert!(b.1.contains("B ran"), "B got: {}", b.1);
 }
 
+/// The balanced profile: everyday code and SQL queries run without asking; code that
+/// writes or deletes files waits for approval, says why on the popup, runs on yes and
+/// doesn't on no; and the audit log keeps what was found, or that nothing was.
+#[test]
+#[ignore]
+fn the_balanced_profile_asks_only_for_risky_requests() {
+    let live = Live::start("balanced");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    // Everyday analysis and a query: no popup, they just run.
+    let (code, text) = live.eval(&["x <- c(3, 1, 2); cat('sorted', sort(x), '\\n')"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("sorted 1 2 3"), "{text}");
+    let (code, text) = live.eval(&["--lang", "sql", "SELECT 6 * 7 AS answer"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("42"), "{text}");
+    // Writing a file asks, says why, and runs on yes.
+    let target = live.dir.join("out.csv");
+    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&write]));
+        let request = live.answer_popup(&[], "run");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains("write.csv") && request.contains("\"why\""), "{request}");
+    assert!(target.exists(), "the approved write didn't run");
+    // Deleting one, refused: nothing runs.
+    let kept = live.dir.join("kept.txt");
+    std::fs::write(&kept, "keep me").unwrap();
+    let delete = format!("unlink(\"{}\")", kept.display());
+    let (code, text) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&delete]));
+        live.answer_popup(&[], "refuse");
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 3, "{text}");
+    assert!(kept.exists(), "a refused request ran");
+    // The audit log: an empty risk for what ran unasked, the reason for what asked.
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let lines: Vec<&str> = audit.lines().filter(|l| l.contains("\"access\":\"balanced\"")).collect();
+    assert!(lines.iter().any(|l| l.contains("sort(x)") && l.contains("\"risk\":[]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("write.csv") && l.contains("\"decision\":\"ran\"") && l.contains("write.csv\"]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("unlink") && l.contains("\"decision\":\"refused\"")), "{audit}");
+}
+
 /// Past its timeout the agent stops waiting, but the code keeps running and its
 /// output is kept; the next request waits for the console to be free.
 #[test]
