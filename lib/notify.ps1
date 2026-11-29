@@ -11,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 $t = [System.Security.SecurityElement]::Escape($Title)
 $b = [System.Security.SecurityElement]::Escape($Body)
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template=`"ToastGeneric`"><text>$t</text><text>$b</text></binding></visual><audio src=`"ms-winsoundevent:Notification.Default`"/></toast>")
+# duration long: about 25 seconds on screen instead of 5, since a request is waiting.
+$xml.LoadXml("<toast duration=`"long`"><visual><binding template=`"ToastGeneric`"><text>$t</text><text>$b</text></binding></visual><audio src=`"ms-winsoundevent:Notification.Default`"/></toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
