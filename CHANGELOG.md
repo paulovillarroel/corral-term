@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **New plots reach the agent every time.** Corral asks R's plot server (httpgd) for each new plot to hand it to the agent as PNG. httpgd at times answers in full and then keeps the connection open for seconds, and Corral waited for it to close: after 10 seconds it gave up, lost the answer, and the agent got no plot (7 of 20 ggplot plots in one measurement), so it went looking for the image on its own. Corral now reads each answer until it is whole, by its length, and goes on: 20 of 20 in the same measurement, in 5 seconds instead of 78. Mirador's own requests to the plot server, and Corral's to Mirador, read the same way. The skill also tells the agent never to search the disk for a plot that didn't come back.
+
 ## 0.3.2
 
 uv moves to 0.13.10, which fixes a low-severity advisory, and `corral doctor` marks with `!` what you work with that is newer than the versions Corral was tested with.
