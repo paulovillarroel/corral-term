@@ -6,7 +6,7 @@
 //!   characters show (␛, ␍, <U+202E>), with a warning, and long lines wrap: nothing the
 //!   terminal would hide or cut stays out of sight.
 //!   Enter or y runs it; n, Esc or q refuses. When all it asks about can be allowed for
-//!   the rest of the session (writing files, installing packages), a runs it and stops
+//!   the rest of the session (writing files), a runs it and stops
 //!   asking about those until the session ends.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
@@ -188,9 +188,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             };
             // `a` says what it allows, or, when the line would be too long, just that it allows.
             let session = allow.as_ref().map(|what| {
-                let long = trf!("run it, and allow {what} this session", "ejecutarlo y permitir {what} en esta sesión");
+                let long = trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión");
                 let plain = format!("Enter {yes}   a {long}   n {no}{more}");
-                let words = if plain.chars().count() <= w { long } else { tr("allow this session", "permitir en esta sesión").to_string() };
+                let words = if plain.chars().count() <= w { long } else { tr("allow this session", "autorizar en esta sesión").to_string() };
                 format!("{}{BOLD}a{RESET}{} {words}   ", c.text, c.muted)
             }).unwrap_or_default();
             f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {session}{}{BOLD}n{RESET}{} {no}{more}{RESET}", rows.saturating_sub(1),

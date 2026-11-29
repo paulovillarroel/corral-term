@@ -139,7 +139,7 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
 }
 
 /// What you allowed for the rest of a console session from the approval popup (its `a`
-/// key): kinds of risk (crate::risk::allowable, writing files and installing packages)
+/// key): kinds of risk (crate::risk::allowable: writing files)
 /// that stop asking in the balanced profile. They live in the session's folder, so a new
 /// session asks again; `corral profile --forget` asks again sooner.
 pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
@@ -160,7 +160,7 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) {
     env::write_json(&dir.join("allowed.json"), &obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect()))]));
 }
 
-/// What a session allows, in words: "writing files, installing packages".
+/// What a session allows, in words: "writing files".
 pub(crate) fn allows_words(kinds: &[String]) -> String {
     kinds.iter().filter_map(|k| crate::risk::allowable(k)).collect::<Vec<_>>().join(", ")
 }

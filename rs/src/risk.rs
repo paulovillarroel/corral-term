@@ -47,14 +47,15 @@ pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
 }
 
 /// The kinds you can allow for the rest of a session from the popup, and what the popup
-/// calls them: writing files and installing packages, which an analysis repeats (each
-/// saved plot, each package) and which undo easily. Never deleting files, system commands,
-/// the network, credentials, sending data out, hidden code, removing objects, choices
-/// that can bias the analysis or SQL that changes data: each of those asks every time.
+/// calls them: only writing files, which an analysis repeats (each plot it saves, each
+/// table it exports) and which is easy to undo. Everything else asks every time: deleting
+/// files, system commands, the network, installing packages (each one is code from
+/// someone else, so you see which before it comes in), credentials, sending data out,
+/// hidden code, removing objects, choices that can bias the analysis and SQL that changes
+/// data.
 pub fn allowable(kind: &str) -> Option<&'static str> {
     match kind {
         "files" => Some(tr("writing files", "escribir archivos")),
-        "packages" => Some(tr("installing packages", "instalar paquetes")),
         _ => None,
     }
 }
@@ -977,10 +978,10 @@ mod tests {
     }
 
     #[test]
-    fn only_writing_files_and_installing_packages_can_be_allowed_for_a_session() {
+    fn only_writing_files_can_be_allowed_for_a_session() {
         let allowed: Vec<&str> = ["files", "deletes", "system", "network", "packages", "environment", "database", "secrets",
                                   "exports", "dynamic", "destroys", "bias"].into_iter().filter(|k| allowable(k).is_some()).collect();
-        assert_eq!(allowed, ["files", "packages"]);
+        assert_eq!(allowed, ["files"]);
         assert_eq!(reasons("install.packages('dplyr')", "r")[0].kind, "packages");
     }
 }
