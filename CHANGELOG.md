@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **What's new after an update.** The next time you open the workspace after an update, a herdr popup shows the release notes of every version since the one you had, newest first, once the panes are in place; it scrolls with the arrows or the wheel and closes with Enter or Esc. It opens once per update, and `corral news` (in the palette, "Help: what's new in this version of Corral") shows it again; in a terminal it prints the notes. They come from the `CHANGELOG.md` installed with Corral, so nothing is downloaded, and a new installation shows nothing. The installer now records the version an update came from ([Install](https://corral-term.dev/docs/install.html#whats-new)).
+
 ## 0.3.5
 
 The variables pane shows a new profile at once, Mirador's scrollbars can be seen and grabbed, and a long Python request is read for the balanced profile in step with its length; measured against 0.3.2, eval, send and View() up to 100 million rows are as fast as before.
