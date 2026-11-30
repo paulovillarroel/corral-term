@@ -34,6 +34,55 @@ const GUARD: Duration = Duration::from_millis(600);
 /// The longest note about a refusal, as eval passes it on (eval::NOTE_MAX).
 const NOTE_MAX: usize = 500;
 
+/// The last row while writing why: its label, its keys and the room left for the note,
+/// in the widest form that fits `w` (a narrow popup gets shorter words, then none).
+fn note_layout(w: usize) -> (&'static str, &'static str, usize) {
+    let forms = [
+        (tr("Why, for the agent: ", "Por qué, para el agente: "), tr("   Enter refuse with this · Esc back", "   Enter rechazar con esto · Esc volver")),
+        (tr("Why: ", "Por qué: "), "   Enter · Esc"),
+        ("", ""),
+    ];
+    for (i, (ask, keys)) in forms.iter().enumerate() {
+        // The note's room: what is left after the label, the keys and the cursor.
+        let room = w.saturating_sub(ask.chars().count() + keys.chars().count() + 1);
+        if room >= 10 || i == forms.len() - 1 {
+            return (ask, keys, room);
+        }
+    }
+    unreachable!()
+}
+
+/// The last row's choices, (key, words) each, and what follows them, in the widest form
+/// that fits `w`: the words get shorter, then go, and what follows goes too.
+fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, noting: bool, more: &str) -> (Vec<(String, String)>, String) {
+    let long = allow.map(|what| trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión"));
+    let full: Vec<(&str, String)> = [
+        Some(("Enter", yes.to_string())),
+        long.map(|l| ("a", l)),
+        Some(("n", no.to_string())),
+        noting.then(|| ("r", tr("refuse, saying why", "rechazar diciendo por qué").to_string())),
+    ].into_iter().flatten().collect();
+    let short = |key: &str, words: &str| -> String {
+        match key {
+            "a" => tr("allow this session", "autorizar en esta sesión").into(),
+            "r" => tr("say why", "decir por qué").into(),
+            _ => words.into(),
+        }
+    };
+    let forms: Vec<(Vec<(String, String)>, String)> = vec![
+        (full.iter().map(|(k, x)| (k.to_string(), x.clone())).collect(), more.to_string()),
+        (full.iter().map(|(k, x)| (k.to_string(), short(k, x))).collect(), more.to_string()),
+        (full.iter().map(|(k, x)| (k.to_string(), short(k, x))).collect(), String::new()),
+        (full.iter().map(|(k, _)| (k.to_string(), String::new())).collect(), String::new()),
+    ];
+    let width = |(keys, tail): &(Vec<(String, String)>, String)| -> usize {
+        keys.iter().map(|(k, x)| k.chars().count() + if x.is_empty() { 0 } else { 1 + x.chars().count() }).sum::<usize>()
+            + 3 * keys.len().saturating_sub(1) + tail.chars().count()
+    };
+    let last = forms.len() - 1;
+    forms.into_iter().enumerate().find(|(i, f)| width(f) <= w || *i == last).map(|(_, f)| f).unwrap()
+}
+
 /// A key typed into the note about a refusal: the note as it is after it. None when
 /// the key isn't text (a named key such as Enter or an arrow), so it's left to the caller.
 fn type_into(note: &str, key: &str) -> Option<String> {
@@ -113,12 +162,14 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The lines cut to the popup's width, with each line's number on its first row.
     let mut rows_for: (usize, Vec<(Option<usize>, String)>) = (usize::MAX, Vec::new());
 
+    // Each answer is written whole (a copy, then moved into place): eval reads the file as
+    // soon as it is there, and must never read half of it, a note cut short.
     let answer_session = || {
-        let _ = std::fs::write(&decision, "run-session");
+        let _ = env::write_private(&decision, b"run-session");
     };
     // Refused, with what the user wrote about why: the word, then the note on its own line.
     let answer_with_note = |note: &str| {
-        let _ = std::fs::write(&decision, format!("refuse\n{}", note.trim()));
+        let _ = env::write_private(&decision, format!("refuse\n{}", note.trim()).as_bytes());
     };
     // The approve popup's `r`: refuse and say why. None until it's pressed.
     let mut note: Option<String> = None;
@@ -132,7 +183,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             (true, _, true) => "share",
             (true, _, false) => "keep",
         };
-        let _ = std::fs::write(&decision, word);
+        let _ = env::write_private(&decision, word.as_bytes());
     };
     let Some(scr) = Screen::enter(false) else {
         answer(false);
@@ -226,25 +277,20 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             };
             if let Some(n) = &note {
                 // Writing why: the agent reads it with the refusal.
-                let ask = tr("Why, for the agent: ", "Por qué, para el agente: ");
-                let keys = tr("   Enter refuse with this · Esc back", "   Enter rechazar con esto · Esc volver");
-                let room = w.saturating_sub(crate::term::width(ask) + crate::term::width(keys) + 1).max(8);
+                let (ask, keys, room) = note_layout(w);
                 // The end of what you typed, when it's longer than the room.
                 let tail: String = { let all: Vec<char> = n.chars().collect(); all[all.len().saturating_sub(room)..].iter().collect() };
                 f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{tail}{}▏{RESET}{}{keys}{RESET}", rows.saturating_sub(1),
                               c.accent, c.text, c.accent, c.muted);
             } else {
-                // `a` says what it allows, or, when the line would be too long, just that it allows.
-                let say = if noting { trf!("   r {}", "   r {}", tr("refuse, saying why", "rechazar diciendo por qué")) } else { String::new() };
-                let session = allow.as_ref().map(|what| {
-                    let long = trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión");
-                    let plain = format!("Enter {yes}   a {long}   n {no}{say}{more}");
-                    let words = if plain.chars().count() <= w { long } else { tr("allow this session", "autorizar en esta sesión").to_string() };
-                    format!("{}{BOLD}a{RESET}{} {words}   ", c.text, c.muted)
-                }).unwrap_or_default();
-                let say = if noting { format!("   {}{BOLD}r{RESET}{} {}", c.text, c.muted, tr("refuse, saying why", "rechazar diciendo por qué")) } else { String::new() };
-                f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {session}{}{BOLD}n{RESET}{} {no}{say}{more}{RESET}", rows.saturating_sub(1),
-                              c.text, c.muted, c.text, c.muted);
+                let (keys, tail) = choices_layout(w, yes, no, allow.as_deref(), noting, &more);
+                let mut line = String::new();
+                for (i, (key, words)) in keys.iter().enumerate() {
+                    let gap = if i > 0 { "   " } else { "" };
+                    let words = if words.is_empty() { String::new() } else { format!(" {words}") };
+                    line += &format!("{}{gap}{}{BOLD}{key}{RESET}{}{words}", c.muted, c.text, c.muted);
+                }
+                f += &format!("\x1b[{};3H{line}{}{tail}{RESET}", rows.saturating_sub(1), c.muted);
             }
             out(&f);
         }
@@ -308,6 +354,26 @@ mod tests {
 
     /// What you type about a refusal: text and backspace, never a named key or a control
     /// character, and no more than eval passes on.
+    /// The last row fits the popup: the words get shorter as it narrows, then go.
+    #[test]
+    fn the_last_row_fits_a_narrow_popup() {
+        let row = |w: usize| {
+            let (keys, tail) = choices_layout(w, "run it", "refuse", Some("writing files"), true, " · ↓ 3 more below");
+            keys.iter().map(|(k, x)| if x.is_empty() { k.clone() } else { format!("{k} {x}") }).collect::<Vec<_>>().join("   ") + &tail
+        };
+        for w in [120, 80, 60, 40, 30, 20] {
+            let r = row(w);
+            assert!(r.chars().count() <= w.max(17), "{w}: {r}");
+            assert!(r.starts_with("Enter") && r.contains("   n") && r.contains("   r"), "{w}: {r}");
+        }
+        assert!(row(120).contains("refuse, saying why") || crate::i18n::es());
+        for w in [100, 60, 40, 25, 12] {
+            let (ask, keys, room) = note_layout(w);
+            assert!(ask.chars().count() + keys.chars().count() + room + 1 <= w.max(1) || room == 0, "{w}");
+        }
+        assert!(note_layout(40).2 >= 10);
+    }
+
     #[test]
     fn a_note_takes_text_only() {
         assert_eq!(type_into("use a te", "m").as_deref(), Some("use a tem"));
