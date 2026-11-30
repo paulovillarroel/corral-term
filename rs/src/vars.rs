@@ -212,9 +212,12 @@ impl Border {
         if self.no_titles {
             return false;
         }
-        if let Some((old, _)) = self.titled.take_if(|(p, _)| want.map(|w| &w.0) != Some(p)) {
+        let target = want.map(|w| w.0.as_str());
+        if let Some((old, _)) = self.titled.take_if(|(p, _)| target != Some(p.as_str())) {
             self.cleanup.push(old);
         }
+        // The target itself is never cleared: it gets its title below, which replaces any.
+        self.cleanup.retain(|p| target != Some(p.as_str()));
         self.cleanup.retain(|p| !matches!(report(&ask(p, None)), Report::Done | Report::Gone | Report::Unsupported));
         let Some(w) = want else { return false };
         if self.titled.as_ref() != Some(w) {
@@ -374,10 +377,11 @@ impl Viewer {
         if !self.follow {
             return None;
         }
-        // A console found in another workspace (the fallback when this one has none) isn't
-        // this agent's: its details stay in this pane's header.
+        // A session goes in this agent's border only when its console is a pane of this
+        // workspace: one found elsewhere (the fallback when this one has none), or with no
+        // pane to tell, keeps its details in this pane's header.
         let here = |id: &str| self.panes.iter().any(|p| herdr::pane_id(p) == id);
-        if self.meta.get("pane_id").str().is_some_and(|id| !here(id)) {
+        if !self.meta.get("id").is_null() && !self.meta.get("pane_id").str().is_some_and(here) {
             return None;
         }
         let pane = agent_pane_of(env::current_workspace().as_deref())?;
@@ -1018,6 +1022,17 @@ mod tests {
         assert!(!h.step(&mut b, None));
         assert_eq!(h.take(), ["A=-"]);
         assert!(b.all().is_empty());
+        // A pane whose clear herdr didn't take becomes the target again: it is set, and
+        // the pending clear is dropped, never taking back the title just set.
+        h.fail.clear();
+        assert!(h.step(&mut b, Some(("C", "x"))));
+        h.fail.insert("C".into(), "busy".into());
+        assert!(h.step(&mut b, Some(("D", "x"))), "D shows its title, whatever C's clear");
+        h.fail.clear();
+        assert!(h.step(&mut b, Some(("C", "x"))));
+        assert!(h.step(&mut b, Some(("C", "x"))));
+        assert_eq!(h.take(), ["C=x", "C=-", "D=x", "D=-", "C=x"]);
+        assert_eq!(b.all(), ["C"]);
     }
 
     /// An older herdr without titles is asked once, and the details stay in the header.
