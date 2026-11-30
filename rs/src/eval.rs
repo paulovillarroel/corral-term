@@ -184,12 +184,19 @@ pub(crate) fn policy(access: &'static str, output: Option<&str>, sensitive: bool
 /// The `agents` rule from the settings: access_from, except that settings that are there
 /// but can't be read ask for everything, as before balanced was the default.
 pub(crate) fn access_setting(cfg: &Value) -> &'static str {
+    // The install record is read only when there is no setting to decide by.
+    let legacy = cfg.get("agents").is_null() && !env::config_unreadable(cfg) && crate::install::from_before_balanced();
+    access_setting_with(cfg, legacy)
+}
+
+/// access_setting, told whether this is an installation from before balanced.
+pub(crate) fn access_setting_with(cfg: &Value, from_before_balanced: bool) -> &'static str {
     if env::config_unreadable(cfg) {
         return "ask";
     }
     // No setting on an installation from before balanced: it asked for everything, and
     // still does until its update saves that (crate::install::keep_approvals).
-    if cfg.get("agents").is_null() && crate::install::from_before_balanced() {
+    if cfg.get("agents").is_null() && from_before_balanced {
         return "ask";
     }
     access_from(cfg.get("agents"))
@@ -293,6 +300,15 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     // Unanswered for a while, the user may be in another window: tell them, once.
     let notice_at = Instant::now() + NOTICE_AFTER;
     let mut noticed = !notices_on();
+    // Set once the question is over, so a notice still on its way doesn't go out after it.
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct Over(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _over = Over(over.clone());
     while Instant::now() < end {
         if let Ok(answer) = std::fs::read_to_string(&decision) {
             return Ok(answer.trim().to_string());
@@ -301,10 +317,16 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
             noticed = true;
             // In its own thread: herdr's answer can take seconds, and the loop keeps reading.
             let (title, body) = notice.clone();
+            let over = over.clone();
             std::thread::spawn(move || {
-                let _ = herdr::call("notification.show", obj(vec![("title", title.as_str().into()), ("body", body.as_str().into()),
-                                                                  ("sound", "request".into())]));
-                crate::plots::desktop_notice(&title, &body);
+                let answered = || over.load(std::sync::atomic::Ordering::SeqCst);
+                if !answered() {
+                    let _ = herdr::call("notification.show", obj(vec![("title", title.as_str().into()), ("body", body.as_str().into()),
+                                                                      ("sound", "request".into())]));
+                }
+                if !answered() {
+                    crate::plots::desktop_notice(&title, &body);
+                }
             });
         }
         std::thread::sleep(Duration::from_millis(100));

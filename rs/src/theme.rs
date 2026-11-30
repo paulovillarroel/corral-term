@@ -562,10 +562,17 @@ fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
 
 /// The change gives agents more room, or keeps less of the record: (from, to).
 fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
+    let legacy = key == "agents" && cfg.get("agents").is_null() && crate::install::from_before_balanced();
+    loosens_with(cfg, key, value, legacy)
+}
+
+/// loosens, told whether this is an installation from before balanced.
+fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool) -> Option<(String, String)> {
     let raw = cfg.get(key);
-    // The rule as eval applies it: settings that can't be read count as ask.
-    let current = if key == "agents" && env::config_unreadable(cfg) {
-        Some("ask".to_string())
+    // The agents rule as eval applies it: settings that can't be read, or no setting on
+    // an installation from before balanced, count as ask.
+    let current = if key == "agents" {
+        Some(crate::eval::access_setting_with(cfg, from_before_balanced).to_string())
     } else {
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
@@ -811,6 +818,12 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
 mod harness_tests {
     use super::*;
 
+    /// loosens on a fresh installation (no install record from before balanced), whatever
+    /// this machine has installed.
+    fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
+        loosens_with(cfg, key, value, false)
+    }
+
     fn cfg(json: &str) -> Value {
         crate::json::parse(json).unwrap()
     }
@@ -836,7 +849,12 @@ mod harness_tests {
         let broken = crate::json::obj(vec![(crate::env::UNREADABLE, true.into())]);
         assert_eq!(loosens(&broken, "agents", "balanced"), Some(("ask".into(), "balanced".into())));
         assert_eq!(loosens(&broken, "agents", "ask"), None);
-        assert_eq!(crate::eval::access_setting(&broken), "ask");
+        assert_eq!(crate::eval::access_setting_with(&broken, false), "ask");
+        // An installation from before balanced with no setting runs by ask: an agent
+        // setting balanced loosens it, and needs the user's yes.
+        let none = crate::json::Value::obj();
+        assert_eq!(crate::eval::access_setting_with(&none, true), "ask");
+        assert_eq!(loosens_with(&none, "agents", "balanced", true), Some(("ask".into(), "balanced".into())));
         // A valid empty file is a new installation: balanced, and setting balanced changes nothing.
         assert_eq!(loosens(&crate::json::Value::obj(), "agents", "balanced"), None);
     }

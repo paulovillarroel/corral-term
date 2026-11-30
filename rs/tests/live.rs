@@ -639,6 +639,15 @@ fn an_installation_from_before_balanced_still_asks() {
     };
     std::fs::write(&record, r#"{"version":"0.3.2"}"#).unwrap();
     asks("a record from 0.3.2");
+    // There, an agent setting balanced loosens the rules: it needs the user's yes.
+    let (out, request) = std::thread::scope(|s| {
+        let setting = s.spawn(|| live.command("corral").args(["config", "agents", "balanced"]).stdin(Stdio::null()).output().unwrap());
+        let request = live.answer_popup(&[], "refuse");
+        (setting.join().unwrap(), request)
+    });
+    assert!(!out.status.success() && request.contains("balanced"), "{request}");
+    let saved = std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap();
+    assert!(!saved.contains("balanced"), "an agent set balanced without the user's yes: {saved}");
     std::fs::write(&record, r#"{"vers"#).unwrap();
     asks("a record that can't be read");
     std::fs::write(&record, r#"{"version":"0.3.3","agents_default":"balanced"}"#).unwrap();

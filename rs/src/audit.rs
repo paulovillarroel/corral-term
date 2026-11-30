@@ -140,7 +140,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             (Some(d), _) => d.to_string(),
             _ => "?".into(),
         };
-        let code = e.get("code").str().unwrap_or("").replace('\n', " ⏎ ");
+        let code = crate::term::visible(&e.get("code").str().unwrap_or("").replace('\n', " ⏎ "), false).0;
         let code: String = if code.chars().count() > 70 { code.chars().take(69).collect::<String>() + "…" } else { code };
         println!("{}  {:<12} {:<6} {:<8} {}", e.get("time").str().unwrap_or(""), outcome,
                  e.get("lang").str().unwrap_or(""), e.get("agent_pane").str().unwrap_or("-"), code);
@@ -258,9 +258,12 @@ fn digest(title: &str, entries: &[&Value]) -> String {
             };
             let why: Vec<&str> = e.get("why").arr().iter().filter_map(|w| w.str()).collect();
             let why = if why.is_empty() { tr("every request asks", "cada petición pregunta").to_string() } else { why.join("; ") };
+            // Written out, like the popup: an agent's code (or a reason quoting it) must not
+            // move the cursor or hide lines when you read the log.
+            let why = crate::term::visible(&why, false).0;
             out += &format!("  {}  {what:<12} {why}\n", time(e));
             let code = e.get("code").str().unwrap_or("");
-            let mut first = code.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            let mut first = crate::term::visible(code.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim(), false).0;
             if code.trim().lines().count() > 1 {
                 first += " …";
             }
@@ -299,6 +302,10 @@ mod tests {
         assert!(d.contains("14:48  approved, error every request asks"), "{d}");
         assert!(!d.contains("summary(fit)"), "requests that ran without asking aren't listed: {d}");
         assert!(digest("Empty", &[]).contains("No agent requests."));
+        // An agent's control characters show written out, never reach the terminal.
+        let sneaky = json::parse(r#"{"decision":"refused","asked":true,"why":["deletes files: unlink"],"code":"unlink('x') # \u001b[2J\u001b[1A","time":"2026-11-29 15:00:00"}"#).unwrap();
+        let d = digest("Session", &[&sneaky]);
+        assert!(!d.contains('\u{1b}') && d.contains('␛'), "{d:?}");
     }
 
     #[test]
