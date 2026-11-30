@@ -667,8 +667,10 @@ fn python_imports(text: &str) -> (Imports, String) {
     // and its place counted in characters from there, so a long request costs once.
     let (mut cursor, mut chars_before) = (0usize, 0usize);
     for statement in statements(text, true) {
+        // import or from, then a space or a line continuation (import\ on its own line).
         let trimmed = statement.trim();
-        if !(trimmed.starts_with("import ") || trimmed.starts_with("from ")) {
+        let begins = |kw: &str| trimmed.strip_prefix(kw).is_some_and(|r| r.starts_with(|c: char| c.is_whitespace() || c == '\\'));
+        if !(begins("import") || begins("from")) {
             continue;
         }
         // Where it is (in characters, as names_at counts), so a later import doesn't change
@@ -1399,6 +1401,9 @@ mod tests {
         assert_eq!(kinds("from sqlalchemy import create_engine\ne = create_engine(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from sqlalchemy import create_engine as ce\ne = ce(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from builtins import exec\nexec(src)", "python"), [Kind::Dynamic]);
+        // An import continued right after its keyword is still an import.
+        assert_eq!(kinds("import\\\n os as o\no.remove(p)", "python"), [Kind::Deletes]);
+        assert!(kinds("imported = 1\nfrom_x = 2", "python").is_empty());
         // A tab in an import is still an import, and the imports after it keep their places.
         assert_eq!(kinds("from os import\tremove\nimport os as o\no.remove(p)", "python"), [Kind::Deletes]);
         // A plain import binds the real module again; re.compile is not compile().
