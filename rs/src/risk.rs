@@ -357,11 +357,13 @@ fn r_findings(code: &str) -> Findings {
     }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
     // SQL run from R and kept (sampled <- corral_sql("… USING SAMPLE 10%")): a sample too.
-    let kept_sql = statements(&read.text, false).iter().any(|s| {
-        assigns(s, false) && !only_counts(s, false) && ["corral_sql(", "dbGetQuery(", "sql_query("].iter().any(|f| s.contains(f))
-    });
-    if kept_sql && read.strings.iter().any(|q| samples(q)) {
-        out.push((Kind::Bias, "SAMPLE".into()));
+    // The query is the call's own first argument; the line before the call keeps it.
+    for at in sampled_sql_calls(&read, &["corral_sql", "dbGetQuery", "sql_query"]) {
+        let line_start = read.text[..at].rfind(['\n', ';']).map_or(0, |p| p + 1);
+        let before = &read.text[line_start..at];
+        if before.contains("<-") || before.contains(":=") || assigns(&format!("{before}x"), false) {
+            out.push((Kind::Bias, "SAMPLE".into()));
+        }
     }
     for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false) && !only_counts(s, false)) {
         for (name, call) in names(statement) {
@@ -513,6 +515,16 @@ fn only_counts(statement: &str, python: bool) -> bool {
         }
     };
     let rhs = rhs.trim();
+    // A tuple (saved = df.dropna(), df.sum()) keeps each part: not only a count.
+    let mut depth = 0i32;
+    for ch in rhs.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
     // The last step of a pipe, else the whole right-hand side.
     let last = rhs.rsplit("%>%").next().unwrap_or(rhs).rsplit("|>").next().unwrap_or(rhs).trim();
     if python && PY_INSPECT_TAILS.iter().any(|t| rhs.ends_with(t)) {
@@ -661,6 +673,10 @@ fn python_findings(code: &str) -> Findings {
                 out.push((*kind, name.clone()));
             }
         }
+    }
+    // corral_sql() keeps its result in the session whether or not it's assigned: a sample there asks.
+    if !sampled_sql_calls(&read, &["corral_sql"]).is_empty() {
+        out.push((Kind::Bias, "SAMPLE".into()));
     }
     // open(path, "w"): the mode is a short string of r, w, a, x, b, t and +.
     if opens_to_write(&read) {
@@ -815,7 +831,13 @@ fn names_a_destination(text: &str, method: &str) -> bool {
         }
         let first = args.split(',').next().unwrap_or("").trim();
         let keyword = first.split_once('=').is_some_and(|(k, _)| k.trim().chars().all(|c| c.is_alphanumeric() || c == '_'));
-        !keyword || args.replace(' ', "").contains("path_or_buf=")
+        // None as the destination is the text too.
+        let compact = args.replace(' ', "");
+        if keyword {
+            compact.contains("path_or_buf=") && !compact.contains("path_or_buf=None")
+        } else {
+            first != "None"
+        }
     })
 }
 
@@ -908,6 +930,31 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
         i += 1;
     }
     (text, strings)
+}
+
+/// Where in the code a call to one of `funcs` passes, as its first argument, SQL that takes
+/// a sample: the call's offset in `read.text`. Strings there are blanked to "" in order,
+/// so the call's query is the string its position counts to.
+fn sampled_sql_calls(read: &Read, funcs: &[&str]) -> Vec<usize> {
+    let mut found = Vec::new();
+    for func in funcs {
+        for (at, m) in read.text.match_indices(func) {
+            if at > 0 && read.text[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = read.text[at + m.len()..].trim_start();
+            let Some(args) = rest.strip_prefix('(') else { continue };
+            if !args.trim_start().starts_with("\"\"") {
+                continue;
+            }
+            let arg_at = read.text.len() - args.trim_start().len();
+            let index = read.text[..arg_at].matches("\"\"").count();
+            if read.strings.get(index).is_some_and(|q| samples(q)) {
+                found.push(at);
+            }
+        }
+    }
+    found
 }
 
 /// Whether SQL takes a sample of the data: DuckDB's USING SAMPLE or TABLESAMPLE, as words.
@@ -1149,6 +1196,15 @@ mod tests {
         // A SQL sample kept from R asks; a plain query kept doesn't.
         assert_eq!(kinds("sampled <- corral_sql(\"SELECT * FROM sales USING SAMPLE 10%\")", "r"), [Kind::Bias]);
         assert!(kinds("rows <- corral_sql(\"SELECT * FROM sales\")", "r").is_empty());
+        // The query of the call decides, not another string; Python's corral_sql keeps its result.
+        assert!(kinds("rows <- corral_sql(\"SELECT * FROM sales\"); note <- \"USING SAMPLE in the demo\"", "r").is_empty());
+        assert_eq!(kinds("corral_sql(\"SELECT * FROM sales TABLESAMPLE 5%\")", "python"), [Kind::Bias]);
+        assert!(kinds("corral_sql(\"SELECT * FROM sales\")", "python").is_empty());
+        // None as the destination returns text; a tuple keeps the dropped rows.
+        assert!(kinds("s = df.to_csv(None)", "python").is_empty());
+        assert!(kinds("s = df.to_json(path_or_buf=None)", "python").is_empty());
+        assert_eq!(kinds("saved = df.dropna(), df.sum()", "python"), [Kind::Bias]);
+        assert!(kinds("total = df.dropna().sum()", "python").is_empty());
         // A block comment between words keeps them apart.
         assert!(kinds("SELECT/* note */1", "sql").is_empty());
         // TABLESAMPLE as a keyword, not inside a column's name.
