@@ -6,6 +6,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 - **The balanced profile asks for calls it missed.** R's `pipe()` runs a command, and so do Python's `asyncio.create_subprocess_exec` and `create_subprocess_shell` (from `asyncio` or `asyncio.subprocess`), the `pty` module, `os.exec*` and `os.spawn*`: they now ask as system commands. `mice()` after `library(mice)` asks as imputing when the result is kept, as `mice::mice()` already did. A credential's name in one word (`PRIVATEKEY`, `access.key`) asks too, as R's and Python's own patterns already read it.
 - **A console's pane isn't your terminal.** A command run from a Corral console's pane, as code in the session can start one, loosened Corral's settings (`corral config agents on`, `corral profile open`) without asking when it had a terminal, as Python's console does: it counted as you typing. It now waits for your approval in a popup, as from an agent's pane, and the audit log keeps the request.
+- **Refuse, saying why.** On the approval popup, `r` refuses an agent's request and opens a line to say why ("write it under /tmp instead"); Enter sends it. The agent gets your words with the refusal, so its next request can take another way instead of trying the same again, and the audit log keeps them (`note`). `n` and Esc refuse without a note, as before.
 
 ## 0.3.6
 
