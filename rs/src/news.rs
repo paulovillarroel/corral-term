@@ -33,7 +33,13 @@ fn mark_seen(after: Option<&str>) {
     if let Some(a) = after {
         v.set("after", a.into());
     }
-    env::write_json(&seen_file(), &v);
+    // Whole or not at all: a half-written file would show the notes again.
+    let _ = env::write_private(&seen_file(), v.to_json().as_bytes());
+}
+
+/// Text only: a control character in the changelog never reaches the terminal.
+fn inert(line: &str) -> String {
+    line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect()
 }
 
 fn tuple(v: &str) -> (u32, u32, u32) {
@@ -92,7 +98,7 @@ fn sections(changelog: &str, after: Option<&str>, upto: &str) -> Vec<(String, St
     };
     let mut found = Vec::new();
     let mut current: Option<(String, String)> = None;
-    for line in changelog.lines() {
+    for line in changelog.lines().map(inert) {
         if let Some(head) = line.strip_prefix("## ") {
             found.extend(current.take());
             let v = head.trim().to_string();
@@ -100,8 +106,7 @@ fn sections(changelog: &str, after: Option<&str>, upto: &str) -> Vec<(String, St
                 current = Some((v, String::new()));
             }
         } else if let Some((_, text)) = current.as_mut() {
-            // Text only: a control character in the file never reaches the terminal.
-            text.extend(line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()));
+            text.push_str(&line);
             text.push('\n');
         }
     }
@@ -370,10 +375,16 @@ pub fn run_due(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let opened = crate::vars::open_popup("news", &[]);
-    if opened.is_err() {
+    // Not opened: let the next layout try. Only this helper's claim is taken back.
+    if opened.is_err() && std::fs::read_to_string(claim_file()).is_ok_and(|c| c == mine()) {
         let _ = std::fs::remove_file(claim_file());
     }
     opened
+}
+
+/// What this helper writes in its claim.
+fn mine() -> String {
+    std::process::id().to_string()
 }
 
 fn claim_file() -> PathBuf {
@@ -384,15 +395,26 @@ fn claim_file() -> PathBuf {
 /// opened at once open one. A claim older than a minute (a popup that never drew) is
 /// taken again.
 fn claim() -> bool {
-    let path = claim_file();
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(_) => true,
-        Err(_) => {
-            let old = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
-                .and_then(|t| t.elapsed().ok()).is_none_or(|age| age > Duration::from_secs(60));
-            old && std::fs::write(&path, "").is_ok()
-        }
+    claim_at(&claim_file())
+}
+
+fn claim_at(path: &std::path::Path) -> bool {
+    use std::io::Write;
+    let take = || std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+        .is_ok_and(|mut f| f.write_all(mine().as_bytes()).is_ok());
+    if take() {
+        return true;
     }
+    let stale = std::fs::metadata(path).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(60));
+    // A stale claim is moved aside first: only one helper's move succeeds, and only that
+    // one tries to take it.
+    let aside = path.with_extension(format!("stale-{}", mine()));
+    if stale && std::fs::rename(path, &aside).is_ok() {
+        let _ = std::fs::remove_file(&aside);
+        return take();
+    }
+    false
 }
 
 /// `corral _news`: the popup, scrolled with the arrows or the wheel, closed with Enter,
@@ -400,7 +422,8 @@ fn claim() -> bool {
 pub fn popup() -> Result<(), String> {
     let Some(scr) = Screen::enter(true) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let after = since();
-    let mut marked = false;
+    // Without notes to show (a build whose CHANGELOG lacks them) nothing counts as seen.
+    let mut marked = sections(&changelog(), after.as_deref(), VERSION).is_empty();
     let (t, since_text) = title(after.as_deref());
     let mut top = 0usize;
     let mut drawn = (0, 0, usize::MAX);
@@ -510,10 +533,28 @@ mod tests {
 
     #[test]
     fn control_characters_never_reach_the_terminal() {
-        let log = "## 0.3.5\n\n- Bad \x1b]0;title\x07 and \x1b[2J here.\tTab.\n";
-        let body = &sections(log, None, "0.3.5")[0].1;
+        let log = "## 0.3.5.\x1b[2J\n\n- Bad \x1b]0;title\x07 and \x1b[2J here.\tTab.\n";
+        let (version, body) = &sections(log, None, "0.3.5")[0];
         assert!(!body.chars().any(|c| c.is_control() && c != '\n'), "{body:?}");
         assert!(body.contains("Tab."));
+        // The heading too: it becomes the version's title row.
+        assert!(!version.chars().any(char::is_control), "{version:?}");
+    }
+
+    #[test]
+    fn one_helper_opens_the_popup() {
+        let dir = std::env::temp_dir().join(format!("corral-news-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("news-9.9.9.claim");
+        assert!(claim_at(&path), "the first helper didn't get its turn");
+        assert!(!claim_at(&path), "a second helper got a turn too");
+        // A popup that never drew: after a minute its claim is taken again, once.
+        let old = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert!(claim_at(&path), "a stale claim wasn't taken again");
+        assert!(!claim_at(&path), "a taken-again claim was taken twice");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
