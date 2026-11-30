@@ -2,6 +2,11 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The balanced profile asks for calls it missed.** R's `pipe()` and a `file()` whose path starts with `|` run a command, and so do Python's `asyncio.create_subprocess_exec` and `create_subprocess_shell`, the `pty` module, `os.exec*` and `os.spawn*`: they now ask as system commands. `mice()` after `library(mice)` asks as imputing when the result is kept, as `mice::mice()` already did.
+- **A console's pane isn't your terminal.** A command run from a Corral console's pane, as code in the session can start one, loosened Corral's settings (`corral config agents on`, `corral profile open`) without asking when it had a terminal, as Python's console does: it counted as you typing. It now waits for your approval in a popup, as from an agent's pane, and the audit log keeps the request.
+
 ## 0.3.6
 
 After an update, Corral shows what's new in a popup, once; the profile, the console's language and the project's folder move to the top, in the agent pane's border; and the installer no longer takes a program it just put in place for a broken one.
