@@ -618,6 +618,27 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(kept, "the unreadable settings weren't kept beside the new ones");
 }
 
+/// In Python, a function brought in by name (`from os import remove`) is read as what it
+/// is: deleting a file still asks in the balanced profile, refused it doesn't run.
+#[test]
+#[ignore]
+fn an_imported_name_still_asks_in_python() {
+    let live = Live::start("pyimport");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let kept = live.dir.join("kept.csv");
+    std::fs::write(&kept, "a\n1\n").unwrap();
+    let code = format!("from os import remove\nremove({:?})", kept.display().to_string());
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", &code]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 3, "{}", out.1);
+    assert!(request.contains("deletes files") && request.contains("os.remove"), "{request}");
+    assert!(kept.exists(), "a refused delete ran");
+}
+
 /// An installation from before balanced was the default asked for every request, and keeps
 /// asking with no `agents` setting, from the moment the new binary is in: its install record
 /// has a version without the `agents_default` mark, or can't be read. One that started
