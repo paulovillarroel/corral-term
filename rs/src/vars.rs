@@ -104,12 +104,18 @@ fn fmt_bytes(n: Option<f64>) -> String {
 }
 
 /// The session of the console that's showing in this workspace (follows restarts and the R/Python switch).
-fn resolve_session() -> Option<PathBuf> {
+/// The session of the console in view, and the workspace's panes it was found among.
+fn resolve_session() -> (Option<PathBuf>, Vec<Value>) {
     let ws = env::current_workspace();
-    let panes = herdr::panes(ws.as_deref()).ok()?;
-    let lang = env::active_lang(ws.as_deref(), &panes);
+    let Ok(panes) = herdr::panes(ws.as_deref()) else { return (None, Vec::new()) };
+    (session_among(ws.as_deref(), &panes), panes)
+}
+
+fn session_among(ws: Option<&str>, panes: &[Value]) -> Option<PathBuf> {
+    let ws = ws.map(String::from);
+    let lang = env::active_lang(ws.as_deref(), panes);
     let label = format!("corral:{lang}");
-    let console = herdr::labeled(&panes, &label).map(|p| herdr::pane_id(p).to_string()).or_else(|| {
+    let console = herdr::labeled(panes, &label).map(|p| herdr::pane_id(p).to_string()).or_else(|| {
         herdr::panes(None).ok().and_then(|all| herdr::labeled(&all, &label).map(|p| herdr::pane_id(p).to_string()))
     });
     let sessions = env::sessions();
@@ -155,12 +161,70 @@ struct Viewer {
     /// when Corral's settings last changed (where the profiles live), to follow a change.
     profile: &'static str,
     settings_seen: f64,
+    /// The workspace's panes, from the last look for the console in view.
+    panes: Vec<Value>,
+    /// What the agent pane's border says (its pane, the text), as last reported to herdr.
+    titled: Option<(String, String)>,
+}
+
+/// The agent's pane of this workspace's layout, as `corral layout` saved it.
+fn agent_pane_of(ws: Option<&str>) -> Option<String> {
+    let state = env::read_json(&env::layout_file());
+    let mine = state.get(&env::ws_key(ws));
+    mine.get("agent_pane").str().or_else(|| crate::layout::agent_pane(mine)).map(String::from)
+}
+
+/// The console's language and version, once its session is known: "R 4.6.1".
+fn language(meta: &Value) -> Option<String> {
+    if meta.get("id").is_null() {
+        return None;
+    }
+    Some(if meta.get("lang").str() == Some("python") {
+        format!("Python {}", meta.get("python_version").str().unwrap_or(""))
+    } else {
+        format!("R {}", meta.get("r_version").str().unwrap_or(""))
+    })
+}
+
+/// A path under your home folder as ~/…; any other as it is.
+fn tilde(path: &str) -> String {
+    let home = env::home().to_string_lossy().trim_end_matches('/').to_string();
+    match path.strip_prefix(&home) {
+        Some("") if !home.is_empty() => "~".into(),
+        Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
+/// What the agent pane's border says: the agent (herdr shows this title in place of the
+/// agent's name), the profile in effect, the console's language and the project's folder.
+fn border_title(agent: Option<&str>, profile: &str, meta: &Value, folder: &str) -> String {
+    let folder = tilde(meta.get("cwd").str().unwrap_or(folder));
+    let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown(profile));
+    [agent.map(String::from), Some(profile), language(meta), Some(folder)].into_iter().flatten()
+        .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn clear_title(pane: &str) {
+    let _ = herdr::call("pane.report_metadata", obj(vec![
+        ("pane_id", pane.into()), ("source", "corral".into()), ("clear_title", true.into())]));
+}
+
+/// Closing the variables pane takes its details out of the agent's border, which shows
+/// the agent's name again.
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        if let Some((pane, _)) = &self.titled {
+            clear_title(pane);
+        }
+    }
 }
 
 impl Viewer {
     fn load(&mut self) -> bool {
         if self.follow {
-            let found = resolve_session();
+            let (found, panes) = resolve_session();
+            self.panes = panes;
             if found != self.session {
                 self.session = found;
                 self.rev = None;
@@ -221,6 +285,29 @@ impl Viewer {
         shown
     }
 
+    /// Put the profile, the console's language and the folder in the agent pane's border,
+    /// when they change (one herdr request then, none otherwise). Only the layout's pane
+    /// does: a popup has no agent beside it.
+    fn update_title(&mut self) {
+        if !self.follow {
+            return;
+        }
+        let Some(pane) = agent_pane_of(env::current_workspace().as_deref()) else { return };
+        let Some(info) = self.panes.iter().find(|p| herdr::pane_id(p) == pane) else { return };
+        let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let want = (pane, border_title(info.get("agent").str(), self.profile, &self.meta, &folder));
+        if self.titled.as_ref() == Some(&want) {
+            return;
+        }
+        if let Some((old, _)) = self.titled.as_ref().filter(|(old, _)| *old != want.0) {
+            clear_title(old);
+        }
+        // Once per change, whatever herdr answered: an older herdr without titles isn't asked again each second.
+        let _ = herdr::call("pane.report_metadata", obj(vec![
+            ("pane_id", want.0.as_str().into()), ("source", "corral".into()), ("title", want.1.as_str().into())]));
+        self.titled = Some(want);
+    }
+
     fn first_useful_tab(&self) -> usize {
         (0..TABS.len()).find(|&i| !self.in_tab(i).is_empty()).unwrap_or(0)
     }
@@ -240,28 +327,23 @@ impl Viewer {
         let vs: Vec<Value> = self.in_tab(self.tab).into_iter().cloned().collect();
         let mut f = String::from("\x1b[2J\x1b[H");
 
-        let m = &self.meta;
-        let lang = if m.get("lang").str() == Some("python") {
-            format!("Python {}", m.get("python_version").str().unwrap_or(""))
-        } else {
-            format!("R {}", m.get("r_version").str().unwrap_or(""))
-        };
-        let home = env::home().to_string_lossy().to_string();
-        let cwd = m.get("cwd").str().unwrap_or("").replace(&home, "~");
-        let known = !m.get("id").is_null();
-        let parts: Vec<&str> = [m.get("pane_id").str().unwrap_or(""), if known { lang.as_str() } else { "" }, cwd.as_str()]
-            .into_iter().filter(|x| !x.is_empty()).collect();
-        let where_ = parts.join(" · ");
         let n_vars = self.items.iter().filter(|v| self.matches(v)).count();
         let plural = if n_vars == 1 { "" } else { "s" };
         let count = trf!("{n_vars} object{plural}", "{n_vars} objeto{plural}");
-        // The security profile first, so it is never the part clipped; in the accent
-        // colour when it is sensitive.
-        // Named as what it is: "open" alone reads like a state of something else.
-        let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown(self.profile));
-        let pcolor = if self.profile == "sensitive" { &c.accent } else { &c.muted };
-        f += &format!("\x1b[1;2H{}▸▸{RESET} {}{BOLD}Variables{RESET}  {pcolor}{profile}{RESET}{} · {}{RESET}", c.accent, c.text, c.dim,
-                      clip(&where_, cols.saturating_sub(width(&count) + width(&profile) + 22)));
+        f += &format!("\x1b[1;2H{}▸▸{RESET} {}{BOLD}Variables{RESET}", c.accent, c.text);
+        // In the layout, the profile, the language and the folder are in the agent pane's
+        // border (update_title). A popup has no agent beside it: they go here, the profile
+        // first so it is never the part clipped, in the accent colour when it is sensitive.
+        if !self.follow {
+            let m = &self.meta;
+            let cwd = tilde(m.get("cwd").str().unwrap_or(""));
+            let where_ = [language(m).unwrap_or_default(), cwd].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            // Named as what it is: "open" alone reads like a state of something else.
+            let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown(self.profile));
+            let pcolor = if self.profile == "sensitive" { &c.accent } else { &c.muted };
+            f += &format!("  {pcolor}{profile}{RESET}{} · {}{RESET}", c.dim,
+                          clip(&where_, cols.saturating_sub(width(&count) + width(&profile) + 22)));
+        }
         f += &format!("\x1b[1;{}H{}{count}{RESET}", cols.saturating_sub(width(&count)).max(1), c.muted);
 
         // Tab bar
@@ -486,10 +568,11 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         tab: 0, tab_chosen: false, sel: 0, top: 0, query: String::new(), typing: false, status: String::new(),
         tab_spans: Vec::new(), row_items: Vec::new(), colors: Colors::load(), theme_asked: None,
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
-        settings_seen: mtime(&crate::theme::corral_config_file()),
+        settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(), titled: None,
     };
     v.load();
     v.profile = v.current_profile();
+    v.update_title();
     v.tab = v.first_useful_tab();
     let Some(scr) = Screen::enter(true) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let mut size = scr.size();
@@ -545,6 +628,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
                     changed |= profile != v.profile;
                     v.profile = profile;
                 }
+                v.update_title();
                 if changed {
                     if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
                         v.tab = v.first_useful_tab();
@@ -759,4 +843,30 @@ pub fn open_popup(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), Str
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json;
+
+    /// The agent pane's border: the agent first (herdr shows the title in its place), then
+    /// the profile, the console's language once its session is known, and the folder,
+    /// under ~ when it is in your home.
+    #[test]
+    fn the_border_names_agent_profile_language_and_folder() {
+        let home = env::home().to_string_lossy().to_string();
+        let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown("balanced"));
+        let meta = json::parse(&format!(r#"{{"id":"s1","lang":"r","r_version":"4.6.1","cwd":"{home}/work/onco"}}"#)).unwrap();
+        assert_eq!(border_title(Some("claude"), "balanced", &meta, "/elsewhere"), format!("claude · {profile} · R 4.6.1 · ~/work/onco"));
+        let py = json::parse(r#"{"id":"s2","lang":"python","python_version":"3.13.1","cwd":"/data/p"}"#).unwrap();
+        assert_eq!(border_title(None, "balanced", &py, "/elsewhere"), format!("{profile} · Python 3.13.1 · /data/p"));
+        // Before the console's session is known: the profile and the folder the pane is in.
+        assert_eq!(border_title(Some("codex"), "balanced", &Value::obj(), "/data/q"), format!("codex · {profile} · /data/q"));
+        // Only a folder in your home goes under ~: not one whose name starts the same.
+        let beside = json::parse(&format!(r#"{{"id":"s3","lang":"r","r_version":"4.6.1","cwd":"{home}2/x"}}"#)).unwrap();
+        assert!(border_title(None, "balanced", &beside, "/x").ends_with(&format!("{home}2/x")));
+        let sensitive = trf!("profile: {}", "perfil: {}", crate::profile::shown("sensitive"));
+        assert!(border_title(None, "sensitive", &meta, "/x").starts_with(&sensitive));
+    }
 }

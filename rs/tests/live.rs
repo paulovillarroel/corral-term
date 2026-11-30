@@ -22,6 +22,8 @@ struct Live {
     console: String,
     /// The variables pane.
     vars: String,
+    /// The agent's pane (a shell here).
+    agent: String,
     workspace: String,
     /// More environment for herdr, and so for the consoles it starts.
     extra: Vec<(String, String)>,
@@ -74,7 +76,7 @@ impl Live {
         std::fs::write(dir.join("Rprofile"), format!("if (interactive()) source(\"{}\")\n", repo.join("r/corral.R").display())).unwrap();
 
         let extra = extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let mut live = Live { server: spawn_placeholder(), dir, console: String::new(), vars: String::new(), workspace: String::new(), extra, traced };
+        let mut live = Live { server: spawn_placeholder(), dir, console: String::new(), vars: String::new(), agent: String::new(), workspace: String::new(), extra, traced };
         let mut server = if traced {
             let mut c = live.command("strace");
             c.args(STRACE).arg(live.dir.join("strace-herdr.log")).args(["herdr", "server"]);
@@ -96,6 +98,7 @@ impl Live {
         let layout = String::from_utf8_lossy(&out.stdout).into_owned();
         live.console = field(&layout, "console").unwrap_or_else(|| panic!("no console in {layout}"));
         live.vars = field(&layout, "vars").unwrap_or_default();
+        live.agent = field(&layout, "agent").unwrap_or_default();
         wait_for(Duration::from_secs(60), "the R console", || live.setup_corral(&["eval", "--check"]).status.success());
         // The console in the pane must be the corral under test, not one installed elsewhere.
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", live.kernel_pid())).unwrap();
@@ -324,6 +327,20 @@ impl Live {
     }
 
     /// What the pane shows.
+    /// What the agent pane's border says (its title, which the variables pane keeps).
+    fn agent_title(&self) -> String {
+        field(&self.run("herdr", &["pane", "get", &self.agent]), "title").unwrap_or_default()
+    }
+
+    /// Wait until the agent pane's border says `text`.
+    fn wait_title(&self, text: &str) {
+        let mut seen = String::new();
+        wait_for(Duration::from_secs(15), &format!("{text:?} in the agent's border"), || {
+            seen = self.agent_title();
+            seen.contains(text)
+        });
+    }
+
     fn screen(&self, pane: &str) -> String {
         self.run("herdr", &["pane", "read", pane])
     }
@@ -627,18 +644,26 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(kept, "the unreadable settings weren't kept beside the new ones");
 }
 
-/// The variables pane names the profile in effect, and follows a change at once: from the
-/// palette or `corral profile`, with nothing run in the console in between.
+/// The agent pane's border names the profile in effect, the console's language and the
+/// folder (the variables pane keeps it), and follows a profile change at once: from the
+/// palette or `corral profile`, with nothing run in the console in between. The variables
+/// pane's own header no longer repeats them.
 #[test]
 #[ignore]
-fn the_pane_follows_a_profile_change_at_once() {
+fn the_agent_border_follows_a_profile_change_at_once() {
     let live = Live::start("paneprofile");
-    live.wait_screen(&live.vars, &["profile: open"]);
+    // The language joins once the console's session is known.
+    live.wait_title("profile: open · R ");
+    let title = live.agent_title();
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    assert!(title.starts_with("profile: open · R ") && title.ends_with(proj.to_str().unwrap()), "{title}");
+    let header = live.screen(&live.vars);
+    assert!(header.contains("Variables") && !header.contains("profile:"), "{header}");
     for (name, shown) in [("balanced", "profile: balanced"), ("standard", "profile: standard"), ("balanced", "profile: balanced")] {
         live.config(&format!(r#"{{"agents":"{}","update_check":"off"}}"#, if name == "balanced" { "balanced" } else { "ask" }));
         let start = Instant::now();
-        live.wait_screen(&live.vars, &[shown]);
-        assert!(start.elapsed() < Duration::from_secs(3), "the pane took {:?} to show {shown}", start.elapsed());
+        live.wait_title(shown);
+        assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?} to show {shown}", start.elapsed());
     }
 }
 
@@ -1000,7 +1025,7 @@ fn a_sensitive_project_applies_to_its_sessions() {
     let vars = || String::from_utf8_lossy(&live.corral(&["vars", "--json"]).stdout).to_string();
     // Before: the value's preview reaches the agent.
     wait_for(Duration::from_secs(10), "v's preview", || vars().contains("patient-4711"));
-    live.wait_screen(&live.vars, &["profile: open"]);
+    live.wait_title("profile: open");
     // Tightening never asks.
     live.run("corral", &["profile", "sensitive", "--project", proj]);
     let shown = live.run("corral", &["profile", "--json", "--project", proj]);
@@ -1016,8 +1041,8 @@ fn a_sensitive_project_applies_to_its_sessions() {
     // The values' previews go, as in any sensitive session.
     let listed = vars();
     assert!(listed.contains("\"v\"") && !listed.contains("patient-4711"), "{listed}");
-    // The variables pane says so, in its header.
-    live.wait_screen(&live.vars, &["profile: sensitive"]);
+    // The agent pane's border says so.
+    live.wait_title("profile: sensitive");
     // Loosening it from a shell without a terminal, as an agent's, needs the user: refused.
     let out = live.corral(&["profile", "--project", "--clear", proj]);
     assert!(!out.status.success(), "an agent removed the project's profile: {}", String::from_utf8_lossy(&out.stdout));
