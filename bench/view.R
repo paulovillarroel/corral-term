@@ -21,6 +21,7 @@ args <- commandArgs(trailingOnly = TRUE)
 n <- if (length(args) >= 1) as.numeric(args[[1]]) else 1e7
 runs <- if (length(args) >= 2) as.integer(args[[2]]) else 10L
 only <- if (length(args) >= 3) strsplit(args[[3]], ",")[[1]] else c("nanoparquet", "arrow", "csv")
+if (!length(only)) stop("no writer to time: say nanoparquet, arrow or csv")
 unknown <- setdiff(only, c("nanoparquet", "arrow", "csv"))
 if (length(unknown)) stop("unknown writer: ", paste(unknown, collapse = ", "), " (say nanoparquet, arrow or csv)")
 if (!nzchar(Sys.which("duckdb"))) stop("duckdb isn't on the PATH")
