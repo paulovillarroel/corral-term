@@ -58,7 +58,7 @@ impl Live {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         setup(&dir.join("proj"));
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_corral"), dir.join("bin/corral")).unwrap();
+        std::os::unix::fs::symlink(corral_under_test(), dir.join("bin/corral")).unwrap();
         // The panes' shell: bash with its line editor, like a real terminal, but
         // without rc files, which could put an installed corral first on the PATH.
         let shell = dir.join("bin/shell");
@@ -101,7 +101,7 @@ impl Live {
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", live.kernel_pid())).unwrap();
         let parent = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().to_string();
         let console = std::fs::canonicalize(format!("/proc/{parent}/exe")).unwrap();
-        assert_eq!(console, std::fs::canonicalize(env!("CARGO_BIN_EXE_corral")).unwrap(), "the pane runs another corral");
+        assert_eq!(console, std::fs::canonicalize(corral_under_test()).unwrap(), "the pane runs another corral");
         live
     }
 
@@ -430,6 +430,13 @@ fn crash(pid: i64) {
 fn spawn_placeholder() -> Child {
     Command::new("true").spawn().unwrap()
 }
+
+/// The corral the tests run: this build, or CORRAL_BENCH_BIN (another version's binary,
+/// for latency_cost_report to compare against).
+fn corral_under_test() -> PathBuf {
+    std::env::var_os("CORRAL_BENCH_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_corral")))
+}
+
 
 fn wait_for(limit: Duration, what: &str, mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + limit;
@@ -1703,6 +1710,83 @@ fn on_off(live: &Live, timing: &Timing, lang: &[&str], same: &str, change: &str,
 /// each command, before the prompt comes back (timed inside R). Two session
 /// sizes, checkpoints off and on alternating; then 200 commands with them off
 /// and 200 with them on, for memory, leftover processes and disk.
+/// What a person and an agent wait for, in milliseconds, to compare versions on one
+/// machine: the layout until R is ready, `corral eval` (agents on and, from 0.3.3, the
+/// balanced profile with a realistic analysis to read), `corral send` (what Ctrl+R runs)
+/// and its result on screen, and the variables pane at rest (CPU and memory). Run it with
+/// this build, and with another version's binary through CORRAL_BENCH_BIN:
+///   cargo test --release --test live -- --ignored --nocapture latency_cost_report
+#[test]
+#[ignore]
+fn latency_cost_report() {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let summary = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        format!("median {:.1} ms, p90 {:.1} ms, min {:.1} ms (n={})", at(0.5), at(0.9), v[0], v.len())
+    };
+    let version = String::from_utf8_lossy(&Command::new(corral_under_test()).arg("--version").output().unwrap().stdout).to_string();
+    println!("\n== {}", version.trim());
+    let start = Instant::now();
+    let live = Live::start("latency");
+    println!("herdr, the layout and R ready: {:.0} ms", ms(start.elapsed()));
+    for _ in 0..3 {
+        assert_eq!(live.eval(&["invisible(1)"]).0, 0);
+    }
+    let timed = |n: usize, f: &dyn Fn()| -> Vec<f64> {
+        (0..n).map(|_| { let t = Instant::now(); f(); ms(t.elapsed()) }).collect()
+    };
+    let eval_ok = |code: &str| { let (c, t) = live.eval(&[code]); assert_eq!(c, 0, "{t}"); };
+    println!("corral eval, agents on: {}", summary(timed(30, &|| eval_ok("invisible(1)"))));
+    // A realistic analysis request, sixty lines, nothing risky in it.
+    let analysis: String = (0..15).map(|i| format!(
+        "d{i} <- data.frame(x = rnorm(50), g = rep(c('a', 'b'), 25))\nm{i} <- aggregate(x ~ g, d{i}, mean)\nf{i} <- lm(x ~ g, d{i})\ns{i} <- summary(f{i})$r.squared\n")).collect();
+    println!("corral eval, agents on, a 60-line analysis: {}", summary(timed(15, &|| eval_ok(&analysis))));
+    if !version.contains(" 0.3.2 ") && !version.contains(" 0.3.1 ") {
+        live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+        println!("corral eval, balanced: {}", summary(timed(30, &|| eval_ok("invisible(1)"))));
+        println!("corral eval, balanced, a 60-line analysis: {}", summary(timed(15, &|| eval_ok(&analysis))));
+        live.config(r#"{"agents":"on","update_check":"off"}"#);
+    }
+    // corral send: the command, and until its result shows in the console.
+    let mut command = Vec::new();
+    let mut on_screen = Vec::new();
+    for i in 0..20 {
+        let mark = format!("tick{i}x{}", std::process::id());
+        let t = Instant::now();
+        let out = live.send(&["--lang", "r", &format!("cat('{mark}', '\\n')")]);
+        command.push(ms(t.elapsed()));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let end = Instant::now() + Duration::from_secs(10);
+        while !live.screen(&live.console).lines().any(|l| l.trim() == mark) {
+            assert!(Instant::now() < end, "{mark} never showed");
+        }
+        on_screen.push(ms(t.elapsed()));
+    }
+    println!("corral send, the command: {}", summary(command));
+    println!("corral send, until the result shows (read through herdr): {}", summary(on_screen));
+    // The variables pane at rest: CPU over 20 seconds and its memory.
+    let dir = live.dir.to_string_lossy().to_string();
+    let pane = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
+        .find(|pid| {
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            cmd.contains("vars --pane") && String::from_utf8_lossy(&env).contains(&dir)
+        }).expect("the variables pane's process");
+    let cpu = || {
+        let stat = std::fs::read_to_string(format!("/proc/{pane}/stat")).unwrap();
+        let f: Vec<u64> = stat.rsplit_once(')').unwrap().1.split_whitespace().skip(11).take(2).map(|v| v.parse().unwrap()).collect();
+        f[0] + f[1]
+    };
+    let (c0, t0) = (cpu(), Instant::now());
+    std::thread::sleep(Duration::from_secs(20));
+    let ticks = (cpu() - c0) as f64 / 100.0;
+    let rss = std::fs::read_to_string(format!("/proc/{pane}/status")).unwrap().lines()
+        .find(|l| l.starts_with("VmRSS:")).unwrap().split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0;
+    println!("variables pane at rest: {:.2} % of one core, {:.1} MB", ticks / t0.elapsed().as_secs_f64() * 100.0, rss);
+}
+
 #[test]
 #[ignore]
 fn checkpoints_cost_report() {
