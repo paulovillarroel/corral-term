@@ -163,18 +163,18 @@ struct Viewer {
     settings_seen: f64,
     /// The workspace's panes, from the last look for the console in view.
     panes: Vec<Value>,
-    /// What the agent pane's border says (its pane, the text), as herdr last took it.
-    titled: Option<(String, String)>,
+    /// The agent pane's border, as herdr took it from this pane.
+    border: Border,
     /// The details are in the agent pane's border, so the header leaves them out.
-    border: bool,
-    /// herdr doesn't know pane titles (an older one): not asked again.
-    no_titles: bool,
+    bordered: bool,
 }
 
-/// What came of asking herdr for a title.
+/// What came of asking herdr to set or clear a title.
 #[derive(Debug, PartialEq)]
 enum Report {
     Done,
+    /// The pane is gone: nothing left to clear there.
+    Gone,
     /// An older herdr, without pane titles.
     Unsupported,
     /// Anything else (herdr busy, restarting): asked again on the next second.
@@ -185,8 +185,62 @@ fn report(result: &Result<Value, String>) -> Report {
     match result {
         Ok(_) => Report::Done,
         Err(e) if e.contains("unknown variant") => Report::Unsupported,
+        Err(e) if e.contains("not found") => Report::Gone,
         Err(_) => Report::Retry,
     }
+}
+
+/// A pane and the title it should show.
+type Title = (String, String);
+
+/// The titles this pane gave herdr: the one it shows now, those still to be taken back
+/// from panes that are no longer the target, and whether herdr knows titles at all.
+#[derive(Default)]
+struct Border {
+    titled: Option<Title>,
+    cleanup: Vec<String>,
+    no_titles: bool,
+}
+
+impl Border {
+    /// Move the border toward `want` (None: no border anywhere). A title left on another
+    /// pane is taken back first, and kept to take back on the next step if herdr didn't;
+    /// then `want` is set, if herdr doesn't show it already. `ask(pane, Some(text))` sets
+    /// a title and `ask(pane, None)` clears it. True only when herdr shows `want`, so the
+    /// header keeps the details while a change waits.
+    fn step(&mut self, want: Option<&Title>, ask: &mut dyn FnMut(&str, Option<&str>) -> Result<Value, String>) -> bool {
+        if self.no_titles {
+            return false;
+        }
+        if let Some((old, _)) = self.titled.take_if(|(p, _)| want.map(|w| &w.0) != Some(p)) {
+            self.cleanup.push(old);
+        }
+        self.cleanup.retain(|p| !matches!(report(&ask(p, None)), Report::Done | Report::Gone | Report::Unsupported));
+        let Some(w) = want else { return false };
+        if self.titled.as_ref() != Some(w) {
+            match report(&ask(&w.0, Some(&w.1))) {
+                Report::Done => self.titled = Some(w.clone()),
+                Report::Unsupported => self.no_titles = true,
+                Report::Gone | Report::Retry => {}
+            }
+        }
+        self.titled.as_ref() == Some(w)
+    }
+
+    /// Every title this pane gave, to take back when it closes.
+    fn all(&self) -> Vec<String> {
+        self.titled.iter().map(|(p, _)| p.clone()).chain(self.cleanup.iter().cloned()).collect()
+    }
+}
+
+/// Set (`Some(text)`) or clear (None) a pane's title in herdr.
+fn ask_herdr(pane: &str, text: Option<&str>) -> Result<Value, String> {
+    let mut params = obj(vec![("pane_id", pane.into()), ("source", "corral".into())]);
+    match text {
+        Some(t) => params.set("title", t.into()),
+        None => params.set("clear_title", true.into()),
+    }
+    herdr::call("pane.report_metadata", params)
 }
 
 /// The agent's pane of this workspace's layout, as `corral layout` saved it.
@@ -227,17 +281,12 @@ fn border_title(agent: Option<&str>, profile: &str, meta: &Value, folder: &str) 
         .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn clear_title(pane: &str) {
-    let _ = herdr::call("pane.report_metadata", obj(vec![
-        ("pane_id", pane.into()), ("source", "corral".into()), ("clear_title", true.into())]));
-}
-
 /// Closing the variables pane takes its details out of the agent's border, which shows
 /// the agent's name again.
 impl Drop for Viewer {
     fn drop(&mut self) {
-        if let Some((pane, _)) = &self.titled {
-            clear_title(pane);
+        for pane in self.border.all() {
+            let _ = ask_herdr(&pane, None);
         }
     }
 }
@@ -310,40 +359,32 @@ impl Viewer {
     /// Put the profile, the console's language and the folder in the agent pane's border,
     /// when they change (one herdr request then, none otherwise). Only the layout's pane
     /// does: a popup has no agent beside it. Without a border to put them in (no agent
-    /// pane, an older herdr) they stay in the header. True when the header must be drawn
-    /// again, because they moved in or out of it.
+    /// pane, an older herdr, a console of another workspace) they stay in the header. True
+    /// when the header must be drawn again, because they moved in or out of it.
     fn update_title(&mut self) -> bool {
-        let before = self.border;
-        let target = if self.follow && !self.no_titles {
-            agent_pane_of(env::current_workspace().as_deref())
-                .and_then(|pane| self.panes.iter().find(|p| herdr::pane_id(p) == pane).map(|p| (pane, p.get("agent").str().map(String::from))))
-        } else {
-            None
-        };
-        let Some((pane, agent)) = target else {
-            self.border = false;
-            return before;
-        };
-        let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let want = (pane, border_title(agent.as_deref(), self.profile, &self.meta, &folder));
-        if self.titled.as_ref() != Some(&want) {
-            if let Some((old, _)) = self.titled.as_ref().filter(|(old, _)| *old != want.0) {
-                clear_title(old);
-            }
-            let asked = herdr::call("pane.report_metadata", obj(vec![
-                ("pane_id", want.0.as_str().into()), ("source", "corral".into()), ("title", want.1.as_str().into())]));
-            match report(&asked) {
-                Report::Done => self.titled = Some(want),
-                Report::Unsupported => {
-                    self.no_titles = true;
-                    self.border = false;
-                    return before;
-                }
-                Report::Retry => {}
-            }
+        let before = self.bordered;
+        let want = self.wanted_title();
+        self.bordered = self.border.step(want.as_ref(), &mut ask_herdr);
+        before != self.bordered
+    }
+
+    /// The agent pane of this workspace and what its border should say, when there is one
+    /// and the session shown is this workspace's.
+    fn wanted_title(&self) -> Option<Title> {
+        if !self.follow {
+            return None;
         }
-        self.border = self.titled.is_some();
-        before != self.border
+        // A console found in another workspace (the fallback when this one has none) isn't
+        // this agent's: its details stay in this pane's header.
+        let here = |id: &str| self.panes.iter().any(|p| herdr::pane_id(p) == id);
+        if self.meta.get("pane_id").str().is_some_and(|id| !here(id)) {
+            return None;
+        }
+        let pane = agent_pane_of(env::current_workspace().as_deref())?;
+        let agent = self.panes.iter().find(|p| herdr::pane_id(p) == pane)?.get("agent").str().map(String::from);
+        let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = border_title(agent.as_deref(), self.profile, &self.meta, &folder);
+        Some((pane, text))
     }
 
     fn first_useful_tab(&self) -> usize {
@@ -373,7 +414,7 @@ impl Viewer {
         // border (update_title). Without one (a popup, no agent pane, an older herdr) they
         // go here, the profile first so it is never the part clipped, in the accent colour
         // when it is sensitive.
-        if !self.border {
+        if !self.bordered {
             let m = &self.meta;
             let cwd = tilde(m.get("cwd").str().unwrap_or(""));
             let where_ = [language(m).unwrap_or_default(), cwd].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -607,8 +648,8 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         tab: 0, tab_chosen: false, sel: 0, top: 0, query: String::new(), typing: false, status: String::new(),
         tab_spans: Vec::new(), row_items: Vec::new(), colors: Colors::load(), theme_asked: None,
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
-        settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(), titled: None,
-        border: false, no_titles: false,
+        settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(),
+        border: Border::default(), bordered: false,
     };
     v.load();
     v.profile = v.current_profile();
@@ -910,14 +951,82 @@ mod tests {
         assert!(border_title(None, "sensitive", &meta, "/x").starts_with(&sensitive));
     }
 
-    /// A title herdr didn't take is asked for again; an older herdr without titles (its
-    /// answer for an unknown method) is asked once.
+    /// herdr's answers, as they come: a pane that is gone, an older herdr without titles
+    /// (its answer for an unknown method), anything else to try again.
     #[test]
-    fn a_title_herdr_didnt_take_is_asked_again() {
+    fn herdrs_answers_read() {
         assert_eq!(report(&Ok(Value::obj())), Report::Done);
-        assert_eq!(report(&Err("pane w1:p2 not found".into())), Report::Retry);
+        assert_eq!(report(&Err("pane w1:p2 not found".into())), Report::Gone);
         assert_eq!(report(&Err("couldn't talk to herdr: Connection refused".into())), Report::Retry);
         let old = "invalid request: unknown variant `pane.report_metadata`, expected one of `ping`, `pane.list`";
         assert_eq!(report(&Err(old.into())), Report::Unsupported);
+    }
+
+    /// A stand-in for herdr: records each request, answers from `fail` (pane → error).
+    struct Fake {
+        calls: Vec<String>,
+        fail: std::collections::HashMap<String, String>,
+    }
+
+    impl Fake {
+        fn new() -> Fake {
+            Fake { calls: Vec::new(), fail: Default::default() }
+        }
+        fn step(&mut self, b: &mut Border, want: Option<(&str, &str)>) -> bool {
+            let want = want.map(|(p, t)| (p.to_string(), t.to_string()));
+            let (calls, fail) = (&mut self.calls, &self.fail);
+            b.step(want.as_ref(), &mut |pane, text| {
+                calls.push(format!("{pane}={}", text.unwrap_or("-")));
+                fail.get(pane).map_or(Ok(Value::obj()), |e| Err(e.clone()))
+            })
+        }
+        fn take(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.calls)
+        }
+    }
+
+    /// The border's title moves with the details and the pane: set once, asked again until
+    /// herdr takes it (the header keeps the details meanwhile), taken back from a pane that
+    /// is no longer the target (again until herdr does), and set fresh when it returns.
+    #[test]
+    fn the_border_follows_its_target_whatever_herdr_answers() {
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        assert!(h.step(&mut b, Some(("A", "balanced"))));
+        assert_eq!(h.take(), ["A=balanced"]);
+        assert!(h.step(&mut b, Some(("A", "balanced"))));
+        assert!(h.take().is_empty(), "an unchanged title was asked for again");
+        // A change herdr doesn't take: the header shows it until herdr does.
+        h.fail.insert("A".into(), "busy".into());
+        assert!(!h.step(&mut b, Some(("A", "sensitive"))));
+        h.fail.clear();
+        assert!(h.step(&mut b, Some(("A", "sensitive"))));
+        assert_eq!(h.take(), ["A=sensitive", "A=sensitive"]);
+        // The target moves to B, which herdr doesn't take yet: A is cleared, the header shows them.
+        h.fail.insert("B".into(), "busy".into());
+        assert!(!h.step(&mut b, Some(("B", "sensitive"))));
+        assert_eq!(h.take(), ["A=-", "B=sensitive"]);
+        // Back to A: set fresh, though A showed that text before.
+        assert!(h.step(&mut b, Some(("A", "sensitive"))));
+        assert_eq!(h.take(), ["A=sensitive"]);
+        // No target: cleared; a clear herdr didn't take is asked again; a gone pane, not.
+        h.fail.insert("A".into(), "busy".into());
+        assert!(!h.step(&mut b, None));
+        assert!(!h.step(&mut b, None));
+        assert_eq!(h.take(), ["A=-", "A=-"]);
+        h.fail.insert("A".into(), "pane A not found".into());
+        assert!(!h.step(&mut b, None));
+        assert!(!h.step(&mut b, None));
+        assert_eq!(h.take(), ["A=-"]);
+        assert!(b.all().is_empty());
+    }
+
+    /// An older herdr without titles is asked once, and the details stay in the header.
+    #[test]
+    fn an_older_herdr_is_asked_once() {
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        h.fail.insert("A".into(), "invalid request: unknown variant `pane.report_metadata`".into());
+        assert!(!h.step(&mut b, Some(("A", "balanced"))));
+        assert!(!h.step(&mut b, Some(("A", "sensitive"))));
+        assert_eq!(h.take(), ["A=balanced"]);
     }
 }
