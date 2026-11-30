@@ -665,6 +665,12 @@ fn the_agent_border_follows_a_profile_change_at_once() {
         live.wait_title(shown);
         assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?} to show {shown}", start.elapsed());
     }
+    // Without an agent pane to put them in, they come back to the variables pane's header.
+    let layout = live.dir.join("state/corral/layout.json");
+    let saved = std::fs::read_to_string(&layout).unwrap();
+    assert!(saved.contains("\"agent_pane\""), "{saved}");
+    std::fs::write(&layout, saved.replace("\"agent_pane\"", "\"agent_pane_gone\"")).unwrap();
+    live.wait_screen(&live.vars, &["profile: balanced"]);
 }
 
 /// In Python, a function brought in by name (`from os import remove`) is read as what it

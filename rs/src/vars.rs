@@ -163,8 +163,30 @@ struct Viewer {
     settings_seen: f64,
     /// The workspace's panes, from the last look for the console in view.
     panes: Vec<Value>,
-    /// What the agent pane's border says (its pane, the text), as last reported to herdr.
+    /// What the agent pane's border says (its pane, the text), as herdr last took it.
     titled: Option<(String, String)>,
+    /// The details are in the agent pane's border, so the header leaves them out.
+    border: bool,
+    /// herdr doesn't know pane titles (an older one): not asked again.
+    no_titles: bool,
+}
+
+/// What came of asking herdr for a title.
+#[derive(Debug, PartialEq)]
+enum Report {
+    Done,
+    /// An older herdr, without pane titles.
+    Unsupported,
+    /// Anything else (herdr busy, restarting): asked again on the next second.
+    Retry,
+}
+
+fn report(result: &Result<Value, String>) -> Report {
+    match result {
+        Ok(_) => Report::Done,
+        Err(e) if e.contains("unknown variant") => Report::Unsupported,
+        Err(_) => Report::Retry,
+    }
 }
 
 /// The agent's pane of this workspace's layout, as `corral layout` saved it.
@@ -287,25 +309,41 @@ impl Viewer {
 
     /// Put the profile, the console's language and the folder in the agent pane's border,
     /// when they change (one herdr request then, none otherwise). Only the layout's pane
-    /// does: a popup has no agent beside it.
-    fn update_title(&mut self) {
-        if !self.follow {
-            return;
-        }
-        let Some(pane) = agent_pane_of(env::current_workspace().as_deref()) else { return };
-        let Some(info) = self.panes.iter().find(|p| herdr::pane_id(p) == pane) else { return };
+    /// does: a popup has no agent beside it. Without a border to put them in (no agent
+    /// pane, an older herdr) they stay in the header. True when the header must be drawn
+    /// again, because they moved in or out of it.
+    fn update_title(&mut self) -> bool {
+        let before = self.border;
+        let target = if self.follow && !self.no_titles {
+            agent_pane_of(env::current_workspace().as_deref())
+                .and_then(|pane| self.panes.iter().find(|p| herdr::pane_id(p) == pane).map(|p| (pane, p.get("agent").str().map(String::from))))
+        } else {
+            None
+        };
+        let Some((pane, agent)) = target else {
+            self.border = false;
+            return before;
+        };
         let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let want = (pane, border_title(info.get("agent").str(), self.profile, &self.meta, &folder));
-        if self.titled.as_ref() == Some(&want) {
-            return;
+        let want = (pane, border_title(agent.as_deref(), self.profile, &self.meta, &folder));
+        if self.titled.as_ref() != Some(&want) {
+            if let Some((old, _)) = self.titled.as_ref().filter(|(old, _)| *old != want.0) {
+                clear_title(old);
+            }
+            let asked = herdr::call("pane.report_metadata", obj(vec![
+                ("pane_id", want.0.as_str().into()), ("source", "corral".into()), ("title", want.1.as_str().into())]));
+            match report(&asked) {
+                Report::Done => self.titled = Some(want),
+                Report::Unsupported => {
+                    self.no_titles = true;
+                    self.border = false;
+                    return before;
+                }
+                Report::Retry => {}
+            }
         }
-        if let Some((old, _)) = self.titled.as_ref().filter(|(old, _)| *old != want.0) {
-            clear_title(old);
-        }
-        // Once per change, whatever herdr answered: an older herdr without titles isn't asked again each second.
-        let _ = herdr::call("pane.report_metadata", obj(vec![
-            ("pane_id", want.0.as_str().into()), ("source", "corral".into()), ("title", want.1.as_str().into())]));
-        self.titled = Some(want);
+        self.border = self.titled.is_some();
+        before != self.border
     }
 
     fn first_useful_tab(&self) -> usize {
@@ -332,9 +370,10 @@ impl Viewer {
         let count = trf!("{n_vars} object{plural}", "{n_vars} objeto{plural}");
         f += &format!("\x1b[1;2H{}▸▸{RESET} {}{BOLD}Variables{RESET}", c.accent, c.text);
         // In the layout, the profile, the language and the folder are in the agent pane's
-        // border (update_title). A popup has no agent beside it: they go here, the profile
-        // first so it is never the part clipped, in the accent colour when it is sensitive.
-        if !self.follow {
+        // border (update_title). Without one (a popup, no agent pane, an older herdr) they
+        // go here, the profile first so it is never the part clipped, in the accent colour
+        // when it is sensitive.
+        if !self.border {
             let m = &self.meta;
             let cwd = tilde(m.get("cwd").str().unwrap_or(""));
             let where_ = [language(m).unwrap_or_default(), cwd].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -569,6 +608,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         tab_spans: Vec::new(), row_items: Vec::new(), colors: Colors::load(), theme_asked: None,
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
         settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(), titled: None,
+        border: false, no_titles: false,
     };
     v.load();
     v.profile = v.current_profile();
@@ -628,7 +668,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
                     changed |= profile != v.profile;
                     v.profile = profile;
                 }
-                v.update_title();
+                changed |= v.update_title();
                 if changed {
                     if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
                         v.tab = v.first_useful_tab();
@@ -868,5 +908,16 @@ mod tests {
         assert!(border_title(None, "balanced", &beside, "/x").ends_with(&format!("{home}2/x")));
         let sensitive = trf!("profile: {}", "perfil: {}", crate::profile::shown("sensitive"));
         assert!(border_title(None, "sensitive", &meta, "/x").starts_with(&sensitive));
+    }
+
+    /// A title herdr didn't take is asked for again; an older herdr without titles (its
+    /// answer for an unknown method) is asked once.
+    #[test]
+    fn a_title_herdr_didnt_take_is_asked_again() {
+        assert_eq!(report(&Ok(Value::obj())), Report::Done);
+        assert_eq!(report(&Err("pane w1:p2 not found".into())), Report::Retry);
+        assert_eq!(report(&Err("couldn't talk to herdr: Connection refused".into())), Report::Retry);
+        let old = "invalid request: unknown variant `pane.report_metadata`, expected one of `ping`, `pane.list`";
+        assert_eq!(report(&Err(old.into())), Report::Unsupported);
     }
 }
