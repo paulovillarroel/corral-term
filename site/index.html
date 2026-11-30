@@ -393,7 +393,7 @@
     <div class="show-text">
       <div class="section-label"><span>Table viewer</span><span>View(df)</span></div>
       <h2>Ten million rows, on screen in under two seconds.</h2>
-      <p><code>View(df)</code> opens the table in a pane right next to your console. Corral never loads it whole: DuckDB reads the Parquet file and returns only the rows you're looking at, so with ten million rows a page and a sort of every row take milliseconds (measured, below). Searching and filtering are DuckDB queries over the same file.</p>
+      <p><code>View(df)</code> opens the table in a pane right next to your console. Corral never loads it whole: DuckDB reads the Parquet file and returns only the rows you're looking at, so with ten million rows a page and a sort of every row take milliseconds, and with a hundred million a screen still comes in under a tenth of a second (measured, below). Searching and filtering are DuckDB queries over the same file.</p>
       <p>Want more room? Press <kbd>m</kbd> and the same table opens in Mirador, in your browser. Only when you ask: the terminal stays the default.</p>
       <div class="card">
         <div class="row"><span>10,000,000 rows, saved as Parquet</span><span>1.1 s</span></div>
@@ -534,7 +534,7 @@
     </details>
     <details>
       <summary>How big can my data be?</summary>
-      <p>Looking at it scales: <code>View()</code> saves the table as Parquet and DuckDB reads only what's on screen, so ten million rows take about a second to open with nanoparquet, and then about 15 ms a screen. Computing is up to your code, as in any IDE: data frames live in memory, while arrow, duckdb, polars or data.table let you go further.</p>
+      <p>Looking at it scales: <code>View()</code> saves the table as Parquet and DuckDB reads only what's on screen, so ten million rows take about a second to open with nanoparquet, and then about 15 ms a screen; a hundred million rows, about 13 seconds to save and under 0.1 s a screen. Computing is up to your code, as in any IDE: data frames live in memory, while arrow, duckdb, polars or data.table let you go further.</p>
     </details>
     <details>
       <summary>Does it run on macOS or Windows?</summary>
