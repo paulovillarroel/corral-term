@@ -247,6 +247,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("telemetry-on", Group::Settings, "Install count: count my installs anonymously", "Conteo de instalaciones: contar las mías de forma anónima"),
     ("telemetry-off", Group::Settings, "Install count: don't count my installs", "Conteo de instalaciones: no contar las mías"),
     ("keys", Group::Help, "Help: shortcuts and actions (this palette)", "Ayuda: atajos y acciones (esta paleta)"),
+    ("news", Group::Help, "Help: what's new in this version of Corral", "Ayuda: novedades de esta versión de Corral"),
 ];
 
 /// A plugin action's place and text in the palette, in the user's language; an

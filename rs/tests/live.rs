@@ -2554,3 +2554,58 @@ fn the_agent_pane_runs_the_agent_that_is_installed() {
             .any(|p| live.screen(p).contains("opencode is running"))
     });
 }
+
+/// After an update, opening the workspace shows what's new, once: the release notes
+/// since the version you had, in a popup that scrolls and closes on Enter. A fresh
+/// install shows nothing, and once shown, opening the workspace again doesn't either.
+#[test]
+#[ignore]
+fn an_update_shows_whats_new_once() {
+    let live = Live::start("news");
+    live.link_plugin();
+    let version = env!("CARGO_PKG_VERSION");
+    let state = live.dir.join("state/corral");
+    let seen = state.join("news.json");
+    let seen_now = || std::fs::read_to_string(&seen).unwrap_or_default();
+    // Processes of the corral under test running `corral NAME`, its popups among them.
+    let running = |name: &str| std::fs::read_dir("/proc").unwrap().flatten()
+        .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
+        .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+        .filter(|c| c.contains(env!("CARGO_MANIFEST_DIR").trim_end_matches("/rs")) && c.ends_with(&format!("corral {name} ")))
+        .count();
+
+    // A fresh install (no record, here) opened the workspace without notes to show.
+    assert!(!seen.exists(), "a fresh install showed what's new: {}", seen_now());
+
+    // The popup's program in a pane of its own, so its screen can be read: an update
+    // from 0.3.3 shows the notes from 0.3.4 to this one, newest first.
+    std::fs::write(state.join("install.json"), format!(r#"{{"version":"{version}","updated_from":"0.3.3"}}"#)).unwrap();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, "corral _news"]);
+    live.wait_screen(&pane, &[&format!("What's new in Corral {version}"), &format!("0.3.4 to {version}"),
+                              &format!("Corral {version}"), "Enter or Esc close"]);
+    assert!(seen_now().contains(version), "the popup didn't mark the notes seen: {}", seen_now());
+    // It scrolls: G goes to the end, the last words of the oldest version's notes.
+    live.run("herdr", &["pane", "send-text", &pane, "G"]);
+    live.wait_screen(&pane, &["standard and sensitive ask for every request."]);
+    assert!(!live.screen(&pane).contains("more lines"), "{}", live.screen(&pane));
+    live.run("herdr", &["pane", "send-text", &pane, "\r"]);
+    wait_for(Duration::from_secs(10), "the popup to close on Enter", || !live.screen(&pane).contains("Enter or Esc close"));
+
+    // Opening the workspace after the update: the popup opens by itself, once the
+    // layout is ready.
+    std::fs::remove_file(&seen).unwrap();
+    let out = live.corral(&["layout", "--editor", ""]);
+    assert!(out.status.success(), "corral layout: {}", String::from_utf8_lossy(&out.stderr));
+    wait_for(Duration::from_secs(20), "the what's new popup", || running("_news") > 0);
+    wait_for(Duration::from_secs(10), "the notes marked seen", || seen_now().contains(version));
+    let popups = running("_news");
+
+    // Opening it again: nothing new, no popup.
+    let out = live.corral(&["layout", "--editor", ""]);
+    assert!(out.status.success(), "corral layout: {}", String::from_utf8_lossy(&out.stderr));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(running("_news-due"), 0, "a second layout looked for news to show");
+    assert!(running("_news") <= popups, "what's new opened twice");
+}

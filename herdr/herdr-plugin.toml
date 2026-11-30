@@ -386,6 +386,13 @@ title = "Corral: look for a newer version, without installing"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "update", "--check"]
 
+# The release notes since the version you had: opened once after an update, and on request.
+[[actions]]
+id = "news"
+title = "Corral: what's new in this version"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "news"]
+
 # Whether opening the workspace says when there is a newer version (corral config update_check).
 [[actions]]
 id = "update-check-on"
@@ -478,6 +485,15 @@ placement = "popup"
 width = "60%"
 height = "40%"
 command = ["../rs/target/release/corral", "_update", "--check"]
+
+# What's new: the CHANGELOG's sections since the version you had (corral news).
+[[panes]]
+id = "news"
+title = "Corral: what's new"
+placement = "popup"
+width = "76%"
+height = "80%"
+command = ["../rs/target/release/corral", "_news"]
 
 # The installed R (rig) or Python (uv) versions; Enter uses one.
 [[panes]]
