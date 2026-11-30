@@ -356,6 +356,13 @@ fn r_findings(code: &str) -> Findings {
         out.push((Kind::Files, "cat(file = )".into()));
     }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
+    // SQL run from R and kept (sampled <- corral_sql("… USING SAMPLE 10%")): a sample too.
+    let kept_sql = statements(&read.text, false).iter().any(|s| {
+        assigns(s, false) && !only_counts(s, false) && ["corral_sql(", "dbGetQuery(", "sql_query("].iter().any(|f| s.contains(f))
+    });
+    if kept_sql && read.strings.iter().any(|q| samples(q)) {
+        out.push((Kind::Bias, "SAMPLE".into()));
+    }
     for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false) && !only_counts(s, false)) {
         for (name, call) in names(statement) {
             let (pkg, func) = match name.rfind("::") {
@@ -465,12 +472,13 @@ fn statements(text: &str, python: bool) -> Vec<String> {
 
 /// Calls that reduce data to a count or a summary: keeping their result keeps a number or
 /// a description, not the rows (n <- nrow(na.omit(df)), len(df.dropna())).
-const R_INSPECT: &[&str] = &["nrow", "ncol", "NROW", "NCOL", "length", "dim", "sum", "mean", "median", "summary", "table", "str", "head",
-                             "tail", "print", "any", "all", "identical", "all.equal", "nlevels", "n_distinct", "max", "min", "range",
-                             "quantile", "sd", "var", "colSums", "colMeans", "rowSums", "rowMeans", "glimpse", "count", "tally", "skim"];
+/// Not print or glimpse, which give back their input, nor head or tail, which keep rows.
+const R_INSPECT: &[&str] = &["nrow", "ncol", "NROW", "NCOL", "length", "dim", "sum", "mean", "median", "summary", "table", "str",
+                             "any", "all", "identical", "all.equal", "nlevels", "n_distinct", "max", "min", "range",
+                             "quantile", "sd", "var", "colSums", "colMeans", "rowSums", "rowMeans", "count", "tally", "skim"];
 const PY_INSPECT: &[&str] = &["len", "sum", "print", "any", "all", "max", "min", "repr", "str"];
 const PY_INSPECT_TAILS: &[&str] = &[".shape", ".size", ".sum()", ".mean()", ".count()", ".nunique()", ".describe()", ".value_counts()",
-                                    ".head()", ".tail()", ".info()", ".any()", ".all()"];
+                                    ".info()", ".any()", ".all()"];
 
 /// Whether what a statement keeps is only a count or a summary of the data: the outer call
 /// of its right-hand side (or the last step of a pipe) is one that reduces it.
@@ -571,7 +579,7 @@ fn assigns(statement: &str, python: bool) -> bool {
 /// Not rename or replace or remove: pandas' rename, str.replace and list.remove are
 /// everyday analysis.
 const PY_METHODS: &[(Kind, &[&str])] = &[
-    (Kind::Files, &["to_csv", "to_parquet", "to_excel", "to_pickle", "to_feather", "to_hdf", "to_stata", "to_orc", "to_file",
+    (Kind::Files, &["to_csv", "to_json", "to_parquet", "to_excel", "to_pickle", "to_feather", "to_hdf", "to_stata", "to_orc", "to_file",
                     "write_csv", "write_parquet", "write_ipc", "write_ipc_stream", "write_json", "write_ndjson", "write_excel",
                     "write_avro", "write_delta", "write_table", "write_dataset", "sink_parquet", "sink_csv", "sink_ipc", "sink_ndjson",
                     "savefig", "save", "savez", "savez_compressed", "savetxt", "tofile", "write_text", "write_bytes", "mkdir", "makedirs", "touch", "symlink_to", "hardlink_to", "dump", "write", "writelines"]),
@@ -633,8 +641,8 @@ fn python_findings(code: &str) -> Findings {
                 continue;
             }
             if parts.len() > 1 {
-                // df.to_csv() with no destination returns the text: nothing is written.
-                if last == "to_csv" && !to_csv_writes(&read.text) {
+                // df.to_csv() or df.to_json() with no destination returns the text: nothing is written.
+                if (last == "to_csv" || last == "to_json") && !names_a_destination(&read.text, last) {
                     continue;
                 }
                 if let Some((kind, _)) = PY_METHODS.iter().find(|(_, list)| list.contains(&last)) {
@@ -781,10 +789,10 @@ fn assigns_after(text: &str, at: &str) -> bool {
     })
 }
 
-/// Whether some .to_csv(…) call names a destination: a first argument given by position,
-/// or path_or_buf=. Without one, pandas returns the CSV as text.
-fn to_csv_writes(text: &str) -> bool {
-    text.match_indices(".to_csv").any(|(at, m)| {
+/// Whether some .to_csv(…) or .to_json(…) call (`method`) names a destination: a first
+/// argument given by position, or path_or_buf=. Without one, pandas returns the text.
+fn names_a_destination(text: &str, method: &str) -> bool {
+    text.match_indices(&format!(".{method}")).any(|(at, m)| {
         let rest = text[at + m.len()..].trim_start();
         let Some(args) = rest.strip_prefix('(') else { return false };
         let (mut depth, mut end) = (1i32, args.len());
@@ -831,10 +839,7 @@ fn sql_findings(code: &str) -> Findings {
         if let Some(word) = statement_change(statement, false) {
             out.push((Kind::Database, word));
         }
-        // DuckDB's samples: USING SAMPLE, TABLESAMPLE.
-        let upper = statement.to_ascii_uppercase();
-        let words: Vec<&str> = upper.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
-        if words.contains(&"TABLESAMPLE") || words.windows(2).any(|w| w == ["USING", "SAMPLE"]) {
+        if samples(statement) {
             out.push((Kind::Bias, "SAMPLE".into()));
         }
     }
@@ -865,6 +870,7 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
                 i += 1;
             }
             i += 2;
+            text.push(' '); // SELECT/* note */1 is SELECT 1
             continue;
         }
         if c[i] == '\'' {
@@ -902,6 +908,13 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
         i += 1;
     }
     (text, strings)
+}
+
+/// Whether SQL takes a sample of the data: DuckDB's USING SAMPLE or TABLESAMPLE, as words.
+fn samples(sql: &str) -> bool {
+    let upper = read_sql(sql).0.to_ascii_uppercase();
+    let words: Vec<&str> = upper.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+    words.contains(&"TABLESAMPLE") || words.windows(2).any(|w| w == ["USING", "SAMPLE"])
 }
 
 /// The word that makes a SQL text change something, or None when it only reads.
@@ -1127,6 +1140,17 @@ mod tests {
         assert!(kinds("s = df.to_csv(index=False)", "python").is_empty());
         assert_eq!(kinds("df.to_csv('out.csv', index=False)", "python"), [Kind::Files]);
         assert_eq!(kinds("df.to_csv(path_or_buf=p)", "python"), [Kind::Files]);
+        // to_json like to_csv; print and head give back rows, so keeping them asks.
+        assert!(kinds("s = df.to_json()", "python").is_empty());
+        assert_eq!(kinds("df.to_json('out.json')", "python"), [Kind::Files]);
+        assert_eq!(kinds("cleaned <- print(na.omit(df))", "r"), [Kind::Bias]);
+        assert_eq!(kinds("top <- head(drop_na(df), 1000)", "r"), [Kind::Bias]);
+        assert!(kinds("print(na.omit(df))", "r").is_empty());
+        // A SQL sample kept from R asks; a plain query kept doesn't.
+        assert_eq!(kinds("sampled <- corral_sql(\"SELECT * FROM sales USING SAMPLE 10%\")", "r"), [Kind::Bias]);
+        assert!(kinds("rows <- corral_sql(\"SELECT * FROM sales\")", "r").is_empty());
+        // A block comment between words keeps them apart.
+        assert!(kinds("SELECT/* note */1", "sql").is_empty());
         // TABLESAMPLE as a keyword, not inside a column's name.
         assert!(kinds("SELECT tablesample_rate FROM sales", "sql").is_empty());
         assert_eq!(kinds("SELECT * FROM sales TABLESAMPLE 10%", "sql"), [Kind::Bias]);
