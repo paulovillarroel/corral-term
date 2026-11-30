@@ -216,6 +216,11 @@ fn prev_is_ident(c: &[char], i: usize) -> bool {
 /// A name and whether a call follows it: `write.csv(`, `readr::write_csv (`, `os.remove(`.
 /// R names keep their dots and `pkg::`; Python's dotted names stay whole.
 fn names(text: &str) -> Vec<(String, bool)> {
+    names_at(text).into_iter().map(|(name, call, _)| (name, call)).collect()
+}
+
+/// As names(), with where each starts (its index among the text's characters).
+fn names_at(text: &str) -> Vec<(String, bool, usize)> {
     let c: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -234,7 +239,7 @@ fn names(text: &str) -> Vec<(String, bool)> {
             while j < c.len() && (c[j] == ' ' || c[j] == '\t') {
                 j += 1;
             }
-            out.push((name, j < c.len() && c[j] == '('));
+            out.push((name, j < c.len() && c[j] == '(', s));
             continue;
         }
         i += 1;
@@ -655,11 +660,17 @@ const PY_MAGICS: &[(Kind, &[&str])] = &[
 /// import remove` makes remove mean os.remove, and `from os import *` brings every os
 /// function Corral knows by its bare name. Also the code with its import statements
 /// blanked, so that importing a function isn't taken for calling it.
-fn python_imports(text: &str) -> (Vec<(String, String)>, String) {
+fn python_imports(text: &str) -> (Vec<(String, String, usize)>, String) {
     let mut aliases = Vec::new();
     let mut body = text.to_string();
     for statement in statements(text, true) {
-        let line = statement.trim();
+        // Where it is (in characters, as names_at counts), so a later import doesn't change
+        // what an earlier call meant.
+        let at_byte = body.find(statement.trim_start()).unwrap_or(0);
+        let at = body[..at_byte].chars().count();
+        // An explicit line continuation joins the import's lines.
+        let joined = statement.replace("\\\n", " ").replace('\\', " ");
+        let line = joined.trim();
         let (module, names) = if let Some(rest) = line.strip_prefix("import ") {
             (None, rest)
         } else if let Some(rest) = line.strip_prefix("from ") {
@@ -680,38 +691,61 @@ fn python_imports(text: &str) -> (Vec<(String, String)>, String) {
             match (module, name) {
                 // A relative import (from . import x) is the project's own code.
                 (Some(m), _) if m.starts_with('.') => {}
+                // Each known function's first name after the module: remove, and environ for
+                // os.environ.clear, which resolve() then reads as os.remove and os.environ.
                 (Some(m), "*") => {
                     let prefix = format!("{m}.");
                     for (_, list) in PY_FUNCTIONS {
                         for full in list.iter().filter(|f| f.starts_with(&prefix)) {
-                            aliases.push((full[prefix.len()..].to_string(), full.to_string()));
+                            let first = full[prefix.len()..].split('.').next().unwrap_or("");
+                            let binding = (first.to_string(), format!("{m}.{first}"), at);
+                            if !first.is_empty() && !aliases.contains(&binding) {
+                                aliases.push(binding);
+                            }
                         }
                     }
                 }
-                (Some(m), n) => aliases.push((alias.unwrap_or(n).to_string(), format!("{m}.{n}"))),
+                (Some(m), n) => aliases.push((alias.unwrap_or(n).to_string(), format!("{m}.{n}"), at)),
                 (None, n) => {
                     if let Some(a) = alias {
-                        aliases.push((a.to_string(), n.to_string()));
+                        aliases.push((a.to_string(), n.to_string(), at));
                     }
                 }
             }
         }
-        if let Some(at) = body.find(statement.trim_start()) {
+        if body[at_byte..].starts_with(statement.trim_start()) {
             let blank: String = statement.trim_start().chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
-            body.replace_range(at..at + statement.trim_start().len(), &blank);
+            body.replace_range(at_byte..at_byte + statement.trim_start().len(), &blank);
         }
     }
     (aliases, body)
 }
 
-/// A name with its first part read through the imports: o.remove is os.remove.
-fn resolve(aliases: &[(String, String)], name: &str) -> String {
+/// A name with its first part read through the imports made before it (`at`): o.remove
+/// is os.remove after `import os as o`.
+fn resolve(aliases: &[(String, String, usize)], name: &str, at: usize) -> String {
     let (first, rest) = name.split_once('.').map_or((name, ""), |(f, r)| (f, r));
-    match aliases.iter().rev().find(|(a, _)| a == first) {
-        Some((_, full)) if rest.is_empty() => full.clone(),
-        Some((_, full)) => format!("{full}.{rest}"),
+    match aliases.iter().rev().find(|(a, _, made)| a == first && *made < at) {
+        Some((_, full, _)) if rest.is_empty() => full.clone(),
+        Some((_, full, _)) => format!("{full}.{rest}"),
         None => name.to_string(),
     }
+}
+
+/// The function PY_FUNCTIONS knows by one of these names: the name as imported
+/// (os.remove), as written (create_engine, exec), or its last part when the list knows
+/// it bare (create_engine for sqlalchemy.create_engine, exec for builtins.exec).
+fn known_function(resolved: &str, written: &str) -> Option<(Kind, String)> {
+    let last = resolved.rsplit('.').next().unwrap_or(resolved);
+    for candidate in [resolved, written, last] {
+        if candidate == last && candidate.contains('.') {
+            continue;
+        }
+        if let Some((kind, _)) = PY_FUNCTIONS.iter().find(|(_, list)| list.contains(&candidate)) {
+            return Some((*kind, candidate.to_string()));
+        }
+    }
+    None
 }
 
 fn python_findings(code: &str) -> Findings {
@@ -720,14 +754,14 @@ fn python_findings(code: &str) -> Findings {
     // Names as the imports make them (remove after `from os import remove` is os.remove),
     // and not in the import statements themselves.
     let (aliases, body) = python_imports(&read.text);
-    for (name, call) in names(&body) {
-        let name = resolve(&aliases, &name);
+    for (written, call, at) in names_at(&body) {
+        let name = resolve(&aliases, &written, at);
         let parts: Vec<&str> = name.split('.').collect();
         let last = *parts.last().unwrap_or(&"");
         // A known function, called or kept to call later (f = os.remove), as in R.
         if parts.len() > 1 || call {
-            if let Some((kind, _)) = PY_FUNCTIONS.iter().find(|(_, list)| list.contains(&name.as_str())) {
-                out.push((*kind, name.clone()));
+            if let Some((kind, found)) = known_function(&name, &written) {
+                out.push((kind, found));
                 continue;
             }
         }
@@ -1332,6 +1366,14 @@ mod tests {
         assert_eq!(kinds("from subprocess import run\nrun(['ls'])", "python"), [Kind::System]);
         assert_eq!(kinds("from requests import get\nr = get(url)", "python"), [Kind::Network]);
         assert_eq!(kinds("from os import (\n    chdir,\n)\nchdir('..')", "python"), [Kind::Environment]);
+        // A continued import line; os.environ through a star; an import doesn't change an
+        // earlier call; names the list knows bare keep counting when imported.
+        assert_eq!(kinds("from os import \\\n    remove\nremove(p)", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("from os import *\nenviron.clear()", "python"), [Kind::Environment]);
+        assert_eq!(kinds("import os\nos.remove(p)\nimport pathlib as os", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("from sqlalchemy import create_engine\ne = create_engine(url)", "python"), [Kind::Database]);
+        assert_eq!(kinds("from sqlalchemy import create_engine as ce\ne = ce(url)", "python"), [Kind::Database]);
+        assert_eq!(kinds("from builtins import exec\nexec(src)", "python"), [Kind::Dynamic]);
         // Importing alone runs nothing; everyday imports stay quiet.
         assert!(kinds("from shutil import rmtree\nfrom os import path\np = path.join('a', 'b')", "python").is_empty());
         assert!(kinds("import pandas as pd\nfrom pandas import read_csv\ndf = read_csv('a.csv')\nx = pd.DataFrame()", "python").is_empty());
