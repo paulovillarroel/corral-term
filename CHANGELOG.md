@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.3.5
+
+The variables pane shows a new profile at once, Mirador's scrollbars can be seen and grabbed, and a long Python request is read for the balanced profile in step with its length; measured against 0.3.2, eval, send and View() up to 100 million rows are as fast as before.
 
 - **A long Python request is read in step with its length.** Since 0.3.4 the balanced profile read a request's imports by looking from the start of the code for each one, and each name through every import: 5,000 lines took 20 ms. It now reads them once, in order, and looks names up directly: 4 ms for 5,000 lines, under 1 ms for 1,000, as in R. Measured against 0.3.2 on the same machine, `corral eval` (7.4–7.8 ms), `corral send` (about 2 ms, 4 ms to the screen) and the variables pane at rest are unchanged; reading a request for the balanced profile adds under a millisecond up to 1,000 lines, and about 4 ms at 5,000 ([Performance](https://corral-term.dev/docs/performance.html#agents)).
 - **Mirador's scrollbars show.** A table that doesn't fit scrolls both ways, but its scrollbars were thin and nearly black on black (1.5:1), so they couldn't be seen or grabbed with the mouse. The table, the row view and the summary now get 12-pixel bars drawn by the page, which Chrome, Edge and Safari always show (never the overlay ones macOS and Windows 11 hide until you scroll), in the theme's dim colour over the panel (about 3:1); Firefox gets the same colours, and the strips thin but visible bars. A test checks every thumb's contrast against its track.
