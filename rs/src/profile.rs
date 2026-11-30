@@ -166,6 +166,10 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) -> std::io::Result<(
         }
     }
     let started = env::read_json(&dir.join("meta.json")).get("started").clone();
+    // Without it the grant could never be matched to this session: don't pretend it was saved.
+    if started.is_null() {
+        return Err(std::io::Error::other("the session doesn't say when it started"));
+    }
     let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect())), ("started", started)]).to_json();
     env::write_private(&dir.join("allowed.json"), body.as_bytes())
 }
@@ -520,7 +524,8 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
     };
     // What the console in view allows for the rest of its session (the popup's `a`).
     // Only in effect while the console runs by balanced: under ask every request asks anyway.
-    let allows = console_here().filter(|s| session_rules(Path::new(s.get("dir").str().unwrap_or("")), s).access == "balanced")
+    let allows = console_here().filter(|_| folder.is_none())
+        .filter(|s| session_rules(Path::new(s.get("dir").str().unwrap_or("")), s).access == "balanced")
         .map(|s| session_allows(Path::new(s.get("dir").str().unwrap_or("")))).unwrap_or_default();
     if json {
         println!("{}", obj(vec![

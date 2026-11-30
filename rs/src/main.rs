@@ -57,8 +57,8 @@ Code and data
   send         sends code to the console (Ctrl+R, F5, ctrl+b enter)
   eval         runs code in your console and prints the result (for agents)
   context      what your agent sees: consoles, SQL, its rules (--json for agents)
-  profile      security profile for agents: open, standard, sensitive (--project for one folder)
-  audit        what agents ran in your consoles (--last N, --json)
+  profile      security profile for agents: open, balanced, standard, sensitive (--project for one folder, --forget)
+  audit        what agents ran in your consoles (--last N, --json, --summary)
   vars         the variables (window, --json for agents, --split)
   view         opens a table (parquet, csv…), --mirador for the browser
   plots        the plots (ctrl+b f)
@@ -94,8 +94,8 @@ Código y datos
   send         envía código a la consola (Ctrl+R, F5, ctrl+b enter)
   eval         ejecuta código en tu consola e imprime el resultado (para agentes)
   context      lo que ve tu agente: consolas, SQL, sus reglas (--json para agentes)
-  profile      perfil de seguridad para agentes: open, standard, sensitive (--project para una carpeta)
-  audit        lo que los agentes ejecutaron en tus consolas (--last N, --json)
+  profile      perfil de seguridad para agentes: open, balanced, standard, sensitive (--project para una carpeta, --forget)
+  audit        lo que los agentes ejecutaron en tus consolas (--last N, --json, --summary)
   vars         las variables (ventana, --json para agentes, --split)
   view         abre una tabla (parquet, csv…), --mirador para el navegador
   plots        los gráficos (ctrl+b f)

@@ -153,7 +153,9 @@ pub(crate) fn try_write_config(cfg: &Value) -> std::io::Result<()> {
         fields.retain(|(k, _)| k != env::UNREADABLE);
     }
     let cfg = &cfg;
-    env::write_private(&path, cfg.to_json_pretty(1).trim_end().as_bytes())?;
+    // Through a link to its target, so a config.json that links elsewhere stays a link.
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    env::write_private(&target, cfg.to_json_pretty(1).trim_end().as_bytes())?;
     crate::profile::sync_herdr(cfg);
     Ok(())
 }

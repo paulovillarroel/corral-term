@@ -156,7 +156,12 @@ fn summary(today: bool) -> String {
     let entries: Vec<Value> = text.lines().filter_map(|l| json::parse(l).ok()).collect();
     let session = if today { None } else { crate::profile::console_here() };
     let sid = session.as_ref().and_then(|s| s.get("id").str().map(String::from));
-    let mine: Vec<&Value> = entries.iter().filter(|e| sid.is_some() && e.get("session").str() == sid.as_deref()).collect();
+    // This console's own: its id, and when it started, since a new console can get an old id.
+    let started = session.as_ref().and_then(|s| s.get("started").num());
+    let mine: Vec<&Value> = entries.iter().filter(|e| {
+        sid.is_some() && e.get("session").str() == sid.as_deref()
+            && (started.is_none() || e.get("session_started").num().is_none_or(|t| Some(t) == started))
+    }).collect();
     if let (Some(s), false) = (&session, mine.is_empty()) {
         let lang = if s.get("lang").str() == Some("python") || !s.get("python_version").is_null() { "Python" } else { "R" };
         let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
