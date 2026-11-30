@@ -174,7 +174,7 @@
     </table>
 
     <h2>State on disk</h2>
-    <p>Corral keeps no database, and nothing of its own stays in the background except Mirador's server once you open it, and one small plot watcher for each R session that has drawn a plot. What it remembers is in plain files:</p>
+    <p>Corral keeps no database, and nothing of its own stays in the background except Mirador's server once you open it, and one small plot watcher for each R session that has drawn a plot. What it remembers is in plain files (under <code>$XDG_STATE_HOME</code> and <code>$XDG_CONFIG_HOME</code> instead of <code>~/.local/state</code> and <code>~/.config</code> if you set them):</p>
     <ul>
       <li><code>~/.local/state/corral/sessions/&lt;id&gt;/</code>: one folder per R or Python session, with <code>meta.json</code>, <code>vars.json</code>, the plot server's address and what <code>corral eval</code> exchanges. It is removed when the session ends.</li>
       <li><code>~/.local/state/corral/</code>: Mirador's address and token, the list of script drafts (the drafts themselves are in the project's <code>.corral/</code> folder), the R console's history, the objects' checkpoints (<code>checkpoints/</code>), the audit log of what agents ran (<code>audit.jsonl</code>), the open layouts and the sizes you left them at (<code>layout.json</code>, <code>sizes.json</code>), the last update check (<code>update-check.json</code>), the release notes already shown (<code>news.json</code>) and the installer's record of what it changed (<code>install.json</code>).</li>
