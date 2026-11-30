@@ -291,8 +291,26 @@ fn which(name: &str) -> Option<PathBuf> {
     env::which(name).or_else(|| Some(bin().join(name)).filter(|p| p.is_file()))
 }
 
+/// Run `cmd` and collect what it prints. A program written a moment ago can't start while
+/// another process still has it open for writing ("Text file busy"): a thread of this
+/// process forked as it was being written, and the child hasn't closed its copy yet. That
+/// passes within milliseconds, so it is tried again, for up to about 0.6 s; without
+/// this, a download checked right after it is written could look broken and be dropped.
+fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut wait = 5;
+    loop {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && wait <= 320 => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                wait *= 2;
+            }
+            done => return done,
+        }
+    }
+}
+
 pub(crate) fn version_of(program: &Path, arg: &str) -> String {
-    let Ok(out) = Command::new(program).arg(arg).output() else { return String::new() };
+    let Ok(out) = output(Command::new(program).arg(arg)) else { return String::new() };
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|w| w.contains('.') && w.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .map(|w| w.trim_matches('.').to_string()).unwrap_or_default()
@@ -998,7 +1016,7 @@ fn rig_without_sudo() -> bool {
 }
 
 fn rig_user_mode(rig: &Path) -> bool {
-    Command::new(rig).args(["config", "get", "mode"]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    output(Command::new(rig).args(["config", "get", "mode"]).stdin(Stdio::null()).stderr(Stdio::null()))
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "user")
 }
 
@@ -3141,6 +3159,29 @@ mod tests {
         assert_eq!(at("/opt/homebrew/Cellar/fresh-editor/0.4.3/bin/fresh").as_deref(), Some("brew upgrade fresh-editor"));
         assert_eq!(at("/home/me/.local/share/pipx/venvs/visidata/bin/vd").as_deref(), Some("pipx upgrade visidata"));
         assert_eq!(at("/usr/local/bin/fresh"), None);
+    }
+
+    /// A program still open for writing elsewhere ("Text file busy") starts once that ends,
+    /// instead of failing: here a copy of it stays open for 100 ms.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_busy_for_a_moment_still_runs() {
+        let dir = std::env::temp_dir().join(format!("corral-test-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("busy");
+        std::fs::write(&program, "#!/bin/sh\necho 2.0.1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = std::fs::OpenOptions::new().write(true).open(&program).unwrap();
+        let busy = Command::new(&program).arg("--version").output();
+        assert_eq!(busy.err().map(|e| e.kind()), Some(std::io::ErrorKind::ExecutableFileBusy), "the program wasn't busy");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        assert_eq!(version_of(&program, "--version"), "2.0.1");
+        release.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A rig in user mode installs R in your home folder, so it needs no sudo; any other
