@@ -5,7 +5,7 @@
 //!
 //!   open       agents on,       output full        public or synthetic data
 //!   balanced   agents balanced, output full        asks only for risky requests (crate::risk)
-//!   standard   agents ask,      output full        the default
+//!   standard   agents ask,      output full        every request asks (balanced is the default)
 //!   sensitive  agents ask,      output structure   personal or clinical data
 //!
 //! The global profile writes `agents` and `agent_output`. A project's profile is kept
@@ -469,14 +469,8 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
 /// so loosening either from an agent's pane waits for the user's approval; one notice.
 fn set_global(name: &str) -> Result<(), String> {
     let (_, access, output) = PROFILES.iter().find(|(n, _, _)| *n == name).copied().unwrap_or(PROFILES[1]);
-    let mut cfg = env::config();
-    crate::theme::confirm_if_loosened(&cfg, "agents", access)?;
-    crate::theme::confirm_if_loosened(&cfg, "agent_output", output)?;
-    // From the settings as they are after the answer: a change made meanwhile stays.
-    cfg = env::config();
-    cfg.set("agents", access.into());
-    cfg.set("agent_output", output.into());
-    crate::theme::write_config(&cfg);
+    // Both settings against what is saved, asking again for any loosening not approved yet.
+    crate::theme::apply_confirmed(&[("agents", access), ("agent_output", output)])?;
     env::notify(&trf!("Profile: {}", "Perfil: {}", shown(name)), meaning(name));
     Ok(())
 }
@@ -485,19 +479,25 @@ fn set_global(name: &str) -> Result<(), String> {
 /// stricter one, from an agent's pane waits for the user's approval.
 fn set_project(folder: &Path, name: Option<&str>) -> Result<(), String> {
     let key = folder.display().to_string();
-    let mut cfg = env::config();
-    let before = cfg.get("projects").get(&key).str().map(String::from);
-    let looser = match (before.as_deref(), name) {
-        (Some(b), Some(n)) => profile_rank(n) > profile_rank(b),
-        (Some(b), None) => b != "open",
-        (None, _) => false,
-    };
-    if looser && !crate::theme::by_the_user() {
+    // Against the folder's rule as it is when saved: if it changed while the user answered,
+    // a loosening from the new rule asks again.
+    let mut approved: Vec<Option<String>> = Vec::new();
+    let mut cfg = loop {
+        let cfg = env::config();
+        let before = cfg.get("projects").get(&key).str().map(String::from);
+        let looser = match (before.as_deref(), name) {
+            (Some(b), Some(n)) => profile_rank(n) > profile_rank(b),
+            (Some(b), None) => b != "open",
+            (None, _) => false,
+        };
+        if !looser || crate::theme::by_the_user() || approved.contains(&before) {
+            break cfg;
+        }
         let from = before.as_deref().map(shown).unwrap_or("");
         let to = name.map(shown).unwrap_or(tr("none", "ninguno"));
         crate::eval::confirm_setting(&trf!("profile of {key}", "perfil de {key}"), from, to, name.map(meaning).unwrap_or(""))?;
-        cfg = env::config(); // as they are after the answer
-    }
+        approved.push(before);
+    };
     let mut projects = match cfg.get("projects") {
         Value::Obj(p) => p.clone(),
         _ => Vec::new(),
