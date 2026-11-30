@@ -147,6 +147,21 @@ fn manifest() -> PathBuf {
     state().join("corral/install.json")
 }
 
+/// Whether this installation came from before balanced was the default, so that with no
+/// `agents` setting it still asks for every request: its install record has a version but
+/// not the `agents_default` mark, or is there but can't be read (it can't say). The update
+/// also writes `agents: ask` (keep_approvals); this holds from the moment the new binary is
+/// in, so an update cut short in between never runs balanced on such an installation.
+pub(crate) fn from_before_balanced() -> bool {
+    match std::fs::read_to_string(manifest()) {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(text) => match json::parse(&text) {
+            Ok(m @ Value::Obj(_)) => m.get("version").str().is_some() && m.get("agents_default").is_null(),
+            _ => true,
+        },
+    }
+}
+
 /// The install record's keys as Corral 0.1.7 and earlier named them, and their names now.
 const OLD_KEYS: [(&str, &str); 10] = [
     ("carpeta", "folder"), ("en_el_lugar", "in_place"), ("fecha", "date"), ("respaldos", "backups"),
@@ -2318,7 +2333,13 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
     let before = env::read_json(&manifest());
-    keep_approvals(&before);
+    // A record that is there but can't be read can't say the installation started
+    // balanced: it keeps ask, like one from before (from_before_balanced).
+    let mut before_for_approvals = before.clone();
+    if from_before_balanced() && before.get("version").is_null() {
+        before_for_approvals.set("version", "unknown".into());
+    }
+    keep_approvals(&before_for_approvals);
     let mut done = Value::obj();
     done.set("version", VERSION.into());
     // Installs from here on start balanced: keeps_ask leaves their updates alone.

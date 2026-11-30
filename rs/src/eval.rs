@@ -56,8 +56,10 @@ struct Opts {
     /// in the balanced profile).
     asked: bool,
     why: Vec<String>,
-    /// The console session it ran in, for `corral audit --summary`.
+    /// The console session it ran in, and when that session started (an id can come back
+    /// with a new console), for `corral audit --summary`.
     session: Option<String>,
+    session_started: Option<f64>,
 }
 
 fn usage() -> &'static str {
@@ -68,7 +70,7 @@ fn usage() -> &'static str {
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None,
-                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None };
+                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None, session_started: None };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -185,6 +187,11 @@ pub(crate) fn access_setting(cfg: &Value) -> &'static str {
     if env::config_unreadable(cfg) {
         return "ask";
     }
+    // No setting on an installation from before balanced: it asked for everything, and
+    // still does until its update saves that (crate::install::keep_approvals).
+    if cfg.get("agents").is_null() && crate::install::from_before_balanced() {
+        return "ask";
+    }
     access_from(cfg.get("agents"))
 }
 
@@ -244,6 +251,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     if let Some(sid) = &o.session {
         e.set("session", sid.as_str().into());
     }
+    if let Some(t) = o.session_started {
+        e.set("session_started", t.into());
+    }
     e
 }
 
@@ -289,12 +299,19 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
         }
         if !noticed && Instant::now() >= notice_at {
             noticed = true;
-            let (title, body) = &notice;
-            let _ = herdr::call("notification.show", obj(vec![("title", title.as_str().into()), ("body", body.as_str().into()),
-                                                              ("sound", "request".into())]));
-            crate::plots::desktop_notice(title, body);
+            // In its own thread: herdr's answer can take seconds, and the loop keeps reading.
+            let (title, body) = notice.clone();
+            std::thread::spawn(move || {
+                let _ = herdr::call("notification.show", obj(vec![("title", title.as_str().into()), ("body", body.as_str().into()),
+                                                                  ("sound", "request".into())]));
+                crate::plots::desktop_notice(&title, &body);
+            });
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    // An answer written at the last moment still counts.
+    if let Ok(answer) = std::fs::read_to_string(&decision) {
+        return Ok(answer.trim().to_string());
     }
     let _ = std::fs::write(&decision, "expired"); // the popup sees it and closes
     Err(NoAnswer::Timeout)
@@ -513,6 +530,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let sid = session.get("id").str().unwrap_or("").to_string();
     // From here every audit line names the session, a request that times out in the queue too.
     o.session = Some(sid.clone()).filter(|s| !s.is_empty());
+    o.session_started = session.get("started").num();
     let edir = sdir.join("eval");
     std::fs::create_dir_all(&edir).map_err(|e| e.to_string())?;
     remove_old_requests(&edir);
@@ -583,7 +601,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let ext = if o.lang == "python" { "py" } else { "R" };
     let body = if code.ends_with('\n') { code.clone() } else { format!("{code}\n") };
-    std::fs::write(edir.join(format!("{rid}.{ext}")), body).map_err(|e| e.to_string())?;
+    // Not written, it can't run: recorded like any request that didn't (with a grant saved
+    // for the session, if the user gave one, so the log explains later writes).
+    if let Err(e) = std::fs::write(edir.join(format!("{rid}.{ext}")), body) {
+        not_run(&o, &code, access, output_mode, "couldn't write the request", 1, &e.to_string());
+    }
     // The console echoes the code as the terminal draws it, and control or invisible
     // characters can hide part of it there: then it also prints it written out.
     let shown: Vec<(String, bool)> = code.lines().map(|l| crate::term::visible(l, false)).collect();

@@ -618,6 +618,38 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(kept, "the unreadable settings weren't kept beside the new ones");
 }
 
+/// An installation from before balanced was the default asked for every request, and keeps
+/// asking with no `agents` setting, from the moment the new binary is in: its install record
+/// has a version without the `agents_default` mark, or can't be read. One that started
+/// balanced (the mark) runs everyday code without asking.
+#[test]
+#[ignore]
+fn an_installation_from_before_balanced_still_asks() {
+    let live = Live::start("legacy");
+    live.link_plugin();
+    live.config("{}");
+    let record = live.dir.join("state/corral/install.json");
+    let asks = |what: &str| {
+        let (code, text) = std::thread::scope(|s| {
+            let asking = s.spawn(|| live.eval(&["z <- 1"]));
+            live.answer_popup(&[], "refuse");
+            asking.join().unwrap()
+        });
+        assert_eq!(code, 3, "{what}: everyday code ran without asking: {text}");
+    };
+    std::fs::write(&record, r#"{"version":"0.3.2"}"#).unwrap();
+    asks("a record from 0.3.2");
+    std::fs::write(&record, r#"{"vers"#).unwrap();
+    asks("a record that can't be read");
+    std::fs::write(&record, r#"{"version":"0.3.3","agents_default":"balanced"}"#).unwrap();
+    let (code, text) = live.eval(&["z <- 2; cat('ran', z, '\\n')"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("ran 2"), "{text}");
+    // The audit log names the console's session and when it started.
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.lines().last().is_some_and(|l| l.contains("\"session\":") && l.contains("\"session_started\":")), "{audit}");
+}
+
 /// Past its timeout the agent stops waiting, but the code keeps running and its
 /// output is kept; the next request waits for the console to be free.
 #[test]
