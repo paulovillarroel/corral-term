@@ -475,7 +475,7 @@ const PY_INSPECT_TAILS: &[&str] = &[".shape", ".size", ".sum()", ".mean()", ".co
 /// Whether what a statement keeps is only a count or a summary of the data: the outer call
 /// of its right-hand side (or the last step of a pipe) is one that reduces it.
 fn only_counts(statement: &str, python: bool) -> bool {
-    if python && statement.replace(' ', "").contains("inplace=True") {
+    if python && statement.chars().filter(|c| !c.is_whitespace()).collect::<String>().contains("inplace=True") {
         return false;
     }
     let s = statement.trim().trim_end_matches(';').trim();
@@ -540,7 +540,7 @@ fn only_counts(statement: &str, python: bool) -> bool {
 /// Whether a statement keeps what it computes: an assignment (<-, ->, =, :=, +=…, outside
 /// any call's arguments, where = names an argument) or, in Python, inplace=True.
 fn assigns(statement: &str, python: bool) -> bool {
-    if python && statement.replace(' ', "").contains("inplace=True") {
+    if python && statement.chars().filter(|c| !c.is_whitespace()).collect::<String>().contains("inplace=True") {
         return true;
     }
     if !python && (statement.contains("<-") || statement.contains("->") || statement.contains(":=")) {
@@ -633,6 +633,10 @@ fn python_findings(code: &str) -> Findings {
                 continue;
             }
             if parts.len() > 1 {
+                // df.to_csv() with no destination returns the text: nothing is written.
+                if last == "to_csv" && !to_csv_writes(&read.text) {
+                    continue;
+                }
                 if let Some((kind, _)) = PY_METHODS.iter().find(|(_, list)| list.contains(&last)) {
                     out.push((*kind, format!(".{last}")));
                     continue;
@@ -777,6 +781,36 @@ fn assigns_after(text: &str, at: &str) -> bool {
     })
 }
 
+/// Whether some .to_csv(…) call names a destination: a first argument given by position,
+/// or path_or_buf=. Without one, pandas returns the CSV as text.
+fn to_csv_writes(text: &str) -> bool {
+    text.match_indices(".to_csv").any(|(at, m)| {
+        let rest = text[at + m.len()..].trim_start();
+        let Some(args) = rest.strip_prefix('(') else { return false };
+        let (mut depth, mut end) = (1i32, args.len());
+        for (i, c) in args.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let args = args[..end].trim();
+        if args.is_empty() {
+            return false;
+        }
+        let first = args.split(',').next().unwrap_or("").trim();
+        let keyword = first.split_once('=').is_some_and(|(k, _)| k.trim().chars().all(|c| c.is_alphanumeric() || c == '_'));
+        !keyword || args.replace(' ', "").contains("path_or_buf=")
+    })
+}
+
 // ----------------------------------------------------------------------- SQL
 
 /// SQL statements that only read.
@@ -799,7 +833,8 @@ fn sql_findings(code: &str) -> Findings {
         }
         // DuckDB's samples: USING SAMPLE, TABLESAMPLE.
         let upper = statement.to_ascii_uppercase();
-        if upper.contains("TABLESAMPLE") || upper.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w == ["USING", "SAMPLE"]) {
+        let words: Vec<&str> = upper.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+        if words.contains(&"TABLESAMPLE") || words.windows(2).any(|w| w == ["USING", "SAMPLE"]) {
             out.push((Kind::Bias, "SAMPLE".into()));
         }
     }
@@ -1086,6 +1121,15 @@ mod tests {
         assert_eq!(kinds("df <- na.omit(df)", "r"), [Kind::Bias]);
         assert_eq!(kinds("df2 <- df %>% drop_na()", "r"), [Kind::Bias]);
         assert_eq!(kinds("df = df.dropna()", "python"), [Kind::Bias]);
+        // inplace=True on another line inside the call still keeps the result.
+        assert_eq!(kinds("df.dropna(\n    inplace=\n    True)", "python"), [Kind::Bias]);
+        // to_csv without a destination returns text; with one, it writes.
+        assert!(kinds("s = df.to_csv(index=False)", "python").is_empty());
+        assert_eq!(kinds("df.to_csv('out.csv', index=False)", "python"), [Kind::Files]);
+        assert_eq!(kinds("df.to_csv(path_or_buf=p)", "python"), [Kind::Files]);
+        // TABLESAMPLE as a keyword, not inside a column's name.
+        assert!(kinds("SELECT tablesample_rate FROM sales", "sql").is_empty());
+        assert_eq!(kinds("SELECT * FROM sales TABLESAMPLE 10%", "sql"), [Kind::Bias]);
     }
 
     #[test]
