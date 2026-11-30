@@ -4,7 +4,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## Unreleased
 
-- **Mirador's scrollbars show.** A table that doesn't fit scrolls both ways, but its scrollbars were thin and nearly black on black (1.5:1), so they couldn't be seen or grabbed with the mouse. They are now full width in the table, the row view and the summary, in the theme's dim colour over the panel (about 3:1), and thin but visible elsewhere. A test checks the contrast of every scrollbar against the page.
+- **Mirador's scrollbars show.** A table that doesn't fit scrolls both ways, but its scrollbars were thin and nearly black on black (1.5:1), so they couldn't be seen or grabbed with the mouse. The table, the row view and the summary now get 12-pixel bars drawn by the page, which Chrome, Edge and Safari always show (never the overlay ones macOS and Windows 11 hide until you scroll), in the theme's dim colour over the panel (about 3:1); Firefox gets the same colours, and the strips thin but visible bars. A test checks every thumb's contrast against its track.
 - **The variables pane follows a profile change at once.** Its header named the profile again only every 10 seconds, so right after you changed it (from the palette or `corral profile`) it still showed the old one. It now looks each second at whether Corral's settings changed, and whenever the session writes its variables, and shows the new profile in about a second.
 
 ## 0.3.4
