@@ -91,7 +91,7 @@ fn project_for(cfg: &Value, paths: &[PathBuf]) -> Option<(String, String)> {
 
 /// The settings, the project profile and the session's own mark, the stricter winning.
 fn combine(cfg: &Value, paths: &[PathBuf], marked: bool) -> Rules {
-    let global_access = crate::eval::access_from(cfg.get("agents"));
+    let global_access = crate::eval::access_setting(&cfg);
     let global_output = cfg.get("agent_output").str().unwrap_or("full");
     let project = project_for(cfg, paths);
     let (mut access, mut output, mut sensitive) = (global_access, global_output.to_string(), marked);
@@ -240,7 +240,7 @@ pub(crate) struct Project {
 
 pub(crate) fn in_effect() -> InEffect {
     let cfg = env::config();
-    let (access, output) = crate::eval::policy(crate::eval::access_from(cfg.get("agents")), cfg.get("agent_output").str(), false);
+    let (access, output) = crate::eval::policy(crate::eval::access_setting(&cfg), cfg.get("agent_output").str(), false);
     let global = Mix { access, output, profile: name_of(access, output, false) };
     let session = console_here();
     let console = session.as_ref().map(|s| {

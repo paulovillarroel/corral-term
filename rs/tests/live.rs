@@ -600,6 +600,15 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(summary.contains("7 requests") && summary.contains("3 approved by you") && summary.contains("1 refused"), "{summary}");
     assert!(summary.contains("You allowed for the rest of the session") && summary.contains("writing files"), "{summary}");
     assert!(summary.contains("refused      deletes files: unlink"), "{summary}");
+    // Settings that can't be read (cut short by a full disk, say) fail closed: even
+    // everyday code asks, as it did before balanced was the default.
+    std::fs::write(live.dir.join("config/corral/config.json"), r#"{"agents":"bal"#).unwrap();
+    let (code, text) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["y <- 2"]));
+        live.answer_popup(&[], "refuse");
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 3, "everyday code ran without asking under unreadable settings: {text}");
 }
 
 /// Past its timeout the agent stops waiting, but the code keeps running and its

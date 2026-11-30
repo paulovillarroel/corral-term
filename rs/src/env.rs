@@ -107,6 +107,16 @@ pub fn config() -> Value {
     read_json(&xdg("XDG_CONFIG_HOME", ".config").join("corral/config.json"))
 }
 
+/// Whether config.json is there but can't be read as settings (cut short, broken, not an
+/// object, or unreadable). config() then gives no settings, and the rules that keep agents
+/// in check fail closed instead: every request asks (eval::access_setting).
+pub fn config_unreadable() -> bool {
+    match std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("corral/config.json")) {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(text) => !matches!(json::parse(&text), Ok(Value::Obj(_))),
+    }
+}
+
 /// The repository: CORRAL_REPO, else the folder this binary sits in
 /// (<repo>/rs/target/release/corral, also in a downloaded release), else where
 /// it was built from.
