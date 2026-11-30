@@ -253,7 +253,7 @@
     </ul>
     <p>To run them, and the measurements on this page, from a copy of the repository on a machine with herdr, R, Ark and uv:</p>
     <pre><code><span class="p">$ </span>cargo test --release --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1
-<span class="p">$ </span>cargo test --release --manifest-path rs/Cargo.toml --test live -- --ignored --nocapture checkpoints_cost_report python_checkpoints_cost_report restore_time_report plots_checkpoint_cost_report latency_cost_report
+<span class="p">$ </span>cargo test --release --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1 --nocapture checkpoints_cost_report python_checkpoints_cost_report restore_time_report plots_checkpoint_cost_report latency_cost_report
 <span class="p">$ </span>cargo test --release --manifest-path rs/Cargo.toml --bins -- --ignored --nocapture reasons_cost_report</code></pre>
 
     <h2>Corral in Rust</h2>
