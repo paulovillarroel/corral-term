@@ -2453,8 +2453,8 @@ fn sensitive_sessions_stay_sensitive_after_a_crash() {
 }
 
 /// An agent that runs its commands in a terminal of its own still can't loosen the
-/// harness by itself: from a pane herdr sees an agent in, it asks. From your own
-/// terminal it doesn't.
+/// harness by itself: from a pane herdr sees an agent in, it asks, and so it does from a
+/// Corral console's pane, where an agent's request runs. From your own terminal it doesn't.
 #[test]
 #[ignore]
 fn an_agent_in_a_terminal_still_asks() {
@@ -2478,6 +2478,15 @@ fn an_agent_in_a_terminal_still_asks() {
     let request = live.answer_popup(&[], "refuse");
     assert!(request.contains(r#""key":"agents""#) && request.contains(&format!(r#""agent_pane":"{agent}""#)), "{request}");
     wait_for(Duration::from_secs(10), "the refusal", || live.screen(&agent).contains("refused"));
+    assert!(settings().contains(r#""agents":"ask""#), "{}", settings());
+
+    // A shell with a terminal in a Corral console's pane: what runs there is the session's
+    // code, an agent's request among it (Python's console has a terminal), so it asks too.
+    let console = pane("corral:python");
+    live.run("herdr", &["pane", "run", &console, "corral config agents on"]);
+    let request = live.answer_popup(&[], "refuse");
+    assert!(request.contains(r#""key":"agents""#), "{request}");
+    wait_for(Duration::from_secs(10), "the refusal in the console's pane", || live.screen(&console).contains("refused"));
     assert!(settings().contains(r#""agents":"ask""#), "{}", settings());
 
     // The same in your own terminal: no popup.
