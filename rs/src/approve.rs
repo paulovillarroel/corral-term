@@ -68,7 +68,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     };
     // In the balanced profile, why this request asks: what crate::risk found in it.
     let why: Vec<String> = r.get("why").arr().iter().filter_map(|w| w.str().map(String::from)).collect();
-    let why = (!why.is_empty()).then(|| trf!("Asks because it {}", "Pregunta porque {}", why.join("; ")));
+    // Written out like the code: a reason can quote the code (a variable's name), and a
+    // control character in it must not move or hide anything on the popup.
+    let why = (!why.is_empty()).then(|| visible(&trf!("Asks because it {}", "Pregunta porque {}", why.join("; ")), false).0);
     // What `a` would allow for the rest of the session, when the request offers it.
     let allow = r.get("allow").str().filter(|_| !(reviewing || changing)).map(String::from);
     let plots = r.get("plots").num().unwrap_or(0.0) as usize;

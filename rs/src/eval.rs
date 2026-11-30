@@ -163,7 +163,7 @@ fn not_run(o: &Opts, code: &str, access: &str, output: &str, why: &str, exit: i3
 /// typo never loosens the rules. An installation from before balanced keeps ask
 /// (install::keep_approvals).
 fn access_mode() -> &'static str {
-    access_from(env::config().get("agents").str())
+    access_from(env::config().get("agents"))
 }
 
 /// The rules for an agent's request in one session: who must approve it (`on`, `ask`,
@@ -179,11 +179,13 @@ pub(crate) fn policy(access: &'static str, output: Option<&str>, sensitive: bool
     (access, output)
 }
 
-pub(crate) fn access_from(setting: Option<&str>) -> &'static str {
+pub(crate) fn access_from(setting: &Value) -> &'static str {
     match setting {
-        Some("off") => "off",
-        Some("on") => "on",
-        Some("balanced") | None => "balanced",
+        Value::Null => "balanced",
+        Value::Str(s) if s == "off" => "off",
+        Value::Str(s) if s == "on" => "on",
+        Value::Str(s) if s == "balanced" => "balanced",
+        // A mistyped value, or one of the wrong type ("agents": 1), asks for everything.
         _ => "ask",
     }
 }
@@ -773,16 +775,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{access_from, prints_something, waiting_notice};
+    use super::{access_from, prints_something, waiting_notice, Value};
 
     #[test]
     fn asks_unless_told_otherwise() {
-        assert_eq!(access_from(None), "balanced");
-        assert_eq!(access_from(Some("ask")), "ask");
-        assert_eq!(access_from(Some("On")), "ask");
-        assert_eq!(access_from(Some("yes")), "ask");
-        assert_eq!(access_from(Some("on")), "on");
-        assert_eq!(access_from(Some("off")), "off");
+        let s = |v: &str| Value::Str(v.into());
+        assert_eq!(access_from(&Value::Null), "balanced");
+        assert_eq!(access_from(&s("balanced")), "balanced");
+        assert_eq!(access_from(&s("ask")), "ask");
+        assert_eq!(access_from(&s("On")), "ask");
+        assert_eq!(access_from(&s("yes")), "ask");
+        assert_eq!(access_from(&s("on")), "on");
+        assert_eq!(access_from(&s("off")), "off");
+        // A value of the wrong type is a mistake, not a missing setting: it asks.
+        assert_eq!(access_from(&Value::Num(1.0)), "ask");
+        assert_eq!(access_from(&Value::Bool(true)), "ask");
     }
 
     #[test]

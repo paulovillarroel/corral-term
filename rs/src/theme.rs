@@ -125,15 +125,20 @@ pub fn herdr_theme() -> (String, Value) {
 }
 
 pub(crate) fn write_config(cfg: &Value) {
+    let _ = try_write_config(cfg);
+}
+
+/// As write_config, saying whether the settings were saved.
+pub(crate) fn try_write_config(cfg: &Value) -> std::io::Result<()> {
     let path = corral_config_file();
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     // The sensitive profile turns herdr's checks of herdr.dev off; any other, back on:
     // once the settings are saved, so herdr never follows ones that weren't.
-    if std::fs::write(&path, cfg.to_json_pretty(1).trim_end()).is_ok() {
-        crate::profile::sync_herdr(cfg);
-    }
+    std::fs::write(&path, cfg.to_json_pretty(1).trim_end())?;
+    crate::profile::sync_herdr(cfg);
+    Ok(())
 }
 
 /// The theme stored in config.json ("tema" and "tema_herdr" are the names from before).
@@ -538,8 +543,9 @@ fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
 
 /// The change gives agents more room, or keeps less of the record: (from, to).
 fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
-    let current = cfg.get(key).str().map(String::from)
-        .or_else(|| cfg.get(key).num().map(|n| format!("{n}")));
+    let raw = cfg.get(key);
+    let current = raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}")))
+        .or_else(|| (!raw.is_null()).then(|| raw.to_json()));
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
     let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
