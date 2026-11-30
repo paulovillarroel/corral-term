@@ -2652,3 +2652,46 @@ fn an_update_shows_whats_new_once() {
     assert_eq!(running("_news-due"), 0, "a second layout looked for news to show");
     assert!(running("_news") <= popups, "what's new opened twice");
 }
+
+/// A refusal can say why: r on the approval popup opens a line for it, and Enter refuses
+/// with it. The agent gets the user's words with the refusal, so its next request can take
+/// another way, and the audit log keeps them.
+#[test]
+#[ignore]
+fn a_refusal_tells_the_agent_why() {
+    let live = Live::start("refusewhy");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let why = "write it under /tmp instead";
+
+    // The popup itself, in a pane of its own so its screen can be read and typed into.
+    let request = live.dir.join("request.json");
+    let decision = live.dir.join("request.decision");
+    std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full","why":["writes or moves files"],"decision":"{}"}}"#,
+                                     decision.display())).unwrap();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, &format!("CORRAL_REQUEST={} corral _approve", request.display())]);
+    live.wait_screen(&pane, &["r refuse, saying why"]);
+    std::thread::sleep(Duration::from_millis(700)); // past the popup's guard against stray keys
+    live.run("herdr", &["pane", "send-text", &pane, "r"]);
+    live.wait_screen(&pane, &["Why, for the agent:"]);
+    live.run("herdr", &["pane", "send-text", &pane, why]);
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    wait_for(Duration::from_secs(10), "the popup's answer", || decision.exists());
+    assert_eq!(std::fs::read_to_string(&decision).unwrap(), format!("refuse\n{why}"));
+
+    // What the agent gets from a refusal with a note, and what the audit log keeps.
+    let target = live.dir.join("out.csv");
+    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    let (code, text) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&write]));
+        live.answer_popup(&[], &format!("refuse\n{why}"));
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("They said why") && text.contains(&format!("\"{why}\"")), "{text}");
+    assert!(!target.exists(), "the refused write ran");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.contains(&format!(r#""note":"{why}""#)), "{audit}");
+}

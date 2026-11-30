@@ -5,9 +5,10 @@
 //!   balanced profile when the code is risky, with why. Control and invisible
 //!   characters show (␛, ␍, <U+202E>), with a warning, and long lines wrap: nothing the
 //!   terminal would hide or cut stays out of sight.
-//!   Enter or y runs it; n, Esc or q refuses. When all it asks about can be allowed for
-//!   the rest of the session (writing files), a runs it and stops
-//!   asking about those until the session ends.
+//!   Enter or y runs it; n, Esc or q refuses. r refuses too, with a line you write about
+//!   why, which the agent reads, so its next request can take another way. When all it
+//!   asks about can be allowed for the rest of the session (writing files), a runs it and
+//!   stops asking about those until the session ends.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
 //!   gets only its structure.
@@ -29,6 +30,25 @@ use std::time::{Duration, Instant};
 
 /// How long a new popup ignores keys: one meant for another pane can't answer it.
 const GUARD: Duration = Duration::from_millis(600);
+
+/// The longest note about a refusal, as eval passes it on (eval::NOTE_MAX).
+const NOTE_MAX: usize = 500;
+
+/// A key typed into the note about a refusal: the note as it is after it. None when
+/// the key isn't text (a named key such as Enter or an arrow), so it's left to the caller.
+fn type_into(note: &str, key: &str) -> Option<String> {
+    if key == "backspace" {
+        let mut n = note.to_string();
+        n.pop();
+        return Some(n);
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() && note.chars().count() < NOTE_MAX => Some(format!("{note}{c}")),
+        (Some(c), None) if !c.is_control() => Some(note.to_string()),
+        _ => None,
+    }
+}
 
 /// Who asks: the agent herdr sees in that pane, and the pane; or nobody's pane.
 fn who(pane: Option<&str>) -> String {
@@ -96,6 +116,13 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let answer_session = || {
         let _ = std::fs::write(&decision, "run-session");
     };
+    // Refused, with what the user wrote about why: the word, then the note on its own line.
+    let answer_with_note = |note: &str| {
+        let _ = std::fs::write(&decision, format!("refuse\n{}", note.trim()));
+    };
+    // The approve popup's `r`: refuse and say why. None until it's pressed.
+    let mut note: Option<String> = None;
+    let noting = !(reviewing || changing);
     let answer = |yes: bool| {
         let word = match (reviewing, changing, yes) {
             (_, true, true) => "allow",
@@ -113,7 +140,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     };
     let opened = Instant::now();
     let mut top = 0usize;
-    let mut drawn = (0, 0, usize::MAX);
+    let mut drawn: (usize, usize, usize, Option<String>) = (0, 0, usize::MAX, None);
     // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
     // the hidden-character warning too, the code starts that many rows lower.
     const WHY_ROWS: usize = 4;
@@ -137,8 +164,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         }
         let shown = &rows_for.1;
         top = top.min(shown.len().saturating_sub(area));
-        if drawn != (cols, rows, top) {
-            drawn = (cols, rows, top);
+        let state = (cols, rows, top, note.clone());
+        if drawn != state {
+            drawn = state;
             let c = Colors::load();
             let title = match (reviewing, lang) {
                 _ if changing => tr("An agent wants to change a Corral setting", "Un agente quiere cambiar un ajuste de Corral"),
@@ -196,15 +224,28 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             } else {
                 (tr("run it", "ejecutarlo"), tr("refuse", "rechazarlo"))
             };
-            // `a` says what it allows, or, when the line would be too long, just that it allows.
-            let session = allow.as_ref().map(|what| {
-                let long = trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión");
-                let plain = format!("Enter {yes}   a {long}   n {no}{more}");
-                let words = if plain.chars().count() <= w { long } else { tr("allow this session", "autorizar en esta sesión").to_string() };
-                format!("{}{BOLD}a{RESET}{} {words}   ", c.text, c.muted)
-            }).unwrap_or_default();
-            f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {session}{}{BOLD}n{RESET}{} {no}{more}{RESET}", rows.saturating_sub(1),
-                          c.text, c.muted, c.text, c.muted);
+            if let Some(n) = &note {
+                // Writing why: the agent reads it with the refusal.
+                let ask = tr("Why, for the agent: ", "Por qué, para el agente: ");
+                let keys = tr("   Enter refuse with this · Esc back", "   Enter rechazar con esto · Esc volver");
+                let room = w.saturating_sub(crate::term::width(ask) + crate::term::width(keys) + 1).max(8);
+                // The end of what you typed, when it's longer than the room.
+                let tail: String = { let all: Vec<char> = n.chars().collect(); all[all.len().saturating_sub(room)..].iter().collect() };
+                f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{tail}{}▏{RESET}{}{keys}{RESET}", rows.saturating_sub(1),
+                              c.accent, c.text, c.accent, c.muted);
+            } else {
+                // `a` says what it allows, or, when the line would be too long, just that it allows.
+                let say = if noting { trf!("   r {}", "   r {}", tr("refuse, saying why", "rechazar diciendo por qué")) } else { String::new() };
+                let session = allow.as_ref().map(|what| {
+                    let long = trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión");
+                    let plain = format!("Enter {yes}   a {long}   n {no}{say}{more}");
+                    let words = if plain.chars().count() <= w { long } else { tr("allow this session", "autorizar en esta sesión").to_string() };
+                    format!("{}{BOLD}a{RESET}{} {words}   ", c.text, c.muted)
+                }).unwrap_or_default();
+                let say = if noting { format!("   {}{BOLD}r{RESET}{} {}", c.text, c.muted, tr("refuse, saying why", "rechazar diciendo por qué")) } else { String::new() };
+                f += &format!("\x1b[{};3H{}{BOLD}Enter{RESET}{} {yes}   {session}{}{BOLD}n{RESET}{} {no}{say}{more}{RESET}", rows.saturating_sub(1),
+                              c.text, c.muted, c.text, c.muted);
+            }
             out(&f);
         }
         let Some(key) = scr.key(500) else {
@@ -213,9 +254,29 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             continue;
         };
-        let answering = matches!(key.as_str(), "enter" | "y" | "Y" | "n" | "N" | "esc" | "q" | "quit" | "a" | "A");
+        let answering = matches!(key.as_str(), "enter" | "y" | "Y" | "n" | "N" | "esc" | "q" | "quit" | "a" | "A" | "r" | "R");
         if answering && opened.elapsed() < GUARD {
             continue; // typed for the pane you were in, before this popup showed up
+        }
+        // Writing why: text goes into the note; Enter refuses with it, Esc goes back.
+        if let Some(n) = note.as_ref() {
+            match key.as_str() {
+                "enter" => {
+                    answer_with_note(n);
+                    return Ok(());
+                }
+                "esc" => note = None,
+                "quit" => {
+                    answer(false);
+                    return Ok(());
+                }
+                k => {
+                    if let Some(next) = type_into(n, k) {
+                        note = Some(next);
+                    }
+                }
+            }
+            continue;
         }
         match key.as_str() {
             "enter" | "y" | "Y" => {
@@ -230,6 +291,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                 answer_session();
                 return Ok(());
             }
+            "r" | "R" if noting => note = Some(String::new()),
             "down" | "j" => top += 1,
             "up" | "k" => top = top.saturating_sub(1),
             // A page is what shows: the rows left after the reasons and the warning.
@@ -237,5 +299,26 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             "pgup" => top = top.saturating_sub(area),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What you type about a refusal: text and backspace, never a named key or a control
+    /// character, and no more than eval passes on.
+    #[test]
+    fn a_note_takes_text_only() {
+        assert_eq!(type_into("use a te", "m").as_deref(), Some("use a tem"));
+        assert_eq!(type_into("abc", "backspace").as_deref(), Some("ab"));
+        assert_eq!(type_into("", "backspace").as_deref(), Some(""));
+        assert_eq!(type_into("x", " ").as_deref(), Some("x "));
+        assert_eq!(type_into("ñand", "ú").as_deref(), Some("ñandú"));
+        assert_eq!(type_into("x", "enter"), None);
+        assert_eq!(type_into("x", "down"), None);
+        assert_eq!(type_into("x", "\x1b"), None);
+        let full = "a".repeat(NOTE_MAX);
+        assert_eq!(type_into(&full, "b").as_deref(), Some(full.as_str()));
     }
 }
