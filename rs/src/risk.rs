@@ -660,14 +660,23 @@ const PY_MAGICS: &[(Kind, &[&str])] = &[
 /// import remove` makes remove mean os.remove, and `from os import *` brings every os
 /// function Corral knows by its bare name. Also the code with its import statements
 /// blanked, so that importing a function isn't taken for calling it.
-fn python_imports(text: &str) -> (Vec<(String, String, usize)>, String) {
+fn python_imports(text: &str) -> (Imports, String) {
     let mut aliases = Vec::new();
     let mut body = text.to_string();
+    // Statements come in order: each import is looked for from where the last one ended,
+    // and its place counted in characters from there, so a long request costs once.
+    let (mut cursor, mut chars_before) = (0usize, 0usize);
     for statement in statements(text, true) {
+        let trimmed = statement.trim();
+        if !(trimmed.starts_with("import ") || trimmed.starts_with("from ")) {
+            continue;
+        }
         // Where it is (in characters, as names_at counts), so a later import doesn't change
         // what an earlier call meant.
-        let at_byte = body.find(statement.trim_start()).unwrap_or(0);
-        let at = body[..at_byte].chars().count();
+        let Some(found) = body[cursor..].find(statement.trim_start()) else { continue };
+        let at_byte = cursor + found;
+        chars_before += body[cursor..at_byte].chars().count();
+        let at = chars_before;
         // An explicit line continuation joins the import's lines.
         let joined = statement.replace("\\\n", " ").replace('\\', " ");
         let line = joined.trim();
@@ -717,21 +726,33 @@ fn python_imports(text: &str) -> (Vec<(String, String, usize)>, String) {
                 },
             }
         }
-        if body[at_byte..].starts_with(statement.trim_start()) {
-            let blank: String = statement.trim_start().chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
-            body.replace_range(at_byte..at_byte + statement.trim_start().len(), &blank);
-        }
+        let blank: String = statement.trim_start().chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+        body.replace_range(at_byte..at_byte + statement.trim_start().len(), &blank);
+        cursor = at_byte + blank.len();
+        chars_before += blank.chars().count();
     }
-    (aliases, body)
+    let mut by_name: std::collections::HashMap<String, Vec<(usize, String)>> = std::collections::HashMap::new();
+    for (alias, full, at) in aliases {
+        by_name.entry(alias).or_default().push((at, full));
+    }
+    (Imports(by_name), body)
 }
+
+/// The names imports give, each with where it was given and what it means, in order.
+struct Imports(std::collections::HashMap<String, Vec<(usize, String)>>);
 
 /// A name with its first part read through the imports made before it (`at`): o.remove
 /// is os.remove after `import os as o`.
-fn resolve(aliases: &[(String, String, usize)], name: &str, at: usize) -> String {
+fn resolve(imports: &Imports, name: &str, at: usize) -> String {
     let (first, rest) = name.split_once('.').map_or((name, ""), |(f, r)| (f, r));
-    match aliases.iter().rev().find(|(a, _, made)| a == first && *made < at) {
-        Some((_, full, _)) if rest.is_empty() => full.clone(),
-        Some((_, full, _)) => format!("{full}.{rest}"),
+    // The last binding of that name made before `at`.
+    let full = imports.0.get(first).and_then(|made| {
+        let before = made.partition_point(|(where_, _)| *where_ < at);
+        before.checked_sub(1).map(|i| &made[i].1)
+    });
+    match full {
+        Some(full) if rest.is_empty() => full.clone(),
+        Some(full) => format!("{full}.{rest}"),
         None => name.to_string(),
     }
 }
@@ -1393,6 +1414,27 @@ mod tests {
         // TABLESAMPLE as a keyword, not inside a column's name.
         assert!(kinds("SELECT tablesample_rate FROM sales", "sql").is_empty());
         assert_eq!(kinds("SELECT * FROM sales TABLESAMPLE 10%", "sql"), [Kind::Bias]);
+    }
+
+    /// What reading a request costs in the balanced profile, by its length, R and Python:
+    ///   cargo test --release --bins -- --ignored --nocapture reasons_cost_report
+    #[test]
+    #[ignore]
+    fn reasons_cost_report() {
+        let r = "d <- read.csv('data/sales.csv')\nm <- aggregate(amount ~ region, d, sum)\nf <- lm(amount ~ region + month, d)\nprint(summary(f)$r.squared) # a comment\nggplot(d, aes(month, amount)) + geom_line()\n";
+        let py = "import pandas as pd\nd = pd.read_csv('data/sales.csv')\nm = d.groupby('region')['amount'].sum()\nprint(m.head())  # a comment\nfrom os import path\n";
+        for (lang, block) in [("r", r), ("python", py)] {
+            for lines in [10usize, 100, 1000, 5000] {
+                let code = block.repeat(lines / 5);
+                let runs = if lines >= 1000 { 5 } else { 50 };
+                let start = std::time::Instant::now();
+                for _ in 0..runs {
+                    std::hint::black_box(reasons(&code, lang));
+                }
+                let each = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+                println!("{lang:<6} {lines:>5} lines: {each:.3} ms");
+            }
+        }
     }
 
     #[test]
