@@ -1,6 +1,10 @@
 # How long View(df) takes for a big table, from the call to the first screen.
 #
-#   Rscript bench/view.R [rows] [runs]      (10,000,000 rows and 10 runs by default)
+#   Rscript bench/view.R [rows] [runs] [writers]
+#
+# 10,000,000 rows, 10 runs and every writer by default; writers is a comma-separated
+# list of nanoparquet, arrow and csv, to leave out the slow or memory-hungry ones with
+# bigger tables (Rscript bench/view.R 1e8 3 nanoparquet).
 #
 # View() does two things, and this measures both:
 #   1. R writes the table to a Parquet file: nanoparquet, else arrow, else CSV.
@@ -16,6 +20,7 @@
 args <- commandArgs(trailingOnly = TRUE)
 n <- if (length(args) >= 1) as.numeric(args[[1]]) else 1e7
 runs <- if (length(args) >= 2) as.integer(args[[2]]) else 10L
+only <- if (length(args) >= 3) strsplit(args[[3]], ",")[[1]] else c("nanoparquet", "arrow", "csv")
 if (!nzchar(Sys.which("duckdb"))) stop("duckdb isn't on the PATH")
 if (!nzchar(Sys.which("corral"))) stop("corral isn't on the PATH")
 
@@ -60,7 +65,7 @@ cat(sprintf("%s rows, %d columns · R %s · DuckDB %s · %d runs\n\n",
             format(n, big.mark = ",", scientific = FALSE), ncol(sales), getRversion(),
             sub(" .*", "", system2("duckdb", "--version", stdout = TRUE)), runs))
 
-for (w in names(writers)) {
+for (w in intersect(names(writers), only)) {
   if (w != "csv" && !requireNamespace(w, quietly = TRUE)) {
     cat(sprintf("%s: not installed\n\n", w))
     next
