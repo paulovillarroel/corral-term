@@ -706,11 +706,15 @@ fn python_imports(text: &str) -> (Vec<(String, String, usize)>, String) {
                     }
                 }
                 (Some(m), n) => aliases.push((alias.unwrap_or(n).to_string(), format!("{m}.{n}"), at)),
-                (None, n) => {
-                    if let Some(a) = alias {
-                        aliases.push((a.to_string(), n.to_string(), at));
+                // import a.b binds a (to the real module, even after an alias of that name);
+                // import a.b as c binds c to a.b.
+                (None, n) => match alias {
+                    Some(a) => aliases.push((a.to_string(), n.to_string(), at)),
+                    None => {
+                        let top = n.split('.').next().unwrap_or(n);
+                        aliases.push((top.to_string(), top.to_string(), at));
                     }
-                }
+                },
             }
         }
         if body[at_byte..].starts_with(statement.trim_start()) {
@@ -732,15 +736,14 @@ fn resolve(aliases: &[(String, String, usize)], name: &str, at: usize) -> String
     }
 }
 
-/// The function PY_FUNCTIONS knows by one of these names: the name as imported
-/// (os.remove), as written (create_engine, exec), or its last part when the list knows
-/// it bare (create_engine for sqlalchemy.create_engine, exec for builtins.exec).
-fn known_function(resolved: &str, written: &str) -> Option<(Kind, String)> {
-    let last = resolved.rsplit('.').next().unwrap_or(resolved);
-    for candidate in [resolved, written, last] {
-        if candidate == last && candidate.contains('.') {
-            continue;
-        }
+/// The function PY_FUNCTIONS knows by this name, read through the imports: as it is
+/// (os.remove, or a bare exec), or by the bare name the list keeps for a few imported
+/// ones: builtins' (exec, eval, compile…) and sqlalchemy's create_engine. Not any last
+/// part: re.compile is a regular expression, not code.
+fn known_function(resolved: &str) -> Option<(Kind, String)> {
+    let bare = resolved.strip_prefix("builtins.")
+        .or_else(|| (resolved == "sqlalchemy.create_engine" || resolved == "sqlalchemy.engine.create_engine").then_some("create_engine"));
+    for candidate in [Some(resolved), bare].into_iter().flatten() {
         if let Some((kind, _)) = PY_FUNCTIONS.iter().find(|(_, list)| list.contains(&candidate)) {
             return Some((*kind, candidate.to_string()));
         }
@@ -760,7 +763,7 @@ fn python_findings(code: &str) -> Findings {
         let last = *parts.last().unwrap_or(&"");
         // A known function, called or kept to call later (f = os.remove), as in R.
         if parts.len() > 1 || call {
-            if let Some((kind, found)) = known_function(&name, &written) {
+            if let Some((kind, found)) = known_function(&name) {
                 out.push((kind, found));
                 continue;
             }
@@ -1374,6 +1377,11 @@ mod tests {
         assert_eq!(kinds("from sqlalchemy import create_engine\ne = create_engine(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from sqlalchemy import create_engine as ce\ne = ce(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from builtins import exec\nexec(src)", "python"), [Kind::Dynamic]);
+        // A plain import binds the real module again; re.compile is not compile().
+        assert_eq!(kinds("import pathlib as subprocess\nimport subprocess\nsubprocess.run(cmd)", "python"), [Kind::System]);
+        assert!(kinds("import re\npattern = re.compile('abc')", "python").is_empty());
+        assert!(kinds("from re import compile\np = compile('a')", "python").is_empty());
+        assert_eq!(kinds("p = compile(src, 'x', 'exec')", "python"), [Kind::Dynamic]);
         // Importing alone runs nothing; everyday imports stay quiet.
         assert!(kinds("from shutil import rmtree\nfrom os import path\np = path.join('a', 'b')", "python").is_empty());
         assert!(kinds("import pandas as pd\nfrom pandas import read_csv\ndf = read_csv('a.csv')\nx = pd.DataFrame()", "python").is_empty());
