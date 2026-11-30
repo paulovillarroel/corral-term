@@ -187,6 +187,16 @@
     <li>After that, the time is the query's own: <code>SELECT 42</code> in 1–8 ms, and a <code>GROUP BY</code> over the million rows in 20–23 ms, the same as DuckDB alone in R (18–19 ms). DuckDB reads the data frame where it is: registering it takes 2 ms.</li>
     </ul>
 
+    <h2 id="agents">Agents' requests</h2>
+    <p>Every request an agent makes goes through <code>corral eval</code>, and in the <a href="profiles.html#balanced">balanced profile</a> Corral reads its code first to decide whether it asks. Measured with Corral 0.3.2, before the balanced profile, and with the code of 0.3.4 on, alternating two rounds of each on the same machine, so a difference would show above the machine's noise.</p>
+    <ul>
+    <li>November 30, 2026, the same machine, R 4.6.1, a live R console in a herdr workspace, run by <code>latency_cost_report</code> (<code>cargo test --release --test live -- --ignored --nocapture latency_cost_report</code>, with <code>CORRAL_BENCH_BIN</code> naming another version's binary).</li>
+    <li><code>corral eval</code> of a one-line command, round trip, median of 30: 7.7–7.8 ms with 0.3.2 and 7.4–7.6 ms now with agents on; 7.8–8.3 ms in the balanced profile. A 60-line analysis (models, aggregates): 95.5–95.8 ms with 0.3.2, 94.1–95.8 ms now, 95.3–101.6 ms balanced; most of it is R running the code.</li>
+    <li><code>corral send</code>, what <kbd>Ctrl</kbd>+<kbd>R</kbd> runs: 1.7–2.0 ms for the command, and 4.0–4.5 ms until its result shows, read through herdr, the same in both.</li>
+    <li>The variables pane at rest: no measurable CPU over 20 seconds, 3.3–3.5 MB, the same in both.</li>
+    <li>Reading a request's code for the balanced profile, on its own (<code>reasons_cost_report</code>): 0.01 ms for 10 lines, 0.08–0.09 ms for 100, about 0.9 ms for 1,000 and about 4.3 ms for 5,000, in R and in Python, growing in step with the length.</li>
+    </ul>
+
     <h2 id="checkpoints">Checkpoints</h2>
     <p>The consoles keep a checkpoint of their objects so they come back after a crash (<a href="consoles.html#checkpoints">Consoles</a>). It only counts as worth it if you don't feel it, so it was measured where you would: the time Corral's own work keeps the prompt waiting after each command, timed inside R and Python (<code>CORRAL_TIMING</code>).</p>
 
