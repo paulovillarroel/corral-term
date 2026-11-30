@@ -198,6 +198,8 @@ type Title = (String, String);
 #[derive(Default)]
 struct Border {
     titled: Option<Title>,
+    /// The last title sent without an answer: herdr may show it.
+    attempted: Option<Title>,
     cleanup: Vec<String>,
     no_titles: bool,
 }
@@ -216,6 +218,13 @@ impl Border {
         let target = want.map(|w| w.0.as_str());
         if let Some((old, _)) = self.titled.take_if(|(p, _)| target != Some(p.as_str())) {
             self.cleanup.push(old);
+        }
+        // A title sent without an answer that herdr shows on the target did reach it: it is
+        // this pane's, not another source's.
+        self.attempted.take_if(|(p, _)| target != Some(p.as_str()));
+        if let Some(a) = self.attempted.take_if(|(_, t)| shown == Some(t.as_str())) {
+            self.cleanup.retain(|p| *p != a.0);
+            self.titled = Some(a);
         }
         // herdr no longer shows the title it took (another variables pane cleared it, herdr
         // started again): set it again.
@@ -237,12 +246,19 @@ impl Border {
                 Report::Done => {
                     self.cleanup.retain(|p| *p != w.0);
                     self.titled = Some(w.clone());
+                    self.attempted = None;
                     taken = true;
                 }
                 Report::Unsupported => self.no_titles = true,
-                // The request may have reached herdr: the pane stays to take back.
-                Report::Retry if !self.cleanup.contains(&w.0) => self.cleanup.push(w.0.clone()),
-                Report::Gone | Report::Retry => {}
+                // The request may have reached herdr: the pane stays to take back, and the
+                // text is kept to know it if herdr shows it.
+                Report::Retry => {
+                    if !self.cleanup.contains(&w.0) {
+                        self.cleanup.push(w.0.clone());
+                    }
+                    self.attempted = Some(w.clone());
+                }
+                Report::Gone => {}
             }
         }
         // Another source's title, if herdr shows that one instead, isn't fought over: the
@@ -300,11 +316,15 @@ fn tilde(path: &str) -> String {
 /// The longest title herdr keeps (0.9.5): longer ones are cut there.
 const TITLE_MAX: usize = 80;
 
-/// A title as herdr keeps it: without control characters or spaces at either end, and at
-/// most TITLE_MAX characters. Comparing with what herdr shows needs the same string.
+/// Text without control characters or spaces at either end, as herdr keeps a title.
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
+}
+
+/// A title as herdr keeps it: clean, and at most TITLE_MAX characters. Comparing with what
+/// herdr shows needs the same string.
 fn as_herdr_keeps(s: &str) -> String {
-    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
-    clean.trim().chars().take(TITLE_MAX).collect()
+    clean(s).chars().take(TITLE_MAX).collect()
 }
 
 /// `folder` in at most `room` characters: its last parts, after "…/" ("~/…/" in your
@@ -336,7 +356,8 @@ fn border_title(agent: Option<&str>, profile: &str, meta: &Value, folder: &str) 
     let head = [agent.map(String::from), Some(profile), language(meta)].into_iter().flatten()
         .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
     let room = TITLE_MAX.saturating_sub(head.chars().count() + 3);
-    let folder = as_herdr_keeps(&folder);
+    // Whole until shortened: its end is the part that names the project.
+    let folder = clean(&folder);
     let title = if folder.is_empty() || room < 8 { head } else { format!("{head} · {}", shorten(&folder, room)) };
     as_herdr_keeps(&title)
 }
@@ -1131,6 +1152,23 @@ mod tests {
         assert!(h.take().is_empty(), "it fought over the title");
     }
 
+    /// A title whose answer was lost but that herdr shows is this pane's: later changes
+    /// still replace it, unlike another source's.
+    #[test]
+    fn a_set_without_an_answer_that_arrived_is_known() {
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        assert!(h.step(&mut b, Some(("A", "x"))));
+        // y reaches herdr, but its answer is lost.
+        h.fail.insert("A".into(), "couldn't talk to herdr: timed out".into());
+        assert!(!h.step(&mut b, Some(("A", "y"))));
+        h.shows.insert("A".into(), "y".into());
+        h.fail.clear();
+        assert!(h.step(&mut b, Some(("A", "y"))), "its own title was taken for another source's");
+        assert!(h.step(&mut b, Some(("A", "z"))), "a later change didn't replace it");
+        assert_eq!(h.take(), ["A=x", "A=y", "A=z"]);
+        assert_eq!(b.all(), ["A"]);
+    }
+
     /// A title set whose answer was lost may be on the pane: it is taken back when the
     /// target moves on.
     #[test]
@@ -1164,6 +1202,10 @@ mod tests {
         assert_eq!(shorten("~/a/b", 80), "~/a/b");
         assert_eq!(as_herdr_keeps(&"x".repeat(81)).chars().count(), 80);
         assert_eq!(as_herdr_keeps("  tab\there  "), "tabhere");
+        // A folder longer than a title keeps its last part: the project's name.
+        let far = json::parse(&format!(r#"{{"id":"s1","lang":"r","r_version":"4.6.1","cwd":"/data/{}/distinct-project"}}"#, "a".repeat(80))).unwrap();
+        let t = border_title(Some("claude"), "balanced", &far, "/x");
+        assert!(t.ends_with("…/distinct-project") && t.chars().count() <= TITLE_MAX, "{t}");
         // Through a herdr that keeps 80 characters, the long title holds the border.
         let (mut b, mut h) = (Border::default(), Fake::new());
         let t = border_title(Some("claude"), "balanced", &long, "/x");
