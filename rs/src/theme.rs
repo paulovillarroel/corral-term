@@ -134,9 +134,11 @@ pub(crate) fn try_write_config(cfg: &Value) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
+    // Whole or not at all: a temporary copy moved into place, so a full disk never leaves
+    // a cut-short config.json (which would lose the other settings, and the approvals).
     // The sensitive profile turns herdr's checks of herdr.dev off; any other, back on:
     // once the settings are saved, so herdr never follows ones that weren't.
-    std::fs::write(&path, cfg.to_json_pretty(1).trim_end())?;
+    env::write_private(&path, cfg.to_json_pretty(1).trim_end().as_bytes())?;
     crate::profile::sync_herdr(cfg);
     Ok(())
 }

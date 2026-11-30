@@ -163,7 +163,7 @@ fn not_run(o: &Opts, code: &str, access: &str, output: &str, why: &str, exit: i3
 /// typo never loosens the rules. An installation from before balanced keeps ask
 /// (install::keep_approvals).
 fn access_mode() -> &'static str {
-    access_from(env::config().get("agents"))
+    access_setting(&env::config())
 }
 
 /// The rules for an agent's request in one session: who must approve it (`on`, `ask`,
@@ -177,6 +177,15 @@ pub(crate) fn policy(access: &'static str, output: Option<&str>, sensitive: bool
     };
     let access = if sensitive && access != "off" { "ask" } else { access };
     (access, output)
+}
+
+/// The `agents` rule from the settings: access_from, except that settings that are there
+/// but can't be read ask for everything, as before balanced was the default.
+pub(crate) fn access_setting(cfg: &Value) -> &'static str {
+    if env::config_unreadable() {
+        return "ask";
+    }
+    access_from(cfg.get("agents"))
 }
 
 pub(crate) fn access_from(setting: &Value) -> &'static str {
