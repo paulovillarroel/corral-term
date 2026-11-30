@@ -1128,6 +1128,48 @@ pub fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
 
+    /// Mirador's scrollbars must be seen and grabbed: a table scrolls both ways. Every
+    /// scrollbar-color's thumb, in the theme's own colours, stands out from the page at 3:1
+    /// at least (WCAG's minimum for controls), and the table's bars are full width.
+    #[test]
+    fn mirador_scrollbars_can_be_seen() {
+        let page = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../mirador/index.html")).unwrap();
+        let root = &page[page.find(":root {").unwrap()..];
+        let root = &root[..root.find('}').unwrap()];
+        let var = |name: &str| -> String {
+            let at = root.find(&format!("{name}:")).unwrap_or_else(|| panic!("no {name}"));
+            root[at + name.len() + 1..].split(';').next().unwrap().trim().to_string()
+        };
+        let color = |c: &str| -> String {
+            let c = c.trim();
+            match c.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+                Some(name) => var(name),
+                None => c.to_string(),
+            }
+        };
+        let luminance = |hex: &str| -> f64 {
+            let h = hex.trim_start_matches('#');
+            let ch = |i: usize| {
+                let v = u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
+        };
+        let bg = luminance(&var("--bg"));
+        let thumbs: Vec<String> = page.match_indices("scrollbar-color:").map(|(at, m)| {
+            page[at + m.len()..].split([';', '}']).next().unwrap().split_whitespace().next().unwrap().to_string()
+        }).collect();
+        assert!(!thumbs.is_empty());
+        for thumb in thumbs {
+            let l = luminance(&color(&thumb));
+            let contrast = (l.max(bg) + 0.05) / (l.min(bg) + 0.05);
+            assert!(contrast >= 3.0, "a scrollbar thumb ({thumb}) stands out from the page only {contrast:.2}:1");
+        }
+        let grid = page.lines().find(|l| l.contains(".grid,") && l.contains("scrollbar-width")).expect("the table's scrollbar rule");
+        assert!(grid.contains("scrollbar-width: auto"), "{grid}");
+    }
+
+
     #[test]
     fn a_reply_is_whole_by_its_length_or_its_last_chunk() {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";

@@ -31,9 +31,16 @@
   button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; }
   ::selection { background: #3a3a3a; }
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
-  * { scrollbar-width: thin; scrollbar-color: #2c2c2c transparent; }
+  /* Scrollbars you can see and grab with the mouse: a table scrolls both ways. The thumb in
+     the theme's dim colour over the panel's (about 3:1); the table, the row view and the
+     summary get full-width bars, the strips thin ones. Chrome, Edge and Firefox read
+     scrollbar-color; Safari reads the ::-webkit-scrollbar rules. */
+  ::-webkit-scrollbar { width: 12px; height: 12px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--panel); }
+  ::-webkit-scrollbar-thumb { background: var(--dim); border-radius: 8px; border: 3px solid var(--panel); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+  * { scrollbar-width: thin; scrollbar-color: var(--dim) transparent; }
+  .grid, .rowview, .drawer, .keys-box { scrollbar-width: auto; scrollbar-color: var(--dim) var(--panel); }
   /* Narrow window (Mirador beside the terminal): less in the status bar. */
   @media (max-width: 900px) {
     .status .sp ~ span { display: none; }
