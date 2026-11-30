@@ -22,13 +22,18 @@ fn usage() -> &'static str {
     tr("usage: corral news", "uso: corral news")
 }
 
-/// Which version's notes were shown last.
+/// Which version's notes were shown last, and from which version on (`after`), so
+/// `corral news` shows the same ones again.
 fn seen_file() -> PathBuf {
     env::state_dir().join("news.json")
 }
 
-fn mark_seen() {
-    env::write_json(&seen_file(), &obj(vec![("seen", VERSION.into())]));
+fn mark_seen(after: Option<&str>) {
+    let mut v = obj(vec![("seen", VERSION.into())]);
+    if let Some(a) = after {
+        v.set("after", a.into());
+    }
+    env::write_json(&seen_file(), &v);
 }
 
 fn tuple(v: &str) -> (u32, u32, u32) {
@@ -56,15 +61,26 @@ fn due() -> Option<String> {
     due_after(&record(), seen.as_deref(), VERSION)
 }
 
-/// Where the notes start: the version after which they are new, or the one the last
-/// update came from; None, only this version's.
-fn since() -> Option<String> {
-    due().or_else(|| {
-        let r = record();
-        (r.get("version").str() == Some(VERSION))
-            .then(|| r.get("updated_from").str().filter(|f| tuple(f) < tuple(VERSION)).map(String::from))
+/// Where the notes start: the version after which they are new; once shown, where those
+/// started (two updates in a row show both again); else the one the last update came
+/// from. None: only this version's.
+fn since_with(record: &Value, news: &Value, current: &str) -> Option<String> {
+    let seen = news.get("seen").str();
+    due_after(record, seen, current).or_else(|| {
+        let earlier = |v: &&str| tuple(v) < tuple(current);
+        if seen == Some(current) {
+            if let Some(a) = news.get("after").str().filter(earlier) {
+                return Some(a.to_string());
+            }
+        }
+        (record.get("version").str() == Some(current))
+            .then(|| record.get("updated_from").str().filter(earlier).map(String::from))
             .flatten()
     })
+}
+
+fn since() -> Option<String> {
+    since_with(&record(), &env::read_json(&seen_file()), VERSION)
 }
 
 /// The sections of `changelog` for the versions after `after` (None: only `upto`'s) up
@@ -84,7 +100,8 @@ fn sections(changelog: &str, after: Option<&str>, upto: &str) -> Vec<(String, St
                 current = Some((v, String::new()));
             }
         } else if let Some((_, text)) = current.as_mut() {
-            text.push_str(line);
+            // Text only: a control character in the file never reaches the terminal.
+            text.extend(line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()));
             text.push('\n');
         }
     }
@@ -320,7 +337,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // Read at a terminal: seen. An agent reading them (no terminal) leaves the popup to you.
     if colors.is_some() {
-        mark_seen();
+        mark_seen(after.as_deref());
     }
     Ok(())
 }
@@ -349,10 +366,33 @@ pub fn run_due(args: &[String]) -> Result<(), String> {
         }
     }
     std::thread::sleep(Duration::from_millis(300));
-    if due().is_none() {
+    if due().is_none() || !claim() {
         return Ok(());
     }
-    crate::vars::open_popup("news", &[])
+    let opened = crate::vars::open_popup("news", &[]);
+    if opened.is_err() {
+        let _ = std::fs::remove_file(claim_file());
+    }
+    opened
+}
+
+fn claim_file() -> PathBuf {
+    env::state_dir().join(format!("news-{VERSION}.claim"))
+}
+
+/// This layout's turn to open the popup: the first to create the claim, so two layouts
+/// opened at once open one. A claim older than a minute (a popup that never drew) is
+/// taken again.
+fn claim() -> bool {
+    let path = claim_file();
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(_) => true,
+        Err(_) => {
+            let old = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok()).is_none_or(|age| age > Duration::from_secs(60));
+            old && std::fs::write(&path, "").is_ok()
+        }
+    }
 }
 
 /// `corral _news`: the popup, scrolled with the arrows or the wheel, closed with Enter,
@@ -360,8 +400,7 @@ pub fn run_due(args: &[String]) -> Result<(), String> {
 pub fn popup() -> Result<(), String> {
     let Some(scr) = Screen::enter(true) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let after = since();
-    // Shown: seen, so it doesn't open again for this version.
-    mark_seen();
+    let mut marked = false;
     let (t, since_text) = title(after.as_deref());
     let mut top = 0usize;
     let mut drawn = (0, 0, usize::MAX);
@@ -388,6 +427,11 @@ pub fn popup() -> Result<(), String> {
             let foot = trf!("{more}Enter or Esc close · corral news shows it again", "{more}Enter o Esc cierran · corral news lo vuelve a mostrar");
             f += &format!("\x1b[{};3H{}{}\x1b[0m", rows, c.muted, clip(&foot, w));
             out(&f);
+            // Shown: seen, so it doesn't open again for this version.
+            if !marked {
+                mark_seen(after.as_deref());
+                marked = true;
+            }
         }
         let Some(key) = scr.key(500) else { continue };
         let page = area.saturating_sub(1).max(1);
@@ -448,6 +492,28 @@ mod tests {
         assert_eq!(due_after(&record("0.3.5", Some("0.3.4")), None, "0.3.6"), None);
         assert_eq!(due_after(&Value::obj(), None, "0.3.6"), None);
         assert_eq!(due_after(&record("0.3.5", Some("0.3.6")), None, "0.3.5"), None);
+    }
+
+    #[test]
+    fn shown_again_from_where_they_started() {
+        let record = obj(vec![("version", "0.3.7".into()), ("updated_from", "0.3.6".into())]);
+        // Two updates without opening Corral: from the last version whose notes you saw.
+        let before = obj(vec![("seen", "0.3.5".into())]);
+        assert_eq!(since_with(&record, &before, "0.3.7").as_deref(), Some("0.3.5"));
+        // Shown: corral news shows the same ones again.
+        let shown = obj(vec![("seen", "0.3.7".into()), ("after", "0.3.5".into())]);
+        assert_eq!(since_with(&record, &shown, "0.3.7").as_deref(), Some("0.3.5"));
+        // Shown without a start (a fresh install's corral news): since the last update, if any.
+        assert_eq!(since_with(&record, &obj(vec![("seen", "0.3.7".into())]), "0.3.7").as_deref(), Some("0.3.6"));
+        assert_eq!(since_with(&obj(vec![("version", "0.3.7".into())]), &Value::obj(), "0.3.7"), None);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let log = "## 0.3.5\n\n- Bad \x1b]0;title\x07 and \x1b[2J here.\tTab.\n";
+        let body = &sections(log, None, "0.3.5")[0].1;
+        assert!(!body.chars().any(|c| c.is_control() && c != '\n'), "{body:?}");
+        assert!(body.contains("Tab."));
     }
 
     #[test]

@@ -2570,8 +2570,11 @@ fn an_update_shows_whats_new_once() {
     // Processes of the corral under test running `corral NAME`, its popups among them.
     let running = |name: &str| std::fs::read_dir("/proc").unwrap().flatten()
         .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
-        .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
-        .filter(|c| c.contains(env!("CARGO_MANIFEST_DIR").trim_end_matches("/rs")) && c.ends_with(&format!("corral {name} ")))
+        .filter(|c| {
+            let args: Vec<String> = c.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            args.len() > 1 && args[0].contains(env!("CARGO_MANIFEST_DIR").trim_end_matches("/rs"))
+                && args[0].ends_with("corral") && args[1] == name
+        })
         .count();
 
     // A fresh install (no record, here) opened the workspace without notes to show.
