@@ -3,9 +3,9 @@
 <h1 align="center">Corral</h1>
 
 <p align="center"><b>An agentic Data Science IDE that opens in milliseconds.</b><br>
-A terminal-native data science workspace for R, Python and SQL, built for working alongside AI agents:<br>
-you and your agent share one live session, under your control, with controls made for sensitive data.<br>
-Written in Rust. DuckDB for your data.</p>
+A terminal-native data science workspace for R, Python and SQL: you and your AI agent share one live session;<br>
+the agent does the work, you direct and decide, and it asks before anything with consequences.<br>
+Built for sensitive data. Written in Rust. DuckDB for your data.</p>
 
 <p align="center">
   <a href="https://corral-term.dev/">Website</a> ·
@@ -18,7 +18,7 @@ Written in Rust. DuckDB for your data.</p>
 - **Script, console, variables, tables and plots** in a [herdr TUI](https://herdr.dev/tui/) workspace: R on [Ark](https://github.com/posit-dev/ark), Python in IPython.
 - **Big tables at once.** `View()` saves the table as Parquet and asks DuckDB only for what's on screen: ten million rows take about a second to save with nanoparquet, then about 15 ms a screen.
 - **SQL in your session.** In a `.sql` file, <kbd>Ctrl</kbd>+<kbd>R</kbd> runs a query on DuckDB in the R or Python console: your data frames are its tables, and the result is a data frame you keep working with.
-- **Agents in your session.** Corral is the harness between your agent and your live session: the agent runs code in your console with `corral eval`, guided by an [Agent Skills](https://agentskills.io) skill, within rules you set ([the agent harness](https://corral-term.dev/docs/agents.html#the-agent-harness)).
+- **Agents in your session.** Corral is the harness between your agent and your live session: the agent runs code in your console with `corral eval`, guided by an [Agent Skills](https://agentskills.io) skill, within rules you set ([the agent harness](https://corral-term.dev/docs/agents.html#the-agent-harness)). By default (`balanced`) the agent works without stopping you, and only what has consequences waits for your yes: writing or deleting files, the network, packages, credentials, removing objects, dropping or imputing data ([Security](#security)).
 - **Built for sensitive data.** In a sensitive project your agent learns whether its code worked and the shape of your objects, not their values, and each request waits for you to read its code, since an error's first line could still carry one. On a shared server, other users can't read your sessions; turning checkpoints off deletes the copies of your objects; everything the installer downloads is checked before it is used ([Security](#security), [threat model](https://corral-term.dev/docs/threats.html)).
 - **Your work survives a crash.** If R or Python crashes, the next console gets back the objects, the packages and the newest 30 plots, and says why R ended and what was running ([what survives what](https://corral-term.dev/docs/consoles.html#survives)).
 - **Light.** R ready in 0.45 s and 155 MB in use (200 MB counting herdr), against 13.3 s and 3.2 GB for Positron ([how it was measured](https://corral-term.dev/docs/performance.html)).
