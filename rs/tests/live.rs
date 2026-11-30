@@ -2696,3 +2696,40 @@ fn a_refusal_tells_the_agent_why() {
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     assert!(audit.contains(&format!(r#""note":"{why}""#)), "{audit}");
 }
+
+/// The code agents ran in a session, as a script: what ran, in order, each under a comment
+/// saying how it came to run, and what was refused only counted. --save writes it in the
+/// session's folder, ready to read or rerun.
+#[test]
+#[ignore]
+fn the_audit_gives_back_the_agents_code_as_a_script() {
+    let live = Live::start("auditscript");
+    live.link_plugin();
+    assert_eq!(live.eval(&["x <- c(4, 8, 15)"]).0, 0);
+    assert_eq!(live.eval(&["y <- sum(x)"]).0, 0);
+    // A write refused under the balanced profile: counted, not in the script.
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let target = live.dir.join("out.csv");
+    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    let (code, _) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[&write]));
+        live.answer_popup(&[], "refuse");
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 3);
+
+    let script = live.run("corral", &["audit", "--script"]);
+    let at = |s: &str| script.find(s).unwrap_or_else(|| panic!("{s:?} not in:\n{script}"));
+    assert!(at("x <- c(4, 8, 15)") < at("y <- sum(x)"), "{script}");
+    assert!(!script.contains("write.csv"), "a refused request is in the script:\n{script}");
+    assert!(script.contains("1 refused or not run aren't here") && script.contains("ran without asking"), "{script}");
+
+    // Saved in the session's folder, and it runs as it is: R gets the same y.
+    let saved = live.run("corral", &["audit", "--script", "--save"]);
+    let file = std::fs::read_dir(live.dir.join("proj")).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("agents-") && n.to_string_lossy().ends_with(".R")))
+        .unwrap_or_else(|| panic!("no agents-*.R in the project: {saved}"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), script);
+    let out = live.command("Rscript").args(["-e", &format!("source('{}'); cat(y)", file.display())]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "27", "{}", String::from_utf8_lossy(&out.stderr));
+}

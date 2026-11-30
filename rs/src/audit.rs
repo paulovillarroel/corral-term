@@ -3,7 +3,9 @@
 //! each in ~/.local/state/corral/audit.jsonl. Nothing leaves your machine.
 //! `corral audit` shows the latest ones; `--json` prints the lines as they are;
 //! `--summary` sums up a session: what ran without asking, what you approved, allowed
-//! for the rest of the session or refused, and why each one asked.
+//! for the rest of the session or refused, and why each one asked. `--script` writes the
+//! code agents ran in it, in order, as an R or Python script you can read, rerun or keep
+//! (`--save` puts it in the session's folder).
 //! Entries older than `corral config audit_days` (90 by default) go away.
 
 use crate::env;
@@ -83,14 +85,15 @@ pub fn record(mut entry: Value) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today]",
-       "uso: corral audit [--last N] [--json] | corral audit --summary [--today]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
+       "uso: corral audit [--last N] [--json] | corral audit --summary [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
 }
 
 /// `corral audit [--last N] [--json]`, `corral audit --summary [--today]`; `corral _audit
 /// --summary` is the palette's popup.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
+    let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -98,12 +101,27 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--json" => raw = true,
             "--summary" => sum = true,
             "--today" => today = true,
+            "--script" => as_script = true,
+            "--save" => save = true,
+            "--lang" => match it.next().map(String::as_str) {
+                Some(l @ ("r" | "python")) => lang = Some(l.to_string()),
+                _ => return Err(usage().into()),
+            },
             "-h" | "--help" => {
                 println!("{}", usage());
                 return Ok(());
             }
             other => return Err(trf!("unknown option {other}\n{}", "opción desconocida {other}\n{}", usage())),
         }
+    }
+    if (save || lang.is_some()) && !as_script {
+        return Err(usage().into());
+    }
+    if as_script {
+        if sum || raw {
+            return Err(usage().into());
+        }
+        return script_command(today, lang.as_deref(), save);
     }
     if sum {
         // From the palette there is no terminal to print to: a popup has one.
@@ -149,33 +167,177 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The entries a digest or a script covers: the console in view's session, when it has
+/// made requests; else today's, in every console.
+struct Chosen {
+    /// The session they are from (None: today's).
+    session: Option<Value>,
+    /// The console in view, if any, whether or not it made requests.
+    here: Option<Value>,
+    entries: Vec<Value>,
+    day: String,
+}
+
+fn chosen(today: bool) -> Chosen {
+    let text = std::fs::read_to_string(file()).unwrap_or_default();
+    let entries: Vec<Value> = text.lines().filter_map(|l| json::parse(l).ok()).collect();
+    let here = if today { None } else { crate::profile::console_here() };
+    let sid = here.as_ref().and_then(|s| s.get("id").str().map(String::from));
+    // This console's own: its id, and when it started, since a new console can get an old id.
+    let started = here.as_ref().and_then(|s| s.get("started").num());
+    let mine: Vec<Value> = entries.iter().filter(|e| {
+        sid.is_some() && e.get("session").str() == sid.as_deref()
+            && (started.is_none() || e.get("session_started").num().is_none_or(|t| Some(t) == started))
+    }).cloned().collect();
+    let (y, mo, d, ..) = env::local_now();
+    let day = format!("{y:04}-{mo:02}-{d:02}");
+    if here.is_some() && !mine.is_empty() {
+        return Chosen { session: here.clone(), here, entries: mine, day };
+    }
+    let todays = entries.into_iter().filter(|e| e.get("time").str().is_some_and(|t| t.starts_with(&day))).collect();
+    Chosen { session: None, here, entries: todays, day }
+}
+
+/// A session's language, as its record says it.
+fn session_lang(s: &Value) -> &'static str {
+    if s.get("lang").str() == Some("python") || !s.get("python_version").is_null() { "python" } else { "r" }
+}
+
 /// The digest `corral audit --summary` prints: for the console in view's session, or,
 /// with `today` or without a console that made requests, for today's.
 fn summary(today: bool) -> String {
-    let text = std::fs::read_to_string(file()).unwrap_or_default();
-    let entries: Vec<Value> = text.lines().filter_map(|l| json::parse(l).ok()).collect();
-    let session = if today { None } else { crate::profile::console_here() };
-    let sid = session.as_ref().and_then(|s| s.get("id").str().map(String::from));
-    // This console's own: its id, and when it started, since a new console can get an old id.
-    let started = session.as_ref().and_then(|s| s.get("started").num());
-    let mine: Vec<&Value> = entries.iter().filter(|e| {
-        sid.is_some() && e.get("session").str() == sid.as_deref()
-            && (started.is_none() || e.get("session_started").num().is_none_or(|t| Some(t) == started))
-    }).collect();
-    if let (Some(s), false) = (&session, mine.is_empty()) {
-        let lang = if s.get("lang").str() == Some("python") || !s.get("python_version").is_null() { "Python" } else { "R" };
+    let c = chosen(today);
+    let entries: Vec<&Value> = c.entries.iter().collect();
+    if let Some(s) = &c.session {
+        let lang = if session_lang(s) == "python" { "Python" } else { "R" };
         let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
         let title = trf!("What agents did in this {lang} session ({cwd})", "Lo que hicieron los agentes en esta sesión de {lang} ({cwd})");
-        return digest(&title, &mine);
+        return digest(&title, &entries);
     }
-    let (y, mo, d, ..) = env::local_now();
-    let day = format!("{y:04}-{mo:02}-{d:02}");
-    let todays: Vec<&Value> = entries.iter().filter(|e| e.get("time").str().is_some_and(|t| t.starts_with(&day))).collect();
+    let day = &c.day;
     let mut title = trf!("What agents did today ({day}), in every console", "Lo que hicieron los agentes hoy ({day}), en todas las consolas");
-    if !today && session.is_some() {
+    if !today && c.here.is_some() {
         title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
     }
-    digest(&title, &todays)
+    digest(&title, &entries)
+}
+
+/// The console an entry's code ran in: SQL ran through R's or Python's corral_sql.
+fn console_of(e: &Value) -> &str {
+    match e.get("lang").str() {
+        Some("sql") => e.get("console").str().unwrap_or("r"),
+        Some(l) => l,
+        None => "r",
+    }
+}
+
+/// The code agents ran among `entries`, in order, as a script in `lang` ("r" or
+/// "python"): each request under a comment with its time, its pane and how it came to run.
+/// Refused requests, and ones that didn't run, are left out; the header says how many,
+/// and how many ran in the other language. `about` names where they come from.
+fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
+    let ran: Vec<&Value> = entries.iter().filter(|e| e.get("decision").str() == Some("ran")).collect();
+    let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang).collect();
+    let other = ran.len() - mine.len();
+    let not_run = entries.len() - ran.len();
+    let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("").to_string();
+    let asked = mine.iter().filter(|e| was_asked(e)).count();
+    let mut out = format!("# {}\n", trf!("The code agents ran {about}, from Corral's audit log, in the order it ran.",
+                                          "El código que corrieron los agentes {about}, del registro de auditoría de Corral, en el orden en que corrió."));
+    if let (Some(a), Some(b)) = (mine.first(), mine.last()) {
+        out += &format!("# {}\n", trf!("{} to {} · {} requests: {} ran without asking, {asked} approved by you.",
+                                       "{} a {} · {} peticiones: {} sin preguntar, {asked} aprobadas por ti.",
+                                       time(a), time(b), mine.len(), mine.len() - asked));
+    }
+    if not_run > 0 {
+        out += &format!("# {}\n", trf!("{not_run} refused or not run aren't here: corral audit --summary lists them.",
+                                       "{not_run} rechazadas o que no corrieron no están aquí: corral audit --summary las muestra."));
+    }
+    if other > 0 {
+        let (name, flag) = if lang == "r" { ("Python", "python") } else { ("R", "r") };
+        out += &format!("# {}\n", trf!("{other} {name} requests aren't here: corral audit --script --lang {flag}",
+                                       "{other} peticiones de {name} no están aquí: corral audit --script --lang {flag}"));
+    }
+    for e in mine {
+        let mut how = if was_asked(e) {
+            let why: Vec<&str> = e.get("why").arr().iter().filter_map(|w| w.str()).collect();
+            if why.is_empty() { tr("approved by you", "aprobada por ti").to_string() }
+            else { trf!("approved by you: it {}", "aprobada por ti: {}", why.join("; ")) }
+        } else if !e.get("allowed").arr().is_empty() {
+            let kinds: Vec<String> = e.get("allowed").arr().iter().filter_map(|k| k.str().map(String::from)).collect();
+            trf!("ran without asking: you allowed {} for the session", "corrió sin preguntar: permitiste {} en la sesión",
+                 crate::profile::allows_words(&kinds))
+        } else {
+            tr("ran without asking", "corrió sin preguntar").to_string()
+        };
+        if e.get("lang").str() == Some("sql") {
+            how += " · SQL";
+        }
+        if e.get("status").str() == Some("error") {
+            how += tr(" · ended in an error", " · terminó con error");
+        }
+        let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+        // One comment line, whatever the reasons hold.
+        let head = crate::term::visible(&format!("{} · {pane} · {how}", time(e)), false).0.replace('\n', " ");
+        let code = e.get("code").str().unwrap_or("");
+        out += &format!("\n# {head}\n{code}{}", if code.ends_with('\n') { "" } else { "\n" });
+    }
+    out
+}
+
+/// `corral audit --script [--save] [--today] [--lang r|python]`.
+fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), String> {
+    let c = chosen(today);
+    let from_palette = std::env::var_os("HERDR_PLUGIN_ID").is_some();
+    // The session's language; for today's, the one most of the code ran in.
+    let lang = lang.map(String::from).unwrap_or_else(|| match &c.session {
+        Some(s) => session_lang(s).into(),
+        None => {
+            let ran: Vec<&Value> = c.entries.iter().filter(|e| e.get("decision").str() == Some("ran")).collect();
+            let py = ran.iter().filter(|e| console_of(e) == "python").count();
+            if py * 2 > ran.len() { "python".into() } else { "r".into() }
+        }
+    });
+    let about = match &c.session {
+        Some(s) => {
+            let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
+            trf!("in this session ({cwd})", "en esta sesión ({cwd})")
+        }
+        None => trf!("today ({}), in every console", "hoy ({}), en todas las consolas", c.day),
+    };
+    let ran = c.entries.iter().any(|e| e.get("decision").str() == Some("ran") && console_of(e) == lang);
+    if !ran {
+        let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
+        if from_palette {
+            env::notify(tr("Audit", "Auditoría"), msg);
+            return Ok(());
+        }
+        return Err(msg.into());
+    }
+    let text = script_text(&c.entries, &lang, &about);
+    if !save {
+        print!("{text}");
+        return Ok(());
+    }
+    // In the session's folder, next to the project it worked on; a new name each time.
+    let folder = c.session.as_ref().and_then(|s| s.get("cwd").str().map(PathBuf::from))
+        .or_else(|| std::env::current_dir().ok()).unwrap_or_else(env::home);
+    let ext = if lang == "python" { "py" } else { "R" };
+    let stamp = env::stamp();
+    let mut path = folder.join(format!("agents-{stamp}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = folder.join(format!("agents-{stamp}-{n}.{ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let shown = crate::profile::short(&path);
+    if from_palette {
+        env::notify(tr("Audit", "Auditoría"), &trf!("The code agents ran, saved to {shown}", "El código que corrieron los agentes, guardado en {shown}"));
+    } else {
+        println!("{}", trf!("saved to {shown}", "guardado en {shown}"));
+    }
+    Ok(())
 }
 
 /// Whether the user was asked about an entry: the popup showed it (newer entries say so),
@@ -283,6 +445,34 @@ fn digest(title: &str, entries: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The script: what ran, in order and in the session's language, each under a comment
+    /// with how it came to run; refusals and the other language only counted in the header.
+    #[test]
+    fn the_script_has_what_ran_in_order() {
+        let e = |j: &str| json::parse(j).unwrap();
+        let entries = vec![
+            e(r#"{"time":"2026-11-30 14:03:10","decision":"ran","lang":"r","agent_pane":"w1:p2","code":"fit <- lm(mpg ~ wt, mtcars)"}"#),
+            e(r#"{"time":"2026-11-30 14:05:00","decision":"refused","lang":"r","agent_pane":"w1:p2","asked":true,"code":"unlink('data', recursive = TRUE)"}"#),
+            e(r#"{"time":"2026-11-30 14:06:30","decision":"ran","lang":"r","agent_pane":"w1:p2","asked":true,"why":["writes or moves files"],"code":"write.csv(df, 'out.csv')\n"}"#),
+            e(r#"{"time":"2026-11-30 14:07:00","decision":"ran","lang":"sql","console":"r","agent_pane":"w1:p2","code":"corral_sql(\"SELECT 1\")"}"#),
+            e(r#"{"time":"2026-11-30 14:08:00","decision":"ran","lang":"python","agent_pane":"w1:p2","code":"print(1)"}"#),
+            e(r#"{"time":"2026-11-30 14:09:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"error","code":"stop('no')"}"#),
+        ];
+        let t = script_text(&entries, "r", "in this session (~/proj)");
+        let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s:?} not in:\n{t}"));
+        assert!(at("fit <- lm") < at("write.csv(df, 'out.csv')") && at("write.csv") < at("corral_sql") && at("corral_sql") < at("stop('no')"));
+        assert!(!t.contains("unlink") && !t.contains("print(1)"), "{t}");
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert!(t.contains(&p("# 14:06:30 · pane w1:p2 · approved by you: it writes or moves files", "# 14:06:30 · panel w1:p2 · aprobada por ti: writes or moves files")), "{t}");
+        assert!(t.contains(&p("ran without asking · SQL", "corrió sin preguntar · SQL")), "{t}");
+        assert!(t.contains(&p("ended in an error", "terminó con error")), "{t}");
+        assert!(t.contains(&p("1 refused or not run aren't here", "1 rechazadas o que no corrieron")), "{t}");
+        assert!(t.contains("--script --lang python"), "{t}");
+        // Every line that isn't code is a comment: the file runs as it is.
+        let code = ["fit <- lm(mpg ~ wt, mtcars)", "write.csv(df, 'out.csv')", "corral_sql(\"SELECT 1\")", "stop('no')"];
+        assert!(t.lines().all(|l| l.is_empty() || l.starts_with('#') || code.contains(&l)), "{t}");
+    }
 
     #[test]
     fn the_summary_counts_and_lists_your_decisions() {

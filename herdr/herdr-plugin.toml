@@ -220,6 +220,13 @@ title = "Corral: what the agents did in this session"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--summary"]
 
+# The code agents ran in that session, in order, saved as a script in its folder.
+[[actions]]
+id = "audit-script"
+title = "Corral: save the code agents ran as a script"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "audit", "--script", "--save"]
+
 # What the approval popup's `a` allowed for the rest of the session, asked again.
 [[actions]]
 id = "profile-forget"
