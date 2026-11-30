@@ -1069,18 +1069,22 @@ fn bring_rig() -> Option<PathBuf> {
 /// New installations start in the balanced profile: only risky requests wait for your
 /// approval. One from before it, which never set `agents`, asked for every request; an
 /// update keeps that, written out, instead of loosening it unasked.
-fn keep_approvals(before: &Value) {
+/// Returns whether the install record may say this installation runs balanced by default
+/// (`agents_default`): not while one from before balanced still has its ask unsaved.
+fn keep_approvals(before: &Value) -> bool {
     let mut cfg = env::config();
+    let legacy = before.get("version").str().is_some() && before.get("agents_default").is_null();
     // Settings that can't be read stay as they are, for you to repair: written over, what
-    // was in them would be lost. Until then every agent request asks (eval::access_setting).
+    // was in them would be lost. Until then every agent request asks (eval::access_setting),
+    // and the record stays as from before, so a repair without agents still asks.
     if env::config_unreadable(&cfg) {
         step(&trf!("your settings ({}) can't be read; I left them as they are, and every agent request asks until you repair them or run corral profile",
                    "tus ajustes ({}) no se pueden leer; los dejé como están, y cada petición de un agente pregunta hasta que los repares o corras corral profile",
                    crate::theme::corral_config_file().display()), State::Warn);
-        return;
+        return !legacy;
     }
     if !keeps_ask(before, &cfg) {
-        return;
+        return true;
     }
     cfg.set("agents", "ask".into());
     // Unsaved, the new version would read no setting and run balanced: stop before it is in.
@@ -1091,6 +1095,7 @@ fn keep_approvals(before: &Value) {
     }
     step(tr("approvals as they were: every agent request asks (corral profile balanced asks only for risky ones)",
             "aprobaciones como estaban: cada petición de un agente pregunta (corral profile balanced pregunta solo por lo riesgoso)"), State::Ok);
+    true
 }
 
 /// An update from a version before balanced (its install record has a version but not
@@ -2339,11 +2344,14 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     if from_before_balanced() && before.get("version").is_null() {
         before_for_approvals.set("version", "unknown".into());
     }
-    keep_approvals(&before_for_approvals);
+    let settled = keep_approvals(&before_for_approvals);
     let mut done = Value::obj();
     done.set("version", VERSION.into());
-    // Installs from here on start balanced: keeps_ask leaves their updates alone.
-    done.set("agents_default", "balanced".into());
+    // Installs from here on start balanced: keeps_ask leaves their updates alone. One from
+    // before whose ask couldn't be saved (unreadable settings) keeps its old record.
+    if settled {
+        done.set("agents_default", "balanced".into());
+    }
     let (y, mo, d, h, mi, _) = env::local_now();
     done.set("date", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}").into());
     done.set("in_place", in_place.into());

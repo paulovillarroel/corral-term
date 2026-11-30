@@ -157,8 +157,9 @@ pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
 }
 
 /// Add `kinds` to what the session allows (only those that can be allowed); the error when
-/// it can't be saved.
-pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) -> std::io::Result<()> {
+/// it can't be saved. `started`: when the session the request was for started, so a grant
+/// answered after a new session took the folder's name isn't given to that one.
+pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str], started_at: Option<f64>) -> std::io::Result<()> {
     let mut all = session_allows(dir);
     for k in kinds.iter().filter(|k| crate::risk::allowable(k).is_some()) {
         if !all.iter().any(|a| a == k) {
@@ -169,6 +170,10 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) -> std::io::Result<(
     // Without it the grant could never be matched to this session: don't pretend it was saved.
     if started.is_null() {
         return Err(std::io::Error::other("the session doesn't say when it started"));
+    }
+    // Not the session the request was for: a new one took the folder's name meanwhile.
+    if started_at.is_some_and(|t| started.num() != Some(t)) {
+        return Err(std::io::Error::other("the console restarted while you answered"));
     }
     let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect())), ("started", started)]).to_json();
     env::write_private(&dir.join("allowed.json"), body.as_bytes())
@@ -467,6 +472,8 @@ fn set_global(name: &str) -> Result<(), String> {
     let mut cfg = env::config();
     crate::theme::confirm_if_loosened(&cfg, "agents", access)?;
     crate::theme::confirm_if_loosened(&cfg, "agent_output", output)?;
+    // From the settings as they are after the answer: a change made meanwhile stays.
+    cfg = env::config();
     cfg.set("agents", access.into());
     cfg.set("agent_output", output.into());
     crate::theme::write_config(&cfg);
@@ -489,6 +496,7 @@ fn set_project(folder: &Path, name: Option<&str>) -> Result<(), String> {
         let from = before.as_deref().map(shown).unwrap_or("");
         let to = name.map(shown).unwrap_or(tr("none", "ninguno"));
         crate::eval::confirm_setting(&trf!("profile of {key}", "perfil de {key}"), from, to, name.map(meaning).unwrap_or(""))?;
+        cfg = env::config(); // as they are after the answer
     }
     let mut projects = match cfg.get("projects") {
         Value::Obj(p) => p.clone(),
@@ -571,8 +579,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
-        allow_for_session(&dir, &["files", "network"]).unwrap();
+        allow_for_session(&dir, &["files", "network"], Some(1000.5)).unwrap();
         assert_eq!(session_allows(&dir), ["files"], "only writing files can be allowed");
+        // A grant answered for a session that has since been replaced isn't saved.
+        assert!(allow_for_session(&dir, &["files"], Some(999.0)).is_err());
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":2000.25}"#).unwrap();
         assert!(session_allows(&dir).is_empty(), "a new session inherited the grant");
         // A grant from before it was tied to its session counts for none.
