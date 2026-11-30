@@ -24,6 +24,11 @@ only <- if (length(args) >= 3) strsplit(args[[3]], ",")[[1]] else c("nanoparquet
 if (!length(only)) stop("no writer to time: say nanoparquet, arrow or csv")
 unknown <- setdiff(only, c("nanoparquet", "arrow", "csv"))
 if (length(unknown)) stop("unknown writer: ", paste(unknown, collapse = ", "), " (say nanoparquet, arrow or csv)")
+# Before the table exists (100 million rows are 6 GB in R): the writers that aren't installed.
+missing <- Filter(function(w) w != "csv" && !requireNamespace(w, quietly = TRUE), only)
+for (w in missing) cat(sprintf("%s: not installed\n\n", w))
+only <- setdiff(only, missing)
+if (!length(only)) stop("none of the writers chosen is installed")
 if (!nzchar(Sys.which("duckdb"))) stop("duckdb isn't on the PATH")
 if (!nzchar(Sys.which("corral"))) stop("corral isn't on the PATH")
 
