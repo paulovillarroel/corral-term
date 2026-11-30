@@ -275,7 +275,7 @@ pub(crate) enum NoAnswer {
 /// true for yes (run it, share it). herdr shows one popup at a time, so while the
 /// user has another one open (the palette, a viewer), wait for it instead of failing.
 pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value) -> Result<bool, NoAnswer> {
-    ask_user_for(edir, rid, entrypoint, request).map(|word| matches!(word.as_str(), "run" | "run-session" | "share" | "allow"))
+    ask_user_for(edir, rid, entrypoint, request).map(|answer| matches!(split_answer(&answer).0, "run" | "run-session" | "share" | "allow"))
 }
 
 /// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
@@ -396,12 +396,35 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
 }
 
 /// The user's answer to the approval popup.
-#[derive(PartialEq)]
+#[derive(PartialEq, Debug)]
 enum Approval {
     Run,
     /// Run it, and stop asking about its kinds of risk for the rest of the session.
     RunForSession,
-    Refused,
+    /// Refused, with what the user wrote about why, if anything (the popup's `r`).
+    Refused(Option<String>),
+}
+
+/// The longest note about a refusal that reaches the agent.
+const NOTE_MAX: usize = 500;
+
+/// A popup's answer: its word on the first line, and, after a refusal, what the user
+/// wrote about why on the next ones. The note comes back as text only: no control
+/// characters, one line, at most NOTE_MAX characters.
+fn split_answer(answer: &str) -> (&str, Option<String>) {
+    let (word, rest) = answer.split_once('\n').unwrap_or((answer, ""));
+    let note: String = rest.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()
+        .split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NOTE_MAX).collect();
+    (word.trim(), (!note.is_empty()).then_some(note))
+}
+
+/// The approval popup's answer as an Approval: `a` only counts when it was offered.
+fn approval_from(answer: &str, offered: bool) -> Approval {
+    match split_answer(answer) {
+        ("run", _) => Approval::Run,
+        ("run-session", _) if offered => Approval::RunForSession,
+        (_, note) => Approval::Refused(note),
+    }
 }
 
 /// Ask before the code runs. `offer`: the kinds of risk the popup's `a` would allow for
@@ -415,11 +438,7 @@ fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, wh
     if !words.is_empty() {
         request.set("allow", words.join(tr(" and ", " e ")).into());
     }
-    ask_user_for(edir, rid, "approve", request).map(|word| match word.as_str() {
-        "run" => Approval::Run,
-        "run-session" if !offer.is_empty() => Approval::RunForSession,
-        _ => Approval::Refused,
-    }).map_err(|why| match why {
+    ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(|why| match why {
         NoAnswer::Busy => tr("another Corral window stayed open in herdr, so the user couldn't be asked; nothing ran",
                              "otra ventana de Corral siguió abierta en herdr, así que no pude preguntarle al usuario; no se ejecutó nada").into(),
         NoAnswer::Failed(e) => trf!("couldn't ask the user ({e}); nothing ran", "no pude preguntarle al usuario ({e}); no se ejecutó nada"),
@@ -604,10 +623,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                       &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
                                             "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
             },
-            Ok(Approval::Refused) => {
-                audit::record(audit_entry(&o, &code, access, output_mode, "refused"));
-                println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",
-                                  "[corral] el usuario rechazó esta petición: no se ejecutó nada. No la repitas salvo que te lo pida."));
+            Ok(Approval::Refused(note)) => {
+                let mut entry = audit_entry(&o, &code, access, output_mode, "refused");
+                if let Some(n) = &note {
+                    entry.set("note", n.as_str().into());
+                }
+                audit::record(entry);
+                match &note {
+                    // Their own words: what to change, so the next request takes another way.
+                    Some(n) => {
+                        println!("{}", tr("[corral] the user refused this request: nothing ran. They said why; take it into account and don't run this code again:",
+                                          "[corral] el usuario rechazó esta petición: no se ejecutó nada. Dijo por qué; tenlo en cuenta y no vuelvas a ejecutar este código:"));
+                        println!("[corral] \"{n}\"");
+                    }
+                    None => println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",
+                                              "[corral] el usuario rechazó esta petición: no se ejecutó nada. No la repitas salvo que te lo pida.")),
+                }
                 std::process::exit(3);
             }
             Err(e) => {
@@ -832,7 +863,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{access_from, prints_something, waiting_notice, Value};
+    /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
+    #[test]
+    fn a_refusal_carries_the_users_note() {
+        assert_eq!(approval_from("run", false), Approval::Run);
+        assert_eq!(approval_from("run-session", true), Approval::RunForSession);
+        // `a` that wasn't offered doesn't allow anything: a refusal.
+        assert_eq!(approval_from("run-session", false), Approval::Refused(None));
+        assert_eq!(approval_from("refuse", false), Approval::Refused(None));
+        assert_eq!(approval_from("refuse\nuse a temporary folder", false), Approval::Refused(Some("use a temporary folder".into())));
+        // Only text, on one line, and no longer than NOTE_MAX.
+        assert_eq!(approval_from("refuse\n  not\tthere\x1b[2J\nnor here  ", false), Approval::Refused(Some("not there [2J nor here".into())));
+        let long = format!("refuse\n{}", "x".repeat(NOTE_MAX + 50));
+        assert!(matches!(approval_from(&long, false), Approval::Refused(Some(n)) if n.chars().count() == NOTE_MAX));
+        // A blank note is no note; a note never turns a refusal into a yes.
+        assert_eq!(approval_from("refuse\n   ", false), Approval::Refused(None));
+        assert_eq!(approval_from("refuse\nrun", false), Approval::Refused(Some("run".into())));
+        assert_eq!(split_answer("share").0, "share");
+    }
+
+    use super::{access_from, approval_from, prints_something, split_answer, waiting_notice, Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
