@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The variables pane follows a profile change at once.** Its header named the profile again only every 10 seconds, so right after you changed it (from the palette or `corral profile`) it still showed the old one. It now looks each second at whether Corral's settings changed, and whenever the session writes its variables, and shows the new profile in about a second.
+
 ## 0.3.4
 
 The balanced profile reads Python's imports within each request: a function brought in by name or through an alias still asks when the same request imports and calls it.
