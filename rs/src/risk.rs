@@ -223,7 +223,10 @@ fn names(text: &str) -> Vec<(String, bool)> {
         let start_ok = c[i].is_alphabetic() || c[i] == '_' || (c[i] == '.' && i + 1 < c.len() && c[i + 1].is_alphabetic());
         if start_ok && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_' || c[i - 1] == '$' || c[i - 1] == '@')) {
             let s = i;
-            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.' || c[i] == ':') {
+            // R's pkg::name and pkg:::name keep their colons; a lone colon (Python's
+            // `if x: os.chdir(p)`, a slice) ends the name.
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.'
+                || (c[i] == ':' && (c.get(i + 1) == Some(&':') || (i > 0 && c[i - 1] == ':')))) {
                 i += 1;
             }
             let name: String = c[s..i].iter().collect::<String>().trim_end_matches(['.', ':']).to_string();
@@ -358,11 +361,18 @@ fn r_findings(code: &str) -> Findings {
     // Dropping, inventing or sampling data, in a statement that keeps the result.
     // SQL run from R and kept (sampled <- corral_sql("… USING SAMPLE 10%")): a sample too.
     // The query is the call's own first argument; the line before the call keeps it.
-    for at in sampled_sql_calls(&read, &["corral_sql", "dbGetQuery", "sql_query"]) {
-        let line_start = read.text[..at].rfind(['\n', ';']).map_or(0, |p| p + 1);
-        let before = &read.text[line_start..at];
-        if before.contains("<-") || before.contains(":=") || assigns(&format!("{before}x"), false) {
-            out.push((Kind::Bias, "SAMPLE".into()));
+    let sampled = sampled_sql_calls(&read, &[("corral_sql", 0, "query"), ("dbGetQuery", 1, "statement")]);
+    if !sampled.is_empty() {
+        // Kept when the whole statement around the call assigns (it may start a line above).
+        let mut offset = 0;
+        for statement in statements(&read.text, false) {
+            let at = read.text[offset..].find(statement.trim_start()).map_or(offset, |p| offset + p);
+            let end = at + statement.trim_start().len();
+            if sampled.iter().any(|&s| s >= at && s < end) && assigns(&statement, false) && !only_counts(&statement, false) {
+                out.push((Kind::Bias, "SAMPLE".into()));
+                break;
+            }
+            offset = end;
         }
     }
     for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false) && !only_counts(s, false)) {
@@ -675,7 +685,7 @@ fn python_findings(code: &str) -> Findings {
         }
     }
     // corral_sql() keeps its result in the session whether or not it's assigned: a sample there asks.
-    if !sampled_sql_calls(&read, &["corral_sql"]).is_empty() {
+    if !sampled_sql_calls(&read, &[("corral_sql", 0, "query")]).is_empty() {
         out.push((Kind::Bias, "SAMPLE".into()));
     }
     // open(path, "w"): the mode is a short string of r, w, a, x, b, t and +.
@@ -832,7 +842,7 @@ fn names_a_destination(text: &str, method: &str) -> bool {
         let first = args.split(',').next().unwrap_or("").trim();
         let keyword = first.split_once('=').is_some_and(|(k, _)| k.trim().chars().all(|c| c.is_alphanumeric() || c == '_'));
         // None as the destination is the text too.
-        let compact = args.replace(' ', "");
+        let compact: String = args.chars().filter(|c| !c.is_whitespace()).collect();
         if keyword {
             compact.contains("path_or_buf=") && !compact.contains("path_or_buf=None")
         } else {
@@ -935,21 +945,51 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
 /// Where in the code a call to one of `funcs` passes, as its first argument, SQL that takes
 /// a sample: the call's offset in `read.text`. Strings there are blanked to "" in order,
 /// so the call's query is the string its position counts to.
-fn sampled_sql_calls(read: &Read, funcs: &[&str]) -> Vec<usize> {
+fn sampled_sql_calls(read: &Read, funcs: &[(&str, usize, &str)]) -> Vec<usize> {
+    // Where each blanked string sits, once: its index is the string's.
+    let placeholders: Vec<usize> = read.text.match_indices("\"\"").map(|(i, _)| i).collect();
+    let query_at = |offset: usize| placeholders.binary_search(&offset).ok().and_then(|i| read.strings.get(i));
     let mut found = Vec::new();
-    for func in funcs {
+    for &(func, position, named) in funcs {
         for (at, m) in read.text.match_indices(func) {
             if at > 0 && read.text[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
                 continue;
             }
-            let rest = read.text[at + m.len()..].trim_start();
-            let Some(args) = rest.strip_prefix('(') else { continue };
-            if !args.trim_start().starts_with("\"\"") {
+            let rest = &read.text[at + m.len()..];
+            let open = rest.len() - rest.trim_start().len();
+            if !rest[open..].starts_with('(') {
                 continue;
             }
-            let arg_at = read.text.len() - args.trim_start().len();
-            let index = read.text[..arg_at].matches("\"\"").count();
-            if read.strings.get(index).is_some_and(|q| samples(q)) {
+            // The arguments at the call's top level: the query by its position or its name.
+            let start = at + m.len() + open + 1;
+            let (mut depth, mut arg, mut arg_start) = (0i32, 0usize, start);
+            let mut query = None;
+            for (i, ch) in read.text[start..].char_indices() {
+                let i = start + i;
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' if depth > 0 => depth -= 1,
+                    ',' | ')' if depth == 0 => {
+                        let text = read.text[arg_start..i].trim();
+                        let (name, value) = match text.split_once('=') {
+                            Some((n, v)) if n.trim().chars().all(|c| c.is_alphanumeric() || c == '_') && !n.trim().is_empty() => (Some(n.trim()), v.trim()),
+                            _ => (None, text),
+                        };
+                        let wanted = name.map_or(arg == position, |n| n == named);
+                        // The value is the blanked string itself: its "" is the only one in the argument.
+                        if wanted && value == "\"\"" {
+                            query = read.text[arg_start..i].find("\"\"").and_then(|p| query_at(arg_start + p));
+                        }
+                        arg += 1;
+                        arg_start = i + 1;
+                        if ch == ')' {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if query.is_some_and(|q| samples(q)) {
                 found.push(at);
             }
         }
@@ -1205,6 +1245,14 @@ mod tests {
         assert!(kinds("s = df.to_json(path_or_buf=None)", "python").is_empty());
         assert_eq!(kinds("saved = df.dropna(), df.sum()", "python"), [Kind::Bias]);
         assert!(kinds("total = df.dropna().sum()", "python").is_empty());
+        // A lone colon ends a name; DBI's query is its second argument; an assignment
+        // a line above the call still keeps it; a tab before = still names the file.
+        assert_eq!(kinds("if ok: os.chdir('..')", "python"), [Kind::Environment]);
+        assert_eq!(kinds("s <- dbGetQuery(con, \"SELECT * FROM t USING SAMPLE 10%\")", "r"), [Kind::Bias]);
+        assert_eq!(kinds("s <- DBI::dbGetQuery(con, statement = \"SELECT * FROM t TABLESAMPLE 5%\")", "r"), [Kind::Bias]);
+        assert!(kinds("s <- dbGetQuery(con, \"SELECT * FROM t\")", "r").is_empty());
+        assert_eq!(kinds("sampled <-\n  corral_sql(\"SELECT * FROM t USING SAMPLE 1%\")", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df.to_csv(path_or_buf\t= 'out.csv')", "python"), [Kind::Files]);
         // A block comment between words keeps them apart.
         assert!(kinds("SELECT/* note */1", "sql").is_empty());
         // TABLESAMPLE as a keyword, not inside a column's name.
