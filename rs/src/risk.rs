@@ -356,7 +356,7 @@ fn r_findings(code: &str) -> Findings {
         out.push((Kind::Files, "cat(file = )".into()));
     }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
-    for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false)) {
+    for statement in statements(&read.text, false).iter().filter(|s| assigns(s, false) && !only_counts(s, false)) {
         for (name, call) in names(statement) {
             let (pkg, func) = match name.rfind("::") {
                 Some(at) => (Some(name[..at].trim_end_matches(':')), &name[at + 2..]),
@@ -389,7 +389,7 @@ fn calls_with_argument(text: &str, func: &str, arg: &str) -> bool {
         let before_ok = i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_' || c[i - 1] == '.');
         if before_ok && c[i..i + f.len()] == f[..] {
             let mut j = i + f.len();
-            while j < c.len() && c[j] == ' ' {
+            while j < c.len() && (c[j] == ' ' || c[j] == '\t') {
                 j += 1;
             }
             if j < c.len() && c[j] == '(' {
@@ -461,6 +461,80 @@ fn statements(text: &str, python: bool) -> Vec<String> {
         out.push(current);
     }
     out
+}
+
+/// Calls that reduce data to a count or a summary: keeping their result keeps a number or
+/// a description, not the rows (n <- nrow(na.omit(df)), len(df.dropna())).
+const R_INSPECT: &[&str] = &["nrow", "ncol", "NROW", "NCOL", "length", "dim", "sum", "mean", "median", "summary", "table", "str", "head",
+                             "tail", "print", "any", "all", "identical", "all.equal", "nlevels", "n_distinct", "max", "min", "range",
+                             "quantile", "sd", "var", "colSums", "colMeans", "rowSums", "rowMeans", "glimpse", "count", "tally", "skim"];
+const PY_INSPECT: &[&str] = &["len", "sum", "print", "any", "all", "max", "min", "repr", "str"];
+const PY_INSPECT_TAILS: &[&str] = &[".shape", ".size", ".sum()", ".mean()", ".count()", ".nunique()", ".describe()", ".value_counts()",
+                                    ".head()", ".tail()", ".info()", ".any()", ".all()"];
+
+/// Whether what a statement keeps is only a count or a summary of the data: the outer call
+/// of its right-hand side (or the last step of a pipe) is one that reduces it.
+fn only_counts(statement: &str, python: bool) -> bool {
+    if python && statement.replace(' ', "").contains("inplace=True") {
+        return false;
+    }
+    let s = statement.trim().trim_end_matches(';').trim();
+    let rhs = if !python && s.contains("->") && !s.contains("<-") {
+        s.split("->").next().unwrap_or("")
+    } else if let Some(at) = s.find("<-").or_else(|| s.find(":=")) {
+        &s[at + 2..]
+    } else {
+        // The first = outside any call: an assignment, as assigns() found it.
+        let c: Vec<char> = s.chars().collect();
+        let mut depth = 0i32;
+        let mut cut = None;
+        for i in 0..c.len() {
+            match c[i] {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                '=' if depth <= 0 && c.get(i + 1) != Some(&'=') && (i == 0 || !matches!(c[i - 1], '=' | '!' | '<' | '>')) => {
+                    cut = Some(c[..=i].iter().collect::<String>().len());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        match cut {
+            Some(at) => &s[at..],
+            None => return false,
+        }
+    };
+    let rhs = rhs.trim();
+    // The last step of a pipe, else the whole right-hand side.
+    let last = rhs.rsplit("%>%").next().unwrap_or(rhs).rsplit("|>").next().unwrap_or(rhs).trim();
+    if python && PY_INSPECT_TAILS.iter().any(|t| rhs.ends_with(t)) {
+        return true;
+    }
+    if python && rhs.contains(".shape[") && rhs.ends_with(']') {
+        return true;
+    }
+    // An outer call whose parentheses close at the end: f(…).
+    let name: String = last.chars().take_while(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':')).collect();
+    let after = last[name.len()..].trim_start();
+    if name.is_empty() || !after.starts_with('(') || !after.ends_with(')') {
+        return false;
+    }
+    let (mut depth, mut closes_at_end) = (0i32, false);
+    for (i, ch) in after.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    closes_at_end = i == after.len() - 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let func = name.rsplit("::").next().unwrap_or(&name);
+    closes_at_end && if python { PY_INSPECT.contains(&func) } else { R_INSPECT.contains(&func) }
 }
 
 /// Whether a statement keeps what it computes: an assignment (<-, ->, =, :=, +=…, outside
@@ -605,7 +679,7 @@ fn python_findings(code: &str) -> Findings {
         out.push((Kind::Destroys, "globals().clear()".into()));
     }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
-    for statement in statements(&read.text, true).iter().filter(|s| assigns(s, true)) {
+    for statement in statements(&read.text, true).iter().filter(|s| assigns(s, true) && !only_counts(s, true)) {
         for (name, call) in names(statement) {
             let last = name.rsplit('.').next().unwrap_or(&name);
             if call && ((name.contains('.') && PY_BIAS_METHODS.contains(&last)) || PY_BIAS_FUNCTIONS.contains(&last)) {
@@ -642,31 +716,47 @@ fn opens_to_write(read: &Read) -> bool {
         let at_open = c[i..].starts_with(&['o', 'p', 'e', 'n']) && !prev_is_ident(&c, i);
         if at_open {
             let mut j = i + 4;
-            while j < c.len() && c[j] == ' ' {
+            while j < c.len() && (c[j] == ' ' || c[j] == '\t') {
                 j += 1;
             }
             if j < c.len() && c[j] == '(' {
+                // Only the mode counts: the second argument, or mode=. The file's name
+                // ('a', 'w.txt') is not a mode.
                 let (mut depth, mut k, mut idx) = (0, j, string_index);
+                let (mut arg, mut before) = (0usize, String::new());
                 while k < c.len() {
                     match c[k] {
-                        '(' => depth += 1,
-                        ')' => {
+                        '(' | '[' | '{' => {
+                            depth += 1;
+                            if depth > 1 {
+                                before.push(c[k]);
+                            }
+                        }
+                        ')' | ']' | '}' => {
                             depth -= 1;
                             if depth == 0 {
                                 break;
                             }
+                            before.push(c[k]);
+                        }
+                        ',' if depth == 1 => {
+                            arg += 1;
+                            before.clear();
                         }
                         '"' if k + 1 < c.len() && c[k + 1] == '"' => {
                             let s = read.strings.get(idx).map(String::as_str).unwrap_or("");
+                            let lead: String = before.chars().filter(|ch| !ch.is_whitespace()).collect();
+                            let is_mode_arg = depth == 1 && ((arg == 1 && lead.is_empty()) || lead == "mode=");
                             let mode = !s.is_empty() && s.len() <= 3 && s.chars().all(|m| "rwabxt+".contains(m));
-                            if mode && s.chars().any(|m| "wax+".contains(m)) {
+                            if is_mode_arg && mode && s.chars().any(|m| "wax+".contains(m)) {
                                 return true;
                             }
                             idx += 1;
                             k += 2;
+                            before.push_str("\"\"");
                             continue;
                         }
-                        _ => {}
+                        ch => before.push(ch),
                     }
                     k += 1;
                 }
@@ -690,8 +780,10 @@ fn assigns_after(text: &str, at: &str) -> bool {
 // ----------------------------------------------------------------------- SQL
 
 /// SQL statements that only read.
+/// Not COMMIT, ROLLBACK, ABORT or END: with changes pending, they make them permanent or
+/// throw them away, so they ask like any statement that changes data. BEGIN changes nothing.
 const SQL_READS: &[&str] = &["SELECT", "WITH", "FROM", "SHOW", "DESCRIBE", "DESC", "SUMMARIZE", "EXPLAIN", "VALUES", "TABLE", "PIVOT",
-                             "UNPIVOT", "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "END"];
+                             "UNPIVOT", "BEGIN"];
 
 /// Words that change data, files or settings when a statement starts with them, or
 /// anywhere in a WITH or EXPLAIN.
@@ -760,12 +852,14 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
             i = j + 1;
             continue;
         }
+        // A quoted identifier is a name, whatever it holds ("total; net"): a neutral word in
+        // its place, so a ; or a keyword inside it never splits or changes the statement.
         if c[i] == '"' {
             let mut j = i + 1;
             while j < c.len() && c[j] != '"' {
-                text.push(c[j]);
                 j += 1;
             }
+            text.push_str("_quoted_");
             i = j + 1;
             continue;
         }
@@ -965,6 +1059,33 @@ mod tests {
         assert!(r[0].text.ends_with(": write.csv"), "{r:?}");
         assert!(r[1].text.ends_with(": system"), "{r:?}");
         assert!(reasons("summary(fit)", "r").is_empty());
+    }
+
+    #[test]
+    fn review_cases_ask_only_when_they_should() {
+        // Ending a transaction makes changes permanent or throws them away; starting one doesn't.
+        assert_eq!(kinds("COMMIT", "sql"), [Kind::Database]);
+        assert_eq!(kinds("ROLLBACK;", "sql"), [Kind::Database]);
+        assert!(kinds("BEGIN", "sql").is_empty());
+        // A ; inside a quoted name is part of the name; a second statement still counts.
+        assert!(kinds("SELECT 1 AS \"total; net\"", "sql").is_empty());
+        assert_eq!(kinds("SELECT 1; DROP TABLE t", "sql"), [Kind::Database]);
+        // open(): the mode decides, not the file's name.
+        assert!(kinds("f = open('a', 'r')", "python").is_empty());
+        assert!(kinds("f = open('w', encoding='utf-8')", "python").is_empty());
+        assert_eq!(kinds("f = open('a.txt', 'w')", "python"), [Kind::Files]);
+        assert_eq!(kinds("f = open(p, mode='a')", "python"), [Kind::Files]);
+        // cat with a tab before its parenthesis.
+        assert_eq!(kinds("cat\t(x, file = 'log.txt')", "r"), [Kind::Files]);
+        // Keeping a count or a summary isn't keeping the dropped rows.
+        assert!(kinds("n <- nrow(na.omit(df))", "r").is_empty());
+        assert!(kinds("s <- summary(tidyr::drop_na(df))", "r").is_empty());
+        assert!(kinds("n <- df %>% drop_na() %>% nrow()", "r").is_empty());
+        assert!(kinds("n = len(df.dropna())", "python").is_empty());
+        assert!(kinds("rows = df.dropna().shape[0]", "python").is_empty());
+        assert_eq!(kinds("df <- na.omit(df)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df2 <- df %>% drop_na()", "r"), [Kind::Bias]);
+        assert_eq!(kinds("df = df.dropna()", "python"), [Kind::Bias]);
     }
 
     #[test]
