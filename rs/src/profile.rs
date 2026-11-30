@@ -140,10 +140,17 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
 
 /// What you allowed for the rest of a console session from the approval popup (its `a`
 /// key): kinds of risk (crate::risk::allowable: writing files)
-/// that stop asking in the balanced profile. They live in the session's folder, so a new
-/// session asks again; `corral profile --forget` asks again sooner.
+/// that stop asking in the balanced profile. They live in the session's folder, tied to
+/// when that session started (its meta.json): a new session asks again, even one that
+/// reuses an old folder's name (the same pane and a reused process id). `corral profile
+/// --forget` asks again sooner.
 pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
-    let mut kinds: Vec<String> = env::read_json(&dir.join("allowed.json")).get("kinds").arr().iter()
+    let allowed = env::read_json(&dir.join("allowed.json"));
+    let started = env::read_json(&dir.join("meta.json")).get("started").clone();
+    if started.is_null() || allowed.get("started") != &started {
+        return Vec::new();
+    }
+    let mut kinds: Vec<String> = allowed.get("kinds").arr().iter()
         .filter_map(|k| k.str()).filter(|k| crate::risk::allowable(k).is_some()).map(String::from).collect();
     kinds.dedup();
     kinds
@@ -158,7 +165,8 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) -> std::io::Result<(
             all.push(k.to_string());
         }
     }
-    let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect()))]).to_json();
+    let started = env::read_json(&dir.join("meta.json")).get("started").clone();
+    let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect())), ("started", started)]).to_json();
     env::write_private(&dir.join("allowed.json"), body.as_bytes())
 }
 
@@ -550,6 +558,24 @@ mod tests {
 
     /// herdr's two checks of herdr.dev: off with the sensitive profile, and back exactly as
     /// they were without it; a setting of yours is kept, and doing it twice changes nothing.
+    /// A grant is for the session that made it: a new session in a folder of the same name
+    /// (the same pane, a reused process id) asks again.
+    #[test]
+    fn a_grant_belongs_to_the_session_that_made_it() {
+        let dir = std::env::temp_dir().join(format!("corral-grant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5}"#).unwrap();
+        assert!(session_allows(&dir).is_empty());
+        allow_for_session(&dir, &["files", "network"]).unwrap();
+        assert_eq!(session_allows(&dir), ["files"], "only writing files can be allowed");
+        std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":2000.25}"#).unwrap();
+        assert!(session_allows(&dir).is_empty(), "a new session inherited the grant");
+        // A grant from before it was tied to its session counts for none.
+        std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files"]}"#).unwrap();
+        assert!(session_allows(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_sensitive_profile_turns_herdrs_checks_off_and_back() {
         // No config of herdr's yet: Corral's own section, gone again afterwards.
