@@ -114,13 +114,21 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn = (0, 0, usize::MAX);
-    // A line for the reasons and one for hidden characters: when both show, the code
-    // starts a line lower.
-    let extra = usize::from(why.is_some() && hidden);
+    // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
+    // the hidden-character warning too, the code starts that many rows lower.
+    const WHY_ROWS: usize = 4;
     loop {
         let (cols, rows) = scr.size();
-        let area = rows.saturating_sub(7 + extra).max(1);
         let w = cols.saturating_sub(4);
+        let mut why_rows = why.as_ref().map(|t| wrap(t, w.max(1))).unwrap_or_default();
+        if why_rows.len() > WHY_ROWS {
+            why_rows.truncate(WHY_ROWS);
+            if let Some(last) = why_rows.last_mut() {
+                *last = clip(&format!("{last} …"), w);
+            }
+        }
+        let extra = (why_rows.len() + usize::from(hidden)).max(1) - 1;
+        let area = rows.saturating_sub(7 + extra).max(1);
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
         if rows_for.0 != text_w {
             rows_for = (text_w, lines.iter().enumerate()
@@ -151,8 +159,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             f += &format!("\x1b[2;3H{}{BOLD}{}{RESET}", c.accent, clip(title, w));
             f += &format!("\x1b[3;3H{}{}{RESET}", c.muted, clip(&sub, w));
             let mut line = 4;
-            if let Some(why) = &why {
-                f += &format!("\x1b[{line};3H{}{BOLD}{}{RESET}", c.accent, clip(why, w));
+            for row in &why_rows {
+                f += &format!("\x1b[{line};3H{}{BOLD}{}{RESET}", c.accent, clip(row, w));
                 line += 1;
             }
             if hidden {
@@ -224,13 +232,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             "down" | "j" => top += 1,
             "up" | "k" => top = top.saturating_sub(1),
-            "pgdn" | " " => top += area_of(&scr),
-            "pgup" => top = top.saturating_sub(area_of(&scr)),
+            // A page is what shows: the rows left after the reasons and the warning.
+            "pgdn" | " " => top += area,
+            "pgup" => top = top.saturating_sub(area),
             _ => {}
         }
     }
-}
-
-fn area_of(scr: &Screen) -> usize {
-    scr.size().1.saturating_sub(7).max(1)
 }

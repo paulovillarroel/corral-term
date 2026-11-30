@@ -223,7 +223,9 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         .filter(|e| !e.get("granted").arr().is_empty())
         .map(|e| (time(e), e.get("granted").arr().iter().filter_map(|k| k.str().map(String::from)).collect()))
         .collect();
-    let by_allowance = entries.iter().filter(|e| !e.get("allowed").arr().is_empty()).count();
+    // Only those that ran without asking: one that asked for another reason, or was
+    // refused, didn't run because of the allowance.
+    let by_allowance = entries.iter().filter(|e| !was_asked(e) && decision(e) == "ran" && !e.get("allowed").arr().is_empty()).count();
     if !granted.is_empty() {
         out += &format!("\n{}\n", tr("You allowed for the rest of the session", "Permitiste por el resto de la sesión"));
         for (t, kinds) in &granted {
@@ -276,7 +278,7 @@ mod tests {
             r#"{"decision":"ran","access":"balanced","risk":[],"code":"summary(fit)","status":"ok","time":"2026-11-29 14:02:10"}"#,
             r#"{"decision":"ran","access":"balanced","risk":["writes or moves files: write.csv"],"asked":true,"why":["writes or moves files: write.csv"],"granted":["files"],"code":"write.csv(m, 'm.csv')","status":"ok","time":"2026-11-29 14:31:00"}"#,
             r#"{"decision":"ran","access":"balanced","risk":["writes or moves files: ggsave"],"allowed":["files"],"code":"ggsave('p.png')","status":"ok","time":"2026-11-29 14:35:00"}"#,
-            r#"{"decision":"refused","access":"balanced","asked":true,"why":["deletes files: unlink"],"code":"unlink('out',
+            r#"{"decision":"refused","access":"balanced","asked":true,"why":["deletes files: unlink"],"allowed":["files"],"code":"unlink('out',
  recursive = TRUE)","time":"2026-11-29 14:44:00"}"#,
             r#"{"decision":"ran","access":"ask","code":"x <- 1","status":"error","time":"2026-11-29 14:48:00"}"#,
         ];
@@ -285,6 +287,7 @@ mod tests {
         let d = digest("Session", &refs);
         assert!(d.contains("5 requests, 14:02 to 14:48: 2 ran without asking, 2 approved by you, 1 refused"), "{d}");
         assert!(d.contains("1 ended in an error"), "{d}");
+        // The refused request also had an allowed kind: it didn't run because of the allowance.
         assert!(d.contains("14:31  writing files") && d.contains("1 request(s) ran without asking because of it"), "{d}");
         assert!(d.contains("14:31  approved     writes or moves files: write.csv"), "{d}");
         assert!(d.contains("14:44  refused      deletes files: unlink") && d.contains("unlink('out', …"), "{d}");

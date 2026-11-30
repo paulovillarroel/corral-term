@@ -609,6 +609,13 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
         asking.join().unwrap()
     });
     assert_eq!(code, 3, "everyday code ran without asking under unreadable settings: {text}");
+    // Saving another setting over them keeps a copy of the unreadable file and agents at ask.
+    live.run("corral", &["config", "language", "en"]);
+    let saved = std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap();
+    assert!(saved.contains("\"agents\": \"ask\"") && saved.contains("\"language\": \"en\"") && !saved.contains("_unreadable"), "{saved}");
+    let kept = std::fs::read_dir(live.dir.join("config/corral")).unwrap().flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("config.json.unreadable-"));
+    assert!(kept, "the unreadable settings weren't kept beside the new ones");
 }
 
 /// Past its timeout the agent stops waiting, but the code keeps running and its

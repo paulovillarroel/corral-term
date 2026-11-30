@@ -149,15 +149,17 @@ pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
     kinds
 }
 
-/// Add `kinds` to what the session allows (only those that can be allowed).
-pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) {
+/// Add `kinds` to what the session allows (only those that can be allowed); the error when
+/// it can't be saved.
+pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str]) -> std::io::Result<()> {
     let mut all = session_allows(dir);
     for k in kinds.iter().filter(|k| crate::risk::allowable(k).is_some()) {
         if !all.iter().any(|a| a == k) {
             all.push(k.to_string());
         }
     }
-    env::write_json(&dir.join("allowed.json"), &obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect()))]));
+    let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect()))]).to_json();
+    env::write_private(&dir.join("allowed.json"), body.as_bytes())
 }
 
 /// What a session allows, in words: "writing files".
@@ -509,7 +511,9 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
         _ => Vec::new(),
     };
     // What the console in view allows for the rest of its session (the popup's `a`).
-    let allows = console_here().map(|s| session_allows(Path::new(s.get("dir").str().unwrap_or("")))).unwrap_or_default();
+    // Only in effect while the console runs by balanced: under ask every request asks anyway.
+    let allows = console_here().filter(|s| session_rules(Path::new(s.get("dir").str().unwrap_or("")), s).access == "balanced")
+        .map(|s| session_allows(Path::new(s.get("dir").str().unwrap_or("")))).unwrap_or_default();
     if json {
         println!("{}", obj(vec![
             ("global", global.profile.into()),
