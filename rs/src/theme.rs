@@ -138,6 +138,21 @@ pub(crate) fn try_write_config(cfg: &Value) -> std::io::Result<()> {
     // a cut-short config.json (which would lose the other settings, and the approvals).
     // The sensitive profile turns herdr's checks of herdr.dev off; any other, back on:
     // once the settings are saved, so herdr never follows ones that weren't.
+    // Over settings that couldn't be read: their file is kept beside it, for you to
+    // recover what was there, and agents stay at ask unless this very change sets them,
+    // so saving another setting never loosens the rules. The mark is never saved.
+    let mut cfg = cfg.clone();
+    if env::config_unreadable(&cfg) {
+        let (y, mo, d, h, mi, sec) = env::local_now();
+        let _ = std::fs::copy(&path, path.with_extension(format!("json.unreadable-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}")));
+        if cfg.get("agents").is_null() {
+            cfg.set("agents", "ask".into());
+        }
+    }
+    if let Value::Obj(fields) = &mut cfg {
+        fields.retain(|(k, _)| k != env::UNREADABLE);
+    }
+    let cfg = &cfg;
     env::write_private(&path, cfg.to_json_pretty(1).trim_end().as_bytes())?;
     crate::profile::sync_herdr(cfg);
     Ok(())
@@ -546,8 +561,12 @@ fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
 /// The change gives agents more room, or keeps less of the record: (from, to).
 fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
     let raw = cfg.get(key);
-    let current = raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}")))
-        .or_else(|| (!raw.is_null()).then(|| raw.to_json()));
+    // The rule as eval applies it: settings that can't be read count as ask.
+    let current = if key == "agents" && env::config_unreadable(cfg) {
+        Some("ask".to_string())
+    } else {
+        raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
+    };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
     let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
@@ -806,6 +825,18 @@ mod harness_tests {
         assert_eq!(loosens(&c, "audit_days", "365"), None);
         assert_eq!(loosens(&c, "audit_days", "forever"), None);
         assert_eq!(loosens(&c, "theme", "herdr"), None, "not a harness setting");
+    }
+
+    #[test]
+    fn unreadable_settings_count_as_ask_for_loosening() {
+        // config() marks settings it couldn't read; eval asks for everything then, so an
+        // agent setting balanced (or on) is a loosening that needs the user's yes.
+        let broken = crate::json::obj(vec![(crate::env::UNREADABLE, true.into())]);
+        assert_eq!(loosens(&broken, "agents", "balanced"), Some(("ask".into(), "balanced".into())));
+        assert_eq!(loosens(&broken, "agents", "ask"), None);
+        assert_eq!(crate::eval::access_setting(&broken), "ask");
+        // A valid empty file is a new installation: balanced, and setting balanced changes nothing.
+        assert_eq!(loosens(&crate::json::Value::obj(), "agents", "balanced"), None);
     }
 
     #[test]

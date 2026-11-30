@@ -182,7 +182,7 @@ pub(crate) fn policy(access: &'static str, output: Option<&str>, sensitive: bool
 /// The `agents` rule from the settings: access_from, except that settings that are there
 /// but can't be read ask for everything, as before balanced was the default.
 pub(crate) fn access_setting(cfg: &Value) -> &'static str {
-    if env::config_unreadable() {
+    if env::config_unreadable(cfg) {
         return "ask";
     }
     access_from(cfg.get("agents"))
@@ -511,6 +511,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let sdir = PathBuf::from(session.get("dir").str().unwrap_or(""));
     let sid = session.get("id").str().unwrap_or("").to_string();
+    // From here every audit line names the session, a request that times out in the queue too.
+    o.session = Some(sid.clone()).filter(|s| !s.is_empty());
     let edir = sdir.join("eval");
     std::fs::create_dir_all(&edir).map_err(|e| e.to_string())?;
     remove_old_requests(&edir);
@@ -531,7 +533,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // (a sensitive session always asks and never gives full output): crate::profile.
     let rules = crate::profile::session_rules(&sdir, &session);
     let (access, output_mode) = (rules.access, rules.output);
-    o.session = Some(sid.clone()).filter(|s| !s.is_empty());
     let secs = now() as u64;
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
     // balanced: only code that reaches outside the session, hides what it runs or
@@ -556,10 +557,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         o.why = why.clone();
         match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer) {
             Ok(Approval::Run) => {}
-            Ok(Approval::RunForSession) => {
-                crate::profile::allow_for_session(&sdir, &offer);
-                o.granted = offer.iter().map(|k| k.to_string()).collect();
-            }
+            Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer) {
+                // The request runs either way (the user said yes); only a saved grant is recorded.
+                Ok(()) => o.granted = offer.iter().map(|k| k.to_string()).collect(),
+                Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
+                                      &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
+                                            "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
+            },
             Ok(Approval::Refused) => {
                 audit::record(audit_entry(&o, &code, access, output_mode, "refused"));
                 println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",

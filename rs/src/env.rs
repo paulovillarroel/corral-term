@@ -103,18 +103,27 @@ pub fn data_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("corral")
 }
 
+/// Corral's settings. No file is no settings (a new installation). A file that is there
+/// but can't be read as settings (cut short, broken, not an object, unreadable) gives none
+/// either, marked UNREADABLE, so that everything deciding from this one read fails closed:
+/// every agent request asks (eval::access_setting), the loosening check counts the rule
+/// as ask, and an update leaves the file as it is (install::keep_approvals).
 pub fn config() -> Value {
-    read_json(&xdg("XDG_CONFIG_HOME", ".config").join("corral/config.json"))
+    match std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("corral/config.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::obj(),
+        Ok(text) => match json::parse(&text) {
+            Ok(v @ Value::Obj(_)) => v,
+            _ => json::obj(vec![(UNREADABLE, true.into())]),
+        },
+        Err(_) => json::obj(vec![(UNREADABLE, true.into())]),
+    }
 }
 
-/// Whether config.json is there but can't be read as settings (cut short, broken, not an
-/// object, or unreadable). config() then gives no settings, and the rules that keep agents
-/// in check fail closed instead: every request asks (eval::access_setting).
-pub fn config_unreadable() -> bool {
-    match std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("corral/config.json")) {
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-        Ok(text) => !matches!(json::parse(&text), Ok(Value::Obj(_))),
-    }
+/// The mark config() leaves on settings it couldn't read; never written back.
+pub const UNREADABLE: &str = "_unreadable";
+
+pub fn config_unreadable(cfg: &Value) -> bool {
+    cfg.get(UNREADABLE) == &Value::Bool(true)
 }
 
 /// The repository: CORRAL_REPO, else the folder this binary sits in

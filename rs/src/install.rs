@@ -1056,6 +1056,14 @@ fn bring_rig() -> Option<PathBuf> {
 /// update keeps that, written out, instead of loosening it unasked.
 fn keep_approvals(before: &Value) {
     let mut cfg = env::config();
+    // Settings that can't be read stay as they are, for you to repair: written over, what
+    // was in them would be lost. Until then every agent request asks (eval::access_setting).
+    if env::config_unreadable(&cfg) {
+        step(&trf!("your settings ({}) can't be read; I left them as they are, and every agent request asks until you repair them or run corral profile",
+                   "tus ajustes ({}) no se pueden leer; los dejé como están, y cada petición de un agente pregunta hasta que los repares o corras corral profile",
+                   crate::theme::corral_config_file().display()), State::Warn);
+        return;
+    }
     if !keeps_ask(before, &cfg) {
         return;
     }
