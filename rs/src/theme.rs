@@ -583,18 +583,30 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
 
 /// Who changes a setting. From the palette: the user. From a pane herdr sees an
 /// agent in: the agent, even in a terminal of its own (some agents run their
-/// commands in one). Elsewhere, a terminal means the user typing, and a shell
-/// without one an agent. An agent bent on it can still pass for the user (the
-/// security docs list how): this stops the plain way, not a determined one.
+/// commands in one). From a Corral console: code running in the session, which may be
+/// an agent's request, so not the user at a terminal, even though the console has one.
+/// Elsewhere, a terminal means the user typing, and a shell without one an agent. An
+/// agent bent on it can still pass for the user (the security docs list how): this
+/// stops the plain way, not a determined one.
 pub(crate) fn by_the_user() -> bool {
     use std::io::IsTerminal;
     if std::env::var_os("HERDR_PLUGIN_ID").is_some() {
         return true;
     }
-    if std::env::var("HERDR_PANE_ID").is_ok_and(|p| crate::herdr::agent_in(&p).is_some()) {
-        return false;
+    if let Ok(pane) = std::env::var("HERDR_PANE_ID") {
+        let info = crate::herdr::panes(None).ok().and_then(|ps| ps.into_iter().find(|p| crate::herdr::pane_id(p) == pane));
+        if info.is_some_and(|p| not_the_users_terminal(&p)) {
+            return false;
+        }
     }
     std::io::stdin().is_terminal()
+}
+
+/// A pane whose commands aren't the user typing: one herdr sees an agent in, or a Corral
+/// console, where what runs is the session's code (an agent's request among it).
+fn not_the_users_terminal(pane: &Value) -> bool {
+    pane.get("agent").str().is_some()
+        || pane.get("label").str().is_some_and(|l| l == crate::console::label("r") || l == crate::console::label("python"))
 }
 
 /// Whether an agent runs this command, for those only you may run (`corral send`):
@@ -892,5 +904,17 @@ mod harness_tests {
         assert_eq!(loosens(&c, "audit_days", "7"), Some(("90".into(), "7".into())));
         let forever = cfg(r#"{"audit_days":"forever"}"#);
         assert_eq!(loosens(&forever, "audit_days", "365"), Some(("forever".into(), "365".into())));
+    }
+
+    /// A setting changed from a pane herdr sees an agent in, or from a Corral console
+    /// (where an agent's request runs), isn't the user at a terminal; a plain pane is.
+    #[test]
+    fn a_console_pane_is_not_the_users_terminal() {
+        let pane = |json: &str| json::parse(json).unwrap();
+        assert!(not_the_users_terminal(&pane(r#"{"pane_id":"w1:p2","agent":"claude"}"#)));
+        assert!(not_the_users_terminal(&pane(r#"{"pane_id":"w1:p3","label":"corral:python"}"#)));
+        assert!(not_the_users_terminal(&pane(r#"{"pane_id":"w1:p4","label":"corral:r"}"#)));
+        assert!(!not_the_users_terminal(&pane(r#"{"pane_id":"w1:p5","label":"corral:vars"}"#)));
+        assert!(!not_the_users_terminal(&pane(r#"{"pane_id":"w1:p6"}"#)));
     }
 }
