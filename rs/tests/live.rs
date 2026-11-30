@@ -434,7 +434,9 @@ fn spawn_placeholder() -> Child {
 /// The corral the tests run: this build, or CORRAL_BENCH_BIN (another version's binary,
 /// for latency_cost_report to compare against).
 fn corral_under_test() -> PathBuf {
-    std::env::var_os("CORRAL_BENCH_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_corral")))
+    // Absolute, so the symlink in a test's bin folder points at it whatever folder that is.
+    std::env::var_os("CORRAL_BENCH_BIN").map(|p| std::fs::canonicalize(&p).unwrap_or_else(|e| panic!("CORRAL_BENCH_BIN {p:?}: {e}")))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_corral")))
 }
 
 
