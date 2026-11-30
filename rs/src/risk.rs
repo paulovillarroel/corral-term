@@ -675,10 +675,11 @@ fn python_imports(text: &str) -> (Imports, String) {
         // what an earlier call meant.
         let Some(found) = body[cursor..].find(statement.trim_start()) else { continue };
         let at_byte = cursor + found;
-        chars_before += body[cursor..at_byte].chars().count();
-        let at = chars_before;
-        // An explicit line continuation joins the import's lines.
-        let joined = statement.replace("\\\n", " ").replace('\\', " ");
+        // Committed with the cursor only once the import is read: one skipped keeps both.
+        let at = chars_before + body[cursor..at_byte].chars().count();
+        // An explicit line continuation joins the import's lines; any run of spaces, tabs
+        // or newlines is one space (from os import\tremove is an import too).
+        let joined: String = statement.replace("\\\n", " ").replace('\\', " ").split_whitespace().collect::<Vec<_>>().join(" ");
         let line = joined.trim();
         let (module, names) = if let Some(rest) = line.strip_prefix("import ") {
             (None, rest)
@@ -729,7 +730,7 @@ fn python_imports(text: &str) -> (Imports, String) {
         let blank: String = statement.trim_start().chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
         body.replace_range(at_byte..at_byte + statement.trim_start().len(), &blank);
         cursor = at_byte + blank.len();
-        chars_before += blank.chars().count();
+        chars_before = at + blank.chars().count();
     }
     let mut by_name: std::collections::HashMap<String, Vec<(usize, String)>> = std::collections::HashMap::new();
     for (alias, full, at) in aliases {
@@ -1398,6 +1399,8 @@ mod tests {
         assert_eq!(kinds("from sqlalchemy import create_engine\ne = create_engine(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from sqlalchemy import create_engine as ce\ne = ce(url)", "python"), [Kind::Database]);
         assert_eq!(kinds("from builtins import exec\nexec(src)", "python"), [Kind::Dynamic]);
+        // A tab in an import is still an import, and the imports after it keep their places.
+        assert_eq!(kinds("from os import\tremove\nimport os as o\no.remove(p)", "python"), [Kind::Deletes]);
         // A plain import binds the real module again; re.compile is not compile().
         assert_eq!(kinds("import pathlib as subprocess\nimport subprocess\nsubprocess.run(cmd)", "python"), [Kind::System]);
         assert!(kinds("import re\npattern = re.compile('abc')", "python").is_empty());
