@@ -1060,14 +1060,22 @@ fn keep_approvals(before: &Value) {
         return;
     }
     cfg.set("agents", "ask".into());
-    crate::theme::write_config(&cfg);
+    // Unsaved, the new version would read no setting and run balanced: stop before it is in.
+    if let Err(e) = crate::theme::try_write_config(&cfg) {
+        step(&trf!("couldn't save your approvals as they were ({e}); the update stopped before installing the new version, so your rules didn't loosen",
+                   "no pude guardar tus aprobaciones como estaban ({e}); la actualización se detuvo antes de instalar la versión nueva, así que tus reglas no se aflojaron"), State::Missing);
+        std::process::exit(1);
+    }
     step(tr("approvals as they were: every agent request asks (corral profile balanced asks only for risky ones)",
             "aprobaciones como estaban: cada petición de un agente pregunta (corral profile balanced pregunta solo por lo riesgoso)"), State::Ok);
 }
 
-/// An update (the install record has a version) whose settings never chose `agents`.
+/// An update from a version before balanced (its install record has a version but not
+/// the `agents_default` mark every install has written since), whose settings never chose
+/// `agents`: it ran with every request asking, and keeps that. A reinstall or update of
+/// an installation that started balanced has the mark, and stays balanced.
 fn keeps_ask(before: &Value, cfg: &Value) -> bool {
-    before.get("version").str().is_some() && cfg.get("agents").str().is_none()
+    before.get("version").str().is_some() && before.get("agents_default").is_null() && cfg.get("agents").is_null()
 }
 
 /// Where a uv came from. uv's own installer leaves a receipt naming the folder it wrote
@@ -2305,6 +2313,8 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     keep_approvals(&before);
     let mut done = Value::obj();
     done.set("version", VERSION.into());
+    // Installs from here on start balanced: keeps_ask leaves their updates alone.
+    done.set("agents_default", "balanced".into());
     let (y, mo, d, h, mi, _) = env::local_now();
     done.set("date", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}").into());
     done.set("in_place", in_place.into());
@@ -3049,6 +3059,9 @@ mod tests {
         assert!(keeps_ask(&old, &json::parse("{}").unwrap()));
         assert!(!keeps_ask(&old, &json::parse(r#"{"agents":"on"}"#).unwrap()), "a choice stays");
         assert!(!keeps_ask(&Value::obj(), &json::parse("{}").unwrap()), "a new installation starts balanced");
+        // A reinstall or update of an installation that started balanced stays balanced.
+        let balanced = json::parse(r#"{"version":"0.3.3","agents_default":"balanced"}"#).unwrap();
+        assert!(!keeps_ask(&balanced, &json::parse("{}").unwrap()), "a balanced install turned to ask");
     }
 
     /// A program of yours gets the command that updates it, by where it lives.

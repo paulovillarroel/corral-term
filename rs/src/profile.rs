@@ -91,7 +91,7 @@ fn project_for(cfg: &Value, paths: &[PathBuf]) -> Option<(String, String)> {
 
 /// The settings, the project profile and the session's own mark, the stricter winning.
 fn combine(cfg: &Value, paths: &[PathBuf], marked: bool) -> Rules {
-    let global_access = crate::eval::access_from(cfg.get("agents").str());
+    let global_access = crate::eval::access_from(cfg.get("agents"));
     let global_output = cfg.get("agent_output").str().unwrap_or("full");
     let project = project_for(cfg, paths);
     let (mut access, mut output, mut sensitive) = (global_access, global_output.to_string(), marked);
@@ -170,7 +170,14 @@ fn forget() -> Result<(), String> {
     let s = console_here().ok_or(tr("no Corral console here", "aquí no hay una consola de Corral"))?;
     let dir = PathBuf::from(s.get("dir").str().unwrap_or(""));
     let had = session_allows(&dir);
-    let _ = std::fs::remove_file(dir.join("allowed.json"));
+    // Gone already is fine; one that stays would keep allowing, so that is an error.
+    match std::fs::remove_file(dir.join("allowed.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(trf!("couldn't forget what this session allowed ({e}); it still allows {}",
+                            "no pude olvidar lo que permitió esta sesión ({e}); sigue permitiendo {}", allows_words(&had)));
+        }
+        _ => {}
+    }
     if had.is_empty() {
         env::notify(tr("Nothing to forget", "Nada que olvidar"),
                     tr("This session didn't allow anything for the rest of it.", "Esta sesión no permitió nada por el resto de ella."));
@@ -233,7 +240,7 @@ pub(crate) struct Project {
 
 pub(crate) fn in_effect() -> InEffect {
     let cfg = env::config();
-    let (access, output) = crate::eval::policy(crate::eval::access_from(cfg.get("agents").str()), cfg.get("agent_output").str(), false);
+    let (access, output) = crate::eval::policy(crate::eval::access_from(cfg.get("agents")), cfg.get("agent_output").str(), false);
     let global = Mix { access, output, profile: name_of(access, output, false) };
     let session = console_here();
     let console = session.as_ref().map(|s| {
