@@ -364,10 +364,6 @@ fn r_findings(code: &str) -> Findings {
     if calls_with_argument(&read.text, "cat", "file") {
         out.push((Kind::Files, "cat(file = )".into()));
     }
-    // file("|command") runs the command, like pipe(); file("data.csv") only opens a file.
-    if !calls_with_string(&read, &[("file", 0, "description")], &|s| s.trim_start().starts_with('|')).is_empty() {
-        out.push((Kind::System, "file(\"|…\")".into()));
-    }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
     // SQL run from R and kept (sampled <- corral_sql("… USING SAMPLE 10%")): a sample too.
     // The query is the call's own first argument; the line before the call keeps it.
@@ -635,7 +631,8 @@ const PY_FUNCTIONS: &[(Kind, &[&str])] = &[
     (Kind::System, &["os.system", "os.popen", "os.startfile", "os.fork", "os.posix_spawn", "os.posix_spawnp", "os.execl", "os.execle",
                      "os.execlp", "os.execlpe", "os.execv", "os.execve", "os.execvp", "os.execvpe", "os.spawnl", "os.spawnle",
                      "os.spawnlp", "os.spawnlpe", "os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe",
-                     "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell", "get_ipython"]),
+                     "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell",
+                     "asyncio.subprocess.create_subprocess_exec", "asyncio.subprocess.create_subprocess_shell", "get_ipython"]),
     (Kind::Environment, &["os.chdir", "os.putenv", "os.unsetenv", "os.environ.update", "os.environ.pop", "os.environ.setdefault",
                           "os.environ.clear"]),
     (Kind::Database, &["sqlite3.connect", "create_engine"]),
@@ -1085,12 +1082,6 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
 /// a sample: the call's offset in `read.text`. Strings there are blanked to "" in order,
 /// so the call's query is the string its position counts to.
 fn sampled_sql_calls(read: &Read, funcs: &[(&str, usize, &str)]) -> Vec<usize> {
-    calls_with_string(read, funcs, &|q| samples(q))
-}
-
-/// Where `func` is called with a string, as its argument at `position` or named `named`,
-/// for which `test` holds: each (func, position, named) in `funcs`.
-fn calls_with_string(read: &Read, funcs: &[(&str, usize, &str)], test: &dyn Fn(&str) -> bool) -> Vec<usize> {
     // Where each blanked string sits, once: its index is the string's.
     let placeholders: Vec<usize> = read.text.match_indices("\"\"").map(|(i, _)| i).collect();
     let query_at = |offset: usize| placeholders.binary_search(&offset).ok().and_then(|i| read.strings.get(i));
@@ -1134,7 +1125,7 @@ fn calls_with_string(read: &Read, funcs: &[(&str, usize, &str)], test: &dyn Fn(&
                     _ => {}
                 }
             }
-            if query.is_some_and(|q| test(q)) {
+            if query.is_some_and(|q| samples(q)) {
                 found.push(at);
             }
         }
@@ -1355,14 +1346,15 @@ mod tests {
         assert!(kinds("f = open('w', encoding='utf-8')", "python").is_empty());
         assert_eq!(kinds("f = open('a.txt', 'w')", "python"), [Kind::Files]);
         assert_eq!(kinds("f = open(p, mode='a')", "python"), [Kind::Files]);
-        // Calls that start a program: R's pipe() and file("|…"), Python's asyncio, pty, exec and spawn.
+        // Calls that start a program: R's pipe(), Python's asyncio, pty, exec and spawn. R's
+        // file("|…") is a file with that name (it runs nothing, unlike Perl's open).
         assert_eq!(kinds("lines <- readLines(pipe(\"whoami\"))", "r"), [Kind::System]);
-        assert_eq!(kinds("con <- file(\"| sort notes.txt\")", "r"), [Kind::System]);
-        assert_eq!(kinds("con <- file(description = \"|ls\")", "r"), [Kind::System]);
-        assert!(kinds("con <- file(\"data.csv\")", "r").is_empty());
+        assert!(kinds("con <- file(\"|notes.txt\", open = \"r\")", "r").is_empty());
         assert!(kinds("x <- read.csv(file(\"data.csv\"), sep = \"|\")", "r").is_empty());
         assert_eq!(kinds("import asyncio\np = await asyncio.create_subprocess_shell('ls')", "python"), [Kind::System]);
         assert_eq!(kinds("from asyncio import create_subprocess_exec as run\np = await run('ls')", "python"), [Kind::System]);
+        assert_eq!(kinds("from asyncio.subprocess import create_subprocess_exec as run\np = await run('ls')", "python"), [Kind::System]);
+        assert_eq!(kinds("import asyncio.subprocess as sp\np = await sp.create_subprocess_shell('ls')", "python"), [Kind::System]);
         assert_eq!(kinds("import pty\npty.spawn('/bin/sh')", "python"), [Kind::System]);
         assert_eq!(kinds("import os\nos.execvp('sh', ['sh'])", "python"), [Kind::System]);
         assert_eq!(kinds("import os\nos.spawnlp(os.P_WAIT, 'ls', 'ls')", "python"), [Kind::System]);
