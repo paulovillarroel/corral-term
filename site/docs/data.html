@@ -57,7 +57,7 @@
     <p class="intro">The variables pane lists the objects in your session after every command. <code>View()</code> opens any table in a viewer that asks DuckDB for one page at a time, so a table with millions of rows opens at once.</p>
 
     <h2>The variables pane</h2>
-    <p>The pane under the console updates after every command, yours or your agent's, and follows the console when you restart R or switch to Python. It lists your objects, including plots saved in variables (<code>ggplot</code>, <code>lattice</code>, <code>patchwork</code>). Its header names the security profile in effect (<code>profile: standard</code>, in the accent colour when sensitive), and its foot says when a newer Corral is out ("Corral X is out: ctrl+b space → Update").</p>
+    <p>The pane under the console updates after every command, yours or your agent's, and follows the console when you restart R or switch to Python. It lists your objects, including plots saved in variables (<code>ggplot</code>, <code>lattice</code>, <code>patchwork</code>). The security profile in effect, the console's language and the project's folder are at the top of the layout, in the agent pane's border ("claude · profile: balanced · R 4.6.1 · ~/projects/sales"), which this pane keeps up to date; the bigger view (<kbd>ctrl+b</kbd> <kbd>d</kbd>) has no agent beside it, so its header names them. The pane's foot says when a newer Corral is out ("Corral X is out: ctrl+b space → Update").</p>
     <p>The objects are sorted into five tabs: Data (data frames), Plots (plot objects), Values, Functions and Other. Move between them with <kbd>←</kbd> <kbd>→</kbd>, <kbd>Tab</kbd>, the keys <kbd>1</kbd> to <kbd>5</kbd>, or a click. <kbd>/</kbd> searches.</p>
 
     <h3>Enter on an object</h3>
