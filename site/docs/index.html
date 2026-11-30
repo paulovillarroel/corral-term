@@ -64,7 +64,7 @@
       <li><strong>A variables pane</strong> that updates after every command, and a <strong>table viewer</strong> for <code>View()</code> that pages through millions of rows with DuckDB.</li>
       <li><strong>SQL in your session.</strong> In a <code>.sql</code> file, <kbd>Ctrl</kbd>+<kbd>R</kbd> runs a query on DuckDB in the console: your data frames are its tables, and the result is a data frame (<a href="sql.html">SQL</a>).</li>
       <li><strong>Plots</strong> in Mirador, a light page in your browser that shows each new plot about 80 ms after it is drawn.</li>
-      <li><strong>Agents in the same session.</strong> Your agent (Claude Code, Codex, Gemini CLI or opencode) runs code in your console with <code>corral eval</code>, so its objects land where you can see them. By default, each request waits for your approval.</li>
+      <li><strong>Agents in the same session.</strong> Your agent (Claude Code, Codex, Gemini CLI or opencode) runs code in your console with <code>corral eval</code>, so its objects land where you can see them. By default, only a request with consequences waits for your approval (below).</li>
       <li><strong>Objects that outlive a crash.</strong> If R or Python crashes, the next console gets your tables, models and functions back by itself (<a href="#approval-audit-and-recovery">below</a>).</li>
     </ul>
 
@@ -82,7 +82,7 @@
     <p>Corral is not a sandbox: approved code runs with your permissions, and what the agent reads goes to its model provider. The <a href="security.html">Security model</a> says what each control covers and what it doesn't, and has a checklist for sensitive data such as health records; the <a href="threats.html">Threat model</a> sets those controls against each threat.</p>
 
     <h2>R and Python, both first-class</h2>
-    <p>Both languages get the whole workbench: the editor with completion and formatting (Air for R, Ruff for Python), the console, the variables pane, <code>View()</code>, plots in Mirador and agents running code in your session. R comes first: it is the default console, and its language server is Ark's, which knows your live objects.</p>
+    <p>Both languages get the whole workbench: the editor with completion and formatting (Air for R, Ruff for Python), the console, the variables pane, <code>View()</code>, plots in Mirador and agents running code in your session. Each project opens in its own language, by its files, and R's language server is Ark's, which knows your live objects.</p>
     <p>Projects often mix the two, so there is no language to choose up front. Running a <code>.py</code> file (or <kbd>ctrl+b</kbd> <kbd>y</kbd>) brings the Python console into the console spot; the one you are not using waits in a hidden tab and keeps its state.</p>
 
     <p>SQL runs in either one, on DuckDB: in a <code>.sql</code> file, <kbd>Ctrl</kbd>+<kbd>R</kbd> runs a query in the console in view, your data frames are its tables, and the result is a data frame in the session (<a href="sql.html">SQL</a>).</p>

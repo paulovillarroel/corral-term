@@ -57,7 +57,7 @@
     <p class="intro">Agents run code in your console with <code>corral eval</code>, so their objects, plots and tables land in the session you are looking at. Any agent that can run shell commands learns how from Corral's skill.</p>
 
     <h2 id="your-agent">Your agent</h2>
-    <p>The layout opens your agent in its agent pane: the first one installed of Claude Code, Codex, Gemini CLI and opencode. To choose another, or none and a shell in its place, use the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>, "Agent: … in its pane") or <code>corral config agent</code>, which takes any command; the next layout you open runs it. The installer says which agent it found and, when you have several and haven't chosen, asks you once which one to open.</p>
+    <p>The layout opens your agent in its agent pane: the first one installed of Claude Code, Codex, Gemini CLI and opencode. To choose another, or none and a shell in its place, use the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>, "Agent: … in its pane") or <code>corral config agent</code>, which takes any command; the next layout you open runs it. The installer says which agent it found; when you have several and haven't chosen, the agent pane opens the first one installed, and it says which (with <code>CORRAL_ASK=1</code> it asks you once instead).</p>
 
     <h2 id="the-agent-harness">The agent harness</h2>
     <p>Corral is the harness between your agent and your live session: a few commands the agent calls from its own shell, a skill that teaches it when and how to call them, and rules that Corral enforces around every call. The agent gets no hidden channel into your session. Everything it runs is typed into the console you are looking at, it waits its turn, and what it gets back depends on what you allow.</p>
@@ -131,27 +131,28 @@
     <tbody>
     <tr><td>0</td><td>It ran without errors.</td></tr>
     <tr><td>1</td><td>Error. The message is the last line; statements before the failing one already ran.</td></tr>
-    <tr><td>2</td><td>The console was still busy after <code>--wait-idle</code>, it had a half-typed line, or <code>--timeout</code> ran out (the code may still be running).</td></tr>
+    <tr><td>2</td><td>The console was still busy after <code>--wait-idle</code>, it had a half-typed line, or <code>--timeout</code> ran out (the code may still be running); another request kept the console longer than both together; the request expired before the console reached it; or an option is unknown.</td></tr>
     <tr><td>3</td><td>Nothing ran: agents can't run code (<code>agents off</code>), you refused the request, or it couldn't be approved (no answer within 5 minutes).</td></tr>
     </tbody>
     </table>
 
     <h3>Plots</h3>
-    <p>Each new plot is saved as a PNG and reported as <code>[corral] plot N saved to &lt;path&gt;</code>, numbered as you see it in Mirador. That way the agent can look at what it drew.</p>
+    <p>Each new plot is saved as a PNG and reported as <code>[corral] plot N saved to &lt;path&gt;</code>, numbered as you see it in Mirador (after a crash, the plots brought back come first in Mirador, so its count runs ahead by that many). That way the agent can look at what it drew.</p>
     <p>An agent that reads images looks at each plot it draws, and sometimes fixes it: it moves labels or changes a scale. So that you don't end up with near-identical versions in Mirador, the fix goes with <code>corral eval --replace</code>, and the new plot replaces the ones from the previous request. If you ask for a different plot, or want to compare versions, it is added to the history as usual.</p>
 
     <h3>Waiting and taking turns</h3>
-    <p>If the console is busy, <code>corral eval</code> waits up to 20 seconds (<code>--wait-idle</code>). If you have a half-typed line, it runs nothing and says so. Several agents can use the same console: their requests run one at a time.</p>
+    <p>If the console is busy, <code>corral eval</code> waits up to 20 seconds (<code>--wait-idle</code>). If you have a half-typed line, it runs nothing and says so. Several agents can use the same console: their requests run one at a time, and one waits for its turn up to <code>--wait-idle</code> plus <code>--timeout</code> (320 seconds by default) before it gives up with code 2.</p>
     <p><code>--timeout</code> (300 seconds by default) is how long it waits for the result. After that, it exits with code 2 and the code may still be running. A request the console only reaches after its agent gave up doesn't run at all.</p>
 
     <h3 id="context">What the agent knows before it runs anything</h3>
     <pre><code><span class="p">$ </span>corral context --json</code></pre>
-    <p>One call tells the agent where it is and what it may do, so it doesn't learn it by being refused. For each console, R and Python: whether it runs, its session, version and folder, whether it is the one in view, and whether SQL works there (R needs the duckdb and DBI packages). Then the rules you set, as they apply to that session: <code>access</code> (<code>on</code>, <code>ask</code> or <code>off</code>) and <code>output</code> (<code>full</code>, <code>review</code> or <code>structure</code>); a session marked with <code>corral_sensitive()</code> always asks and never gives full output; <code>profile</code> names the profile they come from. <code>agents</code> holds the rules for a console that would start in the agent's current folder, that project's profile included. It reads files Corral already writes and herdr's list of panes: it starts no console, Python included, and takes about 2 ms.</p>
+    <p>One call tells the agent where it is and what it may do, so it doesn't learn it by being refused. For each console, R and Python: whether it runs, its session, version and folder, whether it is the one in view, and whether SQL works there (R needs the duckdb and DBI packages). Then the rules you set, as they apply to that session: <code>access</code> (<code>balanced</code>, <code>on</code>, <code>ask</code> or <code>off</code>) and <code>output</code> (<code>full</code>, <code>review</code> or <code>structure</code>); a session marked with <code>corral_sensitive()</code> always asks and never gives full output; <code>profile</code> names the profile they come from, and <code>allowed</code> what you let run without asking for the rest of that session (balanced only). <code>agents</code> holds the rules for a console that would start in the agent's current folder, that project's profile included. It reads files Corral already writes and herdr's list of panes: it starts no console, Python included, and takes about 2 ms.</p>
     <pre><code>{"corral":"0.3.6","herdr":true,"workspace":"w1","showing":"r",
  "consoles":{"r":{"running":true,"pane":"w1:p3","session":"w1-p3-162502","version":"4.6.1","cwd":"/home/ana/proj",
-                  "showing":true,"sql":true,"sensitive":false,"access":"ask","output":"full","profile":"standard"},
+                  "showing":true,"sql":true,"sensitive":false,"access":"balanced","output":"full","profile":"balanced",
+                  "allowed":[]},
              "python":{"running":false,"starts_on_request":true}},
- "agents":{"access":"ask","output":"full","profile":"standard"}}</code></pre>
+ "agents":{"access":"balanced","output":"full","profile":"balanced"}}</code></pre>
     <p>The agent can read the rules, not change them. To see exactly what it sees, open the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>) and pick "What your agent sees": a window shows the same in words. <code>corral context</code> without <code>--json</code> prints it in a terminal.</p>
     <h3>Check one console</h3>
     <pre><code><span class="p">$ </span>corral eval --check
@@ -173,7 +174,7 @@
     </table>
 
     <h2>Corral's skill</h2>
-    <p>Corral's skill, <code>skills/corral</code> in Corral's folder, follows the open Agent Skills standard. The installer links it into <code>~/.agents/skills/corral</code>, where Codex, opencode and other agents look for skills, into <code>~/.claude/skills/corral</code> for Claude Code, and into <code>~/.gemini/skills/corral</code> for Gemini CLI. With it, your agent runs its code in your console instead of opening an R or a Python of its own. It switches on when the agent works inside herdr and a Corral layout exists.</p>
+    <p>Corral's skill, <code>skills/corral</code> in Corral's folder, follows the open Agent Skills standard. The installer links it into <code>~/.agents/skills/corral</code>, where Codex, opencode and other agents look for skills, into <code>~/.claude/skills/corral</code> for Claude Code (under <code>CLAUDE_CONFIG_DIR</code> if you set it), and into <code>~/.gemini/skills/corral</code> for Gemini CLI, those two when that agent or its folder is there. A folder of your own already in one of those places is left alone. With it, your agent runs its code in your console instead of opening an R or a Python of its own. It switches on when the agent works inside herdr and a Corral layout exists.</p>
     <p>It is text only: Markdown your agent reads, and nothing that runs when it loads the skill. Agent Skills can carry commands that run as a skill loads, before the model reads it and without a permission prompt (in Claude Code, a <code>!</code> followed by a command in backquotes), and scripts of their own; Corral's has neither, and a test in <code>rs/tests/skill.rs</code> fails the build if it ever does. Everything your agent does with Corral, it does by running <code>corral</code> commands it can see, through its own permissions and <a href="harness.html">the harness</a>.</p>
 
     <h3>What it does</h3>
