@@ -9,13 +9,13 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Keyboard shortcuts · Corral docs</title>
-<meta name="description" content="Every Corral shortcut and action, grouped as in the palette (layouts, editor, console, variables, plots, agents, appearance), and how to change them.">
+<meta name="description" content="Every Corral shortcut and action, grouped much as in the palette (layouts, editor, console, variables, plots, agents, appearance), and how to change them.">
 <link rel="canonical" href="https://corral-term.dev/docs/keys.html">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Keyboard shortcuts · Corral docs">
-<meta property="og:description" content="Every Corral shortcut and action, grouped as in the palette (layouts, editor, console, variables, plots, agents, appearance), and how to change them.">
+<meta property="og:description" content="Every Corral shortcut and action, grouped much as in the palette (layouts, editor, console, variables, plots, agents, appearance), and how to change them.">
 <meta property="og:url" content="https://corral-term.dev/docs/keys.html">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -54,7 +54,7 @@
 
   <main class="content">
     <h1>Keyboard shortcuts</h1>
-    <p class="intro">Every Corral shortcut and action, grouped as in the palette: first the parts of the IDE, from the layout to the plots, then the agents, the appearance and help. <kbd>ctrl+b</kbd> <kbd>space</kbd> shows the same list, searchable and with your own keys if you changed any.</p>
+    <p class="intro">Every Corral shortcut and action, grouped much as in the palette: first the parts of the IDE, from the layout to the plots, then the agents, the appearance and help. <kbd>ctrl+b</kbd> <kbd>space</kbd> shows the same list, searchable and with your own keys if you changed any.</p>
 
     <h2>How ctrl+b shortcuts work</h2>
     <p>The shortcuts that work in any pane go through herdr, so they start with its prefix, <kbd>ctrl+b</kbd>: press it, let go, then press the next key. They only do something when you use them. If you changed herdr's prefix, Corral's shortcuts use yours.</p>
@@ -79,9 +79,9 @@
     </figure>
 <h2>The palette</h2>
     <p><kbd>ctrl+b</kbd> <kbd>space</kbd>, from any pane, opens Corral's palette: every shortcut and action in one list, grouped by part of the IDE and by what it does. Each entry starts with its category (<code>Layout:</code>, <code>Editor:</code>, <code>Console:</code>, <code>Results:</code>, <code>Agent:</code>, <code>Theme:</code>…), so typing a category lists just that, and so does a group's name (<code>security</code>). Settings show which value is in effect with "●". Type a few letters to narrow it down, and press <kbd>Enter</kbd> to run an action.</p>
-    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 15 of 106 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request and 90 days of audit log in effect">
+    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 20 of 113 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
       <div class="tui-bar"><span>Corral: shortcuts</span><span>ctrl+b space</span></div>
-      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">15 of 106</span>
+      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">20 of 113</span>
 <span style="color:#5c5c5c;">──────────────────────────────────────────────────────────────────────────────────────────────────</span>
   <span style="color:#a0a0a0;font-weight:700;">SECURITY</span>
 <span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;"> </span><span style="color:#ffffff;background:#343434;">Open profile: run without asking, full results </span><span style="color:#5c5c5c;background:#343434;">↵</span><span style="background:#343434;">                                               </span>
@@ -91,19 +91,19 @@
    <span style="color:#ffffff;">Project clinic: sensitive in every session  </span><span style="color:#ffc799;">●</span>
    <span style="color:#ffffff;">Project clinic: remove its profile (back to standard)</span>
    <span style="color:#ffffff;">Requests: ask before each one  </span><span style="color:#ffc799;">●</span>
+   <span style="color:#ffffff;">Requests: ask only for risky ones</span>
    <span style="color:#ffffff;">Requests: run without asking</span>
    <span style="color:#ffffff;">Requests: blocked, agents can&#x27;t run code</span>
    <span style="color:#ffffff;">Results: full  </span><span style="color:#ffc799;">● global</span>
    <span style="color:#ffffff;">Results: you review them first</span>
    <span style="color:#ffffff;">Results: only the structure, without values  </span><span style="color:#ffc799;">● active</span>
+   <span style="color:#ffffff;">Audit: what the agents did in this session</span>
+   <span style="color:#ffffff;">Approvals: a notice when one waits (on your desktop too)  </span><span style="color:#ffc799;">●</span>
+   <span style="color:#ffffff;">Approvals: no notice, only the popup</span>
    <span style="color:#ffffff;">Audit: keep the log 30 days</span>
    <span style="color:#ffffff;">Audit: keep the log 90 days (the default)  </span><span style="color:#ffc799;">●</span>
    <span style="color:#ffffff;">Audit: keep the log a year</span>
    <span style="color:#ffffff;">What your agent sees (consoles, SQL, its rules)</span>
-
-
-
-
 
 
  <span style="color:#5c5c5c;">↑↓ select · Enter run · Tab change key · Esc close · type to search</span></pre>

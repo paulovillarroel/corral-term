@@ -75,7 +75,7 @@
     <p>The agent does the analysis without stopping you: reading data, transforming it, fitting models, plotting, creating and changing objects in the session. A request waits for your approval, with the reason on the popup and in the audit log, when its code:</p>
     <ul>
       <li><strong>reaches outside the session:</strong> writes, moves or deletes files; runs system commands; reaches the network; installs or removes packages; changes the working folder or environment variables;</li>
-      <li><strong>reads credentials:</strong> an environment variable named like a password, token or key, all of them at once, a keyring, or files such as <code>~/.ssh</code>, <code>~/.aws</code>, <code>.netrc</code>, <code>.Renviron</code> or <code>.env</code>;</li>
+      <li><strong>reads credentials:</strong> an environment variable named like a password, a token, a secret, a credential or an API, access or private key, all of them at once, a keyring, or files such as <code>~/.ssh</code>, <code>~/.aws</code>, <code>.netrc</code>, <code>.Renviron</code> or <code>.env</code>;</li>
       <li><strong>sends data out</strong> by the clipboard or email;</li>
       <li><strong>hides what it runs:</strong> <code>eval(parse())</code>, <code>do.call</code>, <code>get</code>, <code>exec</code>, <code>__import__</code> and the like, since then no one can tell what runs;</li>
       <li><strong>destroys work:</strong> removes objects (<code>rm</code>, <code>del</code>) or ends the session;</li>

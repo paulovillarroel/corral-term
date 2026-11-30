@@ -68,7 +68,7 @@ ORDER BY total DESC;</code></pre>
     <li>In the console it is a function, the same in R and Python: <code>corral_sql("SELECT …")</code>, with <code>name =</code> to name the result.</li>
     <li>From a terminal or a script: <code>corral send --lang sql 'SELECT …'</code>.</li>
     </ul>
-    <p>It runs in the console in view: R by default, Python after <kbd>ctrl+b</kbd> <kbd>y</kbd>. The query and its result show in the console like any other command.</p>
+    <p>It runs in the console in view, R or Python, the project's language when the layout opens (<kbd>ctrl+b</kbd> <kbd>y</kbd> switches). The query and its result show in the console like any other command.</p>
 
     <h2 id="tables">Your data frames are tables</h2>
     <p>A name in the query that is a data frame of your session is a table: a data.frame or tibble in R, a pandas, polars or pyarrow table in Python. DuckDB reads it where it is, without a copy: a million rows take about 2 ms to make visible. A DuckDB table of the same name, one you made with <code>CREATE TABLE</code>, keeps the name.</p>
@@ -93,7 +93,7 @@ GROUP BY ALL;</code></pre>
     </ul>
 
     <h2 id="agents">Agents</h2>
-    <p>Agents run SQL with <code>corral eval --lang sql</code>, through the same <a href="agents.html#the-agent-harness">harness</a> as R and Python: it asks before running unless you set <code>agents on</code>, the audit log records it, and the limits you set on what agents see apply. Corral's skill tells them to prefer it for joins and aggregations over big tables.</p>
+    <p>Agents run SQL with <code>corral eval --lang sql</code>, through the same <a href="agents.html#the-agent-harness">harness</a> as R and Python: it follows your profile (with <code>balanced</code>, the default, it asks only for SQL that changes something, such as <code>CREATE</code>, <code>DROP</code> or <code>COPY</code>, reads from a URL, or samples; with <code>ask</code>, before every request), the audit log records it, and the limits you set on what agents see apply. Corral's skill tells them to prefer it for joins and aggregations over big tables.</p>
     <pre><code><span class="p">$ </span>corral eval --lang sql 'SELECT region, count(*) FROM sales GROUP BY 1'</code></pre>
 
     <h2 id="speed">Speed</h2>
@@ -113,7 +113,7 @@ GROUP BY ALL;</code></pre>
     <p>If you create a DuckDB database file from R or Python (<code>ATTACH 'project.duckdb'</code>) and open it by hand with the <code>duckdb</code> command, an older command line may not read a file a newer package wrote. Corral itself never opens such a file with the command line.</p>
 
     <h2 id="needs">What it needs</h2>
-    <p>In R, the duckdb and DBI packages: the installer puts them in your R library, already compiled, on Ubuntu 20.04 to 24.04 and Debian 11 and 12; elsewhere duckdb has to compile for a while, so the installer shows the command instead. The Python console brings duckdb with it. R's duckdb keeps its extensions in <code>~/.duckdb</code> when that folder exists, shared with the DuckDB command line, and in a temporary folder for the session otherwise.</p>
+    <p>In R, the duckdb and DBI packages: the installer puts them in your R library, already compiled, on Ubuntu 20.04 to 24.04 and Debian 11 and 12, and on macOS with R from CRAN or rig; elsewhere duckdb has to compile for a while, so the installer shows the command instead. The Python console brings duckdb with it. R's duckdb keeps its extensions in <code>~/.duckdb</code> when that folder exists, shared with the DuckDB command line, and in a temporary folder for the session otherwise.</p>
   </main>
 
   <aside class="toc" aria-label="On this page"></aside>
