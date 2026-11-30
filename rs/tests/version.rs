@@ -34,7 +34,7 @@ fn the_readme_plugin_install_page_and_changelog_name_this_version() {
     assert!(read("herdr/herdr-plugin.toml").contains(&format!("version = \"{VERSION}\"")), "herdr-plugin.toml");
     let install = read("site/docs/install.html");
     assert!(install.contains(&format!("Downloading Corral {VERSION}...")), "install.html sample output");
-    assert!(install.contains(&format!("Corral {VERSION}: what it needs")), "install.html --check output");
+    assert!(install.contains(&format!("Corral {VERSION}: checking what it needs")), "install.html sample output's first line");
     assert!(read("CHANGELOG.md").contains(&format!("\n## {VERSION}\n")), "CHANGELOG.md section");
 }
 
