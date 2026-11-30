@@ -301,7 +301,7 @@ const R_CALLS: &[(Kind, &[&str])] = &[
                     "zip", "unzip", "untar", "tar", "file_move", "file_copy", "file_create", "dir_create",
                     "file_chmod", "link_create", "file_touch"]),
     (Kind::Deletes, &["file.remove", "unlink", "file_delete", "dir_delete"]),
-    (Kind::System, &["system", "system2", "shell", "shell.exec", ".Internal", ".Call", ".External", ".C", ".Fortran", "dyn.load"]),
+    (Kind::System, &["system", "system2", "shell", "shell.exec", "pipe", ".Internal", ".Call", ".External", ".C", ".Fortran", "dyn.load"]),
     (Kind::Network, &["download.file", "url", "curl", "curl_download", "curl_fetch_memory", "socketConnection"]),
     (Kind::Packages, &["install.packages", "remove.packages", "update.packages", "install_github", "install_cran", "install_local",
                        "install_version", "pkg_install"]),
@@ -317,7 +317,7 @@ const R_CALLS: &[(Kind, &[&str])] = &[
 /// the result (an assignment), not in one that only looks (head(drop_na(d))).
 const R_BIAS: &[&str] = &["na.omit", "drop_na", "complete.cases", "sample", "sample_n", "sample_frac", "slice_sample", "Winsorize",
                           "winsorize", "SMOTE", "upSample", "downSample", "ovun.sample", "impute", "kNN", "missForest",
-                          "na_interpolation", "na.approx", "na.locf", "fill"];
+                          "na_interpolation", "na.approx", "na.locf", "fill", "mice"];
 const R_BIAS_PACKAGES: &[&str] = &["mice", "missForest", "imputeTS", "simputation", "ROSE", "themis"];
 /// recipes' steps that impute, drop missing values or rebalance classes.
 const R_BIAS_STEPS: &[&str] = &["step_impute", "step_naomit", "step_smote", "step_upsample", "step_downsample", "step_rose", "step_adasyn"];
@@ -362,6 +362,10 @@ fn r_findings(code: &str) -> Findings {
     // cat(..., file = ) writes a file; cat alone prints.
     if calls_with_argument(&read.text, "cat", "file") {
         out.push((Kind::Files, "cat(file = )".into()));
+    }
+    // file("|command") runs the command, like pipe(); file("data.csv") only opens a file.
+    if !calls_with_string(&read, &[("file", 0, "description")], &|s| s.trim_start().starts_with('|')).is_empty() {
+        out.push((Kind::System, "file(\"|…\")".into()));
     }
     // Dropping, inventing or sampling data, in a statement that keeps the result.
     // SQL run from R and kept (sampled <- corral_sql("… USING SAMPLE 10%")): a sample too.
@@ -627,7 +631,10 @@ const PY_FUNCTIONS: &[(Kind, &[&str])] = &[
     (Kind::Deletes, &["os.remove", "os.unlink", "os.rmdir", "os.removedirs", "shutil.rmtree"]),
     (Kind::Files, &["os.rename", "os.renames", "os.replace", "os.mkdir", "os.makedirs", "os.chmod", "os.chown", "os.symlink",
                     "os.link", "os.truncate", "os.utime"]),
-    (Kind::System, &["os.system", "os.popen", "os.startfile", "os.fork", "os.posix_spawn", "get_ipython"]),
+    (Kind::System, &["os.system", "os.popen", "os.startfile", "os.fork", "os.posix_spawn", "os.posix_spawnp", "os.execl", "os.execle",
+                     "os.execlp", "os.execlpe", "os.execv", "os.execve", "os.execvp", "os.execvpe", "os.spawnl", "os.spawnle",
+                     "os.spawnlp", "os.spawnlpe", "os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe",
+                     "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell", "get_ipython"]),
     (Kind::Environment, &["os.chdir", "os.putenv", "os.unsetenv", "os.environ.update", "os.environ.pop", "os.environ.setdefault",
                           "os.environ.clear"]),
     (Kind::Database, &["sqlite3.connect", "create_engine"]),
@@ -638,7 +645,7 @@ const PY_FUNCTIONS: &[(Kind, &[&str])] = &[
 /// Modules any call from which counts: subprocess.run, shutil.rmtree, requests.get.
 const PY_MODULES: &[(Kind, &[&str])] = &[
     (Kind::Files, &["shutil"]),
-    (Kind::System, &["subprocess", "sh", "plumbum", "pexpect"]),
+    (Kind::System, &["subprocess", "sh", "plumbum", "pexpect", "pty"]),
     (Kind::Network, &["requests", "urllib", "httpx", "http", "socket", "aiohttp", "ftplib", "paramiko", "boto3", "botocore"]),
     (Kind::Exports, &["pyperclip", "smtplib", "yagmail"]),
     (Kind::Secrets, &["keyring"]),
@@ -1077,6 +1084,12 @@ fn read_sql(code: &str) -> (String, Vec<String>) {
 /// a sample: the call's offset in `read.text`. Strings there are blanked to "" in order,
 /// so the call's query is the string its position counts to.
 fn sampled_sql_calls(read: &Read, funcs: &[(&str, usize, &str)]) -> Vec<usize> {
+    calls_with_string(read, funcs, &|q| samples(q))
+}
+
+/// Where `func` is called with a string, as its argument at `position` or named `named`,
+/// for which `test` holds: each (func, position, named) in `funcs`.
+fn calls_with_string(read: &Read, funcs: &[(&str, usize, &str)], test: &dyn Fn(&str) -> bool) -> Vec<usize> {
     // Where each blanked string sits, once: its index is the string's.
     let placeholders: Vec<usize> = read.text.match_indices("\"\"").map(|(i, _)| i).collect();
     let query_at = |offset: usize| placeholders.binary_search(&offset).ok().and_then(|i| read.strings.get(i));
@@ -1120,7 +1133,7 @@ fn sampled_sql_calls(read: &Read, funcs: &[(&str, usize, &str)]) -> Vec<usize> {
                     _ => {}
                 }
             }
-            if query.is_some_and(|q| samples(q)) {
+            if query.is_some_and(|q| test(q)) {
                 found.push(at);
             }
         }
@@ -1341,6 +1354,20 @@ mod tests {
         assert!(kinds("f = open('w', encoding='utf-8')", "python").is_empty());
         assert_eq!(kinds("f = open('a.txt', 'w')", "python"), [Kind::Files]);
         assert_eq!(kinds("f = open(p, mode='a')", "python"), [Kind::Files]);
+        // Calls that start a program: R's pipe() and file("|…"), Python's asyncio, pty, exec and spawn.
+        assert_eq!(kinds("lines <- readLines(pipe(\"whoami\"))", "r"), [Kind::System]);
+        assert_eq!(kinds("con <- file(\"| sort notes.txt\")", "r"), [Kind::System]);
+        assert_eq!(kinds("con <- file(description = \"|ls\")", "r"), [Kind::System]);
+        assert!(kinds("con <- file(\"data.csv\")", "r").is_empty());
+        assert!(kinds("x <- read.csv(file(\"data.csv\"), sep = \"|\")", "r").is_empty());
+        assert_eq!(kinds("import asyncio\np = await asyncio.create_subprocess_shell('ls')", "python"), [Kind::System]);
+        assert_eq!(kinds("from asyncio import create_subprocess_exec as run\np = await run('ls')", "python"), [Kind::System]);
+        assert_eq!(kinds("import pty\npty.spawn('/bin/sh')", "python"), [Kind::System]);
+        assert_eq!(kinds("import os\nos.execvp('sh', ['sh'])", "python"), [Kind::System]);
+        assert_eq!(kinds("import os\nos.spawnlp(os.P_WAIT, 'ls', 'ls')", "python"), [Kind::System]);
+        // mice imputes, called with or without its package, when the result is kept.
+        assert_eq!(kinds("library(mice)\nimp <- mice(df)", "r"), [Kind::Bias]);
+        assert_eq!(kinds("imp <- mice::mice(df)", "r"), [Kind::Bias]);
         // cat with a tab before its parenthesis.
         assert_eq!(kinds("cat\t(x, file = 'log.txt')", "r"), [Kind::Files]);
         // Keeping a count or a summary isn't keeping the dropped rows.
