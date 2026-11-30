@@ -651,17 +651,87 @@ const PY_MAGICS: &[(Kind, &[&str])] = &[
     (Kind::Destroys, &["reset"]),
 ];
 
+/// Python's imports, as the names they give: `import os as o` makes o mean os, `from os
+/// import remove` makes remove mean os.remove, and `from os import *` brings every os
+/// function Corral knows by its bare name. Also the code with its import statements
+/// blanked, so that importing a function isn't taken for calling it.
+fn python_imports(text: &str) -> (Vec<(String, String)>, String) {
+    let mut aliases = Vec::new();
+    let mut body = text.to_string();
+    for statement in statements(text, true) {
+        let line = statement.trim();
+        let (module, names) = if let Some(rest) = line.strip_prefix("import ") {
+            (None, rest)
+        } else if let Some(rest) = line.strip_prefix("from ") {
+            match rest.split_once(" import ") {
+                Some((m, n)) => (Some(m.trim()), n),
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        let names = names.trim().trim_start_matches('(').trim_end_matches(')');
+        for item in names.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            let item: String = item.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (name, alias) = match item.split_once(" as ") {
+                Some((n, a)) => (n.trim(), Some(a.trim())),
+                None => (item.as_str(), None),
+            };
+            match (module, name) {
+                // A relative import (from . import x) is the project's own code.
+                (Some(m), _) if m.starts_with('.') => {}
+                (Some(m), "*") => {
+                    let prefix = format!("{m}.");
+                    for (_, list) in PY_FUNCTIONS {
+                        for full in list.iter().filter(|f| f.starts_with(&prefix)) {
+                            aliases.push((full[prefix.len()..].to_string(), full.to_string()));
+                        }
+                    }
+                }
+                (Some(m), n) => aliases.push((alias.unwrap_or(n).to_string(), format!("{m}.{n}"))),
+                (None, n) => {
+                    if let Some(a) = alias {
+                        aliases.push((a.to_string(), n.to_string()));
+                    }
+                }
+            }
+        }
+        if let Some(at) = body.find(statement.trim_start()) {
+            let blank: String = statement.trim_start().chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+            body.replace_range(at..at + statement.trim_start().len(), &blank);
+        }
+    }
+    (aliases, body)
+}
+
+/// A name with its first part read through the imports: o.remove is os.remove.
+fn resolve(aliases: &[(String, String)], name: &str) -> String {
+    let (first, rest) = name.split_once('.').map_or((name, ""), |(f, r)| (f, r));
+    match aliases.iter().rev().find(|(a, _)| a == first) {
+        Some((_, full)) if rest.is_empty() => full.clone(),
+        Some((_, full)) => format!("{full}.{rest}"),
+        None => name.to_string(),
+    }
+}
+
 fn python_findings(code: &str) -> Findings {
     let read = read_code(code, true);
     let mut out = Findings::new();
-    for (name, call) in names(&read.text) {
+    // Names as the imports make them (remove after `from os import remove` is os.remove),
+    // and not in the import statements themselves.
+    let (aliases, body) = python_imports(&read.text);
+    for (name, call) in names(&body) {
+        let name = resolve(&aliases, &name);
         let parts: Vec<&str> = name.split('.').collect();
         let last = *parts.last().unwrap_or(&"");
-        if call {
+        // A known function, called or kept to call later (f = os.remove), as in R.
+        if parts.len() > 1 || call {
             if let Some((kind, _)) = PY_FUNCTIONS.iter().find(|(_, list)| list.contains(&name.as_str())) {
                 out.push((*kind, name.clone()));
                 continue;
             }
+        }
+        if call {
             if parts.len() > 1 {
                 // df.to_csv() or df.to_json() with no destination returns the text: nothing is written.
                 if (last == "to_csv" || last == "to_json") && !names_a_destination(&read.text, last) {
@@ -1253,6 +1323,21 @@ mod tests {
         assert!(kinds("s <- dbGetQuery(con, \"SELECT * FROM t\")", "r").is_empty());
         assert_eq!(kinds("sampled <-\n  corral_sql(\"SELECT * FROM t USING SAMPLE 1%\")", "r"), [Kind::Bias]);
         assert_eq!(kinds("df.to_csv(path_or_buf\t= 'out.csv')", "python"), [Kind::Files]);
+        // Imported names and aliases are read as what they are.
+        assert_eq!(kinds("from os import remove\nremove('report.csv')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("import os as o\no.remove('a.csv')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("from shutil import rmtree as rt\nrt('build')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("from os import *\nremove('a.csv')", "python"), [Kind::Deletes]);
+        assert_eq!(kinds("import subprocess as sp\nsp.run(['ls'])", "python"), [Kind::System]);
+        assert_eq!(kinds("from subprocess import run\nrun(['ls'])", "python"), [Kind::System]);
+        assert_eq!(kinds("from requests import get\nr = get(url)", "python"), [Kind::Network]);
+        assert_eq!(kinds("from os import (\n    chdir,\n)\nchdir('..')", "python"), [Kind::Environment]);
+        // Importing alone runs nothing; everyday imports stay quiet.
+        assert!(kinds("from shutil import rmtree\nfrom os import path\np = path.join('a', 'b')", "python").is_empty());
+        assert!(kinds("import pandas as pd\nfrom pandas import read_csv\ndf = read_csv('a.csv')\nx = pd.DataFrame()", "python").is_empty());
+        // A function kept to call later counts, as in R; code written to hide one doesn't.
+        assert_eq!(kinds("f = os.remove\nf('a.csv')", "python"), [Kind::Deletes]);
+        assert!(kinds("os.__dict__['remove']('a.csv')", "python").is_empty());
         // A block comment between words keeps them apart.
         assert!(kinds("SELECT/* note */1", "sql").is_empty());
         // TABLESAMPLE as a keyword, not inside a column's name.
