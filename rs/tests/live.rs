@@ -2672,10 +2672,11 @@ fn a_refusal_tells_the_agent_why() {
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, &format!("CORRAL_REQUEST={} corral _approve", request.display())]);
-    live.wait_screen(&pane, &["r refuse, saying why"]);
+    // Its last row fits the pane: the words get shorter when it's narrow.
+    live.wait_screen(&pane, &["n refuse"]);
     std::thread::sleep(Duration::from_millis(700)); // past the popup's guard against stray keys
     live.run("herdr", &["pane", "send-text", &pane, "r"]);
-    live.wait_screen(&pane, &["Why, for the agent:"]);
+    live.wait_screen(&pane, &["Why"]);
     live.run("herdr", &["pane", "send-text", &pane, why]);
     live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
     wait_for(Duration::from_secs(10), "the popup's answer", || decision.exists());
