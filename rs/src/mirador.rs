@@ -1128,9 +1128,11 @@ pub fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
 
-    /// Mirador's scrollbars must be seen and grabbed: a table scrolls both ways. Every
-    /// scrollbar-color's thumb, in the theme's own colours, stands out from the page at 3:1
-    /// at least (WCAG's minimum for controls), and the table's bars are full width.
+    /// Mirador's scrollbars must be seen and grabbed: a table scrolls both ways. In the
+    /// theme's own colours, every thumb stands out at 3:1 at least (WCAG's minimum for
+    /// controls) from what is behind it: its track, or the page where the track is
+    /// transparent. The table's bars come from the ::-webkit-scrollbar rules (never overlay
+    /// ones), so its own scrollbar-width and scrollbar-color are auto outside Firefox.
     #[test]
     fn mirador_scrollbars_can_be_seen() {
         let page = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../mirador/index.html")).unwrap();
@@ -1144,6 +1146,7 @@ mod tests {
             let c = c.trim();
             match c.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
                 Some(name) => var(name),
+                None if c == "transparent" => var("--bg"),
                 None => c.to_string(),
             }
         };
@@ -1155,18 +1158,33 @@ mod tests {
             };
             0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
         };
-        let bg = luminance(&var("--bg"));
-        let thumbs: Vec<String> = page.match_indices("scrollbar-color:").map(|(at, m)| {
-            page[at + m.len()..].split([';', '}']).next().unwrap().split_whitespace().next().unwrap().to_string()
-        }).collect();
-        assert!(!thumbs.is_empty());
-        for thumb in thumbs {
-            let l = luminance(&color(&thumb));
-            let contrast = (l.max(bg) + 0.05) / (l.min(bg) + 0.05);
-            assert!(contrast >= 3.0, "a scrollbar thumb ({thumb}) stands out from the page only {contrast:.2}:1");
+        let contrast = |a: &str, b: &str| {
+            let (la, lb) = (luminance(&color(a)), luminance(&color(b)));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+        let declared = |prop: &str| -> Vec<String> {
+            page.match_indices(prop).map(|(at, m)| page[at + m.len()..].split([';', '}']).next().unwrap().trim().to_string()).collect()
+        };
+        // scrollbar-color: thumb track (auto leaves it to the ::-webkit-scrollbar rules).
+        let pairs: Vec<String> = declared("scrollbar-color:").into_iter().filter(|v| v != "auto").collect();
+        assert!(!pairs.is_empty());
+        for pair in pairs {
+            let mut it = pair.split_whitespace();
+            let (thumb, track) = (it.next().unwrap(), it.next().unwrap_or("transparent"));
+            let c = contrast(thumb, track);
+            assert!(c >= 3.0, "a scrollbar thumb ({thumb} on {track}) stands out only {c:.2}:1");
         }
+        // The ::-webkit-scrollbar rules: the thumb against its track.
+        let background = |selector: &str| -> String {
+            let at = page.find(selector).unwrap_or_else(|| panic!("no {selector}"));
+            let rule = &page[at..page[at..].find('}').unwrap() + at];
+            rule[rule.find("background:").unwrap() + 11..].split(';').next().unwrap().trim().to_string()
+        };
+        let (thumb, track) = (background("::-webkit-scrollbar-thumb {"), background("::-webkit-scrollbar-track,"));
+        let c = contrast(&thumb, &track);
+        assert!(c >= 3.0, "the ::-webkit-scrollbar thumb ({thumb} on {track}) stands out only {c:.2}:1");
         let grid = page.lines().find(|l| l.contains(".grid,") && l.contains("scrollbar-width")).expect("the table's scrollbar rule");
-        assert!(grid.contains("scrollbar-width: auto"), "{grid}");
+        assert!(grid.contains("scrollbar-width: auto") && grid.contains("scrollbar-color: auto"), "{grid}");
     }
 
 
