@@ -143,7 +143,7 @@ fn tools() -> PathBuf {
     data().join("corral/tools")
 }
 
-fn manifest() -> PathBuf {
+pub(crate) fn manifest() -> PathBuf {
     state().join("corral/install.json")
 }
 
@@ -1071,6 +1071,16 @@ fn bring_rig() -> Option<PathBuf> {
 /// update keeps that, written out, instead of loosening it unasked.
 /// Returns whether the install record may say this installation runs balanced by default
 /// (`agents_default`): not while one from before balanced still has its ask unsaved.
+/// The version an update to `version` came from, for its release notes (corral news):
+/// the one in the record before, when it is another; a repair of the same version keeps
+/// what that record had, and a fresh install has none.
+fn updated_from<'a>(before: &'a Value, version: &str) -> Option<&'a str> {
+    match before.get("version").str() {
+        Some(v) if v != version => Some(v),
+        _ => before.get("updated_from").str(),
+    }
+}
+
 fn keep_approvals(before: &Value) -> bool {
     let mut cfg = env::config();
     let legacy = before.get("version").str().is_some() && before.get("agents_default").is_null();
@@ -2347,6 +2357,9 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     let settled = keep_approvals(&before_for_approvals);
     let mut done = Value::obj();
     done.set("version", VERSION.into());
+    if let Some(v) = updated_from(&before, VERSION) {
+        done.set("updated_from", v.into());
+    }
     // Installs from here on start balanced: keeps_ask leaves their updates alone. One from
     // before whose ask couldn't be saved (unreadable settings) keeps its old record.
     if settled {
@@ -2425,6 +2438,10 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     println!("  {n}. {}", trf!("Go to a project folder and type {bold}corral{off}: herdr opens with the agent, the script, the console (R or Python, as the project is) and the variables.",
                                "Entra a la carpeta de un proyecto y escribe {bold}corral{off}: herdr se abre con el agente, el script, la consola (R o Python, según el proyecto) y las variables."));
     println!("  {}. {}", n + 1, trf!("{bold}ctrl+b space{off} shows every shortcut.", "{bold}ctrl+b space{off} muestra todos los atajos."));
+    if before.get("version").str().is_some_and(|v| as_tuple(v) < as_tuple(VERSION)) {
+        println!("  {}", trf!("What's new in {VERSION} opens the next time you open Corral; {bold}corral news{off} shows it again.",
+                              "Las novedades de la {VERSION} se abren la próxima vez que abras Corral; {bold}corral news{off} las vuelve a mostrar."));
+    }
     if let Some(why) = R_NOT_READY.get() {
         println!("  {}", trf!("R isn't ready in Corral yet: {why}. Python and SQL are. To try again: {bold}corral install{off} (what R and rig said: {})",
                               "R todavía no está listo en Corral: {why}. Python y SQL sí. Para reintentarlo: {bold}corral install{off} (lo que dijeron R y rig: {})", short(&r_log())));
@@ -3099,6 +3116,18 @@ mod tests {
         // A reinstall or update of an installation that started balanced stays balanced.
         let balanced = json::parse(r#"{"version":"0.3.3","agents_default":"balanced"}"#).unwrap();
         assert!(!keeps_ask(&balanced, &json::parse("{}").unwrap()), "a balanced install turned to ask");
+    }
+
+    /// The record keeps where an update came from, through a repair of the same
+    /// version; a fresh install has nothing to show news since.
+    #[test]
+    fn an_update_records_the_version_it_came_from() {
+        let before = |s: &str| json::parse(s).unwrap();
+        assert_eq!(updated_from(&before(r#"{"version":"0.3.5"}"#), "0.3.6"), Some("0.3.5"));
+        assert_eq!(updated_from(&before(r#"{"version":"0.3.6","updated_from":"0.3.5"}"#), "0.3.6"), Some("0.3.5"));
+        assert_eq!(updated_from(&before(r#"{"version":"0.3.6","updated_from":"0.3.4"}"#), "0.3.7"), Some("0.3.6"));
+        assert_eq!(updated_from(&Value::obj(), "0.3.6"), None);
+        assert_eq!(updated_from(&before(r#"{"version":"0.3.6"}"#), "0.3.6"), None);
     }
 
     /// A program of yours gets the command that updates it, by where it lives.

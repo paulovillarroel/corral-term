@@ -18,6 +18,7 @@ mod json;
 mod layout;
 mod lsp;
 mod mirador;
+mod news;
 mod os;
 mod plots;
 mod profile;
@@ -72,6 +73,7 @@ Setup
   doctor       checks that everything is in order
   install      checks the requirements and repairs the installation (--check)
   update       installs the latest version (--check only says if there is one)
+  news         what's new: the release notes since the version you had
   uninstall    removes Corral from herdr, R, the editor and your agents
 ";
 
@@ -109,6 +111,7 @@ Instalación y ajustes
   doctor       revisa que esté todo en orden
   install      revisa los requisitos y repara la instalación (--check)
   update       instala la última versión (--check solo dice si hay una)
+  news         las novedades: las notas de las versiones desde la que tenías
   uninstall    quita Corral de herdr, R, el editor y tus agentes
 ";
 
@@ -178,6 +181,9 @@ fn main() {
         Some("update") => install::cmd_update(rest, false),
         Some("_update") => install::cmd_update(rest, true),
         Some("_update-check") => install::cmd_update_check(),
+        Some("news") => news::run(rest),
+        Some("_news") => news::popup(),
+        Some("_news-due") => news::run_due(rest),
         Some("config") => theme::cmd_config(rest),
         Some("--version" | "-V") => {
             println!("corral {} ({})", env!("CARGO_PKG_VERSION"), env::repo().display());
