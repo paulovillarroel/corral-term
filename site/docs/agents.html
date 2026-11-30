@@ -132,7 +132,7 @@
     <tr><td>0</td><td>It ran without errors.</td></tr>
     <tr><td>1</td><td>Error. The message is the last line; statements before the failing one already ran.</td></tr>
     <tr><td>2</td><td>The console was still busy after <code>--wait-idle</code>, it had a half-typed line, or <code>--timeout</code> ran out (the code may still be running); another request kept the console longer than both together; the request expired before the console reached it; or an option is unknown.</td></tr>
-    <tr><td>3</td><td>Nothing ran: agents can't run code (<code>agents off</code>), you refused the request, or it couldn't be approved (no answer within 5 minutes).</td></tr>
+    <tr><td>3</td><td>Nothing ran: agents can't run code (<code>agents off</code>), you refused the request (with <kbd>r</kbd>, the agent also gets why, in your words, on the line after the refusal), or it couldn't be approved (no answer within 5 minutes).</td></tr>
     </tbody>
     </table>
 
