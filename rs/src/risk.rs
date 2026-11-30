@@ -257,8 +257,9 @@ fn is_url(s: &str) -> bool {
 /// words Corral hides values by (secret_name in r/corral.R, SECRET_NAME in Python).
 fn is_secret_name(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
+    // The same names as secret_name in r/corral.R and SECRET_NAME in py/corral_py.py.
     ["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "api.key", "access_key", "access-key", "accesskey",
-     "private_key", "private-key", "credential", "bearer"].iter().any(|w| s.contains(w))
+     "access.key", "private_key", "private-key", "privatekey", "private.key", "credential", "bearer"].iter().any(|w| s.contains(w))
 }
 
 /// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
@@ -1365,6 +1366,9 @@ mod tests {
         assert_eq!(kinds("import pty\npty.spawn('/bin/sh')", "python"), [Kind::System]);
         assert_eq!(kinds("import os\nos.execvp('sh', ['sh'])", "python"), [Kind::System]);
         assert_eq!(kinds("import os\nos.spawnlp(os.P_WAIT, 'ls', 'ls')", "python"), [Kind::System]);
+        // A key's name written in one word, as R's and Python's own patterns read it.
+        assert_eq!(kinds("k <- Sys.getenv(\"PRIVATEKEY\")", "r"), [Kind::Secrets]);
+        assert_eq!(kinds("import os\nk = os.environ['AWS_ACCESS.KEY']", "python"), [Kind::Secrets]);
         // mice imputes, called with or without its package, when the result is kept.
         assert_eq!(kinds("library(mice)\nimp <- mice(df)", "r"), [Kind::Bias]);
         assert_eq!(kinds("imp <- mice::mice(df)", "r"), [Kind::Bias]);
