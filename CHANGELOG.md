@@ -4,9 +4,9 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## 0.3.4
 
-The balanced profile reads Python's imports: a function brought in by name or through an alias still asks.
+The balanced profile reads Python's imports within each request: a function brought in by name or through an alias still asks when the same request imports and calls it.
 
-- **The balanced profile reads Python's imports.** A function brought in by name (`from os import remove`, `from subprocess import run`), through an alias (`import os as o`, `from shutil import rmtree as rt`) or with `from os import *` is read as what it is, so deleting a file, running a command or reaching the network still asks. So does keeping one of those functions in a variable to call later (`f = os.remove`), as R's check already did. Importing alone runs nothing and doesn't ask. The check still reads the code, so code written to hide a call can get past it; `standard` and `sensitive` ask for every request.
+- **The balanced profile reads Python's imports.** A function brought in by name (`from os import remove`, `from subprocess import run`), through an alias (`import os as o`, `from shutil import rmtree as rt`) or with `from os import *` is read as what it is, so deleting a file, running a command or reaching the network still asks. So does keeping one of those functions in a variable to call later (`f = os.remove`), as R's check already did. Importing alone runs nothing and doesn't ask. It reads each request on its own: a name imported in an earlier request (`from os import remove`, then `remove(...)` later) isn't known there. The check still reads the code, so code written to hide a call can get past it; `standard` and `sensitive` ask for every request.
 
 ## 0.3.3
 
