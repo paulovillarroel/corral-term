@@ -227,8 +227,12 @@ impl Border {
         self.cleanup.retain(|p| target == Some(p.as_str())
             || !matches!(report(&ask(p, None)), Report::Done | Report::Gone | Report::Unsupported));
         let Some(w) = want else { return false };
+        // Another source wrote its title over this one: it isn't replaced, not even when the
+        // details change, and the header keeps them.
+        let overwritten = self.titled.as_ref()
+            .is_some_and(|(_, mine)| shown.is_some_and(|s| !s.is_empty() && s != mine));
         let mut taken = false;
-        if self.titled.as_ref() != Some(w) {
+        if self.titled.as_ref() != Some(w) && !overwritten {
             match report(&ask(&w.0, Some(&w.1))) {
                 Report::Done => {
                     self.cleanup.retain(|p| *p != w.0);
@@ -236,6 +240,8 @@ impl Border {
                     taken = true;
                 }
                 Report::Unsupported => self.no_titles = true,
+                // The request may have reached herdr: the pane stays to take back.
+                Report::Retry if !self.cleanup.contains(&w.0) => self.cleanup.push(w.0.clone()),
                 Report::Gone | Report::Retry => {}
             }
         }
@@ -246,7 +252,9 @@ impl Border {
 
     /// Every title this pane gave, to take back when it closes.
     fn all(&self) -> Vec<String> {
-        self.titled.iter().map(|(p, _)| p.clone()).chain(self.cleanup.iter().cloned()).collect()
+        let mut all: Vec<String> = self.titled.iter().map(|(p, _)| p.clone()).collect();
+        all.extend(self.cleanup.iter().filter(|p| !all.contains(p)).cloned().collect::<Vec<_>>());
+        all
     }
 }
 
@@ -289,13 +297,48 @@ fn tilde(path: &str) -> String {
     }
 }
 
+/// The longest title herdr keeps (0.9.5): longer ones are cut there.
+const TITLE_MAX: usize = 80;
+
+/// A title as herdr keeps it: without control characters or spaces at either end, and at
+/// most TITLE_MAX characters. Comparing with what herdr shows needs the same string.
+fn as_herdr_keeps(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+    clean.trim().chars().take(TITLE_MAX).collect()
+}
+
+/// `folder` in at most `room` characters: its last parts, after "…/" ("~/…/" in your
+/// home), as many as fit; the end of its last part if not even that fits.
+fn shorten(folder: &str, room: usize) -> String {
+    let len = |s: &str| s.chars().count();
+    if len(folder) <= room {
+        return folder.to_string();
+    }
+    let lead = if folder.starts_with("~/") { "~/…/" } else { "…/" };
+    let parts: Vec<&str> = folder.trim_start_matches("~/").split('/').filter(|p| !p.is_empty()).collect();
+    for keep in (1..parts.len()).rev() {
+        let tail = format!("{lead}{}", parts[parts.len() - keep..].join("/"));
+        if len(&tail) <= room {
+            return tail;
+        }
+    }
+    let last = parts.last().copied().unwrap_or(folder);
+    let take = room.saturating_sub(1);
+    format!("…{}", last.chars().skip(len(last).saturating_sub(take)).collect::<String>())
+}
+
 /// What the agent pane's border says: the agent (herdr shows this title in place of the
-/// agent's name), the profile in effect, the console's language and the project's folder.
+/// agent's name), the profile in effect, the console's language and the project's folder,
+/// shortened from its start so the title fits in what herdr keeps.
 fn border_title(agent: Option<&str>, profile: &str, meta: &Value, folder: &str) -> String {
     let folder = tilde(meta.get("cwd").str().unwrap_or(folder));
     let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown(profile));
-    [agent.map(String::from), Some(profile), language(meta), Some(folder)].into_iter().flatten()
-        .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+    let head = [agent.map(String::from), Some(profile), language(meta)].into_iter().flatten()
+        .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    let room = TITLE_MAX.saturating_sub(head.chars().count() + 3);
+    let folder = as_herdr_keeps(&folder);
+    let title = if folder.is_empty() || room < 8 { head } else { format!("{head} · {}", shorten(&folder, room)) };
+    as_herdr_keeps(&title)
 }
 
 /// Closing the variables pane takes its details out of the agent's border, which shows
@@ -1004,7 +1047,7 @@ mod tests {
                     return Err(e.clone());
                 }
                 match text {
-                    Some(t) => shows.insert(pane.to_string(), t.to_string()),
+                    Some(t) => shows.insert(pane.to_string(), as_herdr_keeps(t)),
                     None => shows.remove(pane),
                 };
                 Ok(Value::obj())
@@ -1035,9 +1078,11 @@ mod tests {
         h.fail.insert("B".into(), "busy".into());
         assert!(!h.step(&mut b, Some(("B", "sensitive"))));
         assert_eq!(h.take(), ["A=-", "B=sensitive"]);
-        // Back to A: set fresh, though A showed that text before.
+        // Back to A: set fresh, though A showed that text before; B's set, whose answer
+        // didn't say it was taken, is taken back.
+        h.fail.clear();
         assert!(h.step(&mut b, Some(("A", "sensitive"))));
-        assert_eq!(h.take(), ["A=sensitive"]);
+        assert_eq!(h.take(), ["B=-", "A=sensitive"]);
         // No target: cleared; a clear herdr didn't take is asked again; a gone pane, not.
         h.fail.insert("A".into(), "busy".into());
         assert!(!h.step(&mut b, None));
@@ -1071,8 +1116,8 @@ mod tests {
     }
 
     /// herdr stops showing the title it took (another variables pane cleared it): it is
-    /// set again. Another source's title shown there isn't fought over: the header keeps
-    /// the details.
+    /// set again. Another source's title shown there isn't fought over, not even when the
+    /// details change: the header keeps them.
     #[test]
     fn a_title_cleared_elsewhere_is_set_again() {
         let (mut b, mut h) = (Border::default(), Fake::new());
@@ -1082,7 +1127,48 @@ mod tests {
         assert_eq!(h.take(), ["A=x", "A=x"]);
         h.shows.insert("A".into(), "another source".into());
         assert!(!h.step(&mut b, Some(("A", "x"))));
+        assert!(!h.step(&mut b, Some(("A", "x2"))));
         assert!(h.take().is_empty(), "it fought over the title");
+    }
+
+    /// A title set whose answer was lost may be on the pane: it is taken back when the
+    /// target moves on.
+    #[test]
+    fn a_set_without_an_answer_is_taken_back() {
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        h.fail.insert("A".into(), "couldn't talk to herdr: timed out".into());
+        assert!(!h.step(&mut b, Some(("A", "x"))));
+        assert_eq!(b.all(), ["A"]);
+        h.fail.clear();
+        assert!(!h.step(&mut b, None));
+        assert_eq!(h.take(), ["A=x", "A=-"]);
+        assert!(b.all().is_empty());
+    }
+
+    /// The title fits in what herdr keeps (80 characters), the folder shortened from its
+    /// start; the one cached is the one herdr shows, so the border holds.
+    #[test]
+    fn the_title_fits_what_herdr_keeps() {
+        let home = env::home().to_string_lossy().to_string();
+        let long = json::parse(&format!(r#"{{"id":"s1","lang":"r","r_version":"4.6.1","cwd":"{home}/workspace/minsal/validacion-modelo-oncologico"}}"#)).unwrap();
+        let t = border_title(Some("claude"), "balanced", &long, "/x");
+        assert!(t.chars().count() <= TITLE_MAX, "{t}");
+        assert!(t.ends_with("~/…/minsal/validacion-modelo-oncologico") || t.ends_with("…/validacion-modelo-oncologico"), "{t}");
+        let deep = json::parse(r#"{"id":"s1","lang":"r","r_version":"4.6.1","cwd":"/data/projects/oncology/analysis/longitudinal-survival-models/run-2026"}"#).unwrap();
+        let t = border_title(Some("claude"), "sensitive", &deep, "/x");
+        assert!(t.chars().count() <= TITLE_MAX && t.ends_with("/run-2026"), "{t}");
+        // One part longer than the room: its end.
+        let one = format!("/{}", "a".repeat(100));
+        assert_eq!(shorten(&one, 20).chars().count(), 20);
+        assert!(shorten(&one, 20).starts_with('…'));
+        assert_eq!(shorten("~/a/b", 80), "~/a/b");
+        assert_eq!(as_herdr_keeps(&"x".repeat(81)).chars().count(), 80);
+        assert_eq!(as_herdr_keeps("  tab\there  "), "tabhere");
+        // Through a herdr that keeps 80 characters, the long title holds the border.
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        let t = border_title(Some("claude"), "balanced", &long, "/x");
+        assert!(h.step(&mut b, Some(("A", &t))));
+        assert!(h.step(&mut b, Some(("A", &t))), "the header came back: herdr shows another string");
     }
 
     /// An older herdr without titles is asked once, and the details stay in the header.
