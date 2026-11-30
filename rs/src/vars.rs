@@ -151,8 +151,10 @@ struct Viewer {
     /// (the sensitive profile has no daily check): the same row says so.
     remind: Option<u64>,
     newer_at: Instant,
-    /// The security profile this session runs under (crate::profile), in the header.
+    /// The security profile this session runs under (crate::profile), in the header, and
+    /// when Corral's settings last changed (where the profiles live), to follow a change.
     profile: &'static str,
+    settings_seen: f64,
 }
 
 impl Viewer {
@@ -484,6 +486,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         tab: 0, tab_chosen: false, sel: 0, top: 0, query: String::new(), typing: false, status: String::new(),
         tab_spans: Vec::new(), row_items: Vec::new(), colors: Colors::load(), theme_asked: None,
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
+        settings_seen: mtime(&crate::theme::corral_config_file()),
     };
     v.load();
     v.profile = v.current_profile();
@@ -509,8 +512,18 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         let Some(key) = key else {
             if last_check.elapsed() >= Duration::from_secs(1) {
                 last_check = Instant::now();
-                let mut changed = v.load();
+                let loaded = v.load();
+                let mut changed = loaded;
                 changed |= v.palette_changed();
+                // The profile follows a change at once: the settings (a profile, from the
+                // palette or corral profile) or the session (it moved, or was marked sensitive).
+                let settings = mtime(&crate::theme::corral_config_file());
+                if loaded || settings != v.settings_seen {
+                    v.settings_seen = settings;
+                    let profile = v.current_profile();
+                    changed |= profile != v.profile;
+                    v.profile = profile;
+                }
                 // The language switched (corral config language): draw in the new one.
                 if crate::i18n::es() != spanish {
                     spanish = !spanish;
@@ -526,7 +539,8 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
                     let remind = crate::install::check_reminder();
                     changed |= remind != v.remind;
                     v.remind = remind;
-                    // The profile too: a setting or a project's profile may have changed.
+                    // The profile too, for what the settings' file doesn't show (the session's
+                    // folder, from the process itself).
                     let profile = v.current_profile();
                     changed |= profile != v.profile;
                     v.profile = profile;

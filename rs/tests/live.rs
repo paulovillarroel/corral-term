@@ -618,6 +618,21 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(kept, "the unreadable settings weren't kept beside the new ones");
 }
 
+/// The variables pane names the profile in effect, and follows a change at once: from the
+/// palette or `corral profile`, with nothing run in the console in between.
+#[test]
+#[ignore]
+fn the_pane_follows_a_profile_change_at_once() {
+    let live = Live::start("paneprofile");
+    live.wait_screen(&live.vars, &["profile: open"]);
+    for (name, shown) in [("balanced", "profile: balanced"), ("standard", "profile: standard"), ("balanced", "profile: balanced")] {
+        live.config(&format!(r#"{{"agents":"{}","update_check":"off"}}"#, if name == "balanced" { "balanced" } else { "ask" }));
+        let start = Instant::now();
+        live.wait_screen(&live.vars, &[shown]);
+        assert!(start.elapsed() < Duration::from_secs(3), "the pane took {:?} to show {shown}", start.elapsed());
+    }
+}
+
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
 /// is: deleting a file still asks in the balanced profile, refused it doesn't run.
 #[test]
