@@ -778,6 +778,13 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         }
     }
     confirm_if_loosened(&cfg, key, value)?;
+    // Answering can take minutes: start from the settings as they are now, so a change made
+    // meanwhile (in the palette, say) stays, and ask again if the rule moved since.
+    let fresh = env::config();
+    if loosens(&fresh, key, value) != loosens(&cfg, key, value) {
+        confirm_if_loosened(&fresh, key, value)?;
+    }
+    let mut cfg = env::config();
     cfg.set(key, value.as_str().into());
     write_config(&cfg);
     // Off means no copy on disk: those of consoles that have ended go now, and each

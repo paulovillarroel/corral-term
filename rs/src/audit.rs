@@ -240,6 +240,10 @@ fn digest(title: &str, entries: &[&Value]) -> String {
             out += &trf!("  {by_allowance} request(s) ran without asking because of it\n",
                          "  {by_allowance} petición(es) corrieron sin preguntar por eso\n");
         }
+    } else if by_allowance > 0 {
+        // Allowed before this period (yesterday, say), used in it.
+        out += &trf!("\n{by_allowance} request(s) ran without asking because writing files was allowed for the session earlier\n",
+                     "\n{by_allowance} petición(es) corrieron sin preguntar porque antes se autorizó escribir archivos en la sesión\n");
     }
     // Your decisions, the latest ones, each with why it asked and its code's first line.
     const SHOWN: usize = 12;

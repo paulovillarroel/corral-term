@@ -597,7 +597,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         o.why = why.clone();
         match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer) {
             Ok(Approval::Run) => {}
-            Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer) {
+            Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer, o.session_started) {
                 // The request runs either way (the user said yes); only a saved grant is recorded.
                 Ok(()) => o.granted = offer.iter().map(|k| k.to_string()).collect(),
                 Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
