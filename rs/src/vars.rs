@@ -203,12 +203,13 @@ struct Border {
 }
 
 impl Border {
-    /// Move the border toward `want` (None: no border anywhere). A title left on another
+    /// Move the border toward `want` (None: no border anywhere), given the title herdr
+    /// shows on `want`'s pane now (`shown`, from its pane list). A title left on another
     /// pane is taken back first, and kept to take back on the next step if herdr didn't;
     /// then `want` is set, if herdr doesn't show it already. `ask(pane, Some(text))` sets
     /// a title and `ask(pane, None)` clears it. True only when herdr shows `want`, so the
     /// header keeps the details while a change waits.
-    fn step(&mut self, want: Option<&Title>, ask: &mut dyn FnMut(&str, Option<&str>) -> Result<Value, String>) -> bool {
+    fn step(&mut self, want: Option<&Title>, shown: Option<&str>, ask: &mut dyn FnMut(&str, Option<&str>) -> Result<Value, String>) -> bool {
         if self.no_titles {
             return false;
         }
@@ -216,18 +217,31 @@ impl Border {
         if let Some((old, _)) = self.titled.take_if(|(p, _)| target != Some(p.as_str())) {
             self.cleanup.push(old);
         }
-        // The target itself is never cleared: it gets its title below, which replaces any.
-        self.cleanup.retain(|p| target != Some(p.as_str()));
-        self.cleanup.retain(|p| !matches!(report(&ask(p, None)), Report::Done | Report::Gone | Report::Unsupported));
+        // herdr no longer shows the title it took (another variables pane cleared it, herdr
+        // started again): set it again.
+        if self.titled.is_some() && shown.is_none_or(str::is_empty) {
+            self.titled = None;
+        }
+        // The target isn't cleared: its title, set below, replaces any. It stays here to
+        // take back until herdr takes that title.
+        self.cleanup.retain(|p| target == Some(p.as_str())
+            || !matches!(report(&ask(p, None)), Report::Done | Report::Gone | Report::Unsupported));
         let Some(w) = want else { return false };
+        let mut taken = false;
         if self.titled.as_ref() != Some(w) {
             match report(&ask(&w.0, Some(&w.1))) {
-                Report::Done => self.titled = Some(w.clone()),
+                Report::Done => {
+                    self.cleanup.retain(|p| *p != w.0);
+                    self.titled = Some(w.clone());
+                    taken = true;
+                }
                 Report::Unsupported => self.no_titles = true,
                 Report::Gone | Report::Retry => {}
             }
         }
-        self.titled.as_ref() == Some(w)
+        // Another source's title, if herdr shows that one instead, isn't fought over: the
+        // header keeps the details.
+        self.titled.as_ref() == Some(w) && (taken || shown == Some(w.1.as_str()))
     }
 
     /// Every title this pane gave, to take back when it closes.
@@ -367,7 +381,9 @@ impl Viewer {
     fn update_title(&mut self) -> bool {
         let before = self.bordered;
         let want = self.wanted_title();
-        self.bordered = self.border.step(want.as_ref(), &mut ask_herdr);
+        let shown = want.as_ref().and_then(|(pane, _)| self.panes.iter().find(|p| herdr::pane_id(p) == pane))
+            .and_then(|p| p.get("title").str()).map(String::from);
+        self.bordered = self.border.step(want.as_ref(), shown.as_deref(), &mut ask_herdr);
         before != self.bordered
     }
 
@@ -966,22 +982,32 @@ mod tests {
         assert_eq!(report(&Err(old.into())), Report::Unsupported);
     }
 
-    /// A stand-in for herdr: records each request, answers from `fail` (pane → error).
+    /// A stand-in for herdr: records each request, answers from `fail` (pane → error),
+    /// and keeps the title each pane shows, as its pane list would give it.
     struct Fake {
         calls: Vec<String>,
         fail: std::collections::HashMap<String, String>,
+        shows: std::collections::HashMap<String, String>,
     }
 
     impl Fake {
         fn new() -> Fake {
-            Fake { calls: Vec::new(), fail: Default::default() }
+            Fake { calls: Vec::new(), fail: Default::default(), shows: Default::default() }
         }
         fn step(&mut self, b: &mut Border, want: Option<(&str, &str)>) -> bool {
             let want = want.map(|(p, t)| (p.to_string(), t.to_string()));
-            let (calls, fail) = (&mut self.calls, &self.fail);
-            b.step(want.as_ref(), &mut |pane, text| {
+            let shown = want.as_ref().and_then(|(p, _)| self.shows.get(p)).cloned();
+            let (calls, fail, shows) = (&mut self.calls, &self.fail, &mut self.shows);
+            b.step(want.as_ref(), shown.as_deref(), &mut |pane, text| {
                 calls.push(format!("{pane}={}", text.unwrap_or("-")));
-                fail.get(pane).map_or(Ok(Value::obj()), |e| Err(e.clone()))
+                if let Some(e) = fail.get(pane) {
+                    return Err(e.clone());
+                }
+                match text {
+                    Some(t) => shows.insert(pane.to_string(), t.to_string()),
+                    None => shows.remove(pane),
+                };
+                Ok(Value::obj())
             })
         }
         fn take(&mut self) -> Vec<String> {
@@ -1033,6 +1059,30 @@ mod tests {
         assert!(h.step(&mut b, Some(("C", "x"))));
         assert_eq!(h.take(), ["C=x", "C=-", "D=x", "D=-", "C=x"]);
         assert_eq!(b.all(), ["C"]);
+        // C's clear and its new title both refused, then no target: C is still taken back.
+        h.fail.insert("C".into(), "busy".into());
+        assert!(h.step(&mut b, Some(("E", "x"))));
+        assert!(!h.step(&mut b, Some(("C", "y"))));
+        assert!(b.all().contains(&"C".to_string()), "C was forgotten: {:?}", b.all());
+        h.fail.clear();
+        assert!(!h.step(&mut b, None));
+        assert!(!h.shows.contains_key("C"), "C kept its old title");
+        assert!(b.all().is_empty());
+    }
+
+    /// herdr stops showing the title it took (another variables pane cleared it): it is
+    /// set again. Another source's title shown there isn't fought over: the header keeps
+    /// the details.
+    #[test]
+    fn a_title_cleared_elsewhere_is_set_again() {
+        let (mut b, mut h) = (Border::default(), Fake::new());
+        assert!(h.step(&mut b, Some(("A", "x"))));
+        h.shows.remove("A");
+        assert!(h.step(&mut b, Some(("A", "x"))));
+        assert_eq!(h.take(), ["A=x", "A=x"]);
+        h.shows.insert("A".into(), "another source".into());
+        assert!(!h.step(&mut b, Some(("A", "x"))));
+        assert!(h.take().is_empty(), "it fought over the title");
     }
 
     /// An older herdr without titles is asked once, and the details stay in the header.
