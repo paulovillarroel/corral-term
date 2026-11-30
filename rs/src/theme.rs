@@ -637,6 +637,31 @@ fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
     }
 }
 
+/// Apply `changes` (key, value) once the user has approved every loosening among them, as
+/// the settings are when they are saved. Answering can take minutes: after each answer the
+/// settings are read again, and a loosening the user hasn't approved (a rule changed
+/// meanwhile, from the palette say) asks again. What else changed meanwhile stays.
+pub(crate) fn apply_confirmed(changes: &[(&str, &str)]) -> Result<(), String> {
+    let mut approved: Vec<(String, String, String)> = Vec::new();
+    loop {
+        let mut cfg = env::config();
+        let pending: Vec<(&str, &str, String, String)> = changes.iter()
+            .filter_map(|&(k, v)| loosens(&cfg, k, v).map(|(from, to)| (k, v, from, to)))
+            .filter(|(k, _, from, to)| !approved.iter().any(|(ak, af, at)| ak == k && af == from && at == to))
+            .collect();
+        if pending.is_empty() || by_the_user() {
+            for &(k, v) in changes {
+                cfg.set(k, v.into());
+            }
+            return try_write_config(&cfg).map_err(|e| trf!("couldn't save the settings: {e}", "no pude guardar los ajustes: {e}"));
+        }
+        for (k, v, from, to) in pending {
+            confirm_if_loosened(&cfg, k, v)?;
+            approved.push((k.to_string(), from, to));
+        }
+    }
+}
+
 /// Loosening the harness from an agent's pane, or a shell without a terminal, waits
 /// for the user's approval in a popup; from the palette or the user's own terminal
 /// it doesn't. Tightening never asks.
@@ -713,10 +738,8 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
             return Err(tr("audit_days takes a number of days (1 or more) or forever",
                           "audit_days acepta un número de días (1 o más) o forever").into());
         }
-        confirm_if_loosened(&cfg, key, value)?;
-        cfg.set(key, value.as_str().into());
-        write_config(&cfg);
-        crate::audit::prune(); // what is older goes now
+        apply_confirmed(&[(key.as_str(), value.as_str())])?;
+        crate::audit::prune(); // what is older goes now, once the setting is saved
         if let Some((title, body)) = meaning_of(key, value) {
             say(&title, &body);
         }
@@ -777,16 +800,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
             return Err(trf!("{key} takes: {}", "{key} acepta: {}", v.join(", ")));
         }
     }
-    confirm_if_loosened(&cfg, key, value)?;
-    // Answering can take minutes: start from the settings as they are now, so a change made
-    // meanwhile (in the palette, say) stays, and ask again if the rule moved since.
-    let fresh = env::config();
-    if loosens(&fresh, key, value) != loosens(&cfg, key, value) {
-        confirm_if_loosened(&fresh, key, value)?;
-    }
-    let mut cfg = env::config();
-    cfg.set(key, value.as_str().into());
-    write_config(&cfg);
+    apply_confirmed(&[(key.as_str(), value.as_str())])?;
     // Off means no copy on disk: those of consoles that have ended go now, and each
     // running console deletes its own at its next command. What can't be deleted is said.
     let left = if key == "checkpoints" && value == "off" {
