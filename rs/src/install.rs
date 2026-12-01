@@ -2113,8 +2113,12 @@ fn r_log() -> PathBuf {
 /// None when it can't be made private (one another user owns, say): then nothing is kept.
 fn open_private_log(log: &Path) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    // One made before this version may be readable by others, and a reader that opened it
+    // then would still see what is added: it is replaced by a new file instead.
+    if std::fs::symlink_metadata(log).is_ok_and(|m| m.permissions().mode() & 0o077 != 0 || !m.is_file()) {
+        std::fs::remove_file(log).ok()?;
+    }
     let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log).ok()?;
-    // One made before this version may be readable by others.
     f.set_permissions(std::fs::Permissions::from_mode(0o600)).ok()?;
     Some(f)
 }
@@ -3634,8 +3638,19 @@ mod tests {
         let log = dir.join("install-r.log");
         std::fs::write(&log, "old\n").unwrap();
         std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(open_private_log(&log).is_some());
+        let open_before = std::fs::File::open(&log).unwrap();
+        use std::io::Write;
+        let mut f = open_private_log(&log).unwrap();
+        writeln!(f, "new").unwrap();
         assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+        // A new file: what is added doesn't reach one opened while the old was readable.
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut &open_before, &mut seen).unwrap();
+        assert_eq!(seen, "old\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "new\n");
+        // A private one is kept and added to.
+        assert!(open_private_log(&log).is_some());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "new\n");
         let fresh = dir.join("new.log");
         assert!(open_private_log(&fresh).is_some());
         assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
