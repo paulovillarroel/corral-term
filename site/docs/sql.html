@@ -93,7 +93,7 @@ GROUP BY ALL;</code></pre>
     </ul>
 
     <h2 id="agents">Agents</h2>
-    <p>Agents run SQL with <code>corral eval --lang sql</code>, through the same <a href="agents.html#the-agent-harness">harness</a> as R and Python: it follows your profile (with <code>balanced</code>, the default, it asks only for SQL that changes something, such as <code>CREATE</code>, <code>DROP</code> or <code>COPY</code>, reads from a URL, or samples; with <code>ask</code>, before every request), the audit log records it, and the limits you set on what agents see apply. Corral's skill tells them to prefer it for joins and aggregations over big tables.</p>
+    <p>Agents run SQL with <code>corral eval --lang sql</code>, through the same <a href="agents.html#the-agent-harness">harness</a> as R and Python: it follows your profile (with <code>balanced</code>, the default, it asks only for SQL that deletes or changes rows or reaches files and extensions, such as <code>DROP</code>, <code>DELETE</code>, <code>UPDATE</code>, <code>COPY … TO</code> or <code>INSTALL</code>, or reads from a URL; creating a table or sampling is noted in the audit log; with <code>ask</code>, before every request), the audit log records it, and the limits you set on what agents see apply. Corral's skill tells them to prefer it for joins and aggregations over big tables.</p>
     <pre><code><span class="p">$ </span>corral eval --lang sql 'SELECT region, count(*) FROM sales GROUP BY 1'</code></pre>
 
     <h2 id="speed">Speed</h2>
