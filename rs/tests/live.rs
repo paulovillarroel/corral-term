@@ -2697,6 +2697,31 @@ fn a_refusal_tells_the_agent_why() {
     assert!(audit.contains(&format!(r#""note":"{why}""#)), "{audit}");
 }
 
+/// What an agent's requests changed in the data, request by request: the rows a filter
+/// dropped and a column added in R, a table filtered and one removed in Python. A request
+/// that changed no data isn't listed, and the script carries the same lines as comments.
+#[test]
+#[ignore]
+fn the_audit_lists_what_agents_changed_in_the_data() {
+    let live = Live::start("auditchanges");
+    live.link_plugin();
+    assert_eq!(live.eval(&["sales <- data.frame(id = 1:10000, amount = c(rep(-1, 588), rep(5, 9412)))"]).0, 0);
+    assert_eq!(live.eval(&["sales <- sales[sales$amount > 0, ]\nsales$net <- sales$amount * 0.8"]).0, 0);
+    assert_eq!(live.eval(&["x <- 1"]).0, 0);
+    let changes = live.run("corral", &["audit", "--changes"]);
+    assert!(changes.contains("sales: new, 10,000 × 2"), "{changes}");
+    assert!(changes.contains("sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)"), "{changes}");
+    assert!(changes.contains("2 of 3 requests changed data"), "{changes}");
+    let script = live.run("corral", &["audit", "--script"]);
+    assert!(script.contains("#   sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)\n"), "{script}");
+
+    let py = "import pyarrow as pa, pyarrow.compute as pc\nt = pa.table({'a': [1, 2, 3, 4]})\ntmp = pa.table({'b': [1]})";
+    assert_eq!(live.eval(&["--lang", "python", py]).0, 0);
+    assert_eq!(live.eval(&["--lang", "python", "t = t.filter(pc.greater(t['a'], 2))\ndel tmp"]).0, 0);
+    let today = live.run("corral", &["audit", "--changes", "--today"]);
+    assert!(today.contains("t: 4 → 2 rows (-2)") && today.contains("tmp: removed (it was 1 × 1)"), "{today}");
+}
+
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment
 /// saying how it came to run, and what was refused only counted. --save writes it in the
 /// session's folder, ready to read or rerun.
