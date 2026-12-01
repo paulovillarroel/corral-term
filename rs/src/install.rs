@@ -1987,19 +1987,89 @@ fn linux_codename() -> Option<String> {
     value("UBUNTU_CODENAME=").or_else(|| value("VERSION_CODENAME="))
 }
 
-/// The release Posit's package manager has R packages compiled for, if this is one.
-fn p3m_codename() -> Option<String> {
-    linux_codename().filter(|c| ["focal", "jammy", "noble", "bullseye", "bookworm"].contains(&c.as_str()))
+/// The releases Posit's package manager still compiles R packages for, by codename (its
+/// status, p3m.dev/__api__/status, lists them): Ubuntu 22.04, 24.04 and 26.04, and
+/// Debian 13. It stopped with Ubuntu 20.04 and Debian 11 and 12, which keep the builds
+/// made before that and get only the source of newer versions.
+const P3M_RELEASES: [&str; 4] = ["jammy", "noble", "resolute", "trixie"];
+
+/// Posit's build for any Linux with glibc 2.28 or newer (Debian 12, Fedora, Arch…). Its
+/// packages carry the libraries they link to (cairo, freetype…) inside, so they need
+/// nothing from the system; but a few (arrow, ragg, textshaping) come only as source, and
+/// its fontconfig, older than a new system's, may print a warning with the first plot. So
+/// a release's own build goes first where Posit has one.
+const MANYLINUX: &str = "manylinux_2_28";
+
+/// Where Posit's package manager has R packages compiled for this system: the release's
+/// own build, else the one for any Linux with glibc 2.28 or newer. None on macOS and on a
+/// Linux without glibc (Alpine).
+fn p3m_platform() -> Option<String> {
+    static PLATFORM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    PLATFORM.get_or_init(|| p3m_platform_for(linux_codename().as_deref(), glibc())).clone()
+}
+
+fn p3m_platform_for(codename: Option<&str>, glibc: Option<(u32, u32)>) -> Option<String> {
+    match codename {
+        Some(c) if P3M_RELEASES.contains(&c) => Some(c.to_string()),
+        _ => glibc.is_some_and(|v| v >= (2, 28)).then(|| MANYLINUX.to_string()),
+    }
+}
+
+/// glibc's version, from `getconf GNU_LIBC_VERSION`; None without glibc.
+fn glibc() -> Option<(u32, u32)> {
+    let out = output(Command::new("getconf").arg("GNU_LIBC_VERSION")).ok()?;
+    out.status.success().then(|| glibc_from(&String::from_utf8_lossy(&out.stdout)))?
+}
+
+/// "glibc 2.39" as (2, 39).
+fn glibc_from(text: &str) -> Option<(u32, u32)> {
+    let mut v = text.trim().strip_prefix("glibc ")?.split('.');
+    let number = |s: Option<&str>| s?.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok();
+    Some((number(v.next())?, number(v.next())?))
 }
 
 /// R packages into your own R library: no sudo. From where r_repos_code says: by
-/// default Posit's snapshot of three days ago, already compiled on the systems it
-/// builds for (otherwise from source, which needs a compiler). With pak in your R it
-/// installs them with pak, as you would, and with install.packages if pak couldn't.
-/// True when R can load them all afterwards.
+/// default Posit's snapshot of three days ago, already compiled for this system where
+/// Posit builds for it (p3m_platform; otherwise from source, which needs a compiler).
+/// With pak in your R it installs them with pak, as you would, and with
+/// install.packages if pak couldn't; then, if they went in from a release's own build
+/// and don't load, from the build for any Linux (r_install_portable). True when R can
+/// load them all afterwards.
 fn r_install(r: &Path, pkgs: &[&str]) -> bool {
     ensure_pak(r);
     (has_pak() && run_r(r, &r_install_code(pkgs, true))) || run_r(r, &r_install_code(pkgs, false))
+        || r_install_portable(r, pkgs)
+}
+
+/// A package from a release's own build links to the system's libraries, and a new
+/// system can lack one: on a fresh Ubuntu 26.04, unigd (httpgd's) doesn't load without
+/// libtiffxx.so.6. Those that don't load, with whatever they need that doesn't either,
+/// go in again from Posit's build for any Linux, which carries its libraries inside: no
+/// sudo, and before the installer asks for it. Only with Posit's repositories, not with
+/// yours (CORRAL_R_REPOS, an institution's mirror). A new R process says whether they
+/// load: the one that found them broken keeps the old lazy-load database of each, and
+/// would call the new one corrupt.
+fn r_install_portable(r: &Path, pkgs: &[&str]) -> bool {
+    p3m_platform().is_some_and(|p| p != MANYLINUX) && run_r(r, &r_portable_code(pkgs))
+        && setup::r_packages(r, pkgs).iter().all(|h| *h)
+}
+
+fn r_portable_code(pkgs: &[&str]) -> String {
+    let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
+    let repos = r_repos_code(Some(MANYLINUX));
+    format!(r#"{R_LIB}
+{repos}
+if (!identical(unname(repos["P3M"]), paste0("https://p3m.dev/cran/__linux__/{MANYLINUX}/", day))) quit(status = 1)
+pkgs <- c({list})
+db <- tryCatch(available.packages(), error = function(e) NULL)
+need <- if (is.null(db)) pkgs else unique(c(pkgs, unlist(tools::package_dependencies(pkgs, db = db, which = c("Depends", "Imports"), recursive = TRUE))))
+need <- setdiff(need, rownames(installed.packages(priority = "base")))
+broken <- need[!vapply(need, loads, logical(1))]
+if (!length(broken)) quit(status = 1)
+try(install.packages(broken, lib = lib, quiet = TRUE), silent = TRUE) # net: r-packages"#)
 }
 
 /// pak installs R's packages: from Posit's package manager, and on Linux with the system
@@ -2057,15 +2127,15 @@ fn run_r(r: &Path, code: &str) -> bool {
         .stderr(stderr).status().is_ok_and(|s| s.success())
 }
 
-/// Whether R packages come already compiled here: on Linux, on a release Posit's package
-/// manager builds for; on macOS, with an R from CRAN or rig (in /Library/Frameworks),
-/// which takes CRAN's compiled packages for macOS. Homebrew's R compiles every package.
+/// Whether R packages come already compiled here: on Linux, with glibc 2.28 or newer
+/// (p3m_platform); on macOS, with an R from CRAN or rig (in /Library/Frameworks), which
+/// takes CRAN's compiled packages for macOS. Homebrew's R compiles every package.
 fn r_binaries() -> bool {
     if cfg!(target_os = "macos") {
         crate::versions::rscript().or_else(|| which("Rscript")).and_then(|r| std::fs::canonicalize(r).ok())
             .is_some_and(|r| r.starts_with("/Library/Frameworks/R.framework"))
     } else {
-        p3m_codename().is_some()
+        p3m_platform().is_some()
     }
 }
 
@@ -2086,7 +2156,7 @@ fn r_install_code_with(pkgs: &[&str], pak: bool, sysreqs: bool) -> String {
     } else {
         "install.packages(pkgs, lib = lib, quiet = TRUE)" // net: r-packages
     };
-    let repos = r_repos_code(p3m_codename().as_deref());
+    let repos = r_repos_code(p3m_platform().as_deref());
     format!(r#"{R_LIB}
 {repos}
 pkgs <- c({list})
@@ -2146,11 +2216,12 @@ quit(status = if (loads("httpgd")) 0 else 1)"#)
 ///    own .Rprofile). In a network that blocks CRAN and Posit, it's the one that works.
 /// 3. Otherwise Posit's package manager as it was three days ago: no package newer than
 ///    72 hours, the same versions for everyone installing that day, compiled for your
-///    system when `codename` is one Posit builds for, and source packages otherwise.
+///    system from `platform`'s build (p3m_platform) where there is one, and source
+///    packages otherwise.
 ///    Live CRAN isn't added: install.packages takes the newest version it finds, and
 ///    that would undo the snapshot.
-fn r_repos_code(codename: Option<&str>) -> String {
-    let binaries = codename.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
+fn r_repos_code(platform: Option<&str>) -> String {
+    let binaries = platform.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
     format!(r#"own <- getOption("repos")
 own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
 public <- "cloud[.]r-project[.]org|cran[.]r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit|rstudio)[.]com"
@@ -3531,6 +3602,45 @@ mod tests {
         assert!(!code.contains("/latest") && !code.contains(r#"= "https://cloud.r-project.org""#), "{code}");
         assert!(!r_repos_code(None).contains("__linux__"));
         assert!(r_install_code(&["jsonlite"], false).contains("options(repos = repos)"));
+    }
+
+    /// Posit's compiled packages: a release's own build where Posit still makes one, its
+    /// build for any Linux with glibc 2.28 or newer elsewhere, none without glibc.
+    #[test]
+    fn r_packages_come_compiled_on_any_linux_with_glibc() {
+        for c in ["jammy", "noble", "resolute", "trixie"] {
+            assert_eq!(p3m_platform_for(Some(c), Some((2, 35))).as_deref(), Some(c));
+            assert_eq!(p3m_platform_for(Some(c), None).as_deref(), Some(c), "getconf isn't needed for a release Posit builds for");
+        }
+        // Posit no longer builds for Ubuntu 20.04 or Debian 11 and 12; Fedora and Arch have no codename.
+        for c in [Some("focal"), Some("bullseye"), Some("bookworm"), Some("questing"), None] {
+            assert_eq!(p3m_platform_for(c, Some((2, 31))).as_deref(), Some(MANYLINUX), "{c:?}");
+        }
+        assert_eq!(p3m_platform_for(None, Some((2, 28))).as_deref(), Some(MANYLINUX));
+        assert_eq!(p3m_platform_for(None, Some((2, 17))), None, "CentOS 7's glibc is too old");
+        assert_eq!(p3m_platform_for(None, None), None, "Alpine has no glibc");
+        assert_eq!(glibc_from("glibc 2.39\n"), Some((2, 39)));
+        assert_eq!(glibc_from("glibc 2.28.9000"), Some((2, 28)));
+        assert_eq!(glibc_from(""), None);
+        assert_eq!(glibc_from("musl libc 1.2.5"), None);
+        assert!(r_repos_code(Some(MANYLINUX)).contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day)"#));
+    }
+
+    /// A package from a release's own build that doesn't load goes in again, with what it
+    /// needs that doesn't load either, from the build for any Linux, from Posit only.
+    #[test]
+    fn a_package_that_doesnt_load_goes_in_again_from_the_build_for_any_linux() {
+        let code = r_portable_code(&["httpgd"]);
+        assert!(code.starts_with(R_LIB));
+        assert!(code.contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day)"#), "{code}");
+        // Only Posit's snapshot: rig names its own repository P3M too.
+        assert!(code.contains(r#"if (!identical(unname(repos["P3M"]), paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day))) quit(status = 1)"#),
+                "not with your own repositories: {code}");
+        assert!(code.contains(r#"tools::package_dependencies(pkgs, db = db, which = c("Depends", "Imports"), recursive = TRUE)"#), "{code}");
+        assert!(code.contains("broken <- need[!vapply(need, loads, logical(1))]"), "{code}");
+        assert!(code.contains("install.packages(broken, lib = lib, quiet = TRUE)") && !code.contains("pak::"), "{code}");
+        // Whether they load is asked of a new R process (r_install_portable), not this one.
+        assert!(code.ends_with("# net: r-packages"), "{code}");
     }
 
     #[test]
