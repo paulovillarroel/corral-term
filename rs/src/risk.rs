@@ -1,13 +1,15 @@
-//! What in an agent's request the balanced profile asks about (`agents balanced`): code
-//! that reaches outside the session (files, system commands, the network, packages, the
-//! working folder or the environment), that reads credentials, that sends data out by
-//! the clipboard or email, that hides what it runs (eval, do.call, exec, __import__…),
-//! that removes objects or ends the session, that drops, invents or samples data (which
-//! can bias the analysis unseen), and SQL that isn't a query. Everything else, which is
-//! most of an analysis (reading, transforming, modelling, plotting, creating and
-//! changing objects), runs without asking. Choices that only context can judge (a filter
-//! that changes the population, recoding, a threshold picked after seeing results) are
-//! the agent's to propose, by the skill's rules.
+//! What in an agent's request the balanced profile asks about (`agents balanced`): only
+//! what is high risk, so the person directs the work without becoming its bottleneck.
+//! It asks for code that deletes files, changes or moves a file that was there before
+//! the session, runs system commands, reaches the network, installs or removes packages,
+//! reads credentials, sends data out by the clipboard or email, runs code it builds from
+//! text or a script Corral can't read, ends the session or clears all its objects, and
+//! SQL that deletes data or reaches files and extensions. Everyday steps it only notes,
+//! for the audit log: writing new files, do.call and get, removing an object, dropping,
+//! imputing or sampling data, changing the working folder, creating tables. A script run
+//! with source() (or %run in Python) is read and judged by what it does. Choices that only
+//! context can judge (a filter that changes the population, recoding, a threshold picked
+//! after seeing results) are the agent's to propose, by the skill's rules.
 //!
 //! It reads the code: comments and the contents of strings are set aside first, so a
 //! word in a title or a comment doesn't count, and then the calls are matched by name.
@@ -15,47 +17,60 @@
 //! it, which is why the sensitive profile keeps asking for every request.
 
 use crate::i18n::tr;
+use std::path::{Path, PathBuf};
 
-/// One reason a request needs your approval in the balanced profile: its kind (`files`,
-/// `network`…, what the audit log and the session's allowances keep) and the line the
-/// popup shows, naming what was found ("writes or moves files: write.csv").
+/// What the balanced profile found in a request: its kind (`files`, `network`…, what the
+/// audit log and the session's allowances keep), the line the popup shows, naming what
+/// was found ("deletes files: unlink"), and whether it asks for your approval (high risk)
+/// or is only noted in the audit log (an everyday step: "writes files: ggsave").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reason {
     pub kind: &'static str,
     pub text: String,
+    pub asks: bool,
 }
 
-/// Why a request needs your approval in the balanced profile: one reason per kind of
-/// risk. Empty when it can run without asking. `lang` is the language of `code`: r,
-/// python or sql.
+/// Where a request runs: the console's working folder (where a script run with source()
+/// and a file named in the code are found) and when its session started (a file older
+/// than that was there before the session: changing it asks). Without them, no script
+/// is read and no file counts as there before.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place<'a> {
+    pub folder: Option<&'a Path>,
+    pub since: Option<f64>,
+}
+
+/// What the balanced profile finds in a request, without knowing where it runs: the
+/// tests' and the benchmark's way in. `lang` is the language of `code`: r, python or sql.
+#[cfg(test)]
 pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
-    let found = match lang {
-        "sql" => sql_findings(code),
-        "python" => python_findings(code),
-        _ => r_findings(code),
-    };
-    let mut out: Vec<(Kind, Vec<String>)> = Vec::new();
-    for (kind, what) in found {
-        match out.iter_mut().find(|(k, _)| *k == kind) {
-            Some((_, list)) if !list.contains(&what) => list.push(what),
+    reasons_in(code, lang, Place::default())
+}
+
+/// What the balanced profile finds in a request run at `place`: one reason per kind of
+/// risk and whether it asks, those that ask first. A request asks when one of them does.
+pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
+    let mut out: Vec<(Kind, bool, Vec<String>)> = Vec::new();
+    for f in judged(code, lang, place, 0) {
+        match out.iter_mut().find(|(k, a, _)| *k == f.kind && *a == f.asks) {
+            Some((_, _, list)) if !list.contains(&f.what) => list.push(f.what),
             Some(_) => {}
-            None => out.push((kind, vec![what])),
+            None => out.push((f.kind, f.asks, vec![f.what])),
         }
     }
-    out.sort_by_key(|(k, _)| *k as u8);
-    out.into_iter().map(|(kind, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")) }).collect()
+    out.sort_by_key(|(k, a, _)| (!*a, *k as u8));
+    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")), asks }).collect()
 }
 
 /// The kinds you can allow for the rest of a session from the popup, and what the popup
-/// calls them: only writing files, which an analysis repeats (each plot it saves, each
-/// table it exports) and which is easy to undo. Everything else asks every time: deleting
-/// files, system commands, the network, installing packages (each one is code from
-/// someone else, so you see which before it comes in), credentials, sending data out,
-/// hidden code, removing objects, choices that can bias the analysis and SQL that changes
-/// data.
+/// calls them: only changing files that were there before the session, which an analysis
+/// that updates its own outputs repeats. Everything else asks every time: deleting files,
+/// system commands, the network, installing packages (each one is code from someone
+/// else, so you see which before it comes in), credentials, sending data out, hidden
+/// code, ending the session and SQL that deletes data.
 pub fn allowable(kind: &str) -> Option<&'static str> {
     match kind {
-        "files" => Some(tr("writing files", "escribir archivos")),
+        "files" => Some(tr("overwriting files", "sobrescribir archivos")),
         _ => None,
     }
 }
@@ -63,6 +78,7 @@ pub fn allowable(kind: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Files,
+    Overwrites,
     Deletes,
     System,
     Network,
@@ -79,7 +95,9 @@ enum Kind {
 impl Kind {
     fn words(self) -> &'static str {
         match self {
-            Kind::Files => tr("writes or moves files", "escribe o mueve archivos"),
+            Kind::Files => tr("writes files", "escribe archivos"),
+            Kind::Overwrites => tr("changes or moves files that were there before this session",
+                                   "cambia o mueve archivos que ya estaban antes de esta sesión"),
             Kind::Deletes => tr("deletes files", "borra archivos"),
             Kind::System => tr("runs system commands", "ejecuta comandos del sistema"),
             Kind::Network => tr("reaches the network", "se conecta a la red"),
@@ -96,7 +114,7 @@ impl Kind {
 
     fn id(self) -> &'static str {
         match self {
-            Kind::Files => "files",
+            Kind::Files | Kind::Overwrites => "files",
             Kind::Deletes => "deletes",
             Kind::System => "system",
             Kind::Network => "network",
@@ -113,6 +131,443 @@ impl Kind {
 }
 
 type Findings = Vec<(Kind, String)>;
+
+// ----------------------------------------------------------------------- what asks
+
+/// One thing found, judged: whether it asks, and whether it came from a script the
+/// request runs (its name is then already in `what`).
+struct Found {
+    kind: Kind,
+    what: String,
+    asks: bool,
+    from_script: bool,
+}
+
+/// Calls that run a script from a file: the script is read and judged instead, when it
+/// can be (scripts_run).
+const RUNS_SCRIPT: &[&str] = &["source", "sys.source", "%run", "runpy.run_path"];
+/// Calls that reach a function or object by name, everyday R and Python
+/// (do.call(rbind, parts), get("sales")): noted, unless the name is one that asks.
+const BY_NAME: &[&str] = &["do.call", "get", "get0", "mget", "match.fun", "dynGet", "getattr"];
+/// SQL and database calls that ask: they delete or change rows, or reach files and
+/// extensions. Creating tables, inserting rows, loading a file and settings are noted.
+const DATABASE_ASKS: &[&str] = &["DROP", "DELETE", "UPDATE", "TRUNCATE", "MERGE", "ALTER", "COPY … TO", "ATTACH", "INSTALL", "LOAD",
+                                 "EXPORT", "IMPORT", "dbRemoveTable"];
+/// Calls that write files but name no file of yours to check: an archive they unpack,
+/// a document they knit, a permission or a link.
+const NO_TARGET: &[&str] = &["zip", "unzip", "tar", "untar", "render", "knit", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "file_chmod",
+                             "file_touch", "link_create", "file.symlink", "file.link", "dir.create", "dir_create", "mkdir", "makedirs",
+                             "touch", "symlink_to", "hardlink_to", "os.mkdir", "os.makedirs", "os.chmod", "os.chown", "os.symlink",
+                             "os.link", "os.utime", "write", "writelines", "dump"];
+/// How deep a script that runs another is followed, and the largest one read: past
+/// either, the call asks as code Corral can't see.
+const SCRIPT_DEPTH: usize = 3;
+const SCRIPT_BYTES: u64 = 1 << 20;
+
+/// Whether something found asks for approval, by its kind and what it is.
+fn asks(kind: Kind, what: &str) -> bool {
+    match kind {
+        Kind::Files | Kind::Environment | Kind::Bias => false,
+        Kind::Database => DATABASE_ASKS.contains(&what),
+        Kind::Dynamic => !BY_NAME.contains(&what),
+        // Removing an object is everyday (rm(tmp), del tmp); ending the session or
+        // clearing all its objects asks: a checkpoint brings objects back after a crash,
+        // not after this.
+        Kind::Destroys => !(matches!(what, "rm" | "remove") || what.starts_with("del ")),
+        _ => true,
+    }
+}
+
+/// Everything found in `code`, judged, with the scripts it runs read in turn.
+fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
+    let base = match lang {
+        "sql" => sql_findings(code),
+        "python" => python_findings(code),
+        _ => r_findings(code),
+    };
+    if lang == "sql" {
+        return base.into_iter().map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false }).collect();
+    }
+    let python = lang == "python";
+    let read = read_code(code, python);
+    let calls = Calls::new(&read, python);
+    let scripts = scripts_judged(&calls, &read, lang, place, depth);
+    let mut out: Vec<Found> = base.into_iter()
+        .filter(|(kind, what)| !(scripts.is_some() && *kind == Kind::Dynamic && RUNS_SCRIPT.contains(&what.as_str())))
+        .map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false })
+        .collect();
+    out.extend(beyond_names(&calls, &read, python, place).into_iter().map(|(kind, what)| Found { kind, what, asks: true, from_script: false }));
+    out.extend(scripts.unwrap_or_default());
+    out
+}
+
+/// The calls in R or Python code, read once: each with its name as written and resolved
+/// (Python's imports), where it starts, and its arguments.
+struct Calls {
+    c: Vec<char>,
+    /// Where each string's "" starts: the n-th is Read.strings[n].
+    holes: Vec<usize>,
+    list: Vec<Call>,
+}
+
+struct Call {
+    name: String,
+    args: Vec<Arg>,
+}
+
+/// One argument: its name when given as name = value, and where its value is.
+struct Arg {
+    name: Option<String>,
+    start: usize,
+    end: usize,
+}
+
+impl Calls {
+    fn new(read: &Read, python: bool) -> Calls {
+        let c: Vec<char> = read.text.chars().collect();
+        let mut holes = Vec::new();
+        let mut i = 0;
+        while i + 1 < c.len() {
+            if c[i] == '"' && c[i + 1] == '"' {
+                holes.push(i);
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let (aliases, body) = if python { python_imports(&read.text) } else { (Imports(Default::default()), read.text.clone()) };
+        let mut list = Vec::new();
+        for (written, call, at) in names_at(&body) {
+            if !call {
+                continue;
+            }
+            let name = if python { resolve(&aliases, &written, at) } else { written.clone() };
+            if let Some(args) = arguments(&c, at + written.chars().count()) {
+                list.push(Call { name, args });
+            }
+        }
+        Calls { c, holes, list }
+    }
+
+    /// The string an argument is, when it is one string literal.
+    fn literal<'r>(&self, read: &'r Read, arg: &Arg) -> Option<&'r str> {
+        (arg.end == arg.start + 2 && self.c[arg.start] == '"' && self.c[arg.start + 1] == '"')
+            .then(|| self.holes.binary_search(&arg.start).ok()).flatten()
+            .and_then(|i| read.strings.get(i)).map(String::as_str)
+    }
+
+    fn text(&self, arg: &Arg) -> String {
+        self.c[arg.start..arg.end].iter().collect()
+    }
+}
+
+/// The arguments of the call whose name ends at `from` (before spaces and its "(").
+fn arguments(c: &[char], from: usize) -> Option<Vec<Arg>> {
+    let mut i = from;
+    while i < c.len() && (c[i] == ' ' || c[i] == '\t') {
+        i += 1;
+    }
+    if c.get(i) != Some(&'(') {
+        return None;
+    }
+    let (mut depth, mut start, mut parts) = (0i32, i + 1, Vec::new());
+    let mut j = i;
+    loop {
+        match c.get(j)? {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    parts.push((start, j));
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                parts.push((start, j));
+                start = j + 1;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    let trim = |mut s: usize, mut e: usize| {
+        while s < e && c[s].is_whitespace() {
+            s += 1;
+        }
+        while e > s && c[e - 1].is_whitespace() {
+            e -= 1;
+        }
+        (s, e)
+    };
+    let mut out = Vec::new();
+    for (s, e) in parts {
+        let (s, e) = trim(s, e);
+        if s >= e {
+            continue;
+        }
+        let mut k = s;
+        while k < e && (c[k].is_alphanumeric() || c[k] == '_' || c[k] == '.') {
+            k += 1;
+        }
+        let mut m = k;
+        while m < e && c[m].is_whitespace() {
+            m += 1;
+        }
+        if k > s && m < e && c[m] == '=' && c.get(m + 1) != Some(&'=') {
+            let (vs, ve) = trim(m + 1, e);
+            out.push(Arg { name: Some(c[s..k].iter().collect()), start: vs, end: ve });
+        } else {
+            out.push(Arg { name: None, start: s, end: e });
+        }
+    }
+    Some(out)
+}
+
+/// What asks beyond the names the classifier matched: a write that changes or moves a
+/// file that was there before the session, a function that asks reached by name
+/// (do.call("system", …), getattr(os, "remove")), clearing all objects, and replacing
+/// a database table.
+fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findings {
+    let mut out = Findings::new();
+    for call in &calls.list {
+        let short = call.name.rsplit("::").next().unwrap_or(&call.name).to_string();
+        let last = short.rsplit('.').next().unwrap_or(&short).to_string();
+        let writes = if python {
+            let method = call.name.contains('.') && PY_METHODS.iter().any(|(k, l)| *k == Kind::Files && l.contains(&last.as_str()));
+            let function = known_function(&call.name).is_some_and(|(k, _)| k == Kind::Files);
+            let opens = call.name == "open" && call.args.iter().any(|a| {
+                let lead_ok = a.name.as_deref().is_none_or(|n| n == "mode");
+                lead_ok && calls.literal(read, a).is_some_and(|m| !m.is_empty() && m.len() <= 3
+                    && m.chars().all(|x| "rwabxt+".contains(x)) && m.chars().any(|x| "wax+".contains(x)))
+            });
+            method || function || call.name.starts_with("shutil.") || opens
+        } else {
+            R_CALLS.iter().any(|(k, l)| *k == Kind::Files && l.contains(&short.as_str()))
+                || (short == "cat" && call.args.iter().any(|a| a.name.as_deref() == Some("file")))
+        };
+        if writes && !NO_TARGET.contains(&short.as_str()) && !NO_TARGET.contains(&last.as_str()) {
+            // A copy reads its first file and only writes the second: a backup of your data doesn't ask.
+            let copies = matches!(short.as_str(), "file.copy" | "file_copy") || (python && last.starts_with("copy"));
+            let first_positional = call.args.iter().position(|a| a.name.is_none());
+            for (i, arg) in call.args.iter().enumerate() {
+                if copies && Some(i) == first_positional {
+                    continue;
+                }
+                if let Some(p) = calls.literal(read, arg) {
+                    if was_there_before(place, p) {
+                        out.push((Kind::Overwrites, format!("{short} → {p}")));
+                    }
+                }
+            }
+        }
+        // A function that asks, reached by its name.
+        if BY_NAME.contains(&short.as_str()) {
+            for arg in &call.args {
+                let Some(name) = calls.literal(read, arg) else { continue };
+                let kind = if python { python_attribute_kind(name) } else { R_CALLS.iter().find(|(_, l)| l.contains(&name)).map(|(k, _)| *k) };
+                if let Some(kind) = kind.filter(|k| asks(*k, name)) {
+                    out.push((kind, format!("{short}(\"{name}\")")));
+                }
+            }
+        }
+        if !python && matches!(short.as_str(), "rm" | "remove") {
+            let all = call.args.iter().any(|a| a.name.as_deref() == Some("list") && calls.text(a).replace(' ', "").contains("ls("));
+            if all {
+                out.push((Kind::Destroys, format!("{short}(list = ls())")));
+            }
+        }
+        if !python && short == "dbWriteTable"
+            && call.args.iter().any(|a| a.name.as_deref() == Some("overwrite") && matches!(calls.text(a).as_str(), "TRUE" | "T")) {
+            out.push((Kind::Database, "dbWriteTable(overwrite = TRUE)".into()));
+        }
+        if python && matches!(last.as_str(), "to_sql" | "write_database") {
+            let replaces = call.args.iter().any(|a| matches!(a.name.as_deref(), Some("if_exists" | "if_table_exists"))
+                && calls.literal(read, a) == Some("replace"));
+            if replaces {
+                out.push((Kind::Database, format!(".{last}(replace)")));
+            }
+        }
+    }
+    out
+}
+
+/// What a Python attribute reached by name does, for those that ask: getattr(os, "remove").
+fn python_attribute_kind(name: &str) -> Option<Kind> {
+    match name {
+        "remove" | "unlink" | "rmdir" | "removedirs" | "rmtree" => Some(Kind::Deletes),
+        "system" | "popen" | "run" | "call" | "check_call" | "check_output" | "Popen" | "getoutput" | "getstatusoutput"
+        | "startfile" | "fork" => Some(Kind::System),
+        "exec" | "eval" | "compile" | "__import__" => Some(Kind::Dynamic),
+        _ if name.starts_with("exec") || name.starts_with("spawn") => Some(Kind::System),
+        _ => None,
+    }
+}
+
+/// A path written in the code, as the console reads it: from its working folder, or
+/// your home folder for ~/. None for an address or without a folder to start from.
+fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
+    let p = p.trim();
+    if p.is_empty() || is_url(p) {
+        return None;
+    }
+    if let Some(rest) = p.strip_prefix("~/") {
+        return Some(crate::env::home().join(rest));
+    }
+    let path = Path::new(p);
+    if path.is_absolute() { Some(path.to_path_buf()) } else { folder.map(|f| f.join(path)) }
+}
+
+/// Whether `p` is a file that was there before the session: older than its start, or
+/// any file when the start isn't known.
+fn was_there_before(place: Place, p: &str) -> bool {
+    let Some(meta) = resolve_path(place.folder, p).and_then(|path| std::fs::metadata(path).ok()) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    let Some(since) = place.since else { return true };
+    meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_none_or(|d| d.as_secs_f64() < since)
+}
+
+/// The scripts a request runs, read and judged as the request is, each thing found
+/// named with its script ("ggsave (R/plots.R)"). None, so the call keeps asking as code
+/// Corral can't see, when one of them can't be read: its path is built as the code runs,
+/// it is outside the console's folder, missing, too big, or too deep in scripts that run
+/// scripts.
+fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: usize) -> Option<Vec<Found>> {
+    let folder = place.folder?;
+    let paths = scripts_run(calls, read, lang == "python")?;
+    if paths.is_empty() || depth >= SCRIPT_DEPTH {
+        return None;
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        let text = read_script(folder, &p, lang == "python")?;
+        for mut f in judged(&text, lang, place, depth + 1) {
+            if !f.from_script {
+                f.what = format!("{} ({p})", f.what);
+                f.from_script = true;
+            }
+            out.push(f);
+        }
+    }
+    Some(out)
+}
+
+/// The scripts a request runs, as written: source("R/clean.R"), source(file.path("R",
+/// "clean.R")), source(here::here("R/clean.R")), a source(p) inside for (p in c("a.R",
+/// "b.R")); in Python, %run clean.py and runpy.run_path("clean.py"). None when one can't
+/// be read from the code alone.
+fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for call in &calls.list {
+        let short = call.name.rsplit("::").next().unwrap_or(&call.name);
+        let runs = if python { call.name == "runpy.run_path" } else { matches!(short, "source" | "sys.source") };
+        if !runs {
+            continue;
+        }
+        // chdir = TRUE reads the scripts it runs from its own folder.
+        if call.args.iter().any(|a| a.name.as_deref() == Some("chdir")) {
+            return None;
+        }
+        let file = call.args.iter().find(|a| matches!(a.name.as_deref(), Some("file" | "path_name")))
+            .or_else(|| call.args.iter().find(|a| a.name.is_none()))?;
+        out.extend(paths_of(calls, read, file, python)?);
+    }
+    if python {
+        for line in read.text.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("%run") else { continue };
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            // -m runs a module by name, -d and -p run it under a debugger or profiler.
+            if words.iter().any(|w| matches!(*w, "-m" | "-d" | "-p")) {
+                return None;
+            }
+            let path = words.iter().find(|w| !w.starts_with('-'))?;
+            if *path == "\"\"" {
+                // A quoted name: its string, by where the line is.
+                let at = read.text.find(line)? + line.find("\"\"")?;
+                let index = calls.holes.binary_search(&read.text[..at].chars().count()).ok()?;
+                out.push(read.strings.get(index)?.clone());
+            } else {
+                out.push(path.to_string());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The paths an argument names: a string, file.path() or here() of strings, or (R) a
+/// name a for loop takes from strings.
+fn paths_of(calls: &Calls, read: &Read, arg: &Arg, python: bool) -> Option<Vec<String>> {
+    if let Some(p) = calls.literal(read, arg) {
+        return Some(vec![p.to_string()]);
+    }
+    if python {
+        return None;
+    }
+    let text = calls.text(arg);
+    let head = text.split('(').next().unwrap_or("").trim();
+    if matches!(head, "file.path" | "here" | "here::here") {
+        let inner = arguments(&calls.c, arg.start + head.chars().count())?;
+        let parts: Option<Vec<&str>> = inner.iter().map(|a| a.name.is_none().then(|| calls.literal(read, a)).flatten()).collect();
+        return Some(vec![parts?.join("/")]);
+    }
+    // A name: the strings of the one for loop that takes it, if nothing else assigns it.
+    let name = text.trim();
+    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.') {
+        return None;
+    }
+    if read.text.contains(&format!("{name} <-")) || read.text.contains(&format!("{name}<-")) || read.text.contains("assign(") {
+        return None;
+    }
+    let mut found = None;
+    for l in calls.list.iter().filter(|c| c.name == "for") {
+        let Some(head) = l.args.first() else { continue };
+        let chars = &calls.c[head.start..head.end];
+        let Some(at) = (0..chars.len().saturating_sub(3)).find(|&i| chars[i..i + 4] == [' ', 'i', 'n', ' ']) else { continue };
+        if chars[..at].iter().collect::<String>().trim() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let mut start = head.start + at + 4;
+        while start < head.end && calls.c[start].is_whitespace() {
+            start += 1;
+        }
+        let over = Arg { name: None, start, end: head.end };
+        let strings = match calls.literal(read, &over) {
+            Some(p) => vec![p.to_string()],
+            None if calls.c.get(start) == Some(&'c') => {
+                let inner = arguments(&calls.c, start + 1)?;
+                inner.iter().map(|a| a.name.is_none().then(|| calls.literal(read, a)).flatten().map(String::from)).collect::<Option<Vec<_>>>()?
+            }
+            None => return None,
+        };
+        found = Some(strings);
+    }
+    found
+}
+
+/// A script's text, when it is a file inside `folder` (followed through links), not too
+/// big; for Python a .py or .ipy file.
+fn read_script(folder: &Path, p: &str, python: bool) -> Option<String> {
+    let path = resolve_path(Some(folder), p)?;
+    if python && !matches!(path.extension().and_then(|e| e.to_str()), Some("py" | "ipy")) {
+        return None;
+    }
+    let real = std::fs::canonicalize(&path).ok()?;
+    if !real.starts_with(std::fs::canonicalize(folder).ok()?) {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() > SCRIPT_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(&real).ok()
+}
 
 // ----------------------------------------------------------------------- reading code
 
@@ -648,7 +1103,7 @@ const PY_MODULES: &[(Kind, &[&str])] = &[
     (Kind::Exports, &["pyperclip", "smtplib", "yagmail"]),
     (Kind::Secrets, &["keyring"]),
     (Kind::Packages, &["pip"]),
-    (Kind::Dynamic, &["importlib", "ctypes"]),
+    (Kind::Dynamic, &["importlib", "ctypes", "runpy"]),
 ];
 
 /// IPython's magics that reach outside the session: %pip, %%bash, %cd, %%writefile…
@@ -1170,10 +1625,10 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
             "MERGE" => next(1) == "INTO",
             _ => false,
         };
-        return reads_as_sql.then(|| first.clone());
+        return reads_as_sql.then(|| copy_way(first, &words));
     }
     if SQL_CHANGES.contains(&first.as_str()) {
-        return Some(first.clone());
+        return Some(copy_way(first, &words));
     }
     if matches!(first.as_str(), "WITH" | "EXPLAIN") {
         return words.iter().find(|w| SQL_CHANGES.contains(&w.as_str())).cloned();
@@ -1183,6 +1638,15 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
     }
     // Anything else (SET, PRAGMA, CALL, USE, CHECKPOINT…) changes a setting or the database.
     Some(first.clone())
+}
+
+/// COPY says which way it goes, since writing a file asks and loading one doesn't.
+fn copy_way(first: &str, words: &[String]) -> String {
+    match first {
+        "COPY" if words.iter().any(|w| w == "TO") => "COPY … TO".into(),
+        "COPY" => "COPY … FROM".into(),
+        _ => first.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -1284,7 +1748,7 @@ mod tests {
             assert!(sql_findings(q).is_empty(), "{q}: {:?}", sql_findings(q));
         }
         for (q, word) in [("CREATE TABLE t AS SELECT 1", "CREATE"), ("drop table t", "DROP"), ("DELETE FROM t", "DELETE"),
-                          ("COPY t TO 'out.csv'", "COPY"), ("INSTALL httpfs", "INSTALL"), ("SET threads = 2", "SET"),
+                          ("COPY t TO 'out.csv'", "COPY … TO"), ("COPY t FROM 'in.csv'", "COPY … FROM"), ("INSTALL httpfs", "INSTALL"), ("SET threads = 2", "SET"),
                           ("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", "INSERT"), ("SELECT 1; DROP TABLE t", "DROP")] {
             assert_eq!(sql_findings(q), vec![(Kind::Database, word.to_string())], "{q}");
         }
@@ -1322,13 +1786,137 @@ mod tests {
         assert!(python_findings("lang = os.environ.get('LANG')\nd = d[d.age > 18]").is_empty());
     }
 
+    /// Whether `code` asks, and the reasons it only notes, in a place.
+    fn judge(code: &str, lang: &str, place: Place) -> (Vec<String>, Vec<String>) {
+        let r = reasons_in(code, lang, place);
+        (r.iter().filter(|x| x.asks).map(|x| x.text.clone()).collect(), r.iter().filter(|x| !x.asks).map(|x| x.text.clone()).collect())
+    }
+
+    /// A folder for a test, empty.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("corral-risk-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_high_risk_asks() {
+        let none = Place::default();
+        for (lang, code) in [
+            ("r", "unlink(\"tmp.csv\")"), ("r", "system(\"ls\")"), ("r", "d <- read.csv(\"https://example.org/a.csv\")"),
+            ("r", "install.packages(\"janitor\")"), ("r", "k <- Sys.getenv(\"API_TOKEN\")"), ("r", "clipr::write_clip(d)"),
+            ("r", "eval(parse(text = s))"), ("r", "q()"), ("r", "rm(list = ls())"), ("r", "source(p)"),
+            ("r", "do.call(\"system\", list(\"ls\"))"), ("r", "f <- get(\"unlink\")"),
+            ("r", "DBI::dbWriteTable(con, \"t\", d, overwrite = TRUE)"), ("r", "DBI::dbRemoveTable(con, \"t\")"),
+            ("r", "DBI::dbExecute(con, \"DELETE FROM t WHERE x > 1\")"),
+            ("python", "import os\nos.remove(\"a.csv\")"), ("python", "import subprocess\nsubprocess.run([\"ls\"])"),
+            ("python", "exec(code)"), ("python", "%reset -f"), ("python", "globals().clear()"), ("python", "import sys\nsys.exit()"),
+            ("python", "import os\nf = getattr(os, \"remove\")"), ("python", "import runpy\nrunpy.run_path(p)"),
+            ("python", "df.to_sql(\"t\", con, if_exists=\"replace\")"),
+            ("sql", "DROP TABLE t"), ("sql", "DELETE FROM t"), ("sql", "UPDATE t SET x = 1"), ("sql", "COPY t TO 'out.csv'"),
+            ("sql", "ATTACH 'other.duckdb'"), ("sql", "INSTALL httpfs"),
+        ] {
+            let (asks, _) = judge(code, lang, none);
+            assert!(!asks.is_empty(), "{lang}: {code} should ask");
+        }
+        for (lang, code) in [
+            ("r", "write.csv(res, \"output/res.csv\")"), ("r", "ggsave(\"output/fig.png\")"), ("r", "saveRDS(m, \"models/m.rds\")"),
+            ("r", "all <- do.call(rbind, lst)"), ("r", "x <- get(\"sales\")"), ("r", "f <- match.fun(\"mean\")"), ("r", "rm(tmp)"),
+            ("r", "d2 <- na.omit(d)"), ("r", "s <- dplyr::slice_sample(d, n = 100)"), ("r", "imp <- mice::mice(d)"),
+            ("r", "setwd(\"data\")"), ("r", "Sys.setenv(LANG = \"es\")"), ("r", "corral_sql(\"CREATE TABLE t AS SELECT * FROM sales\")"),
+            ("r", "DBI::dbWriteTable(con, \"t\", d)"),
+            ("python", "df = df.dropna()"), ("python", "df.to_csv(\"out.csv\")"), ("python", "del tmp"), ("python", "x = getattr(obj, name)"),
+            ("python", "import os\nos.chdir(\"data\")"), ("python", "import matplotlib.pyplot as plt\nplt.savefig(\"fig.png\")"),
+            ("python", "df.to_sql(\"t\", con)"),
+            ("sql", "CREATE TABLE t AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1)"), ("sql", "COPY t FROM 'in.csv'"),
+            ("sql", "SET threads = 2"), ("sql", "SELECT * FROM sales USING SAMPLE 10%"),
+        ] {
+            let (asks, noted) = judge(code, lang, none);
+            assert!(asks.is_empty(), "{lang}: {code} shouldn't ask: {asks:?}");
+            assert!(!noted.is_empty(), "{lang}: {code} should be noted");
+        }
+    }
+
+    #[test]
+    fn changing_a_file_from_before_the_session_asks() {
+        let dir = folder("files");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/raw.csv"), "a\n1\n").unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        // The session started after the file: it was there before.
+        let place = Place { folder: Some(&dir), since: Some(now + 60.0) };
+        for (lang, code) in [("r", "write.csv(d, \"data/raw.csv\")"), ("r", "readr::write_csv(d, file = \"data/raw.csv\")"),
+                             ("r", "file.rename(\"data/raw.csv\", \"data/old.csv\")"), ("r", "cat(\"x\", file = \"data/raw.csv\")"),
+                             ("python", "df.to_csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\", \"w\")"),
+                             ("python", "import shutil\nshutil.move(\"data/raw.csv\", \"old.csv\")")] {
+            let (asks, _) = judge(code, lang, place);
+            assert!(asks.iter().any(|a| a.contains("before this session") && a.contains("data/raw.csv")), "{lang}: {code}: {asks:?}");
+        }
+        for (lang, code) in [("r", "write.csv(d, \"data/new.csv\")"), ("r", "file.copy(\"data/raw.csv\", \"backup.csv\")"),
+                             ("r", "d <- read.csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\")"),
+                             ("python", "import shutil\nshutil.copy(\"data/raw.csv\", \"backup.csv\")")] {
+            assert!(judge(code, lang, place).0.is_empty(), "{lang}: {code}");
+        }
+        // Written during the session (newer than its start): rewriting it is everyday.
+        let later = Place { folder: Some(&dir), since: Some(now - 60.0) };
+        assert!(judge("write.csv(d, \"data/raw.csv\")", "r", later).0.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_script_run_with_source_is_judged_by_what_it_does() {
+        let dir = folder("scripts");
+        std::fs::create_dir_all(dir.join("R")).unwrap();
+        for (name, text) in [("R/clean.R", "library(dplyr)\nd <- read.csv('data/a.csv') |> filter(x > 1)\n"),
+                             ("R/plots.R", "p <- ggplot(d, aes(x)) + geom_bar()\nggsave('output/p.png', p)\n"),
+                             ("R/tidy.R", "unlink('output', recursive = TRUE)\n"),
+                             ("R/all.R", "source('R/clean.R')\nsource('R/tidy.R')\n"),
+                             ("R/again.R", "source('R/again.R')\n"),
+                             ("clean.py", "import pandas as pd\nd = pd.read_csv('a.csv')\n"),
+                             ("tidy.py", "import os\nos.remove('a.csv')\n")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        std::fs::write(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())), "x <- 1\n").unwrap();
+        let place = Place { folder: Some(&dir), since: None };
+        // A script that only analyses runs without asking, written any of these ways.
+        for code in ["source(\"R/clean.R\")", "source(file.path(\"R\", \"clean.R\"))", "source(here::here(\"R/clean.R\"))",
+                     "local(source(\"R/clean.R\", local = TRUE))"] {
+            assert!(judge(code, "r", place).0.is_empty(), "{code}");
+        }
+        // One that saves a plot is noted, with the script's name.
+        let (asks, noted) = judge("source('R/plots.R')", "r", place);
+        assert!(asks.is_empty() && noted.iter().any(|n| n.contains("ggsave (R/plots.R)")), "{asks:?} {noted:?}");
+        // One that deletes asks, saying where, through a script that runs it too.
+        assert!(judge("source('R/tidy.R')", "r", place).0.iter().any(|a| a.contains("unlink (R/tidy.R)")));
+        assert!(judge("source('R/all.R')", "r", place).0.iter().any(|a| a.contains("unlink (R/tidy.R)")));
+        // The loop from a real session: each script is read.
+        let real = "local({\n  for (p in c(\"R/clean.R\", \"R/plots.R\")) {\n    message(\"\\n== \", p)\n    local(source(p, local = TRUE))\n  }\n})\n";
+        assert!(judge(real, "r", place).0.is_empty(), "{:?}", judge(real, "r", place));
+        // What can't be read keeps asking as code Corral can't see.
+        let outside = format!("source(\"../outside-{}.R\")", std::process::id());
+        for code in ["source(p)", "source('R/missing.R')", outside.as_str(), "source('R/clean.R', chdir = TRUE)", "source('R/again.R')",
+                     "p <- 'R/clean.R'\nfor (p in c('R/clean.R')) source(p)"] {
+            assert!(judge(code, "r", place).0.iter().any(|a| a.contains("source")), "{code}: {:?}", judge(code, "r", place));
+        }
+        assert!(!judge("source('R/clean.R')", "r", Place::default()).0.is_empty(), "without a folder nothing is read");
+        // Python: %run and runpy.run_path.
+        assert!(judge("%run clean.py", "python", place).0.is_empty());
+        assert!(judge("import runpy\nrunpy.run_path(\"clean.py\")", "python", place).0.is_empty());
+        assert!(judge("%run tidy.py", "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
+        assert!(!judge("%run -m clean", "python", place).0.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())));
+    }
+
     #[test]
     fn reasons_say_what_and_why() {
+        // What asks comes first; writing new files is only noted.
         let r = reasons("write.csv(a, 'a.csv'); write.csv(b, 'b.csv'); system('ls')", "r");
         assert_eq!(r.len(), 2, "{r:?}");
-        assert_eq!((r[0].kind, r[1].kind), ("files", "system"));
-        assert!(r[0].text.ends_with(": write.csv"), "{r:?}");
-        assert!(r[1].text.ends_with(": system"), "{r:?}");
+        assert_eq!((r[0].kind, r[0].asks, r[1].kind, r[1].asks), ("system", true, "files", false));
+        assert!(r[0].text.ends_with(": system"), "{r:?}");
+        assert_eq!(r[1].text, "writes files: write.csv", "{r:?}");
         assert!(reasons("summary(fit)", "r").is_empty());
     }
 
@@ -1466,6 +2054,16 @@ mod tests {
                 println!("{lang:<6} {lines:>5} lines: {each:.3} ms");
             }
         }
+        // A request that runs a script: the script is read and judged too.
+        let dir = folder("cost");
+        std::fs::write(dir.join("analysis.R"), r.repeat(200)).unwrap();
+        let place = Place { folder: Some(&dir), since: None };
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(reasons_in("source(\"analysis.R\")", "r", place));
+        }
+        println!("r      source() of a 1000-line script: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

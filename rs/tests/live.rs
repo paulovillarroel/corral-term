@@ -536,57 +536,72 @@ fn a_request_keeps_its_turn_while_the_user_decides() {
     assert!(b.1.contains("B ran"), "B got: {}", b.1);
 }
 
-/// The balanced profile: everyday code and SQL queries run without asking; code that
-/// writes or deletes files waits for approval, says why on the popup, runs on yes and
-/// doesn't on no; and the audit log keeps what was found, or that nothing was.
+/// The balanced profile asks only for what is high risk: everyday code, a query, a new
+/// file and a script of the project that only analyses run without asking, and the audit
+/// log notes what they did; changing a file that was there before the session waits for
+/// approval, says why, runs on yes, and `a` allows it for the rest of the session;
+/// deleting a file still asks, refused it doesn't run.
 #[test]
 #[ignore]
 fn the_balanced_profile_asks_only_for_risky_requests() {
-    let live = Live::start("balanced");
+    // Files of the project from before the session, and a script that only analyses.
+    let live = Live::start_full("balanced", &[], |proj| {
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for name in ["raw.csv", "raw2.csv", "raw3.csv", "raw4.csv"] {
+            std::fs::write(proj.join(name), "a\n1\n").unwrap();
+            std::fs::File::options().write(true).open(proj.join(name)).unwrap().set_modified(hour_ago).unwrap();
+        }
+        std::fs::write(proj.join("clean.R"), "d <- data.frame(x = c(3, 1, NA))\nd <- na.omit(d)\ncat('clean rows', nrow(d), '\\n')\n").unwrap();
+    });
+    let proj = live.dir.join("proj");
     live.link_plugin();
     live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    // Runs without a popup, or the test fails instead of waiting for one.
+    let unasked = |code: &str| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| done_tx.send(live.eval(&[code])).unwrap());
+            done_rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+                live.answer_popup(&[], "refuse");
+                panic!("this asked, and shouldn't have: {code}")
+            })
+        })
+    };
     // Everyday analysis and a query: no popup, they just run.
-    let (code, text) = live.eval(&["x <- c(3, 1, 2); cat('sorted', sort(x), '\\n')"]);
+    let (code, text) = unasked("x <- c(3, 1, 2); cat('sorted', sort(x), '\\n')");
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("sorted 1 2 3"), "{text}");
     let (code, text) = live.eval(&["--lang", "sql", "SELECT 6 * 7 AS answer"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("42"), "{text}");
-    // Writing a file asks, says why, and runs on yes.
-    let target = live.dir.join("out.csv");
-    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    // A new file, and a script of the project that only analyses: no popup either.
+    let (code, text) = unasked(&format!("write.csv(data.frame(a = 1), \"{}\")", proj.join("new.csv").display()));
+    assert_eq!(code, 0, "{text}");
+    assert!(proj.join("new.csv").exists());
+    let (code, text) = unasked("source(\"clean.R\")");
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("clean rows 2"), "{text}");
+    // Changing a file from before the session asks, says why, and runs on yes.
+    let overwrite = |name: &str| format!("write.csv(data.frame(b = 2), \"{}\")", proj.join(name).display());
     let ((code, text), request) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&write]));
+        let asking = s.spawn(|| live.eval(&[&overwrite("raw.csv")]));
         let request = live.answer_popup(&[], "run");
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 0, "{text}");
-    assert!(request.contains("write.csv") && request.contains("\"why\""), "{request}");
-    assert!(target.exists(), "the approved write didn't run");
-    assert!(request.contains("\"allow\":\"writing files\""), "the popup should offer `a` for a write: {request}");
-    // `a` on the popup: it runs, and writing files stops asking for the rest of the session.
-    let second = live.dir.join("second.csv");
-    let write2 = format!("write.csv(data.frame(b = 2), \"{}\")", second.display());
+    assert!(request.contains("before this session") && request.contains("raw.csv"), "{request}");
+    assert!(std::fs::read_to_string(proj.join("raw.csv")).unwrap().contains("\"b\""), "the approved write didn't run");
+    assert!(request.contains("\"allow\":\"overwriting files\""), "the popup should offer `a` for it: {request}");
+    // `a` on the popup: it runs, and overwriting stops asking for the rest of the session.
     let ((code, text), request) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&write2]));
+        let asking = s.spawn(|| live.eval(&[&overwrite("raw2.csv")]));
         let request = live.answer_popup(&[], "run-session");
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 0, "{text}");
-    assert!(request.contains("\"allow\":\"writing files\""), "the popup didn't offer `a`: {request}");
-    assert!(second.exists(), "the write allowed for the session didn't run");
-    let third = live.dir.join("third.csv");
-    let write3 = format!("write.csv(data.frame(c = 3), \"{}\")", third.display());
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    std::thread::scope(|s| {
-        s.spawn(|| done_tx.send(live.eval(&[&write3])).unwrap());
-        let (code, text) = done_rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
-            live.answer_popup(&[], "refuse");
-            panic!("a write asked again after `a` allowed writing files for the session")
-        });
-        assert_eq!(code, 0, "{text}");
-    });
-    assert!(third.exists());
+    assert!(request.contains("\"allow\":\"overwriting files\""), "the popup didn't offer `a`: {request}");
+    let (code, text) = unasked(&overwrite("raw3.csv"));
+    assert_eq!(code, 0, "{text}");
     let profile = live.run("corral", &["profile", "--json"]);
     assert!(profile.contains("\"session_allows\":[\"files\"]"), "{profile}");
     // Deleting one still asks, without `a`: refused, nothing runs.
@@ -601,30 +616,30 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert_eq!(code, 3, "{text}");
     assert!(kept.exists(), "a refused request ran");
     assert!(request.contains("deletes files") && !request.contains("\"allow\""), "{request}");
-    // corral profile --forget: writing asks again.
+    // corral profile --forget: overwriting asks again.
     live.run("corral", &["profile", "--forget"]);
-    let fourth = live.dir.join("fourth.csv");
-    let write4 = format!("write.csv(data.frame(d = 4), \"{}\")", fourth.display());
     let (code, text) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&write4]));
+        let asking = s.spawn(|| live.eval(&[&overwrite("raw4.csv")]));
         live.answer_popup(&[], "run");
         asking.join().unwrap()
     });
     assert_eq!(code, 0, "{text}");
-    // The audit log: an empty risk for what ran unasked, the reason for what asked, what
-    // the user allowed for the session and what ran because of it, with the session.
+    // The audit log: an empty risk for what ran unasked, with what it noted, the reason
+    // for what asked, what the user allowed for the session and what ran because of it.
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     let lines: Vec<&str> = audit.lines().filter(|l| l.contains("\"access\":\"balanced\"")).collect();
     assert!(lines.iter().any(|l| l.contains("sort(x)") && l.contains("\"risk\":[]") && l.contains("\"session\":")), "{audit}");
-    assert!(lines.iter().any(|l| l.contains("out.csv") && l.contains("\"decision\":\"ran\"") && l.contains("\"asked\":true")), "{audit}");
-    assert!(lines.iter().any(|l| l.contains("second.csv") && l.contains("\"granted\":[\"files\"]")), "{audit}");
-    assert!(lines.iter().any(|l| l.contains("third.csv") && l.contains("\"allowed\":[\"files\"]") && !l.contains("\"asked\"")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("new.csv") && l.contains("\"risk\":[]") && l.contains("\"noted\":[\"writes files: write.csv\"]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("clean.R") && l.contains("\"noted\":") && l.contains("na.omit (clean.R)")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("raw.csv") && l.contains("\"decision\":\"ran\"") && l.contains("\"asked\":true")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("raw2.csv") && l.contains("\"granted\":[\"files\"]")), "{audit}");
+    assert!(lines.iter().any(|l| l.contains("raw3.csv") && l.contains("\"allowed\":[\"files\"]") && !l.contains("\"asked\"")), "{audit}");
     assert!(lines.iter().any(|l| l.contains("unlink") && l.contains("\"decision\":\"refused\"")), "{audit}");
     // The digest of the session: what ran unasked, your decisions, what you allowed.
     let summary = live.run("corral", &["audit", "--summary"]);
     assert!(summary.contains("What agents did in this R session"), "{summary}");
-    assert!(summary.contains("7 requests") && summary.contains("3 approved by you") && summary.contains("1 refused"), "{summary}");
-    assert!(summary.contains("You allowed for the rest of the session") && summary.contains("writing files"), "{summary}");
+    assert!(summary.contains("9 requests") && summary.contains("3 approved by you") && summary.contains("1 refused"), "{summary}");
+    assert!(summary.contains("You allowed for the rest of the session") && summary.contains("overwriting files"), "{summary}");
     assert!(summary.contains("refused      deletes files: unlink"), "{summary}");
     // Settings that can't be read (cut short by a full disk, say) fail closed: even
     // everyday code asks, as it did before balanced was the default.
@@ -2662,7 +2677,7 @@ fn a_refusal_tells_the_agent_why() {
     let live = Live::start("refusewhy");
     live.link_plugin();
     live.config(r#"{"agents":"balanced","update_check":"off"}"#);
-    let why = "write it under /tmp instead";
+    let why = "keep it as the raw data";
 
     // The popup itself, in a pane of its own so its screen can be read and typed into.
     let request = live.dir.join("request.json");
@@ -2684,15 +2699,16 @@ fn a_refusal_tells_the_agent_why() {
 
     // What the agent gets from a refusal with a note, and what the audit log keeps.
     let target = live.dir.join("out.csv");
-    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    std::fs::write(&target, "a\n1\n").unwrap();
+    let delete = format!("unlink(\"{}\")", target.display());
     let (code, text) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&write]));
+        let asking = s.spawn(|| live.eval(&[&delete]));
         live.answer_popup(&[], &format!("refuse\n{why}"));
         asking.join().unwrap()
     });
     assert_eq!(code, 3, "{text}");
     assert!(text.contains("They said why") && text.contains(&format!("\"{why}\"")), "{text}");
-    assert!(!target.exists(), "the refused write ran");
+    assert!(target.exists(), "the refused delete ran");
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     assert!(audit.contains(&format!(r#""note":"{why}""#)), "{audit}");
 }
@@ -2736,12 +2752,13 @@ fn the_audit_gives_back_the_agents_code_as_a_script() {
     live.link_plugin();
     assert_eq!(live.eval(&["x <- c(4, 8, 15)"]).0, 0);
     assert_eq!(live.eval(&["y <- sum(x)"]).0, 0);
-    // A write refused under the balanced profile: counted, not in the script.
+    // A delete refused under the balanced profile: counted, not in the script.
     live.config(r#"{"agents":"balanced","update_check":"off"}"#);
     let target = live.dir.join("out.csv");
-    let write = format!("write.csv(data.frame(a = 1), \"{}\")", target.display());
+    std::fs::write(&target, "a\n1\n").unwrap();
+    let delete = format!("unlink(\"{}\")", target.display());
     let (code, _) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&write]));
+        let asking = s.spawn(|| live.eval(&[&delete]));
         live.answer_popup(&[], "refuse");
         asking.join().unwrap()
     });
@@ -2750,7 +2767,7 @@ fn the_audit_gives_back_the_agents_code_as_a_script() {
     let script = live.run("corral", &["audit", "--script"]);
     let at = |s: &str| script.find(s).unwrap_or_else(|| panic!("{s:?} not in:\n{script}"));
     assert!(at("x <- c(4, 8, 15)") < at("y <- sum(x)"), "{script}");
-    assert!(!script.contains("write.csv"), "a refused request is in the script:\n{script}");
+    assert!(!script.contains("unlink"), "a refused request is in the script:\n{script}");
     assert!(script.contains("1 refused or not run aren't here") && script.contains("ran without asking"), "{script}");
 
     // Saved in the session's folder, and it runs as it is: R gets the same y.

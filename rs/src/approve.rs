@@ -7,7 +7,7 @@
 //!   terminal would hide or cut stays out of sight.
 //!   Enter or y runs it; n, Esc or q refuses. r refuses too, with a line you write about
 //!   why, which the agent reads, so its next request can take another way. When all it
-//!   asks about can be allowed for the rest of the session (writing files), a runs it and
+//!   asks about can be allowed for the rest of the session (overwriting files), a runs it and
 //!   stops asking about those until the session ends.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn the_last_row_fits_a_narrow_popup() {
         let row = |w: usize| {
-            let (keys, tail) = choices_layout(w, "run it", "refuse", Some("writing files"), true, " · ↓ 3 more below");
+            let (keys, tail) = choices_layout(w, "run it", "refuse", Some("overwriting files"), true, " · ↓ 3 more below");
             keys.iter().map(|(k, x)| if x.is_empty() { k.clone() } else { format!("{k} {x}") }).collect::<Vec<_>>().join("   ") + &tail
         };
         for w in [120, 80, 60, 40, 30, 20] {

@@ -48,6 +48,9 @@ struct Opts {
     /// In the balanced profile, what in the code needs approval (crate::risk), for the
     /// audit log: empty when there was nothing risky. None in the other profiles.
     risk: Option<Vec<String>>,
+    /// In the balanced profile, the everyday steps it found and only noted, without
+    /// asking (writes files, drops missing values…), for the audit log.
+    noted: Vec<String>,
     /// Kinds of risk it didn't ask about, because the user allowed them for the session.
     allowed: Vec<String>,
     /// Kinds the user allowed for the rest of the session on this request (the popup's `a`).
@@ -69,7 +72,7 @@ fn usage() -> &'static str {
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
-                       max_chars: 20000, check: false, replace: false, risk: None,
+                       max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None, session_started: None };
     let mut it = args.iter();
     let mut rest = false;
@@ -242,6 +245,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     let list = |v: &[String]| Value::Arr(v.iter().map(|r| Value::from(r.as_str())).collect());
     if let Some(risk) = &o.risk {
         e.set("risk", list(risk));
+    }
+    if !o.noted.is_empty() {
+        e.set("noted", list(&o.noted));
     }
     if !o.allowed.is_empty() {
         e.set("allowed", list(&o.allowed));
@@ -594,14 +600,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (access, output_mode) = (rules.access, rules.output);
     let secs = now() as u64;
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
-    // balanced: only code that reaches outside the session, hides what it runs or
-    // destroys work waits for approval, with the reasons on the popup and in the log;
-    // not what the user allowed for the rest of this session (the popup's `a`).
-    let found = if access == "balanced" { crate::risk::reasons(&written, &written_lang) } else { Vec::new() };
+    // balanced: only what is high risk waits for approval, with the reasons on the popup
+    // and in the log; everyday steps are only noted. Not what the user allowed for the
+    // rest of this session (the popup's `a`). Judged where the console is (a script it
+    // runs, a file it changes) and since its session started (a file older than that was
+    // there before).
+    let cwd = crate::profile::live_cwd(&session).or_else(|| session.get("cwd").str().map(PathBuf::from));
+    let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started };
+    let found = if access == "balanced" { crate::risk::reasons_in(&written, &written_lang, place) } else { Vec::new() };
     let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
-    let (skipped, asking): (Vec<_>, Vec<_>) = found.iter().partition(|r| allows.iter().any(|a| a == r.kind));
+    let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
+    let (skipped, asking): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = risky.iter().partition(|r| allows.iter().any(|a| a == r.kind));
     if access == "balanced" {
-        o.risk = Some(found.iter().map(|r| r.text.clone()).collect());
+        o.risk = Some(risky.iter().map(|r| r.text.clone()).collect());
+        o.noted = noted.iter().map(|r| r.text.clone()).collect();
         o.allowed = skipped.iter().map(|r| r.kind.to_string()).collect();
     }
     let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();

@@ -1237,7 +1237,7 @@ mod tests {
         assert!(!marked(&standard, Some(90), "claude").iter().any(|(id, _, _)| id == "profile-forget"));
         let list = marked_with(&standard, Some(90), "claude", false, &["files".to_string()]);
         let forget = list.iter().find(|(id, _, _)| id == "profile-forget").expect("the entry shows");
-        assert!(forget.2.contains("writing files"), "{forget:?}");
+        assert!(forget.2.contains("overwriting files"), "{forget:?}");
         assert!(on(&list).contains(&("approval-notice-off".into(), "●")) && !on(&list).iter().any(|(id, _)| id == "approval-notice-on"));
     }
 
