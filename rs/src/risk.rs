@@ -161,7 +161,9 @@ const DATABASE_NOTED: &[&str] = &["CREATE", "INSERT", "COPY … FROM", "DETACH",
 const NO_TARGET: &[&str] = &["zip", "unzip", "tar", "untar", "render", "knit", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "file_chmod",
                              "file_touch", "link_create", "file.symlink", "file.link", "dir.create", "dir_create", "mkdir", "makedirs",
                              "touch", "symlink_to", "hardlink_to", "os.mkdir", "os.makedirs", "os.chmod", "os.chown", "os.symlink",
-                             "os.link", "os.utime", "write", "writelines", "dump"];
+                             "os.link", "os.utime"];
+/// Python's file-handle methods: they write to a file opened before (open() is checked).
+const PY_HANDLE_WRITES: &[&str] = &["write", "writelines", "dump"];
 /// How deep a script that runs another is followed, and the largest one read: past
 /// either, the call asks as code Corral can't see.
 const SCRIPT_DEPTH: usize = 3;
@@ -192,6 +194,11 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
         return base.into_iter().map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false }).collect();
     }
     let python = lang == "python";
+    // After a change of working folder in the same request, a relative path no longer
+    // means what it did where the console was: no script it names is read (it asks), and
+    // no file it names is told from the session's (it is noted).
+    let moves = base.iter().any(|(k, w)| *k == Kind::Environment && matches!(w.as_str(), "setwd" | "os.chdir" | "%cd"));
+    let place = if moves { Place { folder: None, ..place } } else { place };
     let read = read_code(code, python);
     let calls = Calls::new(&read, python);
     let scripts = scripts_judged(&calls, &read, lang, place, depth);
@@ -434,7 +441,8 @@ fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findi
             R_CALLS.iter().any(|(k, l)| *k == Kind::Files && l.contains(&short.as_str()))
                 || (short == "cat" && call.args.iter().any(|a| a.name.as_deref() == Some("file")))
         };
-        if writes && !NO_TARGET.contains(&short.as_str()) && !NO_TARGET.contains(&last.as_str()) {
+        let handle = python && PY_HANDLE_WRITES.contains(&last.as_str());
+        if writes && !handle && !NO_TARGET.contains(&short.as_str()) && !NO_TARGET.contains(&last.as_str()) {
             // A copy reads its source and only writes the other: a backup of your data doesn't ask.
             let copies = matches!(short.as_str(), "file.copy" | "file_copy") || (python && last.starts_with("copy"));
             let source = call.args.iter().position(|a| matches!(a.name.as_deref(), Some("from" | "src")) || (short == "file_copy" && a.name.as_deref() == Some("path")))
@@ -447,6 +455,15 @@ fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findi
                     if was_there_before(place, p) {
                         out.push((Kind::Overwrites, format!("{short} → {p}")));
                     }
+                }
+            }
+        }
+        // R opens a file named "|cmd" as a pipe to a command: cat(x, file = "|sh").
+        let opens = writes || matches!(short.as_str(), "file" | "gzfile" | "bzfile" | "xzfile");
+        if !python && opens {
+            for arg in &call.args {
+                if let Some(p) = calls.literal(read, arg).filter(|p| p.trim_start().starts_with('|')) {
+                    out.push((Kind::System, format!("{short}(\"{}\")", p.trim().chars().take(30).collect::<String>())));
                 }
             }
         }
@@ -509,16 +526,24 @@ fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
 
 /// Whether `p` is a file that was there before the session: made before its start (its
 /// creation time, which writing over it in place keeps, so one approved overwrite or your
-/// own save doesn't turn it into the session's), or any file when the start isn't known.
-/// Where the system keeps no creation time, its last change counts.
+/// own save doesn't turn it into the session's). Any existing file counts when the start
+/// isn't known, or where the system keeps no creation time: a last change can't tell.
 fn was_there_before(place: Place, p: &str) -> bool {
     let Some(meta) = resolve_path(place.folder, p).and_then(|path| std::fs::metadata(path).ok()) else { return false };
     if !meta.is_file() {
         return false;
     }
-    let Some(since) = place.since else { return true };
-    meta.created().or_else(|_| meta.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_none_or(|d| d.as_secs_f64() < since)
+    let created = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+    made_before(created, place.since)
+}
+
+/// A file made at `created` (None: the system doesn't say) was there before a session
+/// started at `since` (None: not known).
+fn made_before(created: Option<f64>, since: Option<f64>) -> bool {
+    match (created, since) {
+        (Some(c), Some(s)) => c < s,
+        _ => true,
+    }
 }
 
 /// The scripts a request runs, read and judged as the request is, each thing found
@@ -1733,7 +1758,7 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
         return Some(copy_way(first, &words));
     }
     if matches!(first.as_str(), "WITH" | "EXPLAIN") {
-        return words.iter().find(|w| SQL_CHANGES.contains(&w.as_str())).cloned();
+        return words.iter().find(|w| SQL_CHANGES.contains(&w.as_str())).map(|w| copy_way(w, &words));
     }
     if SQL_READS.contains(&first.as_str()) {
         return None;
@@ -1746,14 +1771,15 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
 /// (writing a file asks, loading one doesn't), and a CREATE or INSERT that replaces a
 /// table or updates rows says so, since those ask like DROP and UPDATE.
 fn copy_way(first: &str, words: &[String]) -> String {
-    let at = |n: usize| words.get(n).map(String::as_str).unwrap_or("");
     let has = |w: &str| words.iter().any(|x| x == w);
+    // ON CONFLICT (id) DO UPDATE: a conflict target may come between.
+    let updates_on_conflict = words.windows(2).any(|w| w == ["ON", "CONFLICT"]) && words.windows(2).any(|w| w == ["DO", "UPDATE"]);
     match first {
         "COPY" if has("TO") => "COPY … TO".into(),
         "COPY" => "COPY … FROM".into(),
-        "CREATE" if at(1) == "OR" && at(2) == "REPLACE" && words.iter().take(6).any(|w| w == "TABLE") => "CREATE OR REPLACE TABLE".into(),
-        "INSERT" if at(1) == "OR" && at(2) == "REPLACE" => "INSERT OR REPLACE".into(),
-        "INSERT" if words.windows(4).any(|w| w == ["ON", "CONFLICT", "DO", "UPDATE"]) => "INSERT … ON CONFLICT DO UPDATE".into(),
+        "CREATE" if words.windows(3).any(|w| w == ["CREATE", "OR", "REPLACE"]) && has("TABLE") => "CREATE OR REPLACE TABLE".into(),
+        "INSERT" if words.windows(3).any(|w| w == ["INSERT", "OR", "REPLACE"]) => "INSERT OR REPLACE".into(),
+        "INSERT" if updates_on_conflict => "INSERT … ON CONFLICT DO UPDATE".into(),
         _ => first.to_string(),
     }
 }
@@ -1930,6 +1956,11 @@ mod tests {
             ("sql", "CREATE OR REPLACE TABLE sales AS SELECT 1 AS id"), ("sql", "INSERT OR REPLACE INTO t VALUES (1)"),
             ("sql", "INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET x = 2"),
             ("r", "corral_sql(\"CREATE OR REPLACE TABLE sales AS SELECT 1\")"),
+            ("sql", "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 2"),
+            ("sql", "WITH s AS (SELECT 1 AS id) INSERT OR REPLACE INTO t SELECT * FROM s"),
+            ("sql", "WITH s AS (SELECT 1 AS id) INSERT INTO t SELECT * FROM s ON CONFLICT (id) DO UPDATE SET x = 2"),
+            ("r", "corral_sql(\"INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 2\")"),
+            ("r", "cat(\"echo hi\", file = \"|sh\")"), ("r", "con <- file(\"| sh\", \"w\")"), ("r", "write.csv(d, \"|gzip > d.csv.gz\")"),
         ] {
             let (asks, _) = judge(code, lang, none);
             assert!(!asks.is_empty(), "{lang}: {code} should ask");
@@ -1946,6 +1977,7 @@ mod tests {
             ("sql", "CREATE TABLE t AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1)"), ("sql", "COPY t FROM 'in.csv'"),
             ("sql", "SET threads = 2"), ("sql", "SELECT * FROM sales USING SAMPLE 10%"), ("sql", "PRAGMA version"),
             ("sql", "CREATE OR REPLACE VIEW v AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"),
+            ("sql", "WITH s AS (SELECT 1 AS id) INSERT INTO t SELECT * FROM s"), ("python", "f.write(\"a\")"),
         ] {
             let (asks, noted) = judge(code, lang, none);
             assert!(asks.is_empty(), "{lang}: {code} shouldn't ask: {asks:?}");
@@ -1962,6 +1994,7 @@ mod tests {
         // The session started after the file: it was there before.
         let place = Place { folder: Some(&dir), since: Some(now + 60.0) };
         for (lang, code) in [("r", "write.csv(d, \"data/raw.csv\")"), ("r", "readr::write_csv(d, file = \"data/raw.csv\")"),
+                             ("r", "write(1, file = \"data/raw.csv\")"),
                              ("r", "file.rename(\"data/raw.csv\", \"data/old.csv\")"), ("r", "cat(\"x\", file = \"data/raw.csv\")"),
                              ("python", "df.to_csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\", \"w\")"),
                              ("python", "import shutil\nshutil.move(\"data/raw.csv\", \"old.csv\")")] {
@@ -1979,6 +2012,9 @@ mod tests {
         // Made during the session (after its start): rewriting it is everyday.
         let later = Place { folder: Some(&dir), since: Some(now - 60.0) };
         assert!(judge("write.csv(d, \"data/raw.csv\")", "r", later).0.is_empty());
+        // Where the system keeps no creation time, any existing file counts as there before.
+        assert!(made_before(None, Some(now)) && made_before(Some(now - 1.0), Some(now)) && !made_before(Some(now + 1.0), Some(now)));
+        assert!(made_before(Some(now + 1.0), None), "without the session's start, any existing file counts");
         // Written over since the session started (an approved overwrite, your own save): it
         // was still there before, so it still asks.
         std::fs::File::options().write(true).open(dir.join("data/raw.csv")).unwrap()
@@ -2025,6 +2061,13 @@ mod tests {
             assert!(judge(code, "r", place).0.iter().any(|a| a.contains("source")), "{code}: {:?}", judge(code, "r", place));
         }
         assert!(!judge("source('R/clean.R')", "r", Place::default()).0.is_empty(), "without a folder nothing is read");
+        // After setwd() in the same request, a relative script can't be told: it asks.
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/clean.R"), "unlink('x')\n").unwrap();
+        std::fs::write(dir.join("clean.R"), "x <- 1\n").unwrap();
+        assert!(judge("setwd(\"sub\"); source(\"clean.R\")", "r", place).0.iter().any(|a| a.contains("source")));
+        assert!(judge("source(\"clean.R\")", "r", place).0.is_empty());
+        assert!(judge("import os\nos.chdir(\"sub\")\nimport runpy\nrunpy.run_path(\"clean.py\")", "python", place).0.iter().any(|a| a.contains("runpy")));
         // Python: %run and runpy.run_path.
         assert!(judge("%run clean.py", "python", place).0.is_empty());
         assert!(judge("import runpy\nrunpy.run_path(\"clean.py\")", "python", place).0.is_empty());
