@@ -2228,7 +2228,9 @@ quit(status = if (loads("httpgd")) 0 else 1)"#)
 ///    cran-archive rig adds), p3m.dev, and packagemanager.posit.co (its older
 ///    packagemanager.rstudio.com), which rig sets in the Rprofile.site of each R it
 ///    installs, the installer's included. By host, not anywhere in the URL: a mirror
-///    whose path names one of them is still yours.
+///    whose path names one of them is still yours. The host comes out with plain string
+///    functions, not a character-class regex: R on macOS read the one this had first
+///    differently, and kept rig's repositories there.
 /// 3. Otherwise Posit's package manager as it was three days ago: no package newer than
 ///    72 hours, the same versions for everyone installing that day, compiled for your
 ///    system from `platform`'s build (p3m_platform) where there is one, and source
@@ -2239,15 +2241,17 @@ fn r_repos_code(platform: Option<&str>) -> String {
     let binaries = platform.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
     format!(r#"own <- getOption("repos")
 own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
-public <- "^(([a-z0-9-]+[.])*r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit[.]co|rstudio[.]com))$"
-host <- sub("^[[:alpha:]][[:alnum:]+.-]*://([^/@]*@)?([^/:?#]+).*$", "\\2", tolower(own))
+host <- sub("^[^:/]*://", "", tolower(own), perl = TRUE)
+host <- sub(":[0-9]*$", "", sub("^.*@", "", sub("[/?#].*$", "", host, perl = TRUE), perl = TRUE), perl = TRUE)
+public <- host %in% c("cran.rstudio.com", "p3m.dev", "packagemanager.posit.co", "packagemanager.rstudio.com") |
+  host == "r-project.org" | endsWith(host, ".r-project.org")
 set <- trimws(Sys.getenv("CORRAL_R_REPOS"))
 day <- format(Sys.Date() - 3)
 posit <- FALSE
 repos <- if (nzchar(set)) {{
   urls <- strsplit(set, "[[:space:],]+")[[1]]
   stats::setNames(urls, paste0("CORRAL", seq_along(urls)))
-}} else if (length(own) && any(!grepl(public, host))) {{
+}} else if (length(own) && !all(public)) {{
   own
 }} else {{
   posit <- TRUE
@@ -3613,16 +3617,18 @@ mod tests {
     #[test]
     fn r_packages_come_from_your_repos_or_a_snapshot_at_least_three_days_old() {
         let code = r_repos_code(Some("noble"));
-        assert!(code.contains(r#"Sys.getenv("CORRAL_R_REPOS")"#) && code.contains("any(!grepl(public, host))"), "{code}");
+        assert!(code.contains(r#"Sys.getenv("CORRAL_R_REPOS")"#) && code.contains("length(own) && !all(public)"), "{code}");
         assert!(code.contains("day <- format(Sys.Date() - 3)"), "{code}");
         assert!(code.contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/noble/", day)"#), "{code}");
         assert!(code.contains(r#"CRAN = paste0("https://p3m.dev/cran/", day)"#), "{code}");
         // No live repository next to the snapshot: the newest version would win.
         assert!(!code.contains("/latest") && !code.contains(r#"= "https://cloud.r-project.org""#), "{code}");
-        // rig sets packagemanager.posit.co (.co, not .com): it is Posit's, not an institution's.
-        assert!(code.contains(r#"packagemanager[.](posit[.]co|rstudio[.]com))$""#) && code.contains("any(!grepl(public, host))"), "{code}");
-        // rig adds cran-archive.r-project.org on macOS: every r-project.org host is CRAN's.
-        assert!(code.contains(r#"public <- "^(([a-z0-9-]+[.])*r-project[.]org|"#), "{code}");
+        // rig sets packagemanager.posit.co (.co, not .com): it is Posit's, not an institution's;
+        // and on macOS cran-archive.r-project.org: every r-project.org host is CRAN's.
+        assert!(code.contains(r#""packagemanager.posit.co", "packagemanager.rstudio.com")"#), "{code}");
+        assert!(code.contains(r#"host == "r-project.org" | endsWith(host, ".r-project.org")"#), "{code}");
+        // Plain string functions, the same on every R: no character classes in the host's regex.
+        assert!(code.lines().filter(|l| l.starts_with("host <-")).all(|l| !l.contains("[[:")), "{code}");
         assert!(!r_repos_code(None).contains("__linux__"));
         assert!(r_install_code(&["jsonlite"], false).contains("options(repos = repos)"));
     }
