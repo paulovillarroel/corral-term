@@ -113,7 +113,7 @@ GROUP BY ALL;</code></pre>
     <p>If you create a DuckDB database file from R or Python (<code>ATTACH 'project.duckdb'</code>) and open it by hand with the <code>duckdb</code> command, an older command line may not read a file a newer package wrote. Corral itself never opens such a file with the command line.</p>
 
     <h2 id="needs">What it needs</h2>
-    <p>In R, the duckdb and DBI packages: the installer puts them in your R library, already compiled, on Ubuntu 20.04 to 24.04 and Debian 11 and 12, and on macOS with R from CRAN or rig; elsewhere duckdb has to compile for a while, so the installer shows the command instead. The Python console brings duckdb with it. R's duckdb keeps its extensions in <code>~/.duckdb</code> when that folder exists, shared with the DuckDB command line, and in a temporary folder for the session otherwise.</p>
+    <p>In R, the duckdb and DBI packages: the installer puts them in your R library, already compiled, on Linux (with glibc 2.28 or newer, as any current distribution but Alpine) and on macOS with R from CRAN or rig; elsewhere duckdb has to compile for a while, so the installer shows the command instead. The Python console brings duckdb with it. R's duckdb keeps its extensions in <code>~/.duckdb</code> when that folder exists, shared with the DuckDB command line, and in a temporary folder for the session otherwise.</p>
   </main>
 
   <aside class="toc" aria-label="On this page"></aside>
