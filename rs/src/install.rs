@@ -2132,15 +2132,21 @@ fn run_r(r: &Path, code: &str) -> bool {
 }
 
 /// Whether R packages come already compiled here: on Linux, with glibc 2.28 or newer
-/// (p3m_platform); on macOS, with an R from CRAN or rig (in /Library/Frameworks), which
-/// takes CRAN's compiled packages for macOS. Homebrew's R compiles every package.
+/// (p3m_platform) and Posit's snapshot, not repositories you named in CORRAL_R_REPOS,
+/// which Corral can't tell have them compiled for Linux; on macOS, with an R from CRAN or
+/// rig (in /Library/Frameworks), which takes CRAN's compiled packages for macOS
+/// (r_install_binary_code). Homebrew's R compiles every package.
 fn r_binaries() -> bool {
     if cfg!(target_os = "macos") {
         crate::versions::rscript().or_else(|| which("Rscript")).and_then(|r| std::fs::canonicalize(r).ok())
             .is_some_and(|r| r.starts_with("/Library/Frameworks/R.framework"))
     } else {
-        p3m_platform().is_some()
+        linux_binaries(p3m_platform().is_some(), std::env::var("CORRAL_R_REPOS").ok().as_deref())
     }
+}
+
+fn linux_binaries(platform: bool, your_repos: Option<&str>) -> bool {
+    platform && your_repos.is_none_or(|v| v.trim().is_empty())
 }
 
 /// The R code r_install runs: into the first library of R_LIBS_USER (yours), from
@@ -3634,6 +3640,9 @@ mod tests {
         assert_eq!(glibc_from("glibc 2.28.9000"), Some((2, 28)));
         assert_eq!(glibc_from(""), None);
         assert_eq!(glibc_from("musl libc 1.2.5"), None);
+        // With repositories you named, Corral can't tell whether duckdb comes compiled.
+        assert!(linux_binaries(true, None) && linux_binaries(true, Some("  ")));
+        assert!(!linux_binaries(true, Some("https://cloud.r-project.org")) && !linux_binaries(false, None));
         assert!(r_repos_code(Some(MANYLINUX)).contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day)"#));
     }
 
