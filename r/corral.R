@@ -723,7 +723,14 @@ local({
   }
 
   frame_shapes <- function() {
-    s <- eapply(globalenv(), shape_of)
+    genv <- globalenv()
+    s <- tryCatch(eapply(genv, shape_of), error = function(e) NULL)
+    # A binding that fails when read (an active one, say) stops eapply: then one by one,
+    # leaving that one out, so the rest are still measured.
+    if (is.null(s)) {
+      nm <- ls(genv)
+      s <- stats::setNames(lapply(nm, function(n) tryCatch(shape_of(get(n, envir = genv)), error = function(e) NULL)), nm)
+    }
     s[!vapply(s, is.null, NA)]
   }
 

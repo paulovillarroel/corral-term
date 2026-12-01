@@ -319,9 +319,11 @@ fn changes_text(today: bool) -> String {
     let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
     let changed: Vec<&&Value> = ran.iter().filter(|e| !change_lines(e).is_empty()).collect();
     if changed.is_empty() {
+        // A request that timed out, or one from before this was measured, has nothing
+        // recorded: that isn't proof its data stayed the same.
         out += &format!("\n{}\n", if ran.is_empty() { tr("No agent requests ran.", "No corrió ninguna petición de agentes.") }
-                       else { tr("Their requests didn't change the shape of any data frame, matrix or table.",
-                                 "Sus peticiones no cambiaron la forma de ningún data frame, matriz ni tabla.") });
+                       else { tr("No shape changes were recorded for their requests.",
+                                 "No se registraron cambios de forma en sus peticiones.") });
         return out;
     }
     for e in &changed {
@@ -333,8 +335,9 @@ fn changes_text(today: bool) -> String {
             out += &format!("  {line}\n");
         }
     }
-    out += &format!("\n{}\n", trf!("{} of {} requests changed data. Their code: corral audit --script",
-                                   "{} de {} peticiones cambiaron datos. Su código: corral audit --script", changed.len(), ran.len()));
+    let script = if c.session.is_some() { "corral audit --script" } else { "corral audit --script --today" };
+    out += &format!("\n{}\n", trf!("{} of {} requests recorded shape changes. Their code: {script}",
+                                   "{} de {} peticiones registraron cambios de forma. Su código: {script}", changed.len(), ran.len()));
     out += &format!("{}\n", tr("Only shapes are measured: a value changed in place, in an object of the same shape, doesn't show here.",
                               "Solo se mide la forma: un valor cambiado en el lugar, en un objeto de la misma forma, no aparece aquí."));
     out

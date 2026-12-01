@@ -2706,12 +2706,14 @@ fn the_audit_lists_what_agents_changed_in_the_data() {
     let live = Live::start("auditchanges");
     live.link_plugin();
     assert_eq!(live.eval(&["sales <- data.frame(id = 1:10000, amount = c(rep(-1, 588), rep(5, 9412)))"]).0, 0);
+    // A binding that fails when read doesn't keep the others from being measured.
+    assert_eq!(live.eval(&["makeActiveBinding('unavailable', function() stop('offline'), globalenv())"]).0, 0);
     assert_eq!(live.eval(&["sales <- sales[sales$amount > 0, ]\nsales$net <- sales$amount * 0.8"]).0, 0);
     assert_eq!(live.eval(&["x <- 1"]).0, 0);
     let changes = live.run("corral", &["audit", "--changes"]);
     assert!(changes.contains("sales: new, 10,000 × 2"), "{changes}");
     assert!(changes.contains("sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)"), "{changes}");
-    assert!(changes.contains("2 of 3 requests changed data"), "{changes}");
+    assert!(changes.contains("2 of 4 requests recorded shape changes") && changes.contains("Their code: corral audit --script\n"), "{changes}");
     let script = live.run("corral", &["audit", "--script"]);
     assert!(script.contains("#   sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)\n"), "{script}");
 
@@ -2720,6 +2722,8 @@ fn the_audit_lists_what_agents_changed_in_the_data() {
     assert_eq!(live.eval(&["--lang", "python", "t = t.filter(pc.greater(t['a'], 2))\ndel tmp"]).0, 0);
     let today = live.run("corral", &["audit", "--changes", "--today"]);
     assert!(today.contains("t: 4 → 2 rows (-2)") && today.contains("tmp: removed (it was 1 × 1)"), "{today}");
+    // A day's report points to a day's script.
+    assert!(today.contains("corral audit --script --today"), "{today}");
 }
 
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment
