@@ -507,15 +507,18 @@ fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
     if path.is_absolute() { Some(path.to_path_buf()) } else { folder.map(|f| f.join(path)) }
 }
 
-/// Whether `p` is a file that was there before the session: older than its start, or
-/// any file when the start isn't known.
+/// Whether `p` is a file that was there before the session: made before its start (its
+/// creation time, which writing over it in place keeps, so one approved overwrite or your
+/// own save doesn't turn it into the session's), or any file when the start isn't known.
+/// Where the system keeps no creation time, its last change counts.
 fn was_there_before(place: Place, p: &str) -> bool {
     let Some(meta) = resolve_path(place.folder, p).and_then(|path| std::fs::metadata(path).ok()) else { return false };
     if !meta.is_file() {
         return false;
     }
     let Some(since) = place.since else { return true };
-    meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_none_or(|d| d.as_secs_f64() < since)
+    meta.created().or_else(|_| meta.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_none_or(|d| d.as_secs_f64() < since)
 }
 
 /// The scripts a request runs, read and judged as the request is, each thing found
@@ -1739,11 +1742,18 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
     Some(first.clone())
 }
 
-/// COPY says which way it goes, since writing a file asks and loading one doesn't.
+/// The statement's word, told apart where it matters: COPY says which way it goes
+/// (writing a file asks, loading one doesn't), and a CREATE or INSERT that replaces a
+/// table or updates rows says so, since those ask like DROP and UPDATE.
 fn copy_way(first: &str, words: &[String]) -> String {
+    let at = |n: usize| words.get(n).map(String::as_str).unwrap_or("");
+    let has = |w: &str| words.iter().any(|x| x == w);
     match first {
-        "COPY" if words.iter().any(|w| w == "TO") => "COPY … TO".into(),
+        "COPY" if has("TO") => "COPY … TO".into(),
         "COPY" => "COPY … FROM".into(),
+        "CREATE" if at(1) == "OR" && at(2) == "REPLACE" && words.iter().take(6).any(|w| w == "TABLE") => "CREATE OR REPLACE TABLE".into(),
+        "INSERT" if at(1) == "OR" && at(2) == "REPLACE" => "INSERT OR REPLACE".into(),
+        "INSERT" if words.windows(4).any(|w| w == ["ON", "CONFLICT", "DO", "UPDATE"]) => "INSERT … ON CONFLICT DO UPDATE".into(),
         _ => first.to_string(),
     }
 }
@@ -1917,6 +1927,9 @@ mod tests {
             ("sql", "ATTACH 'other.duckdb'"), ("sql", "INSTALL httpfs"), ("sql", "FORCE INSTALL httpfs"), ("sql", "CALL something()"),
             ("sql", "COPY t FROM '~/.aws/credentials'"), ("sql", "SELECT * FROM read_csv('.env')"),
             ("r", "DBI::dbExecute(con, \"FORCE INSTALL httpfs\")"), ("r", "rmarkdown::render(p)"), ("r", "quarto::quarto_render(\"q.qmd\")"),
+            ("sql", "CREATE OR REPLACE TABLE sales AS SELECT 1 AS id"), ("sql", "INSERT OR REPLACE INTO t VALUES (1)"),
+            ("sql", "INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET x = 2"),
+            ("r", "corral_sql(\"CREATE OR REPLACE TABLE sales AS SELECT 1\")"),
         ] {
             let (asks, _) = judge(code, lang, none);
             assert!(!asks.is_empty(), "{lang}: {code} should ask");
@@ -1932,6 +1945,7 @@ mod tests {
             ("python", "df.to_sql(\"t\", con)"),
             ("sql", "CREATE TABLE t AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1)"), ("sql", "COPY t FROM 'in.csv'"),
             ("sql", "SET threads = 2"), ("sql", "SELECT * FROM sales USING SAMPLE 10%"), ("sql", "PRAGMA version"),
+            ("sql", "CREATE OR REPLACE VIEW v AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"),
         ] {
             let (asks, noted) = judge(code, lang, none);
             assert!(asks.is_empty(), "{lang}: {code} shouldn't ask: {asks:?}");
@@ -1962,9 +1976,16 @@ mod tests {
                              ("python", "import shutil\nshutil.copy(src=\"data/raw.csv\", dst=\"backup.csv\")")] {
             assert!(judge(code, lang, place).0.is_empty(), "{lang}: {code}");
         }
-        // Written during the session (newer than its start): rewriting it is everyday.
+        // Made during the session (after its start): rewriting it is everyday.
         let later = Place { folder: Some(&dir), since: Some(now - 60.0) };
         assert!(judge("write.csv(d, \"data/raw.csv\")", "r", later).0.is_empty());
+        // Written over since the session started (an approved overwrite, your own save): it
+        // was still there before, so it still asks.
+        std::fs::File::options().write(true).open(dir.join("data/raw.csv")).unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120)).unwrap();
+        if std::fs::metadata(dir.join("data/raw.csv")).unwrap().created().is_ok() {
+            assert!(!judge("write.csv(d, \"data/raw.csv\")", "r", place).0.is_empty(), "a later change hid that it was there before");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
