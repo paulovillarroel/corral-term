@@ -9,18 +9,18 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Corral: the agentic Data Science IDE for R, Python and SQL</title>
-<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live R, Python or SQL session in your terminal, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
+<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
 <link rel="canonical" href="https://corral-term.dev/">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Corral: the agentic Data Science IDE for R, Python and SQL">
-<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live R, Python or SQL session in your terminal, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
+<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
 <meta property="og:url" content="https://corral-term.dev/">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live R, Python or SQL session">
+<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live session for R, Python and SQL">
 <meta name="twitter:card" content="summary_large_image">
 <!-- What search engines read about the site and Corral (schema.org). -->
 <script type="application/ld+json">
@@ -39,7 +39,7 @@
    "name": "Corral",
    "alternateName": "corral-term",
    "url": "https://corral-term.dev/",
-   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live R, Python or SQL session in your terminal, ready in about 400 milliseconds, with controls built for sensitive data. Open source.",
+   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.",
    "applicationCategory": "DeveloperApplication",
    "applicationSubCategory": "Data science IDE",
    "operatingSystem": "Linux, macOS, Windows (WSL)",
@@ -97,7 +97,7 @@
     <div class="hero-text">
       <div class="eyebrow">Pair programming for data science · R, Python and SQL</div>
       <h1>An agentic Data Science IDE that opens in <em>milliseconds.</em></h1>
-      <p class="lead">You and your AI agent share one live R, Python or SQL session: the agent does the work, you direct and decide, and it asks before anything with consequences. Blazing fast and ultralight: a whole workspace ready in about 400 milliseconds, about 155 MB in use, steady all day, even with massive data. Built for sensitive data.</p>
+      <p class="lead">You and your AI agent share one live session, where you work in R, Python and SQL: the agent does the work, you direct and decide, and it asks only before what is high risk. Blazing fast and ultralight: a whole workspace ready in about 400 milliseconds, about 155 MB in use, steady all day, even with massive data. Built for sensitive data.</p>
       <div class="install">
         <code>curl -LsSf <span class="nw">https://corral-term.dev/install.sh</span> | sh</code>
         <button class="copy" type="button">Copy</button>
@@ -152,10 +152,10 @@
       <div class="show-text">
         <div class="section-label"><span>Corral Harness</span><span>corral eval</span></div>
         <h2>The agent proposes. You decide.</h2>
-        <p>When your agent runs code in your session, it goes through <code>corral eval</code>: the code is typed into the console you are looking at, and its objects, tables and plots stay there for both of you to inspect and build on. Corral Harness is the set of rules around each request that makes this joint work safe, enforced in Corral's own code, whatever the model was told. Commands an agent runs with its own tools, outside Corral, are up to its own permissions.</p>
+        <p>When your agent runs code in your session, it goes through <code>corral eval</code>: the code is typed into the console you are looking at, and its objects, tables and plots stay there for both of you to inspect and build on. Corral Harness is the set of rules around each request that keeps this joint work safe. They live in Corral's own code, so they hold whatever the model was told. Commands an agent runs with its own tools, outside Corral, are up to its own permissions.</p>
         <ul class="points">
           <li><b>In plain sight</b><span>you watch each request run in your console, one at a time</span></li>
-          <li><b>Your call</b><span>the agent works freely; anything with consequences waits for your yes, showing the exact code and why it asks, with a notice if you are in another window</span></li>
+          <li><b>Your call</b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
           <li><b>What it reads</b><span>full results, your review first, or only their structure</span></li>
           <li><b>Profiles</b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
           <li><b>It knows the rules</b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
@@ -493,7 +493,7 @@
       <ul class="points">
         <li><b>The session</b><span>the agent works in your live session, not in a script you run again to get its objects back</span></li>
         <li><b>A harness</b><span>no chat and no model of its own: the agent you already use, with rules around it</span></li>
-        <li><b>Seen, and your call</b><span>every request is typed in your console; by default, those with consequences wait for your approval and say why</span></li>
+        <li><b>Seen, and your call</b><span>every request is typed in your console; by default, only those Corral reads as high risk wait for your approval and say why</span></li>
         <li><b>Light</b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
         <li><b>Where it fits</b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
       </ul>
@@ -546,7 +546,7 @@
     </details>
     <details>
       <summary>Can I use it with sensitive data?</summary>
-      <p>Corral gives you the controls, and tells you plainly what they cover. By default only risky requests wait for your approval (files, the network, credentials, removing or imputing data); you can require it for every request (<code>corral config agents ask</code>), review each result before the agent sees it (<code>agent_output review</code>) or let it see only the shape of results, without their values (<code>agent_output structure</code>, together with <code>ask</code>, since the agent writes the code), set all of that in one step with a profile, for all your work or for one project folder (<code>corral profile sensitive --project</code>: every session there asks and gets no values, and the stricter profile wins), mark a single session as sensitive (<code>corral_sensitive()</code>), and review everything with <code>corral audit</code>. What the agent reads still goes to its model provider, so for data such as health records pair this with a local model or an approved provider, and with the agent's own permissions. On a shared server, other users can't read your sessions, and turning checkpoints off deletes the copies of your objects. The <a href="docs/security.html">Security model</a> has the details and a checklist; the <a href="docs/threats.html">Threat model</a> says what each control holds against.</p>
+      <p>Corral gives you the controls, and tells you plainly what they cover. By default only requests Corral reads in the code as high risk wait for your approval (deleting or overwriting your files, the network, packages, credentials, code it can't see), and everyday steps, such as removing missing values, are noted in the audit log instead; the classifier covers an agent's ordinary work, not code written to get past it. You can require approval for every request (<code>corral config agents ask</code>), review each result before the agent sees it (<code>agent_output review</code>) or let it see only the shape of results, without their values (<code>agent_output structure</code>, together with <code>ask</code>, since the agent writes the code), set all of that in one step with a profile, for all your work or for one project folder (<code>corral profile sensitive --project</code>: every session there asks and gets no values, and the stricter profile wins), mark a single session as sensitive (<code>corral_sensitive()</code>), and review everything with <code>corral audit</code>. What the agent reads still goes to its model provider, so for data such as health records pair this with a local model or an approved provider, and with the agent's own permissions. On a shared server, other users can't read your sessions, and turning checkpoints off deletes the copies of your objects. The <a href="docs/security.html">Security model</a> has the details and a checklist; the <a href="docs/threats.html">Threat model</a> says what each control holds against.</p>
     </details>
     <details>
       <summary>Can I use it in Spanish?</summary>
