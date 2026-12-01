@@ -196,6 +196,7 @@
     <li><code>corral send</code>, what <kbd>Ctrl</kbd>+<kbd>R</kbd> runs: 1.7–2.0 ms for the command, and 4.0–4.5 ms until its result shows, read through herdr, the same in both.</li>
     <li>The variables pane at rest: no measurable CPU over 20 seconds, 3.3–3.5 MB, the same in both.</li>
     <li>Reading a request's code for the balanced profile, on its own (<code>reasons_cost_report</code>): 0.01 ms for 10 lines, 0.08–0.09 ms for 100, about 0.9 ms for 1,000 and about 4.3 ms for 5,000, in R and in Python, growing in step with the length.</li>
+    <li>Recording what a request changed in the data (<code>corral audit --changes</code>), on December 1, 2026: R reads the shape of each data frame and matrix before and after the agent's code, 0.09 ms with 70 objects and 0.8 ms with a thousand, and writes the changes, 0.1–0.4 ms for 30 of them; Python reads its tables' shapes in 0.14 ms with a thousand objects. In the round trip, three rounds each alternating with the build before it: 7.5–7.7 ms with it and 7.5–7.6 ms without for a one-line command, and 96.1–96.6 ms with it and 96.2–96.6 ms without for the 60-line analysis, which changes 30 data frames each time. Your own commands don't run it.</li>
     </ul>
 
     <h2 id="checkpoints">Checkpoints</h2>
