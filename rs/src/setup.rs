@@ -137,12 +137,24 @@ pub fn r_packages(rscript: &Path, pkgs: &[&str]) -> Vec<bool> {
 
 /// The version of each of `pkgs` that R loads, or None for one it doesn't, in one call.
 pub fn r_package_versions(rscript: &Path, pkgs: &[&str]) -> Vec<Option<String>> {
+    r_package_versions_and(rscript, pkgs, "", "").0
+}
+
+/// r_package_versions, with more R code in the same R process, so asking R something
+/// else costs no other call: `first` runs before any package loads, and `then` after the
+/// versions; what `then` prints comes back as the lines after them. An error in either
+/// doesn't take the versions with it.
+pub fn r_package_versions_and(rscript: &Path, pkgs: &[&str], first: &str, then: &str) -> (Vec<Option<String>>, Vec<String>) {
     let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
-    let probe = format!("for (p in c({list})) cat(if (requireNamespace(p, quietly = TRUE)) format(packageVersion(p)) else \"-\", \"\\n\")");
+    let guarded = |code: &str| if code.is_empty() { String::new() } else { format!("invisible(try({{\n{code}\n}}, silent = TRUE))\n") };
+    let probe = format!("{}for (p in c({list})) cat(if (requireNamespace(p, quietly = TRUE)) format(packageVersion(p)) else \"-\", \"\\n\")\n{}",
+                        guarded(first), guarded(then));
     let out = Command::new(rscript).args(["--no-init-file", "-e", &probe]).stdin(std::process::Stdio::null()).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let found: Vec<Option<String>> = text.lines().map(|l| Some(l.trim().to_string()).filter(|v| !v.is_empty() && v != "-")).collect();
-    (0..pkgs.len()).map(|i| found.get(i).cloned().flatten()).collect()
+    let lines: Vec<&str> = text.lines().collect();
+    let found: Vec<Option<String>> = lines.iter().map(|l| Some(l.trim().to_string()).filter(|v| !v.is_empty() && v != "-")).collect();
+    let rest = lines.iter().skip(pkgs.len()).map(|l| l.trim().to_string()).collect();
+    ((0..pkgs.len()).map(|i| found.get(i).cloned().flatten()).collect(), rest)
 }
 
 /// "1.5.6 · /path": a program's version, then where it is.
