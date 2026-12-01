@@ -222,6 +222,19 @@ fn summary(today: bool) -> String {
     digest(&title, &entries)
 }
 
+/// Whether an entry's code ran in the console: "ran", except a request that expired before
+/// the console reached it (recorded as ran, with status expired). One that ran and ended in
+/// an error, or in a timeout, did run.
+fn executed(e: &Value) -> bool {
+    e.get("decision").str() == Some("ran") && e.get("status").str() != Some("expired")
+}
+
+/// Text for one comment line: control characters written out, no line breaks, so nothing
+/// from a folder's name or a reason can step out of the comment into the code.
+fn one_line(s: &str) -> String {
+    crate::term::visible(&s.replace(['\n', '\r'], " "), false).0
+}
+
 /// The console an entry's code ran in: SQL ran through R's or Python's corral_sql.
 fn console_of(e: &Value) -> &str {
     match e.get("lang").str() {
@@ -236,12 +249,13 @@ fn console_of(e: &Value) -> &str {
 /// Refused requests, and ones that didn't run, are left out; the header says how many,
 /// and how many ran in the other language. `about` names where they come from.
 fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
-    let ran: Vec<&Value> = entries.iter().filter(|e| e.get("decision").str() == Some("ran")).collect();
+    let ran: Vec<&Value> = entries.iter().filter(|e| executed(e)).collect();
     let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang).collect();
     let other = ran.len() - mine.len();
     let not_run = entries.len() - ran.len();
     let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("").to_string();
     let asked = mine.iter().filter(|e| was_asked(e)).count();
+    let about = one_line(about);
     let mut out = format!("# {}\n", trf!("The code agents ran {about}, from Corral's audit log, in the order it ran.",
                                           "El código que corrieron los agentes {about}, del registro de auditoría de Corral, en el orden en que corrió."));
     if let (Some(a), Some(b)) = (mine.first(), mine.last()) {
@@ -278,11 +292,35 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         }
         let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
         // One comment line, whatever the reasons hold.
-        let head = crate::term::visible(&format!("{} · {pane} · {how}", time(e)), false).0.replace('\n', " ");
+        let head = one_line(&format!("{} · {pane} · {how}", time(e)));
         let code = e.get("code").str().unwrap_or("");
         out += &format!("\n# {head}\n{code}{}", if code.ends_with('\n') { "" } else { "\n" });
     }
     out
+}
+
+/// Write `text` as a new agents-<stamp>.<ext> in `folder`, readable only by you (the code
+/// comes from the private audit log): a name nobody else took, claimed before it is written,
+/// and removed again if the write fails, so no half script is left.
+fn save_new(folder: &std::path::Path, ext: &str, text: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let stamp = env::stamp();
+    for n in 1.. {
+        let name = if n == 1 { format!("agents-{stamp}.{ext}") } else { format!("agents-{stamp}-{n}.{ext}") };
+        let path = folder.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(text.as_bytes()).and_then(|_| f.flush()) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(format!("{}: {e}", path.display()));
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    unreachable!()
 }
 
 /// `corral audit --script [--save] [--today] [--lang r|python]`.
@@ -293,7 +331,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
     let lang = lang.map(String::from).unwrap_or_else(|| match &c.session {
         Some(s) => session_lang(s).into(),
         None => {
-            let ran: Vec<&Value> = c.entries.iter().filter(|e| e.get("decision").str() == Some("ran")).collect();
+            let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
             let py = ran.iter().filter(|e| console_of(e) == "python").count();
             if py * 2 > ran.len() { "python".into() } else { "r".into() }
         }
@@ -305,7 +343,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
         }
         None => trf!("today ({}), in every console", "hoy ({}), en todas las consolas", c.day),
     };
-    let ran = c.entries.iter().any(|e| e.get("decision").str() == Some("ran") && console_of(e) == lang);
+    let ran = c.entries.iter().any(|e| executed(e) && console_of(e) == lang);
     if !ran {
         let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
         if from_palette {
@@ -316,21 +354,24 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
     }
     let text = script_text(&c.entries, &lang, &about);
     if !save {
-        print!("{text}");
+        // On a terminal, control characters in the code show written out instead of acting
+        // on the screen; piped or saved, the script keeps the code exactly as it ran.
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() {
+            for line in text.lines() {
+                println!("{}", crate::term::visible(line, false).0);
+            }
+        } else {
+            print!("{text}");
+        }
         return Ok(());
     }
-    // In the session's folder, next to the project it worked on; a new name each time.
+    // In the session's folder, next to the project it worked on; for a day's requests, the
+    // folder of the pane in view (from the palette) or this command's.
     let folder = c.session.as_ref().and_then(|s| s.get("cwd").str().map(PathBuf::from))
+        .or_else(|| env::plugin_context().get("focused_pane_cwd").str().map(PathBuf::from))
         .or_else(|| std::env::current_dir().ok()).unwrap_or_else(env::home);
-    let ext = if lang == "python" { "py" } else { "R" };
-    let stamp = env::stamp();
-    let mut path = folder.join(format!("agents-{stamp}.{ext}"));
-    let mut n = 2;
-    while path.exists() {
-        path = folder.join(format!("agents-{stamp}-{n}.{ext}"));
-        n += 1;
-    }
-    std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = save_new(&folder, if lang == "python" { "py" } else { "R" }, &text)?;
     let shown = crate::profile::short(&path);
     if from_palette {
         env::notify(tr("Audit", "Auditoría"), &trf!("The code agents ran, saved to {shown}", "El código que corrieron los agentes, guardado en {shown}"));
@@ -357,12 +398,12 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     }
     let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..16)).unwrap_or("").to_string();
     let decision = |e: &Value| e.get("decision").str().unwrap_or("").to_string();
-    let ran = entries.iter().filter(|e| decision(e) == "ran").count();
+    let ran = entries.iter().filter(|e| executed(e)).count();
     let asked: Vec<&&Value> = entries.iter().filter(|e| was_asked(e)).collect();
-    let approved = asked.iter().filter(|e| decision(e) == "ran").count();
+    let approved = asked.iter().filter(|e| executed(e)).count();
     let refused = entries.iter().filter(|e| decision(e) == "refused").count();
     let unanswered = entries.iter().filter(|e| decision(e) == "not approved").count();
-    let errors = entries.iter().filter(|e| decision(e) == "ran" && e.get("status").str() == Some("error")).count();
+    let errors = entries.iter().filter(|e| executed(e) && e.get("status").str() == Some("error")).count();
     let other = entries.len() - ran - refused - unanswered;
     let mut counts = vec![trf!("{} ran without asking", "{} sin preguntar", ran - approved)];
     counts.push(trf!("{approved} approved by you", "{approved} aprobadas por ti"));
@@ -458,16 +499,19 @@ mod tests {
             e(r#"{"time":"2026-11-30 14:07:00","decision":"ran","lang":"sql","console":"r","agent_pane":"w1:p2","code":"corral_sql(\"SELECT 1\")"}"#),
             e(r#"{"time":"2026-11-30 14:08:00","decision":"ran","lang":"python","agent_pane":"w1:p2","code":"print(1)"}"#),
             e(r#"{"time":"2026-11-30 14:09:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"error","code":"stop('no')"}"#),
+            e(r#"{"time":"2026-11-30 14:10:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"expired","code":"never_ran()"}"#),
         ];
-        let t = script_text(&entries, "r", "in this session (~/proj)");
+        let t = script_text(&entries, "r", "in this session (~/proj\nrm_all())");
         let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s:?} not in:\n{t}"));
         assert!(at("fit <- lm") < at("write.csv(df, 'out.csv')") && at("write.csv") < at("corral_sql") && at("corral_sql") < at("stop('no')"));
-        assert!(!t.contains("unlink") && !t.contains("print(1)"), "{t}");
+        assert!(!t.contains("unlink") && !t.contains("print(1)") && !t.contains("never_ran"), "{t}");
+        // A folder's name can't break out of the header's comment.
+        assert!(t.lines().any(|l| l.starts_with('#') && l.contains("~/proj rm_all())")), "{t}");
         let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         assert!(t.contains(&p("# 14:06:30 · pane w1:p2 · approved by you: it writes or moves files", "# 14:06:30 · panel w1:p2 · aprobada por ti: writes or moves files")), "{t}");
         assert!(t.contains(&p("ran without asking · SQL", "corrió sin preguntar · SQL")), "{t}");
         assert!(t.contains(&p("ended in an error", "terminó con error")), "{t}");
-        assert!(t.contains(&p("1 refused or not run aren't here", "1 rechazadas o que no corrieron")), "{t}");
+        assert!(t.contains(&p("2 refused or not run aren't here", "2 rechazadas o que no corrieron")), "{t}");
         assert!(t.contains("--script --lang python"), "{t}");
         // Every line that isn't code is a comment: the file runs as it is.
         let code = ["fit <- lm(mpg ~ wt, mtcars)", "write.csv(df, 'out.csv')", "corral_sql(\"SELECT 1\")", "stop('no')"];
