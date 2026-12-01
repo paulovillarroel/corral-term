@@ -189,7 +189,7 @@ pub const TESTED: &[(&str, &str)] = &[
     ("R: jsonlite", "2.0"),
     ("R: nanoparquet", "0.5"),
     ("R: duckdb", "2.0"),
-    ("Python", "3.14"),
+    ("Python", "3.15"),
     ("Python: ipython", "9.19"),
     ("Python: cloudpickle", "3.1"),
     ("Python: pyarrow", "26.0"),
