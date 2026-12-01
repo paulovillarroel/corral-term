@@ -382,17 +382,49 @@ fn has_pak() -> bool {
 }
 
 /// The command to install these R packages yourself: pak's if your R has it, else
-/// install.packages from CRAN.
+/// install.packages; from the repositories the installer takes them from when they are
+/// yours (hint_repos), else from CRAN.
 fn install_r(pkgs: &[&str]) -> String {
-    install_r_with(pkgs, has_pak())
+    let named = std::env::var("CORRAL_R_REPOS").unwrap_or_default();
+    install_r_with(pkgs, has_pak(), &hint_repos(&named, R_KEEPS_OWN_REPOS.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
-fn install_r_with(pkgs: &[&str], pak: bool) -> String {
-    let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
-    if pak {
-        format!("Rscript -e 'pak::pak(c({list}))'") // net: text
+/// Where a command to install R packages yourself takes them from, as r_repos_code picks:
+/// the repositories you named in CORRAL_R_REPOS, those R keeps of its own (an
+/// institution's mirror, where CRAN may be blocked), or CRAN.
+#[derive(Debug, PartialEq)]
+enum HintRepos {
+    Cran,
+    /// R's own, without "@CRAN@", which r_repos_code leaves out too: install.packages
+    /// stops on it without a terminal.
+    Rs,
+    /// CORRAL_R_REPOS, as an R expression: the URLs as written, or, when one carries a
+    /// password or a quote, read from the variable, so the command doesn't show it.
+    Named(String),
+}
+
+fn hint_repos(named: &str, r_own_repos: bool) -> HintRepos {
+    let urls: Vec<&str> = named.split(|c: char| c.is_whitespace() || c == ',').filter(|u| !u.is_empty()).collect();
+    if urls.is_empty() {
+        return if r_own_repos { HintRepos::Rs } else { HintRepos::Cran };
+    }
+    let hidden = |u: &&str| u.contains(['\'', '"', '\\']) || u.split_once("://").is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    HintRepos::Named(if urls.iter().any(hidden) {
+        r#"strsplit(Sys.getenv("CORRAL_R_REPOS"), "[[:space:],]+")[[1]]"#.to_string()
     } else {
-        format!("Rscript -e 'install.packages(c({list}), repos = \"{CRAN}\")'") // net: text
+        format!("c({})", urls.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(", "))
+    })
+}
+
+fn install_r_with(pkgs: &[&str], pak: bool, repos: &HintRepos) -> String {
+    let list = pkgs.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
+    match (pak, repos) {
+        // pak takes R's repositories (and CRAN, as it always adds).
+        (true, HintRepos::Cran | HintRepos::Rs) => format!("Rscript -e 'pak::pak(c({list}))'"), // net: text
+        (true, HintRepos::Named(r)) => format!("Rscript -e 'options(repos = {r}); pak::pak(c({list}))'"), // net: text
+        (false, HintRepos::Cran) => format!("Rscript -e 'install.packages(c({list}), repos = \"{CRAN}\")'"), // net: text
+        (false, HintRepos::Rs) => format!("Rscript -e 'install.packages(c({list}), repos = setdiff(getOption(\"repos\"), \"@CRAN@\"))'"), // net: text
+        (false, HintRepos::Named(r)) => format!("Rscript -e 'install.packages(c({list}), repos = {r})'"), // net: text
     }
 }
 
@@ -3643,8 +3675,8 @@ mod tests {
 
     #[test]
     fn r_packages_go_in_with_pak_when_your_r_has_it() {
-        assert_eq!(install_r_with(&["httpgd", "jsonlite"], true), r#"Rscript -e 'pak::pak(c("httpgd", "jsonlite"))'"#);
-        assert_eq!(install_r_with(&["rlang"], false), format!(r#"Rscript -e 'install.packages(c("rlang"), repos = "{CRAN}")'"#));
+        assert_eq!(install_r_with(&["httpgd", "jsonlite"], true, &HintRepos::Cran), r#"Rscript -e 'pak::pak(c("httpgd", "jsonlite"))'"#);
+        assert_eq!(install_r_with(&["rlang"], false, &HintRepos::Cran), format!(r#"Rscript -e 'install.packages(c("rlang"), repos = "{CRAN}")'"#));
         let pak = r_install_code_with(&["httpgd"], true, false);
         assert!(pak.contains("pak::pak(pkgs, lib = lib, upgrade = FALSE, ask = FALSE)") && pak.contains("pkg.sysreqs = FALSE"), "{pak}");
         // With sudo allowed (your password, or none needed), pak installs the system libraries.
@@ -3653,6 +3685,35 @@ mod tests {
         assert!(pak_install_code().contains(r#"sprintf("https://r-lib.github.io/p/pak/stable/%s/%s/%s", .Platform$pkgType, R.Version()$os, R.Version()$arch)"#));
         let base = r_install_code(&["httpgd"], false);
         assert!(base.contains("install.packages(pkgs, lib = lib, quiet = TRUE)") && !base.contains("pak"), "{base}");
+    }
+
+    /// The command to install a package yourself takes it from where the installer does:
+    /// your repositories or R's own, not CRAN, which an institution's network may block.
+    #[test]
+    fn the_command_to_install_an_r_package_uses_your_repositories() {
+        assert_eq!(hint_repos("", false), HintRepos::Cran);
+        assert_eq!(hint_repos(" , ", false), HintRepos::Cran);
+        // R's own mirror: without pak, R's repositories minus "@CRAN@", which stops
+        // install.packages without a terminal (r_repos_code leaves it out too); pak takes them.
+        assert_eq!(hint_repos("", true), HintRepos::Rs);
+        assert_eq!(install_r_with(&["duckdb", "DBI"], false, &HintRepos::Rs),
+                   r#"Rscript -e 'install.packages(c("duckdb", "DBI"), repos = setdiff(getOption("repos"), "@CRAN@"))'"#);
+        assert_eq!(install_r_with(&["duckdb"], true, &HintRepos::Rs), r#"Rscript -e 'pak::pak(c("duckdb"))'"#);
+        // CORRAL_R_REPOS goes first, as in r_repos_code, split on spaces or commas, for pak too.
+        let named = hint_repos("https://a.example.org/cran, https://b.example.org/cran\n", true);
+        assert_eq!(named, HintRepos::Named(r#"c("https://a.example.org/cran", "https://b.example.org/cran")"#.into()));
+        assert_eq!(install_r_with(&["duckdb"], false, &named),
+                   r#"Rscript -e 'install.packages(c("duckdb"), repos = c("https://a.example.org/cran", "https://b.example.org/cran"))'"#);
+        assert_eq!(install_r_with(&["duckdb"], true, &named),
+                   r#"Rscript -e 'options(repos = c("https://a.example.org/cran", "https://b.example.org/cran")); pak::pak(c("duckdb"))'"#);
+        // A password in a URL isn't shown, nor a quote that would break the command: R reads
+        // the variable. An @ in the path is no password.
+        let from_env = HintRepos::Named(r#"strsplit(Sys.getenv("CORRAL_R_REPOS"), "[[:space:],]+")[[1]]"#.into());
+        assert_eq!(hint_repos("https://me:secret@mirror.example.org/cran", false), from_env);
+        assert_eq!(hint_repos("https://a.example.org/cran https://b.example.org/it's", false), from_env);
+        assert!(!install_r_with(&["duckdb"], false, &hint_repos("https://me:secret@mirror.example.org/cran", false)).contains("secret"));
+        assert_eq!(hint_repos("https://mirror.example.org/@team/cran", false),
+                   HintRepos::Named(r#"c("https://mirror.example.org/@team/cran")"#.into()));
     }
 
     /// The install log is readable only by you, also one an earlier version left open.
