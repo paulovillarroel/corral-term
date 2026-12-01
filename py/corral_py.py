@@ -1246,14 +1246,16 @@ def frame_shapes(shell) -> dict:
         try:
             out[name] = ([int(n) for n in x.shape][:2], id(x))
         except (TypeError, ValueError, AttributeError):
-            continue
+            out[name] = None  # still there, so it must not read as removed or new
     return out
 
 
 def shape_changes(before: dict, after: dict) -> dict | None:
     """A table whose shape changed, that appeared or went away, or that was replaced by
-    another of the same shape; at most 50, as columns, the way R writes them."""
-    names = [n for n in sorted(set(before) | set(after)) if before.get(n) != after.get(n)][:50]
+    another of the same shape; at most 50, as columns, the way R writes them. One whose
+    shape couldn't be read, before or after, is left out."""
+    unread = {n for s in (before, after) for n, v in s.items() if v is None}
+    names = [n for n in sorted((set(before) | set(after)) - unread) if before.get(n) != after.get(n)][:50]
     if not names:
         return None
     dim = lambda s, n, i: s[n][0][i] if n in s else None  # noqa: E731
