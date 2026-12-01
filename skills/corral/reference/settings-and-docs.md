@@ -10,7 +10,7 @@ Read them whenever it helps to answer. Change one only when the user asks, and t
 |---|---|---|
 | `language` | `en`, `es` | The language of Corral's windows, messages and Mirador. At once; the script editor when it opens again. |
 | `start` | `r`, `python` | The console a new layout starts with, and its draft's language. |
-| `agents` | `balanced` (the default), `ask`, `on`, `off` | What agents may do with `corral eval`: `balanced` asks the user only for risky code. Never change it yourself (below). |
+| `agents` | `balanced` (the default), `ask`, `on`, `off` | What agents may do with `corral eval`: `balanced` asks the user only for high-risk code (deleting files or changing ones from before the session, system commands, the network, packages, credentials, code Corral can't see) and notes everyday steps in the audit log. Never change it yourself (below). |
 | `agent_output` | `full`, `review`, `structure` | What an agent gets back. Never change it yourself (below). |
 | `approval_notice` | `on` (the default), `off` | Whether a request that waits 10 s for the user's answer gets a notice in herdr and on their desktop, without the code. |
 | `audit_days` | `90`, a number of days, `forever` | How long the audit log keeps each agent request. Never change it yourself (below). |
