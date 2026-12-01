@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: chill
+  path_instructions:
+    - path: rs/src/risk.rs
+      instructions: "This is the balanced profile's classifier: a convenience for an agent's ordinary analysis work and honest mistakes, not a sandbox. Report a missed case only if an agent could plausibly write that code in an ordinary analysis. Don't report bypasses that need code built on purpose to fool the classifier (commands hidden in strings, function names built at runtime, a folder change to swap a script): they are out of scope and covered by the standard and sensitive profiles."
