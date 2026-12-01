@@ -2066,7 +2066,7 @@ fn r_portable_code(pkgs: &[&str]) -> String {
     let repos = r_repos_code(Some(MANYLINUX));
     format!(r#"{R_LIB}
 {repos}
-if (!identical(unname(repos["P3M"]), paste0("https://p3m.dev/cran/__linux__/{MANYLINUX}/", day))) quit(status = 1)
+if (!posit) quit(status = 1)
 pkgs <- c({list})
 db <- tryCatch(available.packages(), error = function(e) NULL)
 need <- if (is.null(db)) pkgs else unique(c(pkgs, unlist(tools::package_dependencies(pkgs, db = db, which = c("Depends", "Imports"), recursive = TRUE))))
@@ -2243,15 +2243,18 @@ public <- "^(([a-z0-9-]+[.])*r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|pack
 host <- sub("^[[:alpha:]][[:alnum:]+.-]*://([^/@]*@)?([^/:?#]+).*$", "\\2", tolower(own))
 set <- trimws(Sys.getenv("CORRAL_R_REPOS"))
 day <- format(Sys.Date() - 3)
+posit <- FALSE
 repos <- if (nzchar(set)) {{
   urls <- strsplit(set, "[[:space:],]+")[[1]]
   stats::setNames(urls, paste0("CORRAL", seq_along(urls)))
 }} else if (length(own) && any(!grepl(public, host))) {{
   own
 }} else {{
+  posit <- TRUE
   c({binaries}CRAN = paste0("https://p3m.dev/cran/", day))
 }}
-options(repos = repos)"#)
+options(repos = repos)
+message("repositories: ", paste(names(repos), unname(repos), sep = " = ", collapse = ", "))"#)
 }
 
 /// With pak in your R: the commands that install the system libraries these packages
@@ -3656,9 +3659,11 @@ mod tests {
         let code = r_portable_code(&["httpgd"]);
         assert!(code.starts_with(R_LIB));
         assert!(code.contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day)"#), "{code}");
-        // Only Posit's snapshot: rig names its own repository P3M too.
-        assert!(code.contains(r#"if (!identical(unname(repos["P3M"]), paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day))) quit(status = 1)"#),
-                "not with your own repositories: {code}");
+        // Only with Posit's snapshot, as r_repos_code chose it: not with repositories of
+        // yours, even when one of them is named P3M (rig names its own so) or sits next to it.
+        assert!(code.contains("if (!posit) quit(status = 1)"), "not with your own repositories: {code}");
+        let repos = r_repos_code(Some(MANYLINUX));
+        assert!(repos.contains("posit <- FALSE") && repos.contains("  posit <- TRUE\n  c(P3M = "), "{repos}");
         assert!(code.contains(r#"tools::package_dependencies(pkgs, db = db, which = c("Depends", "Imports"), recursive = TRUE)"#), "{code}");
         assert!(code.contains("broken <- need[!vapply(need, loads, logical(1))]"), "{code}");
         assert!(code.contains("install.packages(broken, lib = lib, quiet = TRUE)") && !code.contains("pak::"), "{code}");
