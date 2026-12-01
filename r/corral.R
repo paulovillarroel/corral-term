@@ -726,16 +726,18 @@ local({
     genv <- globalenv()
     s <- tryCatch(eapply(genv, shape_of), error = function(e) NULL)
     # A binding that fails when read (an active one, say) stops eapply: then one by one,
-    # leaving that one out, so the rest are still measured.
+    # so the rest are still measured. The one that failed is kept as FALSE: it is still
+    # there, so it must not read as removed (or, the other way, as new).
     if (is.null(s)) {
       nm <- ls(genv)
-      s <- stats::setNames(lapply(nm, function(n) tryCatch(shape_of(get(n, envir = genv)), error = function(e) NULL)), nm)
+      s <- stats::setNames(lapply(nm, function(n) tryCatch(shape_of(get(n, envir = genv)), error = function(e) FALSE)), nm)
     }
     s[!vapply(s, is.null, NA)]
   }
 
   shape_changes <- function(before, after) {
-    n <- sort(union(names(before), names(after)))
+    unread <- c(names(Filter(isFALSE, before)), names(Filter(isFALSE, after)))
+    n <- setdiff(sort(union(names(before), names(after))), unread)
     n <- n[!vapply(n, function(k) identical(before[[k]], after[[k]]), NA)]
     if (!length(n)) return(NULL)
     n <- n[seq_len(min(length(n), 50L))]
