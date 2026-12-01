@@ -2034,14 +2034,18 @@ fn glibc_from(text: &str) -> Option<(u32, u32)> {
 /// R packages into your own R library: no sudo. From where r_repos_code says: by
 /// default Posit's snapshot of three days ago, already compiled for this system where
 /// Posit builds for it (p3m_platform; otherwise from source, which needs a compiler).
-/// With pak in your R it installs them with pak, as you would, and with
-/// install.packages if pak couldn't; then, if they went in from a release's own build
-/// and don't load, from the build for any Linux (r_install_portable). True when R can
-/// load them all afterwards.
+/// With pak in your R it installs them with pak, as you would; what then doesn't load
+/// goes in again from Posit's build for any Linux (r_install_portable), and only then
+/// does install.packages try: after pak, it would take the same build that didn't load
+/// (11 s more on a fresh Ubuntu, for nothing). Without pak, install.packages first,
+/// then that build. True when R can load them all afterwards.
 fn r_install(r: &Path, pkgs: &[&str]) -> bool {
     ensure_pak(r);
-    (has_pak() && run_r(r, &r_install_code(pkgs, true))) || run_r(r, &r_install_code(pkgs, false))
-        || r_install_portable(r, pkgs)
+    if has_pak() {
+        run_r(r, &r_install_code(pkgs, true)) || r_install_portable(r, pkgs) || run_r(r, &r_install_code(pkgs, false))
+    } else {
+        run_r(r, &r_install_code(pkgs, false)) || r_install_portable(r, pkgs)
+    }
 }
 
 /// A package from a release's own build links to the system's libraries, and a new
