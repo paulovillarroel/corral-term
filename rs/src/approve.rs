@@ -34,11 +34,11 @@ const GUARD: Duration = Duration::from_millis(600);
 /// The longest note about a refusal, as eval passes it on (eval::NOTE_MAX).
 const NOTE_MAX: usize = 500;
 
-/// Give eval the answer: whole (a copy, then moved into place), since eval reads the file
-/// as soon as it is there and must never read half of it, a note cut short. When the copy
-/// can't be made (a full disk), written directly; the error when neither worked.
+/// Give eval the answer, whole (a copy, then moved into place): eval reads the file as
+/// soon as it is there and must never read half of it, a note cut short. When that fails
+/// (a full disk), nothing is there: the error, and the popup stays open to try again.
 fn publish(decision: &std::path::Path, body: &str) -> Result<(), String> {
-    env::write_private(decision, body.as_bytes()).or_else(|_| std::fs::write(decision, body)).map_err(|e| e.to_string())
+    env::write_private(decision, body.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The last row while writing why: its label, its keys and the room left for the note,
