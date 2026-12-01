@@ -338,6 +338,12 @@ fn save_new(folder: &std::path::Path, ext: &str, text: &str) -> Result<PathBuf, 
     unreachable!()
 }
 
+/// What saving says: which requests went in, as the script's header names them (this
+/// session, or today's in every console), and where the file is.
+fn saved_message(about: &str, shown: &str) -> String {
+    trf!("The code agents ran {about}, saved to {shown}", "El código que corrieron los agentes {about}, guardado en {shown}")
+}
+
 /// `corral audit --script [--save] [--today] [--lang r|python]`.
 fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), String> {
     let c = chosen(today);
@@ -389,9 +395,10 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
     let path = save_new(&folder, if lang == "python" { "py" } else { "R" }, &text)?;
     let shown = crate::profile::short(&path);
     if from_palette {
-        env::notify(tr("Audit", "Auditoría"), &trf!("The code agents ran, saved to {shown}", "El código que corrieron los agentes, guardado en {shown}"));
+        // Which requests went in (this session, or a whole day in every console) and where.
+        env::notify(tr("Audit", "Auditoría"), &saved_message(&about, &shown));
     } else {
-        println!("{}", trf!("saved to {shown}", "guardado en {shown}"));
+        println!("{}", saved_message(&about, &shown));
     }
     Ok(())
 }
@@ -501,6 +508,15 @@ fn digest(title: &str, entries: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saving says what went in, the session or a whole day in every console, and where.
+    #[test]
+    fn saving_says_what_went_in_and_where() {
+        let today = saved_message("today (2026-12-01), in every console", "~/proj/agents-20261201-101500.R");
+        assert!(today.contains("today (2026-12-01), in every console") && today.ends_with("~/proj/agents-20261201-101500.R"), "{today}");
+        let mine = saved_message("in this session (~/proj)", "~/proj/agents-1.R");
+        assert!(mine.contains("in this session (~/proj)"), "{mine}");
+    }
 
     /// The script: what ran, in order and in the session's language, each under a comment
     /// with how it came to run; refusals and the other language only counted in the header.
