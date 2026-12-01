@@ -1029,7 +1029,7 @@ fn r_with_rig() -> bool {
     println!("  {}", tr("… installing R with rig (a few minutes)", "… instalo R con rig (unos minutos)"));
     let log = r_log();
     let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
-    let to_log = || std::fs::OpenOptions::new().create(true).append(true).open(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    let to_log = || open_private_log(&log).map(Stdio::from).unwrap_or_else(Stdio::null);
     // net: r-install: rig downloads R (Posit's build on Linux, CRAN's installer on macOS) and pak
     let added = Command::new(&rig).args(["add", "release"]).stdin(Stdio::null()).stdout(to_log()).stderr(to_log())
         .status().is_ok_and(|s| s.success());
@@ -2108,13 +2108,14 @@ fn r_log() -> PathBuf {
     state().join("corral/install-r.log")
 }
 
-/// The install log, opened to add to it, readable only by you: what R prints while it
-/// installs can name your repositories, and an institution's may carry a password.
+/// The install log, opened to add to it, readable only by you: what R and rig print while
+/// they install can name your repositories, and an institution's may carry a password.
+/// None when it can't be made private (one another user owns, say): then nothing is kept.
 fn open_private_log(log: &Path) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log).ok()?;
     // One made before this version may be readable by others.
-    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).ok()?;
     Some(f)
 }
 
