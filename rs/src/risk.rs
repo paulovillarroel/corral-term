@@ -149,10 +149,13 @@ const RUNS_SCRIPT: &[&str] = &["source", "sys.source", "%run", "runpy.run_path"]
 /// Calls that reach a function or object by name, everyday R and Python
 /// (do.call(rbind, parts), get("sales")): noted, unless the name is one that asks.
 const BY_NAME: &[&str] = &["do.call", "get", "get0", "mget", "match.fun", "dynGet", "getattr"];
-/// SQL and database calls that ask: they delete or change rows, or reach files and
-/// extensions. Creating tables, inserting rows, loading a file and settings are noted.
-const DATABASE_ASKS: &[&str] = &["DROP", "DELETE", "UPDATE", "TRUNCATE", "MERGE", "ALTER", "COPY … TO", "ATTACH", "INSTALL", "LOAD",
-                                 "EXPORT", "IMPORT", "dbRemoveTable"];
+/// SQL and database calls that are only noted: creating tables, inserting rows, loading
+/// a file, settings, and the R and Python calls whose SQL is judged on its own. Any other
+/// asks, an unknown statement included (FORCE INSTALL): those that delete or change rows,
+/// or reach files and extensions.
+const DATABASE_NOTED: &[&str] = &["CREATE", "INSERT", "COPY … FROM", "DETACH", "SET", "RESET", "PRAGMA", "USE", "CHECKPOINT", "BEGIN",
+                                  "dbExecute", "dbSendStatement", "dbWriteTable", "dbAppendTable", "dbCreateTable", ".to_sql",
+                                  ".write_database", "sqlite3.connect", "create_engine"];
 /// Calls that write files but name no file of yours to check: an archive they unpack,
 /// a document they knit, a permission or a link.
 const NO_TARGET: &[&str] = &["zip", "unzip", "tar", "untar", "render", "knit", "Sys.chmod", "Sys.umask", "Sys.setFileTime", "file_chmod",
@@ -168,7 +171,7 @@ const SCRIPT_BYTES: u64 = 1 << 20;
 fn asks(kind: Kind, what: &str) -> bool {
     match kind {
         Kind::Files | Kind::Environment | Kind::Bias => false,
-        Kind::Database => DATABASE_ASKS.contains(&what),
+        Kind::Database => !DATABASE_NOTED.contains(&what),
         Kind::Dynamic => !BY_NAME.contains(&what),
         // Removing an object is everyday (rm(tmp), del tmp); ending the session or
         // clearing all its objects asks: a checkpoint brings objects back after a crash,
@@ -198,6 +201,92 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
         .collect();
     out.extend(beyond_names(&calls, &read, python, place).into_iter().map(|(kind, what)| Found { kind, what, asks: true, from_script: false }));
     out.extend(scripts.unwrap_or_default());
+    if !python {
+        out.extend(documents_judged(&calls, &read, place, depth));
+    }
+    out
+}
+
+/// R calls that run a document's code as they render it.
+const RENDERS: &[&str] = &["render", "knit", "quarto_render"];
+/// Chunk engines that draw instead of running code in a session.
+const NOT_CODE: &[&str] = &["mermaid", "dot", "ojs", "md", "markdown", "css", "html", "verbatim", "embed"];
+
+/// What a document rendered with rmarkdown::render(), knitr::knit() or
+/// quarto::quarto_render() runs: its R, Python and SQL chunks (and R's inline code),
+/// read and judged as a script's code, each thing found named with the document. A
+/// chunk of another engine (bash, Rcpp…) asks as a system command; a document Corral
+/// can't read asks as code it can't see.
+fn documents_judged(calls: &Calls, read: &Read, place: Place, depth: usize) -> Vec<Found> {
+    let mut out = Vec::new();
+    for call in &calls.list {
+        let short = call.name.rsplit("::").next().unwrap_or(&call.name);
+        if !RENDERS.contains(&short) {
+            continue;
+        }
+        let unseen = Found { kind: Kind::Dynamic, what: short.to_string(), asks: true, from_script: false };
+        let input = call.args.iter().find(|a| a.name.as_deref() == Some("input")).or_else(|| call.args.iter().find(|a| a.name.is_none()));
+        let paths = input.and_then(|a| paths_of(calls, read, a, false)).filter(|p| p.len() == 1 && depth < SCRIPT_DEPTH);
+        let text = paths.as_ref().zip(place.folder).and_then(|(p, folder)| read_script(folder, &p[0], false));
+        let (Some(paths), Some(text)) = (paths, text) else {
+            out.push(unseen);
+            continue;
+        };
+        let p = &paths[0];
+        for (engine, code) in document_code(&text) {
+            let found = match engine.as_str() {
+                "r" | "python" | "sql" => judged(&code, &engine, place, depth + 1),
+                e if NOT_CODE.contains(&e) => Vec::new(),
+                _ => vec![Found { kind: Kind::System, what: format!("{{{engine}}} chunk"), asks: true, from_script: false }],
+            };
+            for mut f in found {
+                if !f.from_script {
+                    f.what = format!("{} ({p})", f.what);
+                    f.from_script = true;
+                }
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The code in an R Markdown or Quarto document: each chunk with its engine (```{r},
+/// ```{python}, ```{bash}…), and R's inline code (`r x`, `{r} x`) as one more R chunk.
+fn document_code(text: &str) -> Vec<(String, String)> {
+    let (mut out, mut inline) = (Vec::new(), String::new());
+    let mut current: Option<(String, String)> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if let Some((_, code)) = current.as_mut() {
+            if t.starts_with("```") {
+                out.extend(current.take());
+            } else {
+                code.push_str(line);
+                code.push('\n');
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("```{") {
+            let engine: String = rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            current = Some((engine.to_ascii_lowercase(), String::new()));
+            continue;
+        }
+        for marker in ["`r ", "`{r} "] {
+            let mut rest = line;
+            while let Some(at) = rest.find(marker) {
+                let after = &rest[at + marker.len()..];
+                let end = after.find('`').unwrap_or(after.len());
+                inline.push_str(&after[..end]);
+                inline.push('\n');
+                rest = &after[(end + 1).min(after.len())..];
+            }
+        }
+    }
+    out.extend(current);
+    if !inline.is_empty() {
+        out.push(("r".to_string(), inline));
+    }
     out
 }
 
@@ -346,11 +435,12 @@ fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findi
                 || (short == "cat" && call.args.iter().any(|a| a.name.as_deref() == Some("file")))
         };
         if writes && !NO_TARGET.contains(&short.as_str()) && !NO_TARGET.contains(&last.as_str()) {
-            // A copy reads its first file and only writes the second: a backup of your data doesn't ask.
+            // A copy reads its source and only writes the other: a backup of your data doesn't ask.
             let copies = matches!(short.as_str(), "file.copy" | "file_copy") || (python && last.starts_with("copy"));
-            let first_positional = call.args.iter().position(|a| a.name.is_none());
+            let source = call.args.iter().position(|a| matches!(a.name.as_deref(), Some("from" | "src")) || (short == "file_copy" && a.name.as_deref() == Some("path")))
+                .or_else(|| call.args.iter().position(|a| a.name.is_none()));
             for (i, arg) in call.args.iter().enumerate() {
-                if copies && Some(i) == first_positional {
+                if copies && Some(i) == source {
                     continue;
                 }
                 if let Some(p) = calls.literal(read, arg) {
@@ -474,7 +564,11 @@ fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> 
         out.extend(paths_of(calls, read, file, python)?);
     }
     if python {
-        for line in read.text.lines() {
+        // Each line with where it starts, in characters, for its own quoted name.
+        let mut at = 0usize;
+        for line in read.text.split('\n') {
+            let start = at;
+            at += line.chars().count() + 1;
             let Some(rest) = line.trim_start().strip_prefix("%run") else { continue };
             if !rest.starts_with(char::is_whitespace) {
                 continue;
@@ -486,9 +580,9 @@ fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> 
             }
             let path = words.iter().find(|w| !w.starts_with('-'))?;
             if *path == "\"\"" {
-                // A quoted name: its string, by where the line is.
-                let at = read.text.find(line)? + line.find("\"\"")?;
-                let index = calls.holes.binary_search(&read.text[..at].chars().count()).ok()?;
+                // A quoted name: the string at that place on this line.
+                let within = line.find("\"\"")?;
+                let index = calls.holes.binary_search(&(start + line[..within].chars().count())).ok()?;
                 out.push(read.strings.get(index)?.clone());
             } else {
                 out.push(path.to_string());
@@ -1470,6 +1564,10 @@ fn sql_findings(code: &str) -> Findings {
         if is_url(s) {
             out.push((Kind::Network, s.trim().chars().take(40).collect()));
         }
+        // read_csv('~/.aws/credentials'), COPY t FROM '.env': reading credentials, as in R and Python.
+        if is_secret_path(s) {
+            out.push((Kind::Secrets, s.trim().chars().take(40).collect()));
+        }
     }
     out
 }
@@ -1620,6 +1718,7 @@ fn statement_change(statement: &str, strict: bool) -> Option<String> {
             "COPY" => has("TO") || has("FROM"),
             "ATTACH" | "DETACH" => words.len() >= 2,
             "INSTALL" | "LOAD" => (2..=4).contains(&words.len()),
+            "FORCE" => next(1) == "INSTALL",
             "EXPORT" | "IMPORT" => next(1) == "DATABASE",
             "TRUNCATE" => next(1) == "TABLE" || words.len() == 2,
             "MERGE" => next(1) == "INTO",
@@ -1815,7 +1914,9 @@ mod tests {
             ("python", "import os\nf = getattr(os, \"remove\")"), ("python", "import runpy\nrunpy.run_path(p)"),
             ("python", "df.to_sql(\"t\", con, if_exists=\"replace\")"),
             ("sql", "DROP TABLE t"), ("sql", "DELETE FROM t"), ("sql", "UPDATE t SET x = 1"), ("sql", "COPY t TO 'out.csv'"),
-            ("sql", "ATTACH 'other.duckdb'"), ("sql", "INSTALL httpfs"),
+            ("sql", "ATTACH 'other.duckdb'"), ("sql", "INSTALL httpfs"), ("sql", "FORCE INSTALL httpfs"), ("sql", "CALL something()"),
+            ("sql", "COPY t FROM '~/.aws/credentials'"), ("sql", "SELECT * FROM read_csv('.env')"),
+            ("r", "DBI::dbExecute(con, \"FORCE INSTALL httpfs\")"), ("r", "rmarkdown::render(p)"), ("r", "quarto::quarto_render(\"q.qmd\")"),
         ] {
             let (asks, _) = judge(code, lang, none);
             assert!(!asks.is_empty(), "{lang}: {code} should ask");
@@ -1830,7 +1931,7 @@ mod tests {
             ("python", "import os\nos.chdir(\"data\")"), ("python", "import matplotlib.pyplot as plt\nplt.savefig(\"fig.png\")"),
             ("python", "df.to_sql(\"t\", con)"),
             ("sql", "CREATE TABLE t AS SELECT 1"), ("sql", "INSERT INTO t VALUES (1)"), ("sql", "COPY t FROM 'in.csv'"),
-            ("sql", "SET threads = 2"), ("sql", "SELECT * FROM sales USING SAMPLE 10%"),
+            ("sql", "SET threads = 2"), ("sql", "SELECT * FROM sales USING SAMPLE 10%"), ("sql", "PRAGMA version"),
         ] {
             let (asks, noted) = judge(code, lang, none);
             assert!(asks.is_empty(), "{lang}: {code} shouldn't ask: {asks:?}");
@@ -1854,8 +1955,11 @@ mod tests {
             assert!(asks.iter().any(|a| a.contains("before this session") && a.contains("data/raw.csv")), "{lang}: {code}: {asks:?}");
         }
         for (lang, code) in [("r", "write.csv(d, \"data/new.csv\")"), ("r", "file.copy(\"data/raw.csv\", \"backup.csv\")"),
+                             ("r", "file.copy(from = \"data/raw.csv\", to = \"backup.csv\")"), ("r", "file.copy(to = \"backup.csv\", from = \"data/raw.csv\")"),
+                             ("r", "fs::file_copy(path = \"data/raw.csv\", new_path = \"backup.csv\")"),
                              ("r", "d <- read.csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\")"),
-                             ("python", "import shutil\nshutil.copy(\"data/raw.csv\", \"backup.csv\")")] {
+                             ("python", "import shutil\nshutil.copy(\"data/raw.csv\", \"backup.csv\")"),
+                             ("python", "import shutil\nshutil.copy(src=\"data/raw.csv\", dst=\"backup.csv\")")] {
             assert!(judge(code, lang, place).0.is_empty(), "{lang}: {code}");
         }
         // Written during the session (newer than its start): rewriting it is everyday.
@@ -1905,6 +2009,18 @@ mod tests {
         assert!(judge("import runpy\nrunpy.run_path(\"clean.py\")", "python", place).0.is_empty());
         assert!(judge("%run tidy.py", "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
         assert!(!judge("%run -m clean", "python", place).0.is_empty());
+        // Two quoted names: each line reads its own, so the second script is read too.
+        assert!(judge("%run \"clean.py\"\n%run \"tidy.py\"", "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
+        // A document rendered runs its chunks: they are read and judged the same way.
+        std::fs::write(dir.join("report.Rmd"), "---\ntitle: r\n---\n\nRows: `r nrow(d)`.\n\n```{r}\nd <- read.csv('a.csv')\nggplot(d) + geom_bar()\n```\n").unwrap();
+        std::fs::write(dir.join("tidy.qmd"), "```{python}\nimport os\nos.remove('a.csv')\n```\n").unwrap();
+        std::fs::write(dir.join("shell.Rmd"), "```{bash}\nls\n```\n").unwrap();
+        std::fs::write(dir.join("inline.Rmd"), "Done `r unlink('output', recursive = TRUE)`.\n").unwrap();
+        assert!(judge("rmarkdown::render(\"report.Rmd\")", "r", place).0.is_empty(), "{:?}", judge("rmarkdown::render(\"report.Rmd\")", "r", place));
+        assert!(judge("quarto::quarto_render(\"tidy.qmd\")", "r", place).0.iter().any(|a| a.contains("os.remove (tidy.qmd)")));
+        assert!(judge("knitr::knit(\"shell.Rmd\")", "r", place).0.iter().any(|a| a.contains("{bash} chunk (shell.Rmd)")));
+        assert!(judge("rmarkdown::render(input = \"inline.Rmd\")", "r", place).0.iter().any(|a| a.contains("unlink (inline.Rmd)")));
+        assert!(judge("rmarkdown::render(\"missing.Rmd\")", "r", place).0.iter().any(|a| a.contains("render")));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())));
     }

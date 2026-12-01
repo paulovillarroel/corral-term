@@ -9,8 +9,8 @@
 //! changed in the data: data frames, matrices and tables that lost or gained rows or
 //! columns, appeared, went away or were replaced, as the console measured their shapes
 //! before and after each one. `--noted` lists what requests that ran without asking did,
-//! as the balanced profile noted it (files written, rows dropped, scripts run), with
-//! those shape changes: what to look at so that nothing is accepted unread.
+//! as the balanced profile noted it (files written, rows dropped, what the scripts they
+//! ran did), with those shape changes: what to look at so that nothing is accepted unread.
 //! Entries older than `corral config audit_days` (90 by default) go away.
 
 use crate::env;
