@@ -139,7 +139,7 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
 }
 
 /// What you allowed for the rest of a console session from the approval popup (its `a`
-/// key): kinds of risk (crate::risk::allowable: writing files)
+/// key): kinds of risk (crate::risk::allowable: overwriting files)
 /// that stop asking in the balanced profile. They live in the session's folder, tied to
 /// when that session started (its meta.json): a new session asks again, even one that
 /// reuses an old folder's name (the same pane and a reused process id). `corral profile
@@ -179,7 +179,7 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str], started_at: Option<f
     env::write_private(&dir.join("allowed.json"), body.as_bytes())
 }
 
-/// What a session allows, in words: "writing files".
+/// What a session allows, in words: "overwriting files".
 pub(crate) fn allows_words(kinds: &[String]) -> String {
     kinds.iter().filter_map(|k| crate::risk::allowable(k)).collect::<Vec<_>>().join(", ")
 }
@@ -580,7 +580,7 @@ mod tests {
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
         allow_for_session(&dir, &["files", "network"], Some(1000.5)).unwrap();
-        assert_eq!(session_allows(&dir), ["files"], "only writing files can be allowed");
+        assert_eq!(session_allows(&dir), ["files"], "only overwriting files can be allowed");
         // A grant answered for a session that has since been replaced isn't saved.
         assert!(allow_for_session(&dir, &["files"], Some(999.0)).is_err());
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":2000.25}"#).unwrap();

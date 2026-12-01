@@ -391,6 +391,11 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         } else {
             tr("ran without asking", "corrió sin preguntar").to_string()
         };
+        // What the balanced profile noted without asking (writes files, drops missing values…).
+        let noted = noted(e);
+        if !was_asked(e) && !noted.is_empty() {
+            how += &trf!("; noted: {}", "; anotado: {}", crate::term::visible(&noted.join("; "), false).0);
+        }
         if e.get("lang").str() == Some("sql") {
             how += " · SQL";
         }
@@ -565,8 +570,8 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         }
     } else if by_allowance > 0 {
         // Allowed before this period (yesterday, say), used in it.
-        out += &trf!("\n{by_allowance} request(s) ran without asking because writing files was allowed for the session earlier\n",
-                     "\n{by_allowance} petición(es) corrieron sin preguntar porque antes se autorizó escribir archivos en la sesión\n");
+        out += &trf!("\n{by_allowance} request(s) ran without asking because overwriting files was allowed for the session earlier\n",
+                     "\n{by_allowance} petición(es) corrieron sin preguntar porque antes se autorizó sobrescribir archivos en la sesión\n");
     }
     // Your decisions, the latest ones, each with why it asked and its code's first line.
     const SHOWN: usize = 12;
@@ -598,14 +603,44 @@ fn digest(title: &str, entries: &[&Value]) -> String {
             out += &format!("         {first}\n");
         }
     }
+    // What ran without asking but was noted: everyday steps worth a look afterwards.
+    let quiet: Vec<&&Value> = entries.iter().filter(|e| !was_asked(e) && decision(e) == "ran" && !noted(e).is_empty()).collect();
+    if !quiet.is_empty() {
+        out += &format!("\n{}\n", tr("Noted, ran without asking", "Anotado, corrió sin preguntar"));
+        if quiet.len() > SHOWN {
+            out += &trf!("  … {} earlier ones: corral audit --script\n", "  … {} anteriores: corral audit --script\n", quiet.len() - SHOWN);
+        }
+        for e in quiet.iter().skip(quiet.len().saturating_sub(SHOWN)) {
+            let what = crate::term::visible(&noted(e).join("; "), false).0;
+            let what: String = if what.chars().count() > 100 { what.chars().take(99).collect::<String>() + "…" } else { what };
+            out += &format!("  {}  {what}\n", time(e));
+        }
+    }
     out += &format!("\n{}\n", tr("Every request, with its code: corral audit (--json for every field).",
                                  "Cada petición, con su código: corral audit (--json para todos los campos)."));
     out
 }
 
+/// What the balanced profile noted in a request without asking.
+fn noted(e: &Value) -> Vec<String> {
+    e.get("noted").arr().iter().filter_map(|n| n.str().map(String::from)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the balanced profile noted without asking shows under its request in the
+    /// script, and in the summary's own list.
+    #[test]
+    fn noted_steps_show_in_the_script_and_the_summary() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = json::parse(r#"{"decision":"ran","access":"balanced","risk":[],"noted":["writes files: ggsave"],"lang":"r","agent_pane":"w1:p2","code":"ggsave('p.png')","status":"ok","time":"2026-12-01 10:00:00"}"#).unwrap();
+        let t = script_text(std::slice::from_ref(&e), "r", "in this session (~/proj)");
+        assert!(t.contains(&p("ran without asking; noted: writes files: ggsave", "corrió sin preguntar; anotado: writes files: ggsave")), "{t}");
+        let d = digest("t", &[&e]);
+        assert!(d.contains(&p("Noted, ran without asking", "Anotado, corrió sin preguntar")) && d.contains("10:00  writes files: ggsave"), "{d}");
+    }
 
     /// What a request changed in the data reads as one line per object: rows and columns
     /// before and after with the difference, new, removed, or replaced in the same shape;
@@ -705,7 +740,7 @@ mod tests {
         assert!(d.contains("5 requests, 14:02 to 14:48: 2 ran without asking, 2 approved by you, 1 refused"), "{d}");
         assert!(d.contains("1 ended in an error"), "{d}");
         // The refused request also had an allowed kind: it didn't run because of the allowance.
-        assert!(d.contains("14:31  writing files") && d.contains("1 request(s) ran without asking because of it"), "{d}");
+        assert!(d.contains("14:31  overwriting files") && d.contains("1 request(s) ran without asking because of it"), "{d}");
         assert!(d.contains("14:31  approved     writes or moves files: write.csv"), "{d}");
         assert!(d.contains("14:44  refused      deletes files: unlink") && d.contains("unlink('out', …"), "{d}");
         assert!(d.contains("14:48  approved, error every request asks"), "{d}");
