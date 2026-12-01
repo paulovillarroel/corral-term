@@ -234,6 +234,13 @@ title = "Corral: what agents changed in the data"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--changes"]
 
+# What requests that ran without asking did, as the balanced profile noted it.
+[[actions]]
+id = "audit-noted"
+title = "Corral: what agents did without asking"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "audit", "--noted"]
+
 # What the approval popup's `a` allowed for the rest of the session, asked again.
 [[actions]]
 id = "profile-forget"
@@ -482,6 +489,15 @@ placement = "popup"
 width = "84%"
 height = "70%"
 command = ["../rs/target/release/corral", "_audit", "--changes"]
+
+# What agents' requests did without asking, in the console's session.
+[[panes]]
+id = "audit-noted"
+title = "Corral: what agents did without asking"
+placement = "popup"
+width = "84%"
+height = "70%"
+command = ["../rs/target/release/corral", "_audit", "--noted"]
 
 [[panes]]
 id = "context"

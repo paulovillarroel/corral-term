@@ -8,7 +8,9 @@
 //! (`--save` puts it in the session's folder). `--changes` lists what those requests
 //! changed in the data: data frames, matrices and tables that lost or gained rows or
 //! columns, appeared, went away or were replaced, as the console measured their shapes
-//! before and after each one.
+//! before and after each one. `--noted` lists what requests that ran without asking did,
+//! as the balanced profile noted it (files written, rows dropped, scripts run), with
+//! those shape changes: what to look at so that nothing is accepted unread.
 //! Entries older than `corral config audit_days` (90 by default) go away.
 
 use crate::env;
@@ -88,15 +90,15 @@ pub fn record(mut entry: Value) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today] | corral audit --changes [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
-       "uso: corral audit [--last N] [--json] | corral audit --summary [--today] | corral audit --changes [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
+       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
 }
 
-/// `corral audit [--last N] [--json]`, `corral audit --summary [--today]`, `corral audit
-/// --changes [--today]`; `corral _audit --summary` and `--changes` are the palette's popups.
+/// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted
+/// [--today]`; `corral _audit --summary`, `--changes` and `--noted` are the palette's popups.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
-    let mut data = false;
+    let (mut data, mut noted_only) = (false, false);
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -105,6 +107,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--json" => raw = true,
             "--summary" => sum = true,
             "--changes" => data = true,
+            "--noted" => noted_only = true,
             "--today" => today = true,
             "--script" => as_script = true,
             "--save" => save = true,
@@ -123,20 +126,20 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         return Err(usage().into());
     }
     if as_script {
-        if sum || raw || data {
+        if sum || raw || data || noted_only {
             return Err(usage().into());
         }
         return script_command(today, lang.as_deref(), save);
     }
-    if sum || data {
-        if sum && data || raw {
+    if sum || data || noted_only {
+        if [sum, data, noted_only].iter().filter(|x| **x).count() > 1 || raw {
             return Err(usage().into());
         }
         // From the palette there is no terminal to print to: a popup has one.
         if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
-            return crate::vars::open_popup(if data { "audit-changes" } else { "audit" }, &[]);
+            return crate::vars::open_popup(if data { "audit-changes" } else if noted_only { "audit-noted" } else { "audit" }, &[]);
         }
-        print!("{}", if data { changes_text(today) } else { summary(today) });
+        print!("{}", if data { changes_text(today) } else if noted_only { noted_text(today) } else { summary(today) });
         if popup {
             println!("\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
             let _ = std::io::stdin().read_line(&mut String::new());
@@ -295,6 +298,61 @@ fn change_lines(e: &Value) -> Vec<String> {
             (None, None) => return None,
         })
     }).collect()
+}
+
+/// `corral audit --noted`: what agents' requests did without asking, request by request,
+/// for the console in view's session or, with `today` or without one that made requests,
+/// for today's.
+fn noted_text(today: bool) -> String {
+    let c = chosen(today);
+    let title = if let Some(s) = &c.session {
+        let lang = if session_lang(s) == "python" { "Python" } else { "R" };
+        let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
+        trf!("What agents did without asking in this {lang} session ({cwd})", "Lo que los agentes hicieron sin preguntar en esta sesión de {lang} ({cwd})")
+    } else {
+        let day = &c.day;
+        let mut title = trf!("What agents did without asking today ({day}), in every console", "Lo que los agentes hicieron sin preguntar hoy ({day}), en todas las consolas");
+        if !today && c.here.is_some() {
+            title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
+        }
+        title
+    };
+    let refs: Vec<&Value> = c.entries.iter().collect();
+    noted_report(&title, &refs, c.session.is_some())
+}
+
+/// The report `--noted` prints: each request that ran without asking and had something
+/// noted, with what was noted, how the data's shape changed and its code's first line.
+fn noted_report(title: &str, entries: &[&Value], session: bool) -> String {
+    let mut out = format!("{title}\n");
+    let unasked: Vec<&&Value> = entries.iter().filter(|e| executed(e) && !was_asked(e)).collect();
+    let shown: Vec<&&&Value> = unasked.iter().filter(|e| !noted(e).is_empty()).collect();
+    if shown.is_empty() {
+        out += &format!("\n{}\n", if unasked.is_empty() { tr("No agent request ran without asking.", "Ninguna petición de agentes corrió sin preguntar.") }
+                       else { tr("Nothing was noted for them.", "No se anotó nada para ellas.") });
+        return out;
+    }
+    for e in &shown {
+        let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
+        let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+        out += &format!("\n{}\n", one_line(&format!("{time} · {pane}")));
+        for line in noted(e).iter().chain(change_lines(e).iter()) {
+            out += &format!("  {}\n", one_line(line));
+        }
+        let code = e.get("code").str().unwrap_or("");
+        let mut first = one_line(code.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim());
+        if code.trim().lines().count() > 1 {
+            first += " …";
+        }
+        let first: String = if first.chars().count() > 90 { first.chars().take(89).collect::<String>() + "…" } else { first };
+        out += &format!("  › {first}\n");
+    }
+    let script = if session { "corral audit --script" } else { "corral audit --script --today" };
+    out += &format!("\n{}\n", trf!("{} of {} requests that ran without asking had something noted. Their code: {script}",
+                                   "{} de {} peticiones que corrieron sin preguntar tuvieron algo anotado. Su código: {script}", shown.len(), unasked.len()));
+    out += &format!("{}\n", tr("Noted is what Corral reads in the code by name; the agent's summary should say why each choice was made.",
+                              "Lo anotado es lo que Corral lee en el código por nombre; el resumen del agente debería decir por qué se tomó cada decisión."));
+    out
 }
 
 /// `corral audit --changes`: what agents' requests changed in the data, request by
@@ -608,13 +666,14 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     if !quiet.is_empty() {
         out += &format!("\n{}\n", tr("Noted, ran without asking", "Anotado, corrió sin preguntar"));
         if quiet.len() > SHOWN {
-            out += &trf!("  … {} earlier ones: corral audit --script\n", "  … {} anteriores: corral audit --script\n", quiet.len() - SHOWN);
+            out += &trf!("  … {} earlier ones: corral audit --noted\n", "  … {} anteriores: corral audit --noted\n", quiet.len() - SHOWN);
         }
         for e in quiet.iter().skip(quiet.len().saturating_sub(SHOWN)) {
             let what = crate::term::visible(&noted(e).join("; "), false).0;
             let what: String = if what.chars().count() > 100 { what.chars().take(99).collect::<String>() + "…" } else { what };
             out += &format!("  {}  {what}\n", time(e));
         }
+        out += &format!("  {}\n", tr("With their code and the data's changes: corral audit --noted", "Con su código y los cambios en los datos: corral audit --noted"));
     }
     out += &format!("\n{}\n", tr("Every request, with its code: corral audit (--json for every field).",
                                  "Cada petición, con su código: corral audit (--json para todos los campos)."));
@@ -640,6 +699,19 @@ mod tests {
         assert!(t.contains(&p("ran without asking; noted: writes files: ggsave", "corrió sin preguntar; anotado: writes files: ggsave")), "{t}");
         let d = digest("t", &[&e]);
         assert!(d.contains(&p("Noted, ran without asking", "Anotado, corrió sin preguntar")) && d.contains("10:00  writes files: ggsave"), "{d}");
+        assert!(d.contains("corral audit --noted"), "{d}");
+        // --noted: each request that ran unasked with something noted, with the data's
+        // changes and its code's first line; one you approved, or one with nothing noted, isn't listed.
+        let changed = json::parse(r#"{"decision":"ran","access":"balanced","risk":[],"noted":["drops, invents or samples data, which can bias the analysis: na.omit"],"changes":[{"name":"d","before":[10,2],"after":[8,2]}],"lang":"r","agent_pane":"w1:p2","code":"d <- na.omit(d)\nnrow(d)","status":"ok","time":"2026-12-01 10:05:00"}"#).unwrap();
+        let asked = json::parse(r#"{"decision":"ran","access":"balanced","risk":["deletes files: unlink"],"noted":["writes files: write.csv"],"asked":true,"why":["deletes files: unlink"],"lang":"r","code":"unlink('a'); write.csv(d, 'b.csv')","status":"ok","time":"2026-12-01 10:06:00"}"#).unwrap();
+        let plain = json::parse(r#"{"decision":"ran","access":"balanced","risk":[],"lang":"r","code":"summary(d)","status":"ok","time":"2026-12-01 10:07:00"}"#).unwrap();
+        let n = noted_report("t", &[&e, &changed, &asked, &plain], true);
+        assert!(n.contains("10:00:00 · ") && n.contains("  writes files: ggsave\n") && n.contains("  › ggsave('p.png')\n"), "{n}");
+        assert!(n.contains("  drops, invents or samples data, which can bias the analysis: na.omit\n") && n.contains("› d <- na.omit(d) …"), "{n}");
+        assert!(n.contains(&p("d: 10 → 8 rows (-2)", "d: 10 → 8 filas (-2)")), "{n}");
+        assert!(!n.contains("unlink") && !n.contains("summary(d)"), "{n}");
+        assert!(n.contains(&p("2 of 3 requests that ran without asking had something noted", "2 de 3 peticiones que corrieron sin preguntar")), "{n}");
+        assert!(noted_report("t", &[&plain], true).contains(&p("Nothing was noted for them.", "No se anotó nada para ellas.")));
     }
 
     /// What a request changed in the data reads as one line per object: rows and columns
