@@ -84,8 +84,12 @@ pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("tmp-{}", random_hex(3)));
     let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(body)?;
-    std::fs::rename(&tmp, path)
+    // A copy that couldn't be written or moved into place doesn't stay behind.
+    let done = f.write_all(body).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// A file in the state folder that Corral 0.1.7 and earlier kept under a Spanish
