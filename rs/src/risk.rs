@@ -13,8 +13,15 @@
 //!
 //! It reads the code: comments and the contents of strings are set aside first, so a
 //! word in a title or a comment doesn't count, and then the calls are matched by name.
-//! That makes it a convenience, not a barrier: code bent on hiding a write can get past
-//! it, which is why the sensitive profile keeps asking for every request.
+//! That makes it a convenience, not a barrier, with a set scope: it covers what an agent
+//! does in ordinary analysis work, its honest mistakes included (overwriting raw data,
+//! deleting a folder, installing a package, running a script or a report that does one
+//! of those). It doesn't try to catch code written to get past it, such as a command
+//! hidden in a string or a function name built as the code runs: for that, `standard`
+//! asks for every request and `sensitive` also keeps values from the agent. A missed
+//! case is worth fixing when an agent could plausibly write it in an ordinary analysis,
+//! and new cases come from what real use shows (`corral audit --noted`), not from every
+//! form code could take.
 
 use crate::i18n::tr;
 use std::path::{Path, PathBuf};
