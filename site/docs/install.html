@@ -96,7 +96,7 @@
     <table>
     <thead><tr><th>You need</th><th>How to get it</th></tr></thead>
     <tbody>
-    <tr><td><strong>Linux x86_64</strong>, <strong>macOS</strong> (Apple silicon or Intel), or <strong>Windows with WSL</strong></td><td>On Windows, install WSL with Ubuntu (<code>wsl --install</code> in PowerShell) and do everything else inside it: <a href="#windows">step by step</a>. On a Mac, nothing more: <a href="#macos">step by step</a>.</td></tr>
+    <tr><td><strong>Linux x86_64</strong>, <strong>macOS</strong> (Apple silicon or Intel), or <strong>Windows with WSL</strong></td><td>On Windows, install WSL with Ubuntu (<code>wsl --install</code> in PowerShell) and do everything else inside it: <a href="#windows">step by step</a>. On a Mac, nothing more: <a href="#macos">step by step</a>. Which systems it was tested on: <a href="#tested-systems">below</a>.</td></tr>
     <tr><td><code>curl</code> and <code>tar</code></td><td>Ubuntu and macOS have them. If not: <code>sudo apt install curl tar</code>.</td></tr>
     <tr><td><a href="https://herdr.dev/tui/">herdr TUI</a> 0.9.5 or newer</td><td>The terminal workspace Corral lives in: herdr TUI, the version of herdr that runs in your terminal, not the Herdr App. If you don't have it, the installer installs it in <code>~/.local/bin</code>, where herdr's own installer puts it; or install it yourself from <a href="https://herdr.dev/tui/">herdr.dev/tui</a>. <code>herdr update</code> updates it, and if yours is older than 0.9.5 the installer runs it. A herdr you already have is never replaced by another.</td></tr>
     <tr><td><strong>R</strong>, if you use it, with the <code>jsonlite</code> package</td><td>Optional: without R, Corral works in Python and SQL. If you don't have R, the installer asks once whether to install it (<kbd>Enter</kbd> says yes) and does it with <a href="https://github.com/r-lib/rig">rig</a>, Posit's R installation manager: R's current release, for the whole system, where Positron, VS Code and RStudio find it (on Linux, Posit's build for your distribution in <code>/opt/R</code>, through its package manager; on a Mac, CRAN's installer, in <code>/Library/Frameworks</code>), with pak and Posit's package repository set up. That asks for your password once, for <code>sudo</code> (<a href="#sudo">when the installer uses sudo</a>). It uses your rig if you have one, in the mode you set it to (in rig's user mode, R goes in your home folder and needs no password), or unpacks rig 0.11.1 into <code>~/.local</code>, as rig's install page says, checked against a SHA-256 in Corral's code. Without a terminal it installs R only where <code>sudo</code> needs no password (a container, CI), and otherwise says how. An R you already have, from CRAN, your distribution, rig or Homebrew, is the one Corral uses: it never adds a second one. jsonlite carries the variables to Corral; the installer puts it in your R library with pak. httpgd, for the plots, it installs by itself (next section). To install both yourself (with pak, <code>pak::pak(c("httpgd", "jsonlite"))</code>):</td></tr>
@@ -146,6 +146,17 @@
     <tr><td>A browser</td><td>For Mirador. On WSL, Corral uses your Windows browser; on Linux, <code>xdg-open</code>; on macOS, your default browser (<code>open</code>).</td></tr>
     </tbody>
     </table>
+
+    <h3 id="tested-systems">Tested systems</h3>
+    <table>
+    <thead><tr><th>System</th><th>What was checked</th></tr></thead>
+    <tbody>
+    <tr><td>Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora 45 (x86_64)</td><td>On clean systems, in containers, on December 1, 2026: R 4.6.2 from rig (on Fedora, the distribution's R) with the packages the installer puts in, httpgd, nanoparquet, duckdb and DBI, which load and draw a plot without <code>sudo</code>; the Python console's Python and packages; and Corral's DuckDB.</td></tr>
+    <tr><td>Ubuntu 24.04 and macOS 15 on Apple silicon</td><td>Before each version, in GitHub: the installer on a new machine with R from CRAN, R from rig and, on Ubuntu, no R; on Ubuntu, the live tests too, with a real herdr, R and Python.</td></tr>
+    <tr><td>Windows with WSL and Ubuntu 24.04</td><td>Corral's daily use while it is built.</td></tr>
+    </tbody>
+    </table>
+    <p>Any other Linux with glibc 2.28 or newer should work the same way: R's packages come from Posit's build for any Linux there, and Python's and DuckDB from builds that carry what they need. Alpine and other systems without glibc aren't supported (Python's packages and DuckDB need it), and neither is Linux on ARM, since Corral is built for x86_64.</p>
 
     <h2>Install with one line</h2>
     <pre><code><span class="p">$ </span>curl -LsSf https://corral-term.dev/install.sh | sh</code></pre>
