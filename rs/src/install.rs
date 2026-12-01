@@ -2108,6 +2108,16 @@ fn r_log() -> PathBuf {
     state().join("corral/install-r.log")
 }
 
+/// The install log, opened to add to it, readable only by you: what R prints while it
+/// installs can name your repositories, and an institution's may carry a password.
+fn open_private_log(log: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log).ok()?;
+    // One made before this version may be readable by others.
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    Some(f)
+}
+
 /// R code run without your .Rprofile, its output added to r_log; true when it ends with
 /// status 0.
 fn run_r(r: &Path, code: &str) -> bool {
@@ -2117,7 +2127,7 @@ fn run_r(r: &Path, code: &str) -> bool {
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = std::fs::remove_file(&log);
     }
-    let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
+    let out = open_private_log(&log);
     let (stdout, stderr) = match out.as_ref().map(|f| (f.try_clone(), f.try_clone())) {
         Some((Ok(a), Ok(b))) => {
             let mut f = &a;
@@ -2258,7 +2268,7 @@ repos <- if (nzchar(set)) {{
   c({binaries}CRAN = paste0("https://p3m.dev/cran/", day))
 }}
 options(repos = repos)
-message("repositories: ", paste(names(repos), unname(repos), sep = " = ", collapse = ", "))"#)
+message("repositories: ", paste(names(repos), sub("://[^/@]*@", "://***@", unname(repos), perl = TRUE), sep = " = ", collapse = ", "))"#)
 }
 
 /// With pak in your R: the commands that install the system libraries these packages
@@ -3614,6 +3624,23 @@ mod tests {
         assert!(base.contains("install.packages(pkgs, lib = lib, quiet = TRUE)") && !base.contains("pak"), "{base}");
     }
 
+    /// The install log is readable only by you, also one an earlier version left open.
+    #[test]
+    fn the_install_log_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("corral-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("install-r.log");
+        std::fs::write(&log, "old\n").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(open_private_log(&log).is_some());
+        assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+        let fresh = dir.join("new.log");
+        assert!(open_private_log(&fresh).is_some());
+        assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn r_packages_come_from_your_repos_or_a_snapshot_at_least_three_days_old() {
         let code = r_repos_code(Some("noble"));
@@ -3629,6 +3656,8 @@ mod tests {
         assert!(code.contains(r#"host == "r-project.org" | endsWith(host, ".r-project.org")"#), "{code}");
         // Plain string functions, the same on every R: no character classes in the host's regex.
         assert!(code.lines().filter(|l| l.starts_with("host <-")).all(|l| !l.contains("[[:")), "{code}");
+        // The log names the repositories, without a password a URL may carry.
+        assert!(code.contains(r#"sub("://[^/@]*@", "://***@", unname(repos), perl = TRUE)"#), "{code}");
         assert!(!r_repos_code(None).contains("__linux__"));
         assert!(r_install_code(&["jsonlite"], false).contains("options(repos = repos)"));
     }
