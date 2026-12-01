@@ -3042,6 +3042,7 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_dir(data().join("corral")); // only when nothing else is left there
+    remove_empty(&made_folders(created("fresh_created")));
     if !in_place && is_corral_dir(&dest) && std::fs::remove_dir_all(&dest).is_ok() {
         step(&short(&dest), State::Ok);
     }
@@ -3067,6 +3068,27 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     }
     count_uninstall(in_place);
     Ok(())
+}
+
+/// The folders the installer may have made to hold its links and files (it makes the
+/// folder a link goes in when it is missing), deepest first, so a parent its child left
+/// empty goes too. ~/.config/fresh only when Corral created Fresh's configuration, and
+/// never ~/.claude or ~/.gemini themselves.
+fn made_folders(fresh_created: bool) -> Vec<PathBuf> {
+    let mut dirs = vec![fresh_dir().join("plugins"), fresh_dir().join("themes")];
+    if fresh_created {
+        dirs.push(fresh_dir());
+    }
+    dirs.extend([env::home().join(".agents/skills"), env::home().join(".agents"), claude_dir().join("skills"), gemini_dir().join("skills")]);
+    dirs
+}
+
+/// Each folder that is empty: remove_dir takes no other, so whatever else lives there
+/// (your editor's plugins, another agent's skills, a copy of a file Corral changed) stays.
+fn remove_empty(dirs: &[PathBuf]) {
+    for d in dirs {
+        let _ = std::fs::remove_dir(d);
+    }
 }
 
 // ------------------------------------------------------------- new versions
@@ -3268,6 +3290,21 @@ mod tests {
         assert_eq!(at("/opt/homebrew/Cellar/fresh-editor/0.4.3/bin/fresh").as_deref(), Some("brew upgrade fresh-editor"));
         assert_eq!(at("/home/me/.local/share/pipx/venvs/visidata/bin/vd").as_deref(), Some("pipx upgrade visidata"));
         assert_eq!(at("/usr/local/bin/fresh"), None);
+    }
+
+    /// Uninstalling takes the folders it made once they are empty, a parent left empty
+    /// too, and leaves a folder that still holds something of yours.
+    #[test]
+    fn uninstalling_leaves_no_empty_folders_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("corral-test-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ours, theirs) = (dir.join(".agents/skills"), dir.join(".claude/skills"));
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(theirs.join("their-skill")).unwrap();
+        remove_empty(&[ours.clone(), dir.join(".agents"), theirs.clone()]);
+        assert!(!dir.join(".agents").exists(), "an empty folder of Corral's stayed");
+        assert!(theirs.join("their-skill").is_dir(), "a folder with something of yours went");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A program still open for writing elsewhere ("Text file busy") starts once that ends,
