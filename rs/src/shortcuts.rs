@@ -225,6 +225,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("output-structure", Group::Security, "Results: only the structure, without values", "Resultados: solo la estructura, sin valores"),
     ("audit-summary", Group::Security, "Audit: what the agents did in this session", "Auditoría: lo que hicieron los agentes en esta sesión"),
     ("audit-script", Group::Security, "Audit: save the code agents ran as a script", "Auditoría: guardar como script el código que corrieron los agentes"),
+    ("audit-changes", Group::Security, "Audit: what agents changed in the data", "Auditoría: lo que los agentes cambiaron en los datos"),
     ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
     ("approval-notice-on", Group::Security, "Approvals: a notice when one waits (on your desktop too)", "Aprobaciones: un aviso cuando una espera (también en tu escritorio)"),
     ("approval-notice-off", Group::Security, "Approvals: no notice, only the popup", "Aprobaciones: sin aviso, solo la ventana"),

@@ -1233,6 +1233,37 @@ class _Tee(io.TextIOBase):
         return self.stream.fileno()
 
 
+def frame_shapes(shell) -> dict:
+    """What a request changed in the data: the shape of each table in the namespace
+    (pandas or polars DataFrame, pyarrow Table, 2-D numpy array) and which object it is,
+    read before and after an agent's code. Tables keep their shape, so no data is read,
+    and it runs only for an agent's request, never after your own commands."""
+    hidden = set(getattr(shell, "user_ns_hidden", {}))
+    out = {}
+    for name, x in list(shell.user_ns.items()):
+        if name.startswith("_") or name in HIDDEN or name in hidden or not is_table(x):
+            continue
+        try:
+            out[name] = ([int(n) for n in x.shape][:2], id(x))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def shape_changes(before: dict, after: dict) -> list:
+    """A table whose shape changed, that appeared or went away, or that was replaced by
+    another of the same shape; at most 50."""
+    changes = []
+    for name in sorted(set(before) | set(after)):
+        b, a = before.get(name), after.get(name)
+        if b is not None and a is not None and b == a:
+            continue
+        changes.append({"name": name, "before": b[0] if b else None, "after": a[0] if a else None})
+        if len(changes) >= 50:
+            break
+    return changes
+
+
 def corral_eval(rid: str) -> None:
     """Run code sent by `corral eval` in this namespace, echoed, and record the outcome."""
     session = _require()
@@ -1241,8 +1272,14 @@ def corral_eval(rid: str) -> None:
     if not path(".py").exists():
         return
     status = {"status": "ok", "error": None, "warnings": []}
+    shapes = None
 
     def done() -> None:
+        if shapes is not None:
+            try:
+                status["changes"] = shape_changes(shapes, frame_shapes(session.shell))
+            except Exception:
+                pass
         status["finished"] = time.time()
         write_json_atomic(path(".json"), status)
 
@@ -1257,6 +1294,10 @@ def corral_eval(rid: str) -> None:
         return done()
 
     code = path(".py").read_text(encoding="utf-8")
+    try:
+        shapes = frame_shapes(session.shell)
+    except Exception:
+        shapes = None
     print("# corral eval")
     # Control or invisible characters can hide part of the echoed code: corral eval
     # then writes the code out with them shown, and this prints it first.

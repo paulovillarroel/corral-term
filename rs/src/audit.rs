@@ -5,7 +5,10 @@
 //! `--summary` sums up a session: what ran without asking, what you approved, allowed
 //! for the rest of the session or refused, and why each one asked. `--script` writes the
 //! code agents ran in it, in order, as an R or Python script you can read, rerun or keep
-//! (`--save` puts it in the session's folder).
+//! (`--save` puts it in the session's folder). `--changes` lists what those requests
+//! changed in the data: data frames, matrices and tables that lost or gained rows or
+//! columns, appeared, went away or were replaced, as the console measured their shapes
+//! before and after each one.
 //! Entries older than `corral config audit_days` (90 by default) go away.
 
 use crate::env;
@@ -85,14 +88,15 @@ pub fn record(mut entry: Value) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
-       "uso: corral audit [--last N] [--json] | corral audit --summary [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary [--today] | corral audit --changes [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
+       "uso: corral audit [--last N] [--json] | corral audit --summary [--today] | corral audit --changes [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
 }
 
-/// `corral audit [--last N] [--json]`, `corral audit --summary [--today]`; `corral _audit
-/// --summary` is the palette's popup.
+/// `corral audit [--last N] [--json]`, `corral audit --summary [--today]`, `corral audit
+/// --changes [--today]`; `corral _audit --summary` and `--changes` are the palette's popups.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
+    let mut data = false;
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -100,6 +104,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--last" => last = it.next().and_then(|n| n.parse().ok()).ok_or(usage())?,
             "--json" => raw = true,
             "--summary" => sum = true,
+            "--changes" => data = true,
             "--today" => today = true,
             "--script" => as_script = true,
             "--save" => save = true,
@@ -118,17 +123,20 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         return Err(usage().into());
     }
     if as_script {
-        if sum || raw {
+        if sum || raw || data {
             return Err(usage().into());
         }
         return script_command(today, lang.as_deref(), save);
     }
-    if sum {
+    if sum || data {
+        if sum && data || raw {
+            return Err(usage().into());
+        }
         // From the palette there is no terminal to print to: a popup has one.
         if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
-            return crate::vars::open_popup("audit", &[]);
+            return crate::vars::open_popup(if data { "audit-changes" } else { "audit" }, &[]);
         }
-        print!("{}", summary(today));
+        print!("{}", if data { changes_text(today) } else { summary(today) });
         if popup {
             println!("\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
             let _ = std::io::stdin().read_line(&mut String::new());
@@ -251,6 +259,87 @@ fn console_of(e: &Value) -> &str {
     }
 }
 
+/// "+588" or "-588".
+fn signed(d: i64) -> String {
+    let n = crate::i18n::thousands(d.unsigned_abs());
+    if d < 0 { format!("-{n}") } else { format!("+{n}") }
+}
+
+/// One line for each change an entry's request made to the data ("changes": what the
+/// console measured), such as "sales: 10,000 → 9,412 rows (-588)".
+fn change_lines(e: &Value) -> Vec<String> {
+    let thousands = crate::i18n::thousands;
+    e.get("changes").arr().iter().filter_map(|c| {
+        let name = one_line(c.get("name").str()?);
+        let dims = |k: &str| {
+            let a = c.get(k).arr();
+            (a.len() == 2).then(|| (a[0].num().unwrap_or(0.0) as u64, a[1].num().unwrap_or(0.0) as u64))
+        };
+        let shape = |(r, k): (u64, u64)| format!("{} × {}", thousands(r), thousands(k));
+        Some(match (dims("before"), dims("after")) {
+            (None, Some(a)) => trf!("{name}: new, {}", "{name}: nuevo, {}", shape(a)),
+            (Some(b), None) => trf!("{name}: removed (it was {})", "{name}: eliminado (era {})", shape(b)),
+            (Some(b), Some(a)) if b == a => trf!("{name}: changed, same shape ({})", "{name}: cambió, misma forma ({})", shape(a)),
+            (Some(b), Some(a)) => {
+                let mut parts = Vec::new();
+                if b.0 != a.0 {
+                    let d = signed(a.0 as i64 - b.0 as i64);
+                    parts.push(trf!("{} → {} rows ({d})", "{} → {} filas ({d})", thousands(b.0), thousands(a.0)));
+                }
+                if b.1 != a.1 {
+                    let d = signed(a.1 as i64 - b.1 as i64);
+                    parts.push(trf!("{} → {} columns ({d})", "{} → {} columnas ({d})", thousands(b.1), thousands(a.1)));
+                }
+                format!("{name}: {}", parts.join(", "))
+            }
+            (None, None) => return None,
+        })
+    }).collect()
+}
+
+/// `corral audit --changes`: what agents' requests changed in the data, request by
+/// request, for the console in view's session or, with `today` or without one that made
+/// requests, for today's. Only shapes are measured, so a value changed in place, in an
+/// object of the same shape, doesn't show.
+fn changes_text(today: bool) -> String {
+    let c = chosen(today);
+    let mut out = if let Some(s) = &c.session {
+        let lang = if session_lang(s) == "python" { "Python" } else { "R" };
+        let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
+        trf!("What agents changed in the data in this {lang} session ({cwd})", "Lo que los agentes cambiaron en los datos en esta sesión de {lang} ({cwd})")
+    } else {
+        let day = &c.day;
+        let mut title = trf!("What agents changed in the data today ({day}), in every console", "Lo que los agentes cambiaron en los datos hoy ({day}), en todas las consolas");
+        if !today && c.here.is_some() {
+            title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
+        }
+        title
+    };
+    out += "\n";
+    let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
+    let changed: Vec<&&Value> = ran.iter().filter(|e| !change_lines(e).is_empty()).collect();
+    if changed.is_empty() {
+        out += &format!("\n{}\n", if ran.is_empty() { tr("No agent requests ran.", "No corrió ninguna petición de agentes.") }
+                       else { tr("Their requests didn't change the shape of any data frame, matrix or table.",
+                                 "Sus peticiones no cambiaron la forma de ningún data frame, matriz ni tabla.") });
+        return out;
+    }
+    for e in &changed {
+        let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
+        let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+        let how = if was_asked(e) { tr("approved by you", "aprobada por ti") } else { tr("ran without asking", "corrió sin preguntar") };
+        out += &format!("\n{}\n", one_line(&format!("{time} · {pane} · {how}")));
+        for line in change_lines(e) {
+            out += &format!("  {line}\n");
+        }
+    }
+    out += &format!("\n{}\n", trf!("{} of {} requests changed data. Their code: corral audit --script",
+                                   "{} de {} peticiones cambiaron datos. Su código: corral audit --script", changed.len(), ran.len()));
+    out += &format!("{}\n", tr("Only shapes are measured: a value changed in place, in an object of the same shape, doesn't show here.",
+                              "Solo se mide la forma: un valor cambiado en el lugar, en un objeto de la misma forma, no aparece aquí."));
+    out
+}
+
 /// The code agents ran among `entries`, in order, as a script in `lang` ("r" or
 /// "python"): each request under a comment with its time, its pane and how it came to run.
 /// Refused requests, and ones that didn't run, are left out; the header says how many,
@@ -308,8 +397,9 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
         // One comment line, whatever the reasons hold.
         let head = one_line(&format!("{} · {pane} · {how}", time(e)));
+        let changes: String = change_lines(e).iter().map(|l| format!("#   {l}\n")).collect();
         let code = e.get("code").str().unwrap_or("");
-        out += &format!("\n# {head}\n{code}{}", if code.ends_with('\n') { "" } else { "\n" });
+        out += &format!("\n# {head}\n{changes}{code}{}", if code.ends_with('\n') { "" } else { "\n" });
     }
     out
 }
@@ -448,6 +538,11 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!(" · {errors} ended in an error", " · {errors} terminaron con error");
     }
     out += "\n";
+    let changed = entries.iter().filter(|e| executed(e) && !change_lines(e).is_empty()).count();
+    if changed > 0 {
+        out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
+                     "{changed} cambiaron la forma de los datos (filas, columnas, nuevos o eliminados): corral audit --changes\n");
+    }
     // What you allowed for the rest of the session, and what ran because of it.
     let granted: Vec<(String, Vec<String>)> = entries.iter()
         .filter(|e| !e.get("granted").arr().is_empty())
@@ -508,6 +603,42 @@ fn digest(title: &str, entries: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a request changed in the data reads as one line per object: rows and columns
+    /// before and after with the difference, new, removed, or replaced in the same shape;
+    /// and the script shows those lines as comments under the request, never as code.
+    #[test]
+    fn data_changes_read_as_one_line_each() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = json::parse(r#"{"time":"2026-12-01 10:42:13","decision":"ran","lang":"r","agent_pane":"w1:p3","code":"sales <- sales[sales$amount > 0, ]","changes":[
+            {"name":"sales","before":[10000,8],"after":[9412,8]},
+            {"name":"wide","before":[100,8],"after":[100,9]},
+            {"name":"both","before":[5,2],"after":[7,1]},
+            {"name":"fit_data","before":null,"after":[12,4]},
+            {"name":"tmp","before":[500,3],"after":null},
+            {"name":"same","before":[3,3],"after":[3,3]},
+            {"name":"line\nrm(all)","before":null,"after":[1,1]}]}"#).unwrap();
+        let lines = change_lines(&e);
+        assert_eq!(lines[0], p("sales: 10,000 → 9,412 rows (-588)", "sales: 10.000 → 9.412 filas (-588)"));
+        assert_eq!(lines[1], p("wide: 8 → 9 columns (+1)", "wide: 8 → 9 columnas (+1)"));
+        assert_eq!(lines[2], p("both: 5 → 7 rows (+2), 2 → 1 columns (-1)", "both: 5 → 7 filas (+2), 2 → 1 columnas (-1)"));
+        assert_eq!(lines[3], p("fit_data: new, 12 × 4", "fit_data: nuevo, 12 × 4"));
+        assert_eq!(lines[4], p("tmp: removed (it was 500 × 3)", "tmp: eliminado (era 500 × 3)"));
+        assert_eq!(lines[5], p("same: changed, same shape (3 × 3)", "same: cambió, misma forma (3 × 3)"));
+        assert!(!lines[6].contains('\n'), "a name can't break the line: {:?}", lines[6]);
+        let t = script_text(std::slice::from_ref(&e), "r", "in this session (~/proj)");
+        assert!(t.contains(&format!("#   {}\n", lines[0])), "{t}");
+        // Under its request's header, before its code, and every one of them a comment.
+        let head = t.find("# 10:42:13").unwrap();
+        assert!(head < t.find(&lines[0]).unwrap() && t.find(&lines[0]).unwrap() < t.find("sales <- sales[").unwrap(), "{t}");
+        for l in t.lines().filter(|l| l.contains("rm(all)")) {
+            assert!(l.starts_with('#'), "{l}");
+        }
+        let d = digest("t", &[&e]);
+        assert!(d.contains(&p("1 changed the shape of data", "1 cambiaron la forma de los datos")) && d.contains("corral audit --changes"), "{d}");
+        let quiet = json::parse(r#"{"time":"2026-12-01 10:50:00","decision":"ran","lang":"r","code":"x <- 1"}"#).unwrap();
+        assert!(change_lines(&quiet).is_empty() && !digest("t", &[&quiet]).contains("--changes"));
+    }
 
     /// Saving says what went in, the session or a whole day in every console, and where.
     #[test]

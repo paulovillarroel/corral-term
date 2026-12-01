@@ -709,12 +709,43 @@ local({
   # environment with echo, so you see it as if typed; the output is also
   # written to <id>.out and the outcome to <id>.json for the agent.
 
+  # What a request changed in the data: the shape of each data frame and matrix in the
+  # session (rows, columns, and where it is in memory), read before and after the
+  # agent's code. R keeps the dimensions, so no data is read: under a millisecond with
+  # a thousand objects (bench: 0.8 ms; eapply walks the environment in C), and only for
+  # an agent's request, never after your own commands. A change in shape, one that
+  # appeared or went away, or one replaced in the same shape goes into the outcome, for
+  # the audit log (corral audit --changes).
+  shape_of <- function(x) {
+    d <- if (is.data.frame(x)) c(.row_names_info(x, 2L), length(x)) else if (is.matrix(x)) dim(x)
+    if (length(d) == 2L) list(dim = as.numeric(d), at = if (is.null(address_of)) "" else address_of(x))
+  }
+
+  frame_shapes <- function() {
+    s <- eapply(globalenv(), shape_of)
+    s[!vapply(s, is.null, NA)]
+  }
+
+  shape_changes <- function(before, after) {
+    changes <- list()
+    for (n in sort(union(names(before), names(after)))) {
+      b <- before[[n]]
+      a <- after[[n]]
+      if (!is.null(b) && !is.null(a) && identical(b$dim, a$dim) && identical(b$at, a$at)) next
+      changes[[length(changes) + 1L]] <- list(name = n, before = b$dim, after = a$dim)
+      if (length(changes) >= 50L) break
+    }
+    changes
+  }
+
   env$.corral_eval <- function(id) {
     dir <- file.path(session_dir, "eval")
     path <- function(ext) file.path(dir, paste0(id, ext))
     if (!file.exists(path(".R"))) return(invisible())
     status <- list(status = "ok", error = NULL, warnings = list())
+    shapes <- NULL
     done <- function() {
+      if (!is.null(shapes)) status$changes <- tryCatch(shape_changes(shapes, frame_shapes()), error = function(e) NULL)
       status$finished <- as.numeric(Sys.time())
       if (has_json) write_json_atomic(status, path(".json"))
       else writeLines(status$status, path(".json"))
@@ -734,6 +765,7 @@ local({
              "# corral eval: este c\u00f3digo tiene caracteres de control o invisibles; escrito tal cual, dice:\n"))
       cat(paste0("#   ", readLines(path(".shown"), warn = FALSE, encoding = "UTF-8"), "\n"), sep = "")
     }
+    shapes <- tryCatch(frame_shapes(), error = function(e) NULL)
     con <- file(path(".out"), open = "wt", encoding = "UTF-8")
     sink(con, split = TRUE)
     on.exit({ sink(); close(con); done() }, add = TRUE)

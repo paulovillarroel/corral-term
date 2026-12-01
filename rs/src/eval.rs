@@ -789,6 +789,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let status = result.get("status").str().unwrap_or("ok").to_string();
     let mut entry = audit_entry(&o, &code, access, output_mode, "ran");
     entry.set("status", status.as_str().into());
+    if let Some(changes) = data_changes(&result) {
+        entry.set("changes", changes);
+    }
     entry.set("printed_chars", (output.chars().count() as f64).into());
     entry.set("returned_chars", (shown.chars().count() as f64).into());
     if output_mode == "review" {
@@ -861,8 +864,51 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::process::exit(if result.get("status").str() == Some("error") { 1 } else { 0 })
 }
 
+/// What the request changed in the data, as the console measured it (frame_shapes in
+/// corral.R and corral_py.py): each data frame, matrix or table whose rows or columns
+/// changed, that appeared or went away, or that was replaced in the same shape. Checked
+/// again here, since the file comes from the session: a name of at most 200 characters,
+/// and each shape two whole numbers or nothing; at most 50.
+fn data_changes(result: &Value) -> Option<Value> {
+    let shape = |v: &Value| -> Option<Value> {
+        if v.is_null() {
+            return Some(Value::Null);
+        }
+        let a = v.arr();
+        let whole = a.len() == 2 && a.iter().all(|n| n.num().is_some_and(|x| x.is_finite() && x >= 0.0 && x.fract() == 0.0));
+        whole.then(|| Value::Arr(a.to_vec()))
+    };
+    let items: Vec<Value> = result.get("changes").arr().iter().take(50).filter_map(|c| {
+        let name = c.get("name").str().filter(|n| !n.is_empty() && n.chars().count() <= 200)?;
+        let (before, after) = (shape(c.get("before"))?, shape(c.get("after"))?);
+        (!before.is_null() || !after.is_null()).then(|| obj(vec![("name", name.into()), ("before", before), ("after", after)]))
+    }).collect();
+    (!items.is_empty()).then_some(Value::Arr(items))
+}
+
 #[cfg(test)]
 mod tests {
+    /// What a request changed in the data goes to the audit log as the console measured
+    /// it, checked: names and two whole numbers per shape, or nothing; anything else is left out.
+    #[test]
+    fn data_changes_are_kept_only_when_well_formed() {
+        let result = json::parse(r#"{"status":"ok","changes":[
+            {"name":"sales","before":[10000,8],"after":[9412,8]},
+            {"name":"fit_data","before":null,"after":[12,4]},
+            {"name":"tmp","before":[500,3],"after":null},
+            {"name":"bad","before":[1.5,2],"after":[1,2]},
+            {"name":"","before":[1,2],"after":[1,2]},
+            {"name":"neither","before":null,"after":null},
+            {"name":"neg","before":[-1,2],"after":[1,2]}]}"#).unwrap();
+        let kept = data_changes(&result).unwrap();
+        let names: Vec<&str> = kept.arr().iter().filter_map(|c| c.get("name").str()).collect();
+        assert_eq!(names, ["sales", "fit_data", "tmp"]);
+        assert_eq!(kept.arr()[0].get("after").arr()[0].num(), Some(9412.0));
+        assert!(kept.arr()[1].get("before").is_null());
+        assert!(data_changes(&json::parse(r#"{"status":"ok"}"#).unwrap()).is_none());
+        assert!(data_changes(&json::parse(r#"{"status":"ok","changes":[]}"#).unwrap()).is_none());
+    }
+
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
     #[test]
     fn a_refusal_carries_the_users_note() {
@@ -882,7 +928,7 @@ mod tests {
         assert_eq!(split_answer("share").0, "share");
     }
 
-    use super::{access_from, approval_from, prints_something, split_answer, waiting_notice, Approval, Value, NOTE_MAX};
+    use super::{access_from, approval_from, data_changes, json, prints_something, split_answer, waiting_notice, Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
