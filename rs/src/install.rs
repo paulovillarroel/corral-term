@@ -526,7 +526,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         Some(r) => {
             out.push(check("required", State::Ok, "R", version_of(&r, "--version"), &[]));
             let pkgs = ["httpgd", "jsonlite", "nanoparquet", "arrow", "rlang", "duckdb", "DBI", "pak"];
-            let vers = setup::r_package_versions(&r, &pkgs);
+            let vers = r_probe(&r, &pkgs);
             let has: Vec<bool> = vers.iter().map(|v| v.is_some()).collect();
             // "2.1.4, you already have it": each package that is there, with its version.
             let have = |i: usize| vers[i].as_deref().map(|v| format!("{v}, ")).unwrap_or_default();
@@ -570,7 +570,8 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             }
             // SQL in R (corral_sql) runs on duckdb. Posit's package manager has it
             // compiled for the systems it builds for (seconds); compiling it takes a
-            // long while, so elsewhere it is optional.
+            // long while, so elsewhere, and from repositories of yours or of R's own
+            // (r_binaries), it is optional.
             if has[5] && has[6] {
                 out.push(check("installer", State::Ok, "duckdb", format!("{}{}", have(5), tr("you already have it (SQL in R)", "ya lo tienes (SQL en R)")), &[]));
             } else if r_binaries() {
@@ -580,8 +581,8 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
             } else {
                 let cmd = format!("  {}", install_r(&["duckdb", "DBI"]));
                 out.push(check("optional", State::Warn, "duckdb", tr("not installed (SQL in R)", "no está instalado (SQL en R)"),
-                               &[tr("SQL in R runs on duckdb; here it has to compile, which takes a while:",
-                                    "SQL en R corre sobre duckdb; aquí hay que compilarlo, y tarda un rato:"), &cmd]));
+                               &[tr("SQL in R runs on duckdb; here it may have to compile, which takes a while:",
+                                    "SQL en R corre sobre duckdb; aquí puede que haya que compilarlo, y tarda un rato:"), &cmd]));
             }
             if !has[4] {
                 let cmd = format!("  {}", install_r(&["rlang"]));
@@ -2147,21 +2148,23 @@ fn run_r(r: &Path, code: &str) -> bool {
 }
 
 /// Whether R packages come already compiled here: on Linux, with glibc 2.28 or newer
-/// (p3m_platform) and Posit's snapshot, not repositories you named in CORRAL_R_REPOS,
-/// which Corral can't tell have them compiled for Linux; on macOS, with an R from CRAN or
-/// rig (in /Library/Frameworks), which takes CRAN's compiled packages for macOS
+/// (p3m_platform) and Posit's snapshot, not repositories you named in CORRAL_R_REPOS nor
+/// ones R keeps of its own (an institution's mirror in R's Rprofile.site, r_probe), which
+/// Corral can't tell have them compiled for Linux; on macOS, with an R from CRAN or rig
+/// (in /Library/Frameworks), which takes CRAN's compiled packages for macOS
 /// (r_install_binary_code). Homebrew's R compiles every package.
 fn r_binaries() -> bool {
     if cfg!(target_os = "macos") {
         crate::versions::rscript().or_else(|| which("Rscript")).and_then(|r| std::fs::canonicalize(r).ok())
             .is_some_and(|r| r.starts_with("/Library/Frameworks/R.framework"))
     } else {
-        linux_binaries(p3m_platform().is_some(), std::env::var("CORRAL_R_REPOS").ok().as_deref())
+        linux_binaries(p3m_platform().is_some(), std::env::var("CORRAL_R_REPOS").ok().as_deref(),
+                       R_KEEPS_OWN_REPOS.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
-fn linux_binaries(platform: bool, your_repos: Option<&str>) -> bool {
-    platform && your_repos.is_none_or(|v| v.trim().is_empty())
+fn linux_binaries(platform: bool, your_repos: Option<&str>, r_own_repos: bool) -> bool {
+    platform && !r_own_repos && your_repos.is_none_or(|v| v.trim().is_empty())
 }
 
 /// The R code r_install runs: into the first library of R_LIBS_USER (yours), from
@@ -2254,19 +2257,14 @@ quit(status = if (loads("httpgd")) 0 else 1)"#)
 ///    that would undo the snapshot.
 fn r_repos_code(platform: Option<&str>) -> String {
     let binaries = platform.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
-    format!(r#"own <- getOption("repos")
-own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
-host <- sub("^[^:/]*://", "", tolower(own), perl = TRUE)
-host <- sub(":[0-9]*$", "", sub("^.*@", "", sub("[/?#].*$", "", host, perl = TRUE), perl = TRUE), perl = TRUE)
-public <- host %in% c("cran.rstudio.com", "p3m.dev", "packagemanager.posit.co", "packagemanager.rstudio.com") |
-  host == "r-project.org" | endsWith(host, ".r-project.org")
+    format!(r#"{R_OWN_REPOS}
 set <- trimws(Sys.getenv("CORRAL_R_REPOS"))
 day <- format(Sys.Date() - 3)
 posit <- FALSE
 repos <- if (nzchar(set)) {{
   urls <- strsplit(set, "[[:space:],]+")[[1]]
   stats::setNames(urls, paste0("CORRAL", seq_along(urls)))
-}} else if (length(own) && !all(public)) {{
+}} else if (keep_own) {{
   own
 }} else {{
   posit <- TRUE
@@ -2274,6 +2272,32 @@ repos <- if (nzchar(set)) {{
 }}
 options(repos = repos)
 message("repositories: ", paste(names(repos), sub("://[^/@]*@", "://***@", unname(repos), perl = TRUE), sep = " = ", collapse = ", "))"#)
+}
+
+/// The repositories R already has and which of them are public, as r_repos_code's 2 says;
+/// keep_own is TRUE when some aren't: then r_repos_code keeps them all.
+const R_OWN_REPOS: &str = r#"own <- getOption("repos")
+own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
+host <- sub("^[^:/]*://", "", tolower(own), perl = TRUE)
+host <- sub(":[0-9]*$", "", sub("^.*@", "", sub("[/?#].*$", "", host, perl = TRUE), perl = TRUE), perl = TRUE)
+public <- host %in% c("cran.rstudio.com", "p3m.dev", "packagemanager.posit.co", "packagemanager.rstudio.com") |
+  host == "r-project.org" | endsWith(host, ".r-project.org")
+keep_own <- length(own) && !all(public)"#;
+
+/// Whether R keeps repositories of its own (R_OWN_REPOS's keep_own), which the installer's
+/// R code then installs from: an institution's mirror, say, which may have duckdb only as
+/// source (r_binaries). The probes that look for R's packages set it (r_probe); false
+/// until one has run, as without R.
+static R_KEEPS_OWN_REPOS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The version of each of `pkgs` in your R, as setup::r_package_versions, and in the same
+/// R call, before any package loads, whether R keeps repositories of its own: read as the
+/// installer's R code reads them (run_r: without your .Rprofile, with R's Rprofile.site),
+/// for no other call to R.
+fn r_probe(r: &Path, pkgs: &[&str]) -> Vec<Option<String>> {
+    let (vers, rest) = setup::r_package_versions_and(r, pkgs, R_OWN_REPOS, r#"cat(if (keep_own) "repos: own\n" else "repos: public\n")"#);
+    R_KEEPS_OWN_REPOS.store(rest.iter().any(|l| l == "repos: own"), std::sync::atomic::Ordering::Relaxed);
+    vers
 }
 
 /// With pak in your R: the commands that install the system libraries these packages
@@ -2413,11 +2437,13 @@ fn r_nanoparquet() -> Option<&'static str> {
 }
 
 /// duckdb and DBI, which SQL in R runs on (corral_sql), only where they come already
-/// compiled: elsewhere compiling duckdb takes a long while, and the checklist says how.
-/// Some("duckdb") when it tried and couldn't, for the install's ping.
+/// compiled (r_binaries): elsewhere compiling duckdb takes a long while, and the checklist
+/// says how. Its probe reads again whether R keeps repositories of its own, in the same R
+/// call: R may have come with this run, from rig. Some("duckdb") when it tried and
+/// couldn't, for the install's ping.
 fn r_duckdb() -> Option<&'static str> {
     let r = crate::versions::rscript().or_else(|| which("Rscript"))?;
-    if setup::r_packages(&r, &["duckdb", "DBI"]).iter().all(|h| *h) || !r_binaries() {
+    if r_probe(&r, &["duckdb", "DBI"]).iter().all(Option::is_some) || !r_binaries() {
         return None;
     }
     println!("  {}", tr("… installing duckdb and DBI in your R library, already compiled (SQL in R)",
@@ -3698,9 +3724,23 @@ mod tests {
         assert_eq!(glibc_from(""), None);
         assert_eq!(glibc_from("musl libc 1.2.5"), None);
         // With repositories you named, Corral can't tell whether duckdb comes compiled.
-        assert!(linux_binaries(true, None) && linux_binaries(true, Some("  ")));
-        assert!(!linux_binaries(true, Some("https://cloud.r-project.org")) && !linux_binaries(false, None));
+        assert!(linux_binaries(true, None, false) && linux_binaries(true, Some("  "), false));
+        assert!(!linux_binaries(true, Some("https://cloud.r-project.org"), false) && !linux_binaries(false, None, false));
         assert!(r_repos_code(Some(MANYLINUX)).contains(r#"P3M = paste0("https://p3m.dev/cran/__linux__/manylinux_2_28/", day)"#));
+    }
+
+    /// Nor with repositories R keeps of its own, an institution's mirror in R's
+    /// Rprofile.site, which the installer installs from: r_probe reads them in the call
+    /// that looks for R's packages, by the same test r_repos_code keeps them by.
+    #[test]
+    fn r_packages_from_an_institutions_mirror_may_not_come_compiled() {
+        assert!(!linux_binaries(true, None, true) && !linux_binaries(true, Some(""), true));
+        assert!(!linux_binaries(true, Some("https://mirror.example.org/cran"), true));
+        // One test, the same text in both: the probe's answer is the choice r_repos_code makes.
+        let repos = r_repos_code(Some("noble"));
+        assert!(repos.starts_with(R_OWN_REPOS) && repos.contains("} else if (keep_own) {\n  own\n}"), "{repos}");
+        assert!(R_OWN_REPOS.starts_with(r#"own <- getOption("repos")"#), "{R_OWN_REPOS}");
+        assert!(R_OWN_REPOS.ends_with("keep_own <- length(own) && !all(public)"), "{R_OWN_REPOS}");
     }
 
     /// A package from a release's own build that doesn't load goes in again, with what it
