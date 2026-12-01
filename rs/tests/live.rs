@@ -635,6 +635,11 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(lines.iter().any(|l| l.contains("raw2.csv") && l.contains("\"granted\":[\"files\"]")), "{audit}");
     assert!(lines.iter().any(|l| l.contains("raw3.csv") && l.contains("\"allowed\":[\"files\"]") && !l.contains("\"asked\"")), "{audit}");
     assert!(lines.iter().any(|l| l.contains("unlink") && l.contains("\"decision\":\"refused\"")), "{audit}");
+    // What ran without asking, as it was noted, to read afterwards.
+    let noted = live.run("corral", &["audit", "--noted"]);
+    assert!(noted.contains("What agents did without asking in this R session"), "{noted}");
+    assert!(noted.contains("writes files: write.csv") && noted.contains("na.omit (clean.R)") && noted.contains("› source(\"clean.R\")"), "{noted}");
+    assert!(!noted.contains("unlink"), "a request you were asked about isn't in --noted: {noted}");
     // The digest of the session: what ran unasked, your decisions, what you allowed.
     let summary = live.run("corral", &["audit", "--summary"]);
     assert!(summary.contains("What agents did in this R session"), "{summary}");

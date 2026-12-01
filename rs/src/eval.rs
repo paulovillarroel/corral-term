@@ -48,8 +48,8 @@ struct Opts {
     /// In the balanced profile, what in the code needs approval (crate::risk), for the
     /// audit log: empty when there was nothing risky. None in the other profiles.
     risk: Option<Vec<String>>,
-    /// In the balanced profile, the everyday steps it found and only noted, without
-    /// asking (writes files, drops missing values…), for the audit log.
+    /// What it found and only noted, without asking: everyday steps in the balanced
+    /// profile (writes files, drops missing values…), everything with `agents on`.
     noted: Vec<String>,
     /// Kinds of risk it didn't ask about, because the user allowed them for the session.
     allowed: Vec<String>,
@@ -607,7 +607,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // there before).
     let cwd = crate::profile::live_cwd(&session).or_else(|| session.get("cwd").str().map(PathBuf::from));
     let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started };
-    let found = if access == "balanced" { crate::risk::reasons_in(&written, &written_lang, place) } else { Vec::new() };
+    // With `on` nothing asks, so all of it is only noted, for `corral audit --noted`.
+    let judged = if access == "balanced" || access == "on" { crate::risk::reasons_in(&written, &written_lang, place) } else { Vec::new() };
+    if access == "on" {
+        o.noted = judged.iter().map(|r| r.text.clone()).collect();
+    }
+    let found = if access == "balanced" { judged } else { Vec::new() };
     let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
     let (skipped, asking): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = risky.iter().partition(|r| allows.iter().any(|a| a == r.kind));
