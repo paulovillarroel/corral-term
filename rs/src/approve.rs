@@ -34,6 +34,13 @@ const GUARD: Duration = Duration::from_millis(600);
 /// The longest note about a refusal, as eval passes it on (eval::NOTE_MAX).
 const NOTE_MAX: usize = 500;
 
+/// Give eval the answer: whole (a copy, then moved into place), since eval reads the file
+/// as soon as it is there and must never read half of it, a note cut short. When the copy
+/// can't be made (a full disk), written directly; the error when neither worked.
+fn publish(decision: &std::path::Path, body: &str) -> Result<(), String> {
+    env::write_private(decision, body.as_bytes()).or_else(|_| std::fs::write(decision, body)).map_err(|e| e.to_string())
+}
+
 /// The last row while writing why: its label, its keys and the room left for the note,
 /// in the widest form that fits `w` (a narrow popup gets shorter words, then none).
 fn note_layout(w: usize) -> (&'static str, &'static str, usize) {
@@ -162,15 +169,11 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The lines cut to the popup's width, with each line's number on its first row.
     let mut rows_for: (usize, Vec<(Option<usize>, String)>) = (usize::MAX, Vec::new());
 
-    // Each answer is written whole (a copy, then moved into place): eval reads the file as
-    // soon as it is there, and must never read half of it, a note cut short.
-    let answer_session = || {
-        let _ = env::write_private(&decision, b"run-session");
-    };
+    let answer_session = || publish(&decision, "run-session");
     // Refused, with what the user wrote about why: the word, then the note on its own line.
-    let answer_with_note = |note: &str| {
-        let _ = env::write_private(&decision, format!("refuse\n{}", note.trim()).as_bytes());
-    };
+    let answer_with_note = |note: &str| publish(&decision, &format!("refuse\n{}", note.trim()));
+    // An answer that couldn't be saved (a full disk): said on the popup, which stays open.
+    let mut failed: Option<String> = None;
     // The approve popup's `r`: refuse and say why. None until it's pressed.
     let mut note: Option<String> = None;
     let noting = !(reviewing || changing);
@@ -183,15 +186,15 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             (true, _, true) => "share",
             (true, _, false) => "keep",
         };
-        let _ = env::write_private(&decision, word.as_bytes());
+        publish(&decision, word)
     };
     let Some(scr) = Screen::enter(false) else {
-        answer(false);
+        let _ = answer(false);
         return Err(tr("no terminal to ask in", "no hay una terminal donde preguntar").into());
     };
     let opened = Instant::now();
     let mut top = 0usize;
-    let mut drawn: (usize, usize, usize, Option<String>) = (0, 0, usize::MAX, None);
+    let mut drawn: (usize, usize, usize, Option<String>, Option<String>) = (0, 0, usize::MAX, None, None);
     // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
     // the hidden-character warning too, the code starts that many rows lower.
     const WHY_ROWS: usize = 4;
@@ -215,7 +218,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         }
         let shown = &rows_for.1;
         top = top.min(shown.len().saturating_sub(area));
-        let state = (cols, rows, top, note.clone());
+        let state = (cols, rows, top, note.clone(), failed.clone());
         if drawn != state {
             drawn = state;
             let c = Colors::load();
@@ -275,6 +278,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             } else {
                 (tr("run it", "ejecutarlo"), tr("refuse", "rechazarlo"))
             };
+            if let Some(e) = &failed {
+                let msg = trf!("Couldn't save your answer ({e}): press it again", "No pude guardar tu respuesta ({e}): vuelve a presionarla");
+                f += &format!("\x1b[{};3H{}{BOLD}{}{RESET}", rows.saturating_sub(2), c.accent, clip(&msg, w));
+            }
             if let Some(n) = &note {
                 // Writing why: the agent reads it with the refusal.
                 let (ask, keys, room) = note_layout(w);
@@ -307,15 +314,15 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         // Writing why: text goes into the note; Enter refuses with it, Esc goes back.
         if let Some(n) = note.as_ref() {
             match key.as_str() {
-                "enter" => {
-                    answer_with_note(n);
-                    return Ok(());
-                }
+                "enter" => match answer_with_note(n) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => failed = Some(e),
+                },
                 "esc" => note = None,
-                "quit" => {
-                    answer(false);
-                    return Ok(());
-                }
+                "quit" => match answer(false) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => failed = Some(e),
+                },
                 k => {
                     if let Some(next) = type_into(n, k) {
                         note = Some(next);
@@ -325,18 +332,18 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             continue;
         }
         match key.as_str() {
-            "enter" | "y" | "Y" => {
-                answer(true);
-                return Ok(());
-            }
-            "n" | "N" | "esc" | "q" | "quit" => {
-                answer(false);
-                return Ok(());
-            }
-            "a" | "A" if allow.is_some() => {
-                answer_session();
-                return Ok(());
-            }
+            "enter" | "y" | "Y" => match answer(true) {
+                Ok(()) => return Ok(()),
+                Err(e) => failed = Some(e),
+            },
+            "n" | "N" | "esc" | "q" | "quit" => match answer(false) {
+                Ok(()) => return Ok(()),
+                Err(e) => failed = Some(e),
+            },
+            "a" | "A" if allow.is_some() => match answer_session() {
+                Ok(()) => return Ok(()),
+                Err(e) => failed = Some(e),
+            },
             "r" | "R" if noting => note = Some(String::new()),
             "down" | "j" => top += 1,
             "up" | "k" => top = top.saturating_sub(1),
