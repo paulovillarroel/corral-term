@@ -712,10 +712,11 @@ local({
   # What a request changed in the data: the shape of each data frame and matrix in the
   # session (rows, columns, and where it is in memory), read before and after the
   # agent's code. R keeps the dimensions, so no data is read: under a millisecond with
-  # a thousand objects (bench: 0.8 ms; eapply walks the environment in C), and only for
-  # an agent's request, never after your own commands. A change in shape, one that
-  # appeared or went away, or one replaced in the same shape goes into the outcome, for
-  # the audit log (corral audit --changes).
+  # a thousand objects (0.8 ms; eapply walks the environment in C), and only for an
+  # agent's request, never after your own commands. A change in shape, one that appeared
+  # or went away, or one replaced in the same shape goes into the outcome, for the audit
+  # log (corral audit --changes), as columns: jsonlite writes a vector at once, while a
+  # list per change took 3 ms for 30 of them.
   shape_of <- function(x) {
     d <- if (is.data.frame(x)) c(.row_names_info(x, 2L), length(x)) else if (is.matrix(x)) dim(x)
     if (length(d) == 2L) list(dim = as.numeric(d), at = if (is.null(address_of)) "" else address_of(x))
@@ -727,15 +728,13 @@ local({
   }
 
   shape_changes <- function(before, after) {
-    changes <- list()
-    for (n in sort(union(names(before), names(after)))) {
-      b <- before[[n]]
-      a <- after[[n]]
-      if (!is.null(b) && !is.null(a) && identical(b$dim, a$dim) && identical(b$at, a$at)) next
-      changes[[length(changes) + 1L]] <- list(name = n, before = b$dim, after = a$dim)
-      if (length(changes) >= 50L) break
-    }
-    changes
+    n <- sort(union(names(before), names(after)))
+    n <- n[!vapply(n, function(k) identical(before[[k]], after[[k]]), NA)]
+    if (!length(n)) return(NULL)
+    n <- n[seq_len(min(length(n), 50L))]
+    dim_of <- function(s, i) I(unname(vapply(n, function(k) if (is.null(s[[k]])) NA_real_ else s[[k]]$dim[i], 0)))
+    list(name = I(n), rows_before = dim_of(before, 1L), cols_before = dim_of(before, 2L),
+         rows_after = dim_of(after, 1L), cols_after = dim_of(after, 2L))
   }
 
   env$.corral_eval <- function(id) {
