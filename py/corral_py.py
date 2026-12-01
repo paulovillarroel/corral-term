@@ -1250,18 +1250,16 @@ def frame_shapes(shell) -> dict:
     return out
 
 
-def shape_changes(before: dict, after: dict) -> list:
+def shape_changes(before: dict, after: dict) -> dict | None:
     """A table whose shape changed, that appeared or went away, or that was replaced by
-    another of the same shape; at most 50."""
-    changes = []
-    for name in sorted(set(before) | set(after)):
-        b, a = before.get(name), after.get(name)
-        if b is not None and a is not None and b == a:
-            continue
-        changes.append({"name": name, "before": b[0] if b else None, "after": a[0] if a else None})
-        if len(changes) >= 50:
-            break
-    return changes
+    another of the same shape; at most 50, as columns, the way R writes them."""
+    names = [n for n in sorted(set(before) | set(after)) if before.get(n) != after.get(n)][:50]
+    if not names:
+        return None
+    dim = lambda s, n, i: s[n][0][i] if n in s else None  # noqa: E731
+    return {"name": names,
+            "rows_before": [dim(before, n, 0) for n in names], "cols_before": [dim(before, n, 1) for n in names],
+            "rows_after": [dim(after, n, 0) for n in names], "cols_after": [dim(after, n, 1) for n in names]}
 
 
 def corral_eval(rid: str) -> None:
@@ -1277,7 +1275,9 @@ def corral_eval(rid: str) -> None:
     def done() -> None:
         if shapes is not None:
             try:
-                status["changes"] = shape_changes(shapes, frame_shapes(session.shell))
+                changes = shape_changes(shapes, frame_shapes(session.shell))
+                if changes:
+                    status["changes"] = changes
             except Exception:
                 pass
         status["finished"] = time.time()

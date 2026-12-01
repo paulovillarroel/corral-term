@@ -865,22 +865,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// What the request changed in the data, as the console measured it (frame_shapes in
-/// corral.R and corral_py.py): each data frame, matrix or table whose rows or columns
-/// changed, that appeared or went away, or that was replaced in the same shape. Checked
-/// again here, since the file comes from the session: a name of at most 200 characters,
-/// and each shape two whole numbers or nothing; at most 50.
+/// corral.R and corral_py.py), in columns: each data frame, matrix or table whose rows
+/// or columns changed, that appeared or went away, or that was replaced in the same
+/// shape. Kept in the audit log one object per change ({name, before, after}, each shape
+/// [rows, columns] or null), checked again here since the file comes from the session:
+/// a name of at most 200 characters and whole numbers, or nothing; at most 50.
 fn data_changes(result: &Value) -> Option<Value> {
-    let shape = |v: &Value| -> Option<Value> {
-        if v.is_null() {
-            return Some(Value::Null);
+    let c = result.get("changes");
+    let names = c.get("name").arr();
+    let col = |k: &str| c.get(k).arr();
+    let (rb, cb, ra, ca) = (col("rows_before"), col("cols_before"), col("rows_after"), col("cols_after"));
+    if [rb.len(), cb.len(), ra.len(), ca.len()].iter().any(|&l| l != names.len()) {
+        return None;
+    }
+    let whole = |v: &Value| v.num().filter(|x| x.is_finite() && *x >= 0.0 && x.fract() == 0.0);
+    let shape = |r: &Value, k: &Value| -> Option<Value> {
+        match (r.is_null(), k.is_null()) {
+            (true, true) => Some(Value::Null),
+            (false, false) => Some(Value::Arr(vec![whole(r)?.into(), whole(k)?.into()])),
+            _ => None,
         }
-        let a = v.arr();
-        let whole = a.len() == 2 && a.iter().all(|n| n.num().is_some_and(|x| x.is_finite() && x >= 0.0 && x.fract() == 0.0));
-        whole.then(|| Value::Arr(a.to_vec()))
     };
-    let items: Vec<Value> = result.get("changes").arr().iter().take(50).filter_map(|c| {
-        let name = c.get("name").str().filter(|n| !n.is_empty() && n.chars().count() <= 200)?;
-        let (before, after) = (shape(c.get("before"))?, shape(c.get("after"))?);
+    let items: Vec<Value> = names.iter().enumerate().take(50).filter_map(|(i, n)| {
+        let name = n.str().filter(|n| !n.is_empty() && n.chars().count() <= 200)?;
+        let (before, after) = (shape(&rb[i], &cb[i])?, shape(&ra[i], &ca[i])?);
         (!before.is_null() || !after.is_null()).then(|| obj(vec![("name", name.into()), ("before", before), ("after", after)]))
     }).collect();
     (!items.is_empty()).then_some(Value::Arr(items))
@@ -892,21 +900,23 @@ mod tests {
     /// it, checked: names and two whole numbers per shape, or nothing; anything else is left out.
     #[test]
     fn data_changes_are_kept_only_when_well_formed() {
-        let result = json::parse(r#"{"status":"ok","changes":[
-            {"name":"sales","before":[10000,8],"after":[9412,8]},
-            {"name":"fit_data","before":null,"after":[12,4]},
-            {"name":"tmp","before":[500,3],"after":null},
-            {"name":"bad","before":[1.5,2],"after":[1,2]},
-            {"name":"","before":[1,2],"after":[1,2]},
-            {"name":"neither","before":null,"after":null},
-            {"name":"neg","before":[-1,2],"after":[1,2]}]}"#).unwrap();
+        let result = json::parse(r#"{"status":"ok","changes":{
+            "name":       ["sales", "fit_data", "tmp", "bad", "", "neither", "neg", "half"],
+            "rows_before":[10000,   null,       500,   1.5,   1,  null,      -1,    1],
+            "cols_before":[8,       null,       3,     2,     2,  null,      2,     null],
+            "rows_after": [9412,    12,         null,  1,     1,  null,      1,     1],
+            "cols_after": [8,       4,          null,  2,     2,  null,      2,     1]}}"#).unwrap();
         let kept = data_changes(&result).unwrap();
         let names: Vec<&str> = kept.arr().iter().filter_map(|c| c.get("name").str()).collect();
         assert_eq!(names, ["sales", "fit_data", "tmp"]);
         assert_eq!(kept.arr()[0].get("after").arr()[0].num(), Some(9412.0));
-        assert!(kept.arr()[1].get("before").is_null());
+        assert_eq!(kept.arr()[0].get("before").arr()[1].num(), Some(8.0));
+        assert!(kept.arr()[1].get("before").is_null() && kept.arr()[2].get("after").is_null());
+        // Columns of different lengths: nothing is kept.
+        let uneven = json::parse(r#"{"changes":{"name":["a","b"],"rows_before":[1],"cols_before":[1,1],"rows_after":[1,1],"cols_after":[1,1]}}"#).unwrap();
+        assert!(data_changes(&uneven).is_none());
         assert!(data_changes(&json::parse(r#"{"status":"ok"}"#).unwrap()).is_none());
-        assert!(data_changes(&json::parse(r#"{"status":"ok","changes":[]}"#).unwrap()).is_none());
+        assert!(data_changes(&json::parse(r#"{"status":"ok","changes":null}"#).unwrap()).is_none());
     }
 
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
