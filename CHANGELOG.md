@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Saving the agents' script says what went in.** `corral audit --script --save`, and the palette's "Audit: save the code agents ran as a script", now say whether the file holds this session or a whole day in every console, along with where it went. The docs add that the script is the agents' part, not a reproducible analysis on its own, that a refusal's note reaches the agent's model provider (say what to do, without data), and, in the threat model, that loosening from a Corral console's pane asks too.
+
 ## 0.3.7
 
 Refuse an agent's request saying why, and get back the code agents ran as a script you can read, rerun or keep; the balanced profile asks for calls it missed, a command from a console's pane no longer passes for your terminal, and the docs were checked against the code.
