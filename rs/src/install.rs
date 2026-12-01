@@ -2224,8 +2224,9 @@ quit(status = if (loads("httpgd")) 0 else 1)"#)
 /// 2. The repository R already has, when it isn't a public one: an institution's
 ///    mirror, set by its administrators in R's Rprofile.site (R runs here without your
 ///    own .Rprofile). In a network that blocks CRAN and Posit, it's the one that works.
-///    CRAN's and Posit's hosts are public: p3m.dev, and packagemanager.posit.co (its
-///    older packagemanager.rstudio.com), which rig sets in the Rprofile.site of each R it
+///    CRAN's and Posit's hosts are public: r-project.org's (cloud, cran, and on macOS the
+///    cran-archive rig adds), p3m.dev, and packagemanager.posit.co (its older
+///    packagemanager.rstudio.com), which rig sets in the Rprofile.site of each R it
 ///    installs, the installer's included. By host, not anywhere in the URL: a mirror
 ///    whose path names one of them is still yours.
 /// 3. Otherwise Posit's package manager as it was three days ago: no package newer than
@@ -2238,7 +2239,7 @@ fn r_repos_code(platform: Option<&str>) -> String {
     let binaries = platform.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
     format!(r#"own <- getOption("repos")
 own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
-public <- "^((cloud|cran)[.]r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit[.]co|rstudio[.]com))$"
+public <- "^(([a-z0-9-]+[.])*r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit[.]co|rstudio[.]com))$"
 host <- sub("^[[:alpha:]][[:alnum:]+.-]*://([^/@]*@)?([^/:?#]+).*$", "\\2", tolower(own))
 set <- trimws(Sys.getenv("CORRAL_R_REPOS"))
 day <- format(Sys.Date() - 3)
@@ -3617,6 +3618,8 @@ mod tests {
         assert!(!code.contains("/latest") && !code.contains(r#"= "https://cloud.r-project.org""#), "{code}");
         // rig sets packagemanager.posit.co (.co, not .com): it is Posit's, not an institution's.
         assert!(code.contains(r#"packagemanager[.](posit[.]co|rstudio[.]com))$""#) && code.contains("any(!grepl(public, host))"), "{code}");
+        // rig adds cran-archive.r-project.org on macOS: every r-project.org host is CRAN's.
+        assert!(code.contains(r#"public <- "^(([a-z0-9-]+[.])*r-project[.]org|"#), "{code}");
         assert!(!r_repos_code(None).contains("__linux__"));
         assert!(r_install_code(&["jsonlite"], false).contains("options(repos = repos)"));
     }
