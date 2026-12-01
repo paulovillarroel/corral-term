@@ -399,24 +399,23 @@ enum HintRepos {
     /// which could set others, and without "@CRAN@", which r_repos_code leaves out too:
     /// install.packages stops on it without a terminal.
     Rs,
-    /// CORRAL_R_REPOS, as an R expression: the URLs as written, or, when one carries a
-    /// password, a query (where a token goes) or a quote, read from the variable, so the
-    /// command doesn't show it.
-    Named(String),
+    /// CORRAL_R_REPOS, read from the variable as r_repos_code reads it, never written
+    /// out: a URL can carry a token (in its password, its query, or its path, where it
+    /// can't be told from a folder), and the checklist's output gets read and shared.
+    Named,
 }
 
+/// R code for the repositories in CORRAL_R_REPOS, split as r_repos_code splits them.
+const NAMED_REPOS: &str = r#"strsplit(trimws(Sys.getenv("CORRAL_R_REPOS")), "[[:space:],]+")[[1]]"#;
+
 fn hint_repos(named: &str, r_own_repos: bool) -> HintRepos {
-    let urls: Vec<&str> = named.split(|c: char| c.is_whitespace() || c == ',').filter(|u| !u.is_empty()).collect();
-    if urls.is_empty() {
-        return if r_own_repos { HintRepos::Rs } else { HintRepos::Cran };
-    }
-    let hidden = |u: &&str| u.contains(['\'', '"', '\\', '?'])
-        || u.split_once("://").is_some_and(|(_, rest)| rest.split(['/', '#']).next().unwrap_or("").contains('@'));
-    HintRepos::Named(if urls.iter().any(hidden) {
-        r#"strsplit(Sys.getenv("CORRAL_R_REPOS"), "[[:space:],]+")[[1]]"#.to_string()
+    if named.chars().any(|c| !c.is_whitespace() && c != ',') {
+        HintRepos::Named
+    } else if r_own_repos {
+        HintRepos::Rs
     } else {
-        format!("c({})", urls.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(", "))
-    })
+        HintRepos::Cran
+    }
 }
 
 fn install_r_with(pkgs: &[&str], pak: bool, repos: &HintRepos) -> String {
@@ -425,10 +424,10 @@ fn install_r_with(pkgs: &[&str], pak: bool, repos: &HintRepos) -> String {
         // pak takes R's repositories (and CRAN, as it always adds).
         (true, HintRepos::Cran) => format!("Rscript -e 'pak::pak(c({list}))'"), // net: text
         (true, HintRepos::Rs) => format!("Rscript --no-init-file -e 'pak::pak(c({list}))'"), // net: text
-        (true, HintRepos::Named(r)) => format!("Rscript -e 'options(repos = {r}); pak::pak(c({list}))'"), // net: text
+        (true, HintRepos::Named) => format!("Rscript -e 'options(repos = {NAMED_REPOS}); pak::pak(c({list}))'"), // net: text
         (false, HintRepos::Cran) => format!("Rscript -e 'install.packages(c({list}), repos = \"{CRAN}\")'"), // net: text
         (false, HintRepos::Rs) => format!("Rscript --no-init-file -e 'install.packages(c({list}), repos = setdiff(getOption(\"repos\"), \"@CRAN@\"))'"), // net: text
-        (false, HintRepos::Named(r)) => format!("Rscript -e 'install.packages(c({list}), repos = {r})'"), // net: text
+        (false, HintRepos::Named) => format!("Rscript -e 'install.packages(c({list}), repos = {NAMED_REPOS})'"), // net: text
     }
 }
 
@@ -3704,23 +3703,20 @@ mod tests {
         assert_eq!(install_r_with(&["duckdb", "DBI"], false, &HintRepos::Rs),
                    r#"Rscript --no-init-file -e 'install.packages(c("duckdb", "DBI"), repos = setdiff(getOption("repos"), "@CRAN@"))'"#);
         assert_eq!(install_r_with(&["duckdb"], true, &HintRepos::Rs), r#"Rscript --no-init-file -e 'pak::pak(c("duckdb"))'"#);
-        // CORRAL_R_REPOS goes first, as in r_repos_code, split on spaces or commas, for pak too.
+        // CORRAL_R_REPOS goes first, as in r_repos_code, for pak too; read from the variable
+        // as r_repos_code reads it, never written out: a URL can carry a token, in its
+        // password, its query or its path, and the checklist's output gets shared.
         let named = hint_repos("https://a.example.org/cran, https://b.example.org/cran\n", true);
-        assert_eq!(named, HintRepos::Named(r#"c("https://a.example.org/cran", "https://b.example.org/cran")"#.into()));
+        assert_eq!(named, HintRepos::Named);
         assert_eq!(install_r_with(&["duckdb"], false, &named),
-                   r#"Rscript -e 'install.packages(c("duckdb"), repos = c("https://a.example.org/cran", "https://b.example.org/cran"))'"#);
+                   r#"Rscript -e 'install.packages(c("duckdb"), repos = strsplit(trimws(Sys.getenv("CORRAL_R_REPOS")), "[[:space:],]+")[[1]])'"#);
         assert_eq!(install_r_with(&["duckdb"], true, &named),
-                   r#"Rscript -e 'options(repos = c("https://a.example.org/cran", "https://b.example.org/cran")); pak::pak(c("duckdb"))'"#);
-        // A password in a URL isn't shown, nor a query, where a token goes, nor a quote that
-        // would break the command: R reads the variable. An @ in the path is no password.
-        let from_env = HintRepos::Named(r#"strsplit(Sys.getenv("CORRAL_R_REPOS"), "[[:space:],]+")[[1]]"#.into());
-        assert_eq!(hint_repos("https://me:secret@mirror.example.org/cran", false), from_env);
-        assert_eq!(hint_repos("https://mirror.example.org/cran?token=secret", false), from_env);
-        assert_eq!(hint_repos("https://mirror.example.org?x=1/a@b", false), from_env);
-        assert_eq!(hint_repos("https://a.example.org/cran https://b.example.org/it's", false), from_env);
-        assert!(!install_r_with(&["duckdb"], false, &hint_repos("https://me:secret@mirror.example.org/cran", false)).contains("secret"));
-        assert_eq!(hint_repos("https://mirror.example.org/@team/cran", false),
-                   HintRepos::Named(r#"c("https://mirror.example.org/@team/cran")"#.into()));
+                   r#"Rscript -e 'options(repos = strsplit(trimws(Sys.getenv("CORRAL_R_REPOS")), "[[:space:],]+")[[1]]); pak::pak(c("duckdb"))'"#);
+        assert!(r_repos_code(None).contains(r#"set <- trimws(Sys.getenv("CORRAL_R_REPOS"))"#) && r_repos_code(None).contains(r#"strsplit(set, "[[:space:],]+")[[1]]"#));
+        for secret in ["https://me:secret@mirror.example.org/cran", "https://mirror.example.org/cran?token=secret", "https://dl.example.org/secret/org/cran/"] {
+            assert_eq!(hint_repos(secret, false), HintRepos::Named);
+            assert!(!install_r_with(&["duckdb"], false, &hint_repos(secret, false)).contains("secret"), "{secret}");
+        }
     }
 
     /// The install log is readable only by you, also one an earlier version left open.
