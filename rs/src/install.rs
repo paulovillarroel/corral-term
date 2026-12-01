@@ -2505,6 +2505,10 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     }
     let mut saved: Vec<String> = before.get("backups").arr().iter().filter_map(|v| v.str().map(String::from)).collect();
     let earlier = saved.len();
+    // The folders its files and links go in that aren't there yet: the ones the steps
+    // below make are Corral's, which uninstalling takes once empty (made_folders).
+    done.set("made_folders", Value::Arr(before.get("made_folders").arr().to_vec()));
+    let missing: Vec<PathBuf> = file_folders().into_iter().filter(|d| !d.exists()).collect();
 
     let dest = if in_place { src.to_path_buf() } else { place(src)? };
     done.set("folder", dest.to_string_lossy().to_string().into());
@@ -2545,6 +2549,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     theme::apply();
     step(tr("herdr's theme colors in the editor, the console and Mirador", "colores del tema de herdr en el editor, la consola y Mirador"), State::Ok);
     done.set("backups", Value::Arr(saved.iter().map(|b| Value::from(b.as_str())).collect()));
+    add_unique(&mut done, "made_folders", missing.iter().filter(|d| d.is_dir()).map(|d| Value::from(d.to_string_lossy().as_ref())));
     env::write_json(&manifest(), &done);
 
     let (bold, off) = (s.bold, s.off);
@@ -3042,10 +3047,10 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_dir(data().join("corral")); // only when nothing else is left there
-    remove_empty(&made_folders(created("fresh_created")));
     if !in_place && is_corral_dir(&dest) && std::fs::remove_dir_all(&dest).is_ok() {
         step(&short(&dest), State::Ok);
     }
+    remove_empty(&done.get("made_folders").arr().iter().filter_map(|v| v.str().map(PathBuf::from)).collect::<Vec<_>>());
     let _ = std::fs::remove_file(manifest());
 
     println!("\n{}{}{}{}", s.green, s.bold, tr("Done.", "Listo."), s.off);
@@ -3070,22 +3075,39 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The folders the installer may have made to hold its links and files (it makes the
-/// folder a link goes in when it is missing), deepest first, so a parent its child left
-/// empty goes too. ~/.config/fresh only when Corral created Fresh's configuration, and
-/// never ~/.claude or ~/.gemini themselves.
-fn made_folders(fresh_created: bool) -> Vec<PathBuf> {
-    let mut dirs = vec![fresh_dir().join("plugins"), fresh_dir().join("themes")];
-    if fresh_created {
-        dirs.push(fresh_dir());
+/// The folders the installer's files and links go in (the editor's configuration, its
+/// plugin and theme, and the skill in each agent's folder), with the folders above them
+/// up to your home folder: a link makes any of them that is missing.
+fn file_folders() -> Vec<PathBuf> {
+    let files = [fresh_dir().join("config.json"), fresh_dir().join("plugins/corral.ts"), fresh_dir().join("themes/corral.json"),
+                 env::home().join(".agents/skills").join(SKILL), claude_dir().join("skills").join(SKILL), gemini_dir().join("skills").join(SKILL)];
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for f in files {
+        for d in folders_above(&f, &env::home()) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
     }
-    dirs.extend([env::home().join(".agents/skills"), env::home().join(".agents"), claude_dir().join("skills"), gemini_dir().join("skills")]);
     dirs
 }
 
-/// Each folder that is empty: remove_dir takes no other, so whatever else lives there
+/// The folders holding `file`, from its own up to (not including) `home`; only its own
+/// when it isn't under `home`.
+fn folders_above(file: &Path, home: &Path) -> Vec<PathBuf> {
+    let Some(own) = file.parent() else { return Vec::new() };
+    if !own.starts_with(home) {
+        return vec![own.to_path_buf()];
+    }
+    own.ancestors().take_while(|d| *d != home).map(Path::to_path_buf).collect()
+}
+
+/// The folders the installer made, deepest first so a parent its child left empty goes
+/// too, each only when empty: remove_dir takes no other, so whatever else lives there
 /// (your editor's plugins, another agent's skills, a copy of a file Corral changed) stays.
 fn remove_empty(dirs: &[PathBuf]) {
+    let mut dirs = dirs.to_vec();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in dirs {
         let _ = std::fs::remove_dir(d);
     }
@@ -3292,8 +3314,9 @@ mod tests {
         assert_eq!(at("/usr/local/bin/fresh"), None);
     }
 
-    /// Uninstalling takes the folders it made once they are empty, a parent left empty
-    /// too, and leaves a folder that still holds something of yours.
+    /// Uninstalling takes the folders it made once they are empty, a parent its child left
+    /// empty too, in whatever order they were recorded, and leaves one that still holds
+    /// something of yours.
     #[test]
     fn uninstalling_leaves_no_empty_folders_of_its_own() {
         let dir = std::env::temp_dir().join(format!("corral-test-empty-{}", std::process::id()));
@@ -3301,10 +3324,21 @@ mod tests {
         let (ours, theirs) = (dir.join(".agents/skills"), dir.join(".claude/skills"));
         std::fs::create_dir_all(&ours).unwrap();
         std::fs::create_dir_all(theirs.join("their-skill")).unwrap();
-        remove_empty(&[ours.clone(), dir.join(".agents"), theirs.clone()]);
+        remove_empty(&[dir.join(".agents"), theirs.clone(), ours.clone()]);
         assert!(!dir.join(".agents").exists(), "an empty folder of Corral's stayed");
         assert!(theirs.join("their-skill").is_dir(), "a folder with something of yours went");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folders a file of Corral's needs, up to the home folder and never it or above;
+    /// outside it, only the file's own folder.
+    #[test]
+    fn the_folders_a_file_needs_stop_at_home() {
+        let home = Path::new("/home/u");
+        assert_eq!(folders_above(Path::new("/home/u/.claude/skills/corral"), home),
+                   vec![PathBuf::from("/home/u/.claude/skills"), PathBuf::from("/home/u/.claude")]);
+        assert_eq!(folders_above(Path::new("/home/u/corral"), home), Vec::<PathBuf>::new());
+        assert_eq!(folders_above(Path::new("/opt/claude/skills/corral"), home), vec![PathBuf::from("/opt/claude/skills")]);
     }
 
     /// A program still open for writing elsewhere ("Text file busy") starts once that ends,
