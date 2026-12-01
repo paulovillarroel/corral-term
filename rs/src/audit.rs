@@ -229,6 +229,13 @@ fn executed(e: &Value) -> bool {
     e.get("decision").str() == Some("ran") && e.get("status").str() != Some("expired")
 }
 
+/// Whether an entry's code belongs in the script: it ran, and it ran to its end (or to an
+/// error). One the agent stopped waiting for (timeout) may have run in part, or not at all:
+/// the log can't say, so it is only counted.
+fn in_script(e: &Value) -> bool {
+    executed(e) && e.get("status").str() != Some("timeout")
+}
+
 /// Text for one comment line: control characters written out, no line breaks, so nothing
 /// from a folder's name or a reason can step out of the comment into the code.
 fn one_line(s: &str) -> String {
@@ -250,13 +257,17 @@ fn console_of(e: &Value) -> &str {
 /// and how many ran in the other language. `about` names where they come from.
 fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
     let ran: Vec<&Value> = entries.iter().filter(|e| executed(e)).collect();
-    let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang).collect();
-    let other = ran.len() - mine.len();
+    let timed_out = ran.iter().filter(|e| console_of(e) == lang && !in_script(e)).count();
+    let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang && in_script(e)).collect();
+    let other = ran.iter().filter(|e| console_of(e) != lang).count();
     let not_run = entries.len() - ran.len();
     let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("").to_string();
     let asked = mine.iter().filter(|e| was_asked(e)).count();
     let about = one_line(about);
-    let mut out = format!("# {}\n", trf!("The code agents ran {about}, from Corral's audit log, in the order it ran.",
+    // Python reads an encoding declaration in a file's first two lines: its own first, so
+    // nothing in a folder's name on the next line can pick another one.
+    let mut out = if lang == "python" { "# coding: utf-8\n".to_string() } else { String::new() };
+    out += &format!("# {}\n", trf!("The code agents ran {about}, from Corral's audit log, in the order it ran.",
                                           "El código que corrieron los agentes {about}, del registro de auditoría de Corral, en el orden en que corrió."));
     if let (Some(a), Some(b)) = (mine.first(), mine.last()) {
         out += &format!("# {}\n", trf!("{} to {} · {} requests: {} ran without asking, {asked} approved by you.",
@@ -266,6 +277,10 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
     if not_run > 0 {
         out += &format!("# {}\n", trf!("{not_run} refused or not run aren't here: corral audit --summary lists them.",
                                        "{not_run} rechazadas o que no corrieron no están aquí: corral audit --summary las muestra."));
+    }
+    if timed_out > 0 {
+        out += &format!("# {}\n", trf!("{timed_out} the agent stopped waiting for aren't here: they may have run in part, or not at all.",
+                                       "{timed_out} que el agente dejó de esperar no están aquí: pueden haber corrido en parte, o nada."));
     }
     if other > 0 {
         let (name, flag) = if lang == "r" { ("Python", "python") } else { ("R", "r") };
@@ -343,7 +358,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
         }
         None => trf!("today ({}), in every console", "hoy ({}), en todas las consolas", c.day),
     };
-    let ran = c.entries.iter().any(|e| executed(e) && console_of(e) == lang);
+    let ran = c.entries.iter().any(|e| in_script(e) && console_of(e) == lang);
     if !ran {
         let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
         if from_palette {
@@ -500,14 +515,20 @@ mod tests {
             e(r#"{"time":"2026-11-30 14:08:00","decision":"ran","lang":"python","agent_pane":"w1:p2","code":"print(1)"}"#),
             e(r#"{"time":"2026-11-30 14:09:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"error","code":"stop('no')"}"#),
             e(r#"{"time":"2026-11-30 14:10:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"expired","code":"never_ran()"}"#),
+            e(r#"{"time":"2026-11-30 14:11:00","decision":"ran","lang":"r","agent_pane":"w1:p2","status":"timeout","code":"maybe_ran()"}"#),
         ];
         let t = script_text(&entries, "r", "in this session (~/proj\nrm_all())");
         let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s:?} not in:\n{t}"));
         assert!(at("fit <- lm") < at("write.csv(df, 'out.csv')") && at("write.csv") < at("corral_sql") && at("corral_sql") < at("stop('no')"));
-        assert!(!t.contains("unlink") && !t.contains("print(1)") && !t.contains("never_ran"), "{t}");
+        assert!(!t.contains("unlink") && !t.contains("print(1)") && !t.contains("never_ran") && !t.contains("maybe_ran"), "{t}");
+        assert!(t.starts_with('#') && !t.starts_with("# coding"), "an R script has no Python declaration: {t}");
+        // A Python script declares its encoding first, so a folder's name can't choose one.
+        let py = script_text(&entries, "python", "in this session (/tmp/coding: unicode_escape \\x0aboom=1)");
+        assert!(py.starts_with("# coding: utf-8\n"), "{py}");
         // A folder's name can't break out of the header's comment.
         assert!(t.lines().any(|l| l.starts_with('#') && l.contains("~/proj rm_all())")), "{t}");
         let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert!(t.contains(&p("1 the agent stopped waiting for", "1 que el agente dejó de esperar")), "{t}");
         assert!(t.contains(&p("# 14:06:30 · pane w1:p2 · approved by you: it writes or moves files", "# 14:06:30 · panel w1:p2 · aprobada por ti: writes or moves files")), "{t}");
         assert!(t.contains(&p("ran without asking · SQL", "corrió sin preguntar · SQL")), "{t}");
         assert!(t.contains(&p("ended in an error", "terminó con error")), "{t}");
