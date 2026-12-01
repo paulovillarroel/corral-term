@@ -16,7 +16,9 @@
 //! That makes it a convenience, not a barrier, with a set scope: it covers what an agent
 //! does in ordinary analysis work, its honest mistakes included (overwriting raw data,
 //! deleting a folder, installing a package, running a script or a report that does one
-//! of those). It doesn't try to catch code written to get past it, such as a command
+//! of those), within its limits: a file or script named after setwd()/os.chdir() in the
+//! same request isn't told apart (Place loses its folder). It doesn't try to catch code
+//! written to get past it, such as a command
 //! hidden in a string or a function name built as the code runs: for that, `standard`
 //! asks for every request and `sensitive` also keeps values from the agent. A missed
 //! case is worth fixing when an agent could plausibly write it in an ordinary analysis,
