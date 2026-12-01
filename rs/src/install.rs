@@ -2214,6 +2214,9 @@ quit(status = if (loads("httpgd")) 0 else 1)"#)
 /// 2. The repository R already has, when it isn't a public one: an institution's
 ///    mirror, set by its administrators in R's Rprofile.site (R runs here without your
 ///    own .Rprofile). In a network that blocks CRAN and Posit, it's the one that works.
+///    CRAN's and Posit's addresses are public: p3m.dev, and packagemanager.posit.co (its
+///    older packagemanager.rstudio.com), which rig sets in the Rprofile.site of each R it
+///    installs, the installer's included.
 /// 3. Otherwise Posit's package manager as it was three days ago: no package newer than
 ///    72 hours, the same versions for everyone installing that day, compiled for your
 ///    system from `platform`'s build (p3m_platform) where there is one, and source
@@ -2224,7 +2227,7 @@ fn r_repos_code(platform: Option<&str>) -> String {
     let binaries = platform.map(|c| format!("P3M = paste0(\"https://p3m.dev/cran/__linux__/{c}/\", day), ")).unwrap_or_default();
     format!(r#"own <- getOption("repos")
 own <- own[!is.na(own) & nzchar(own) & own != "@CRAN@"]
-public <- "cloud[.]r-project[.]org|cran[.]r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit|rstudio)[.]com"
+public <- "cloud[.]r-project[.]org|cran[.]r-project[.]org|cran[.]rstudio[.]com|p3m[.]dev|packagemanager[.](posit|rstudio)[.]com?"
 set <- trimws(Sys.getenv("CORRAL_R_REPOS"))
 day <- format(Sys.Date() - 3)
 repos <- if (nzchar(set)) {{
@@ -3600,6 +3603,8 @@ mod tests {
         assert!(code.contains(r#"CRAN = paste0("https://p3m.dev/cran/", day)"#), "{code}");
         // No live repository next to the snapshot: the newest version would win.
         assert!(!code.contains("/latest") && !code.contains(r#"= "https://cloud.r-project.org""#), "{code}");
+        // rig sets packagemanager.posit.co (.co, not .com): it is Posit's, not an institution's.
+        assert!(code.contains(r#"packagemanager[.](posit|rstudio)[.]com?""#), "{code}");
         assert!(!r_repos_code(None).contains("__linux__"));
         assert!(r_install_code(&["jsonlite"], false).contains("options(repos = repos)"));
     }
