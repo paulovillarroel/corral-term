@@ -2298,6 +2298,26 @@ fn the_sensitive_profile_skips_the_version_check() {
     assert!(beyond.is_empty(), "connections beyond the machine:\n{}", beyond.join("\n"));
 }
 
+/// A palette entry that is a key of a pane, not an action, says where it works when it is
+/// selected, instead of Enter doing nothing without a word; an action still says Enter runs it.
+#[test]
+#[ignore]
+fn the_palette_says_where_a_pane_key_works() {
+    let live = Live::start("palettewhere");
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, "corral _keys"]);
+    live.wait_screen(&pane, &["Search for a shortcut"]);
+    live.run("herdr", &["pane", "send-text", &pane, "table: open it in mirador"]);
+    // The start of the line at the bottom: a narrow pane cuts the rest.
+    live.wait_screen(&pane, &["m works in the table viewer"]);
+    for _ in 0.."table: open it in mirador".len() {
+        live.run("herdr", &["pane", "send-keys", &pane, "backspace"]);
+    }
+    live.run("herdr", &["pane", "send-text", &pane, "mirador: open it in the browser"]);
+    live.wait_screen(&pane, &["Enter run"]);
+}
+
 /// The palette says what is in effect, with a real herdr and console: the global profile,
 /// and the console's project by its folder's name, the one in effect there when it is
 /// stricter. Its action acts on that same folder.
