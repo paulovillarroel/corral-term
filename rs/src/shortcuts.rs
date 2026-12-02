@@ -503,6 +503,11 @@ pub fn entries() -> Vec<Entry> {
         ("Find in the file", "Buscar en el archivo", &["ctrl+f"]),
         ("Undo", "Deshacer", &["ctrl+z"]),
         ("Close (the drafts are discarded)", "Cerrar (los borradores se descartan)", &["ctrl+q"]),
+        // The keys work where the focus is: a file previewed from the explorer leaves it there.
+        ("Switch between the file explorer and the code (the run keys work only in the code)",
+         "Cambiar entre el explorador de archivos y el código (las teclas para ejecutar funcionan solo en el código)", &["ctrl+e"]),
+        ("From the file explorer back to the code (a previewed file leaves the focus in the explorer)",
+         "Del explorador de archivos de vuelta al código (un archivo en vista previa deja el foco en el explorador)", &["esc"]),
     ]));
     // The line editor of Corral's R console (Ark); IPython has its own.
     list.extend(fixed(Group::Console, "console", ("R console", "Consola de R"), &[
