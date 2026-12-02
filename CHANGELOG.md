@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **`m` opens Mirador again.** Sending a table to Mirador (`m` in the variables pane, `View(x, mirador = TRUE)`) brings its window forward when it is already open, behind other windows, instead of leaving the table where you can't see it. After you closed Mirador, `m` opened nothing for up to half a minute: the closed page still counted as open. It now stops counting as soon as its window closes.
+
 ## 0.3.8
 
 The balanced profile asks only for what is high risk, and reads the scripts and documents a request runs before it decides; `corral audit --noted` and `--changes` show what agents did without asking and how the data changed; R's packages come compiled on any Linux and keep to the three-day snapshot with R from rig; and the docs add the tested systems, a clean reinstall, what each profile allows and critical thinking with agents.
