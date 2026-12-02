@@ -593,7 +593,7 @@ impl Viewer {
             _ => tr("Enter show", "Enter ver"),
         };
         let hint = if self.typing {
-            trf!("/{}▏  ↑↓ select · Enter open · Esc done", "/{}▏  ↑↓ elegir · Enter abrir · Esc terminar", self.query)
+            trf!("/{}▏  ↑↓ select · Enter open · ctrl+o Mirador · Esc done", "/{}▏  ↑↓ elegir · Enter abrir · ctrl+o Mirador · Esc terminar", self.query)
         } else if !self.status.is_empty() {
             self.status.clone()
         } else {
@@ -808,10 +808,18 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         v.status.clear();
         if v.typing && !key.starts_with("mouse:") {
             // Searching: the list filters as you type; arrows pick among the matches,
-            // Enter opens the one selected, Esc ends the search (the filter stays).
+            // Enter opens the one selected, Ctrl+O opens it in Mirador (m is a letter of
+            // the search here), Esc ends the search (the filter stays).
             let mut changed = false;
             match key.as_str() {
                 "esc" => v.typing = false,
+                "ctrl+o" => {
+                    v.typing = false;
+                    if v.sel < n {
+                        let item = v.in_tab(v.tab)[v.sel].clone();
+                        v.status = v.act(&item, true);
+                    }
+                }
                 "enter" => {
                     v.typing = false;
                     if v.sel < n {
@@ -903,7 +911,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
                     return Ok(());
                 }
             }
-            "m" if v.sel < n => {
+            "m" | "ctrl+o" if v.sel < n => {
                 let item = v.in_tab(v.tab)[v.sel].clone();
                 v.status = v.act(&item, true);
             }
