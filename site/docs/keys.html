@@ -160,6 +160,8 @@
     </tbody>
     </table>
     <p><kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd> do nothing in a <code>.py</code> or <code>.sql</code> file.</p>
+    <p id="focus">Each key works where the focus is. The keys above act on the code; the file explorer on the left has its own, and there <kbd>Ctrl</kbd>+<kbd>R</kbd> refreshes it and <kbd>F5</kbd> does nothing. A file you open with <kbd>Enter</kbd> takes the focus to the code; one you only preview, with the arrows or a click (its tab says "preview"), leaves it in the explorer. <kbd>Esc</kbd> or a click on the code takes it back to the code, and <kbd>Ctrl</kbd>+<kbd>E</kbd> goes between the explorer and the code. The explorer's title says where the focus is: "File Explorer (Ctrl+E)" while it is on the code, "File Explorer" while it is in the explorer.</p>
+    <p>The editor's palette (<kbd>Ctrl</kbd>+<kbd>P</kbd>) shows one key per action, the first in alphabetical order, and cuts long ones short: for "Corral: run file" it shows <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, which is <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> cut, and for "Corral: run line or selection", <kbd>Alt</kbd>+<kbd>Enter</kbd>. Corral's palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>) lists every key of an action, the one that always arrives first.</p>
 
     <h2>Console (R and Python)</h2>
     <table>
@@ -344,7 +346,7 @@
     <p>It refuses keys herdr already uses (<kbd>ctrl+b</kbd> <kbd>?</kbd> lists them) and keys another shortcut has, unless you add <code>--force</code> (from a terminal), which takes the key from the other shortcut. Your agent can read and change your shortcuts if you ask it.</p>
 
     <h3 id="terminals-that-drop-keys">Terminals that drop keys</h3>
-    <p>From Warp, through herdr, only <kbd>Ctrl</kbd> plus a letter and the function keys reach the editor intact: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> arrives as <kbd>Enter</kbd>, and shortcuts with <kbd>Ctrl</kbd>+<kbd>Shift</kbd> or <kbd>Alt</kbd> are cut. That is why Corral's main keys are <kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>, <kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd>.</p>
+    <p>From Warp, through herdr, only <kbd>Ctrl</kbd> plus a letter and the function keys reach the editor intact: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> arrives as <kbd>Enter</kbd>, and shortcuts with <kbd>Ctrl</kbd>+<kbd>Shift</kbd> or <kbd>Alt</kbd> are cut. That is why Corral's main keys are <kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>, <kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd>. Windows Terminal keeps <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen unless you change it in its settings, so it never reaches the editor there.</p>
     <p>On a Mac, <kbd>Ctrl</kbd> is <kbd>Control</kbd>, not <kbd>Command</kbd>, and <kbd>Alt</kbd> is <kbd>Option</kbd> once your terminal sends it as Alt: in Terminal, Settings → Profiles → Keyboard → Use Option as Meta key; in iTerm2, Settings → Profiles → Keys → Left Option key: Esc+; in Ghostty, <code>macos-option-as-alt = true</code>; in kitty, <code>macos_option_as_alt yes</code>; WezTerm sends it already. The installer says which one applies to your terminal. Until then, every shortcut with <kbd>Alt</kbd> has a <kbd>Ctrl</kbd> one that does the same (<kbd>Ctrl</kbd>+<kbd>J</kbd>, <kbd>Ctrl</kbd>+<kbd>L</kbd>). On a laptop, <kbd>F5</kbd> is <kbd>fn</kbd>+<kbd>F5</kbd> unless the function keys are set as standard keys; <kbd>Ctrl</kbd>+<kbd>R</kbd> runs the line on any keyboard.</p>
 
     <nav class="pager" aria-label="Pages"></nav>
