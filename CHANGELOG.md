@@ -5,6 +5,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 ## Unreleased
 
 - **`m` opens Mirador again.** Sending a table to Mirador (`m` in the variables pane, `View(x, mirador = TRUE)`) brings its window forward when it is already open, behind other windows, instead of leaving the table where you can't see it. After you closed Mirador, `m` opened nothing for up to half a minute: the closed page still counted as open. It now stops counting as soon as its window closes. While you search the variables pane (`/`), `m` is a letter of the search, so **Ctrl+O** opens the selected table in Mirador there (Ctrl+M can't: a terminal sends it as Enter); it works outside a search too.
+- **The palette says where a key works.** Many palette entries are keys of a pane or a window, such as `m` in the table viewer, and Enter did nothing on them, without a word. Selected, the line at the bottom now says where the key works ("m works in the table viewer (View), not from here"). To open Mirador from the palette, run "Mirador: open it in the browser" (`ctrl+b shift+m`). The variables pane's entry lists Ctrl+O too.
 
 ## 0.3.8
 
