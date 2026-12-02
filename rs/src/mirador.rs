@@ -945,7 +945,12 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() ->
                                        ("active", page_active(now(), last, opened_at).into()), ("pid", (std::process::id() as f64).into())]))
         }
         "/api/state" => {
-            app.lock().unwrap().last_client = now();
+            {
+                // A page asking: it counts by its asks from now on, so the grace a window
+                // just opened gets while it loads is over (closed early, it isn't kept).
+                let mut a = app.lock().unwrap();
+                (a.last_client, a.opened_at) = (now(), 0.0);
+            }
             // With ?wait=<rev>, answer when something changed (or after a while),
             // instead of the page asking again and again.
             if let Some(seen) = q.get("wait") {
@@ -954,10 +959,16 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() ->
                     std::thread::sleep(Duration::from_millis(100));
                     // A page that closed, or said it was closing, isn't open any more: its
                     // wait no longer keeps it counted, so the next table opens a window.
-                    if !open() || app.lock().unwrap().left_at >= began {
+                    if !open() {
                         break;
                     }
-                    app.lock().unwrap().last_client = now(); // the page is still open
+                    // Checked and refreshed under one lock: a /api/left in between would
+                    // otherwise be overwritten, and the closed page counted again.
+                    let mut a = app.lock().unwrap();
+                    if a.left_at >= began {
+                        break;
+                    }
+                    a.last_client = now(); // the page is still open
                 }
             }
             // The revision first: a change right after it only makes the next wait return at once.

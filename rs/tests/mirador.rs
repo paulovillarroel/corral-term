@@ -129,7 +129,9 @@ fn a_page_that_closes_stops_counting_as_open() {
         }
     };
 
-    // The window closes without a word: counted no longer than a page that stopped asking.
+    // The window closes without a word: counted no longer than a page that stopped asking,
+    // even right after Corral opened it (the grace while it loads ends once it asks).
+    assert_eq!(request(port, "POST", &here, "/api/opened", Some(token)).0, 200);
     let waiting = page();
     assert!(active(), "a page waiting for a change counts as open");
     drop(waiting);
