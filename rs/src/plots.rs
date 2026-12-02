@@ -1006,9 +1006,10 @@ pub fn table_to_mirador(path: &str, title: &str, session: Option<&str>) -> Resul
     let body = obj(vec![("path", path.into()), ("title", title.into()),
                         ("session", session.filter(|s| !s.is_empty()).map(Value::from).unwrap_or(Value::Null))]);
     mirador_call(&info, "/api/tables", Some(&body), Duration::from_secs(10))?;
-    if open_window_once(&info, info.get("url").str().unwrap_or("")) {
-        bring_to_front(MIRADOR_TITLE, true);
-    }
+    // A window just opened is placed; one already open, perhaps behind others, comes
+    // forward with the table you asked for.
+    let opened = open_window_once(&info, info.get("url").str().unwrap_or(""));
+    bring_to_front(MIRADOR_TITLE, opened);
     Ok(())
 }
 

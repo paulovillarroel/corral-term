@@ -40,6 +40,8 @@ struct App {
     last_client: f64,
     /// When Corral last opened a window (/api/opened).
     opened_at: f64,
+    /// When a page last said it was closing (/api/left): a wait begun before it ends.
+    left_at: f64,
     tables: Vec<Value>,
     schema: HashMap<String, Value>,
     /// Each table's number of rows, without filters.
@@ -900,7 +902,7 @@ fn handle(mut stream: TcpStream, app: Shared) {
                 let body = json::parse(String::from_utf8_lossy(&body).trim()).unwrap_or_else(|_| Value::obj());
                 post(&app, path, &body)
             } else {
-                get(&app, path, &q)
+                get(&app, path, &q, &|| connection_open(&stream))
             };
             result.unwrap_or_else(|e| error(400, &e))
         }
@@ -916,7 +918,24 @@ fn handle(mut stream: TcpStream, app: Shared) {
     let _ = stream.write_all(&reply.body);
 }
 
-fn get(app: &Shared, path: &str, q: &HashMap<String, String>) -> Result<Reply, String> {
+/// Whether the client of `stream` still has the connection open: a closed browser window
+/// closes its requests, and a read that would find the end says so. Nothing is read.
+fn connection_open(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0u8; 1];
+    let open = match stream.peek(&mut byte) {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    };
+    let _ = stream.set_nonblocking(false);
+    open
+}
+
+/// `open`: whether the request's connection is still open, for a page's long wait.
+fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() -> bool) -> Result<Reply, String> {
     let arg = |k: &str, d: &str| q.get(k).cloned().unwrap_or_else(|| d.to_string());
     Ok(match path {
         "/" | "/index.html" => Reply { code: 200, ctype: "text/html; charset=utf-8".into(), body: themed_page(), extra: Vec::new() },
@@ -930,9 +949,14 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>) -> Result<Reply, S
             // With ?wait=<rev>, answer when something changed (or after a while),
             // instead of the page asking again and again.
             if let Some(seen) = q.get("wait") {
-                let end = Instant::now() + WAIT_MAX;
+                let (end, began) = (Instant::now() + WAIT_MAX, now());
                 while fingerprint(app) == *seen && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(100));
+                    // A page that closed, or said it was closing, isn't open any more: its
+                    // wait no longer keeps it counted, so the next table opens a window.
+                    if !open() || app.lock().unwrap().left_at >= began {
+                        break;
+                    }
                     app.lock().unwrap().last_client = now(); // the page is still open
                 }
             }
@@ -1052,6 +1076,14 @@ fn post(app: &Shared, path: &str, body: &Value) -> Result<Reply, String> {
             app.lock().unwrap().opened_at = now();
             json_reply(200, &obj(vec![("ok", true.into())]))
         }
+        // A page closing (its pagehide beacon): none counts as open until one asks again, so
+        // the next table or `corral mirador` opens a window. Another page still open asks
+        // again at once, its wait ended.
+        "/api/left" => {
+            let mut a = app.lock().unwrap();
+            (a.last_client, a.opened_at, a.left_at) = (0.0, 0.0, now());
+            json_reply(200, &obj(vec![("ok", true.into())]))
+        }
         "/api/tables/close" => {
             let id = field("id");
             let mut a = app.lock().unwrap();
@@ -1108,7 +1140,7 @@ pub fn serve() -> Result<(), String> {
     let tables: Vec<Value> = env::read_json(&tables_file()).arr().iter()
         .filter(|t| Path::new(t.get("path").str().unwrap_or("")).is_file()).cloned().collect();
     let app: Shared = Arc::new(Mutex::new(App {
-        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, tables, schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
+        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, left_at: 0.0, tables, schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
     }));
 
     let url = format!("http://127.0.0.1:{port}/?token={token}");
