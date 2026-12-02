@@ -1185,6 +1185,22 @@ fn vars_follow_the_console_in_view() {
     assert!(text.contains("py_only") && !text.contains("r_only"), "{text}");
 }
 
+/// In the variables pane a search keeps letters for itself, so `m` is part of what you
+/// type there: Ctrl+O opens the table the search selected in Mirador (Ctrl+M can't, a
+/// terminal sends it as Enter), and the search ends with its filter kept.
+#[test]
+#[ignore]
+fn ctrl_o_opens_the_searched_table_in_mirador() {
+    let live = Live::start("varsctrlo");
+    let (code, text) = live.eval(&["costs <- data.frame(b = 1); sales_2024 <- data.frame(a = 1:3)"]);
+    assert_eq!(code, 0, "{text}");
+    live.wait_screen(&live.vars, &["sales_2024"]);
+    live.run("herdr", &["pane", "send-text", &live.vars, "/sales"]);
+    live.wait_screen(&live.vars, &["/sales", "ctrl+o Mirador"]);
+    live.run("herdr", &["pane", "send-keys", &live.vars, "ctrl+o"]);
+    live.wait_screen(&live.console, &["View(`sales_2024`, mirador = TRUE)"]);
+}
+
 /// SQL runs in the console in view, R or Python, on DuckDB: the session's data
 /// frames are tables by name, the result stays as a data frame (sql_result, or the
 /// name a `-- name:` line gives it), and a mistake comes back as DuckDB's error.

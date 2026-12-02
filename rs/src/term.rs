@@ -277,6 +277,8 @@ fn name(t: &str) -> String {
         "\x1b" => "esc",
         "\x7f" | "\x08" => "backspace",
         "\x03" => "quit",
+        // Ctrl+O: not Ctrl+M, which terminals send as Enter.
+        "\x0f" => "ctrl+o",
         "\x1bOP" | "\x1b[11~" => "f1",
         "\x1bOQ" | "\x1b[12~" => "f2",
         "\x1bOR" | "\x1b[13~" => "f3",
@@ -511,6 +513,8 @@ mod tests {
     fn alt_and_function_keys() {
         let names = |raw: &str| tokens(raw).iter().map(|t| name(t)).collect::<Vec<_>>();
         assert_eq!(names("\x1bx"), ["alt+x"]);
+        assert_eq!(names("\x0f"), ["ctrl+o"]);
+        assert_eq!(names("\r"), ["enter"], "Ctrl+M is Enter: a terminal sends the same byte");
         assert_eq!(names("\x1b[15~"), ["f5"]);
         assert_eq!(names("\x1bOP"), ["f1"]);
         assert_eq!(names("\x1b"), ["esc"]);
