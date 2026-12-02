@@ -2304,6 +2304,9 @@ fn the_sensitive_profile_skips_the_version_check() {
 #[ignore]
 fn the_palette_says_where_a_pane_key_works() {
     let live = Live::start("palettewhere");
+    // Corral's editor keys, as an install leaves them: the editor's actions come from there.
+    std::fs::create_dir_all(live.dir.join("config/fresh")).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, "corral _keys"]);
@@ -2316,6 +2319,12 @@ fn the_palette_says_where_a_pane_key_works() {
     }
     live.run("herdr", &["pane", "send-text", &pane, "mirador: open it in the browser"]);
     live.wait_screen(&pane, &["Enter run"]);
+    for _ in 0.."mirador: open it in the browser".len() {
+        live.run("herdr", &["pane", "send-keys", &pane, "backspace"]);
+    }
+    // An editor action you can change with Tab says where it works too.
+    live.run("herdr", &["pane", "send-text", &pane, "editor: run the line"]);
+    live.wait_screen(&pane, &["works in the script"]);
 }
 
 /// The palette says what is in effect, with a real herdr and console: the global profile,
