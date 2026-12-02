@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.3.9
+
+Mirador opens again from the variables pane, also while you search it (Ctrl+O); the palette says where a pane's key works; and the editor's keys stay with the focus, with the palette and the docs saying how to move it between the file explorer and the code.
 
 - **`m` opens Mirador again.** Sending a table to Mirador (`m` in the variables pane, `View(x, mirador = TRUE)`) brings its window forward when it is already open, behind other windows, instead of leaving the table where you can't see it. After you closed Mirador, `m` opened nothing for up to half a minute: the closed page still counted as open. It now stops counting as soon as its window closes. While you search the variables pane (`/`), `m` is a letter of the search, so **Ctrl+O** opens the selected table in Mirador there (Ctrl+M can't: a terminal sends it as Enter); it works outside a search too.
 - **The editor's keys work where the focus is, and the docs say how to move it.** A script you only preview from the editor's file explorer, with the arrows or a click, leaves the focus in the explorer, where F5 does nothing and Ctrl+R refreshes the explorer, so the script didn't run until you went through the editor's palette. The keys stay with the focus; Corral's palette now has "Switch between the file explorer and the code" (Ctrl+E) and "From the file explorer back to the code" (Esc, or a click on the code), and the Keyboard shortcuts page says how the focus moves and how to tell where it is. It also explains the editor's palette, which shows one key per action cut short ("Ctrl+Shift+E" for run file is Ctrl+Shift+Enter), and that Windows Terminal keeps Alt+Enter for full screen ([Script editor](https://corral-term.dev/docs/keys.html#focus)).
