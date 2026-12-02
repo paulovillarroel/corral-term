@@ -365,6 +365,12 @@ const store = {
   set(k, v) { try { localStorage.setItem("mirador." + k, v); } catch {} },
 };
 
+// Closing the page tells Mirador at once, so the next table or plot you send opens a
+// window instead of going to a page that is gone. net: local (Mirador on 127.0.0.1)
+addEventListener("pagehide", () => {
+  try { navigator.sendBeacon(`/api/left?token=${encodeURIComponent(TOKEN)}`, "{}"); } catch {}
+});
+
 async function api(path, body) {
   const opts = { headers: { "X-Corral-Token": TOKEN } };
   if (body !== undefined) {

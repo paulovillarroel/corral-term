@@ -102,6 +102,47 @@ fn the_api_needs_the_token_and_its_own_address() {
     assert_eq!(request(port, "GET", &format!("127.0.0.1:{}", port.wrapping_add(1)), "/api/ping", Some(token)).0, 403);
 }
 
+/// A page that closes stops counting as open, so the next table (`m` in the variables
+/// pane) opens a window. Its long wait for a change kept it counted for up to half a
+/// minute after the window was gone; now the closed connection ends it, and a page that
+/// says it is closing (its pagehide beacon) stops counting at once.
+#[test]
+fn a_page_that_closes_stops_counting_as_open() {
+    let m = start("closed");
+    let (port, token) = (m.port, m.token.as_str());
+    let here = format!("127.0.0.1:{port}");
+    let active = || request(port, "GET", &here, "/api/ping", Some(token)).1.contains("\"active\":true");
+    // A page waiting for a change, as Mirador's page does: the state, then ?wait= on its rev.
+    let page = || {
+        let (_, state) = request(port, "GET", &here, "/api/state", Some(token));
+        let rev = field(&state, "rev").expect("a rev");
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET /api/state?wait={rev} HTTP/1.1\r\nHost: {here}\r\nX-Corral-Token: {token}\r\n\r\n").as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        s
+    };
+    let gone_within = |limit: Duration| {
+        let end = Instant::now() + limit;
+        while active() {
+            assert!(Instant::now() < end, "the page still counted as open after {limit:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    // The window closes without a word: counted no longer than a page that stopped asking.
+    let waiting = page();
+    assert!(active(), "a page waiting for a change counts as open");
+    drop(waiting);
+    gone_within(Duration::from_secs(10));
+
+    // The page says it is closing: it stops counting at once, its wait included.
+    let waiting = page();
+    assert!(active());
+    assert_eq!(request(port, "POST", &here, "/api/left", Some(token)).0, 200);
+    assert!(!active(), "a page that said it was closing still counted");
+    drop(waiting);
+}
+
 #[test]
 fn a_session_id_cannot_leave_the_sessions_folder() {
     let m = start("session");
