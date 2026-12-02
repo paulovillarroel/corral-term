@@ -674,13 +674,19 @@ fn draw(c: &Colors, cols: usize, height: usize, q: &str, shown: &[&Entry], total
     let tab = shown.get(sel).is_some_and(|e| changeable(&e.id));
     // A key that works only in its own pane or window: Enter can't run it from here, so say
     // where it works instead of doing nothing without a word.
-    let elsewhere = shown.get(sel).filter(|e| e.run.is_none() && !tab).and_then(|e| works_in(&e.id).map(|w| (w, e.keys.join(" "))));
+    // One you can change (an editor action) says it too, with Tab.
+    let elsewhere = shown.get(sel).filter(|e| e.run.is_none()).and_then(|e| works_in(&e.id).map(|w| (w, e.keys.join(" "))));
     let elsewhere_hint;
     let hint = match shown.get(sel) {
         Some(_) if elsewhere.is_some() => {
             let (place, keys) = elsewhere.unwrap_or_default();
-            elsewhere_hint = trf!("{keys} works {place}, not from here · ↑↓ select · Esc close · type to search",
-                                  "{keys} funciona {place}, no desde aquí · ↑↓ elegir · Esc cerrar · escribe para buscar");
+            elsewhere_hint = if tab {
+                trf!("{keys} works {place}, not from here · ↑↓ select · Tab change key · Esc close · type to search",
+                     "{keys} funciona {place}, no desde aquí · ↑↓ elegir · Tab cambiar tecla · Esc cerrar · escribe para buscar")
+            } else {
+                trf!("{keys} works {place}, not from here · ↑↓ select · Esc close · type to search",
+                     "{keys} funciona {place}, no desde aquí · ↑↓ elegir · Esc cerrar · escribe para buscar")
+            };
             elsewhere_hint.as_str()
         }
         Some(e) if e.run.is_some() && tab => tr("↑↓ select · Enter run · Tab change key · Esc close · type to search",
@@ -1213,6 +1219,7 @@ mod tests {
         assert_eq!(works_in("vars:4"), Some(tr("in the variables pane", "en el panel de variables")));
         assert_eq!(works_in("mirador-table:3"), works_in("mirador:1"));
         assert!(works_in("editor-fixed:2").is_some() && works_in("console:1").is_some());
+        assert!(works_in("editor:corral_run_line").is_some(), "one you can change says where too");
         assert_eq!(works_in("herdr:mirador"), None, "an action: Enter runs it");
     }
 
