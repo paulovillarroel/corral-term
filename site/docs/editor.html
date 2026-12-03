@@ -90,6 +90,9 @@
 <span class="p">$ </span>corral script --save analysis/model.R</code></pre>
     <p><code>--read</code> prints the current draft, unsaved edits included. <code>--save</code> refuses to replace an existing file unless you add <code>--force</code>.</p>
 
+    <h2 id="branch">The git branch</h2>
+    <p>When the project is in a git repository, the script pane's border says which branch you are on: "script · branch: main". It follows a branch changed anywhere, in a shell or by your agent, within a second, and on no branch it shows the commit ("script · no branch, at commit 3f9a1c2"). Outside a repository the border keeps the pane's name. Corral reads it from the repository's files, without running git, and finds the repository as git does: the nearest <code>.git</code> above the folder where you opened the layout, a worktree's or a submodule's included. The variables pane keeps the border up to date, so with that pane closed it goes back to the pane's name. herdr's sidebar also shows the branch under the workspace's name.</p>
+
     <h2>Completion and diagnostics</h2>
     <p>Completion appears in a menu while you type. You also get help when you hover over a function, its signature when you open the parenthesis, and go to definition. Diagnostics show only real problems: style is never flagged, because the formatter fixes it when you save.</p>
 
