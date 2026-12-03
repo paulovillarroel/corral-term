@@ -382,15 +382,26 @@ fn git_head(folder: &Path) -> Option<Head> {
             let git_dir = if meta.is_dir() {
                 dot
             } else {
-                let text = std::fs::read_to_string(&dot).ok()?;
+                let text = small_text(&dot)?;
                 let named = Path::new(text.lines().next()?.strip_prefix("gitdir:")?.trim());
                 if named.is_absolute() { named.to_path_buf() } else { d.join(named) }
             };
-            return head_of(&std::fs::read_to_string(git_dir.join("HEAD")).ok()?);
+            return head_of(&small_text(&git_dir.join("HEAD"))?);
         }
         dir = d.parent();
     }
     None
+}
+
+/// A small, regular file's text. Git's HEAD and a worktree's `.git` file are one line,
+/// so anything else in their place (a FIFO that would never return, a huge file) is
+/// left unread instead of holding up the pane.
+fn small_text(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
 
 /// What a HEAD file says: "ref: refs/heads/main" is the branch main; a commit's hash, no
@@ -828,53 +839,53 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
             size = scr.size();
             v.render(&scr);
         }
-        let Some(key) = key else {
-            if last_check.elapsed() >= Duration::from_secs(1) {
-                last_check = Instant::now();
-                let loaded = v.load();
-                let mut changed = loaded;
-                changed |= v.palette_changed();
-                // The profile follows a change at once: the settings (a profile, from the
-                // palette or corral profile) or the session (it moved, or was marked sensitive).
-                let settings = mtime(&crate::theme::corral_config_file());
-                if loaded || settings != v.settings_seen {
-                    v.settings_seen = settings;
-                    let profile = v.current_profile();
-                    changed |= profile != v.profile;
-                    v.profile = profile;
-                }
-                // The language switched (corral config language): draw in the new one.
-                if crate::i18n::es() != spanish {
-                    spanish = !spanish;
-                    changed = true;
-                }
-                // A newer Corral (found once a day) or one just installed: three small
-                // files, read every 10 s.
-                if v.newer_at.elapsed() >= Duration::from_secs(10) {
-                    v.newer_at = Instant::now();
-                    let newer = crate::install::newer_version();
-                    changed |= newer != v.newer;
-                    v.newer = newer;
-                    let remind = crate::install::check_reminder();
-                    changed |= remind != v.remind;
-                    v.remind = remind;
-                    // The profile too, for what the settings' file doesn't show (the session's
-                    // folder, from the process itself).
-                    let profile = v.current_profile();
-                    changed |= profile != v.profile;
-                    v.profile = profile;
-                }
-                changed |= v.update_title();
-                if changed {
-                    if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
-                        v.tab = v.first_useful_tab();
-                    }
-                    v.sel = v.sel.min(v.in_tab(v.tab).len().saturating_sub(1));
-                    v.render(&scr);
-                }
+        // Once a second, also while keys arrive (a held arrow key): what other processes
+        // change, such as the data, the profile or a branch, still reaches the pane.
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            let loaded = v.load();
+            let mut changed = loaded;
+            changed |= v.palette_changed();
+            // The profile follows a change at once: the settings (a profile, from the
+            // palette or corral profile) or the session (it moved, or was marked sensitive).
+            let settings = mtime(&crate::theme::corral_config_file());
+            if loaded || settings != v.settings_seen {
+                v.settings_seen = settings;
+                let profile = v.current_profile();
+                changed |= profile != v.profile;
+                v.profile = profile;
             }
-            continue;
-        };
+            // The language switched (corral config language): draw in the new one.
+            if crate::i18n::es() != spanish {
+                spanish = !spanish;
+                changed = true;
+            }
+            // A newer Corral (found once a day) or one just installed: three small
+            // files, read every 10 s.
+            if v.newer_at.elapsed() >= Duration::from_secs(10) {
+                v.newer_at = Instant::now();
+                let newer = crate::install::newer_version();
+                changed |= newer != v.newer;
+                v.newer = newer;
+                let remind = crate::install::check_reminder();
+                changed |= remind != v.remind;
+                v.remind = remind;
+                // The profile too, for what the settings' file doesn't show (the session's
+                // folder, from the process itself).
+                let profile = v.current_profile();
+                changed |= profile != v.profile;
+                v.profile = profile;
+            }
+            changed |= v.update_title();
+            if changed {
+                if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
+                    v.tab = v.first_useful_tab();
+                }
+                v.sel = v.sel.min(v.in_tab(v.tab).len().saturating_sub(1));
+                v.render(&scr);
+            }
+        }
+        let Some(key) = key else { continue };
         let n = v.in_tab(v.tab).len();
         v.status.clear();
         if v.typing && !key.starts_with("mouse:") {
@@ -1139,6 +1150,16 @@ mod tests {
         std::fs::write(repo.join(".git/modules/lib/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
         std::fs::write(sub.join(".git"), "gitdir: ../../.git/modules/lib\n").unwrap();
         assert_eq!(git_head(&sub), Some(Head::Detached("0123456".into())));
+        // Anything but a small file in HEAD's place is left unread: a huge file, and a
+        // FIFO, whose read would wait for a writer that never comes.
+        let odd = root.join("odd");
+        std::fs::create_dir_all(odd.join(".git")).unwrap();
+        std::fs::write(odd.join(".git/HEAD"), format!("ref: refs/heads/{}", "x".repeat(5000))).unwrap();
+        assert_eq!(git_head(&odd), None, "a huge HEAD");
+        std::fs::remove_file(odd.join(".git/HEAD")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(odd.join(".git/HEAD")).status();
+        assert!(made.is_ok_and(|st| st.success()), "mkfifo");
+        assert_eq!(git_head(&odd), None, "a FIFO");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

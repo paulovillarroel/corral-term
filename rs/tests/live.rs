@@ -717,6 +717,28 @@ fn the_script_border_shows_the_git_branch() {
     let start = Instant::now();
     wait_for(Duration::from_secs(15), "the new branch in the script's border", || title() == "script · branch: fix/joins");
     assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?}", start.elapsed());
+    // A key held in the variables pane (an arrow's repeat) doesn't hold the border back.
+    let holding = std::sync::atomic::AtomicBool::new(true);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while holding.load(std::sync::atomic::Ordering::Relaxed) {
+                live.run("herdr", &["pane", "send-keys", &live.vars, "down"]);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        git(&["checkout", "-q", "-b", "held"]);
+        let start = Instant::now();
+        let mut shown = false;
+        while !shown && start.elapsed() < Duration::from_secs(10) {
+            shown = title() == "script · branch: held";
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let took = start.elapsed();
+        // Let the keys stop before asserting, so a failure ends the test instead of hanging it.
+        holding.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(shown && took < Duration::from_secs(3), "with a key held, the border showed the branch: {shown}, after {took:?}");
+    });
     git(&["checkout", "-q", "--detach"]);
     wait_for(Duration::from_secs(15), "no branch in the script's border", || title().starts_with("script · no branch, at commit "));
     std::fs::remove_dir_all(proj.join(".git")).unwrap();
