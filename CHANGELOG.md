@@ -4,7 +4,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## Unreleased
 
-- **Back to the previous version.** If a new version breaks something you need, `corral update --previous` installs again the one the last update replaced, with the install line and its checks, and that version brings back the tools it was tested with; `corral update` brings the latest back. The palette lists "Update: back to Corral X, the version you had before" only after an update ([going back](https://corral-term.dev/docs/install.html#previous)).
+- **Back to the previous version.** If a new version breaks something you need, `corral update --previous` installs again the one the last update replaced, with the install line and its checks, and that version brings back its copies of Fresh, DuckDB and Air (a newer Ark or uv stays); `corral update` brings the latest back. `corral update` and `--previous` now say an install didn't finish when the download failed, instead of reporting success. The palette lists "Update: back to Corral X, the version you had before" only after an update ([going back](https://corral-term.dev/docs/install.html#previous)).
 
 ## 0.3.9
 
