@@ -5,6 +5,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 ## Unreleased
 
 - **Back to the previous version.** If a new version breaks something you need, `corral update --previous` installs again the one the last update replaced, with the install line and its checks, and that version brings back its copies of Fresh, DuckDB and Air (a newer Ark or uv stays); `corral update` brings the latest back. `corral update` and `--previous` now say an install didn't finish when the download failed, instead of reporting success. The palette lists "Update: back to Corral X, the version you had before" only after an update ([going back](https://corral-term.dev/docs/install.html#previous)).
+- **When a request waits for you, in a diagram.** The security profiles page opens its table of what each profile allows with a diagram: an agent's request runs at once in `open`, waits for your approval in `standard` and `sensitive`, and in `balanced`, the default, waits only when it is high risk (deleting files or overwriting ones from before the session, system commands, the network, packages, credentials, data going out, code Corral can't see, ending the session, SQL that deletes or changes rows). It also shows what the popup offers, that nothing runs after 5 minutes without an answer, and that in `balanced` the `a` key allows overwriting files for the rest of the session.
 
 ## 0.3.9
 
