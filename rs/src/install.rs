@@ -2986,9 +2986,7 @@ fn update(check: bool) -> Result<(), String> {
             println!("{}", trf!("Updating Corral {have} to {latest}, with the install line:",
                                 "Actualizo Corral {have} a {latest}, con la línea de instalación:"));
             println!("  {}{INSTALL_LINE}{}\n", s.dim, s.off);
-            let ok = Command::new("sh").args(["-c", INSTALL_LINE]).env("CORRAL_VERSION", &tag)
-                .status().map(|st| st.success()).unwrap_or(false);
-            if !ok {
+            if !install_version(&tag) {
                 return Err(trf!("the update didn't finish; Corral {have} is still installed",
                                 "la actualización no terminó; sigue instalado Corral {have}"));
             }
@@ -3020,6 +3018,21 @@ fn install_line_for(tag: &str) -> String {
     INSTALL_LINE.replace("| sh", &format!("| CORRAL_VERSION={tag} sh"))
 }
 
+/// Run the install line for `tag` (v0.3.9) and say whether that version is the one
+/// installed now. The line's status is only its sh's: a download that fails before sh reads
+/// anything leaves sh an empty script, which succeeds. The install record says what
+/// actually happened.
+fn install_version(tag: &str) -> bool {
+    let ran = Command::new("sh").args(["-c", INSTALL_LINE]).env("CORRAL_VERSION", tag)
+        .status().is_ok_and(|st| st.success());
+    ran && installed(&env::read_json(&manifest()), tag)
+}
+
+/// Whether the install record says `tag` is installed.
+fn installed(record: &Value, tag: &str) -> bool {
+    record.get("version").str() == Some(tag.trim_start_matches('v'))
+}
+
 /// `corral update --previous`: install again the version the last update replaced, for
 /// when a new one breaks something you need. It runs the install line with that version
 /// (CORRAL_VERSION), so the package is checked as on any install, and that version's own
@@ -3047,15 +3060,16 @@ fn go_back() -> Result<(), String> {
         println!("{}", trf!("This Corral runs from a copy of the repository, so go back to {prev} there:",
                             "Este Corral corre desde una copia del repositorio, así que vuelve a la {prev} ahí:"));
         println!("  {}git -C {folder} checkout v{prev}{}\n  {}sh {folder}/install.sh{}", s.bold, s.off, s.bold, s.off);
+        // A tag leaves the copy on no branch, where git pull doesn't work.
+        println!("{}", tr("To come back later, return to your branch first:", "Para volver después, regresa primero a tu rama:"));
+        println!("  {}git -C {folder} switch -{}", s.bold, s.off);
         return Ok(());
     }
     let tag = format!("v{prev}");
     println!("{}", trf!("Going back from Corral {have} to {prev}, the version you had before, with the install line:",
                         "Vuelvo de Corral {have} a la {prev}, la versión que tenías antes, con la línea de instalación:"));
     println!("  {}{}{}\n", s.dim, install_line_for(&tag), s.off);
-    let ok = Command::new("sh").args(["-c", INSTALL_LINE]).env("CORRAL_VERSION", &tag)
-        .status().map(|st| st.success()).unwrap_or(false);
-    if !ok {
+    if !install_version(&tag) {
         return Err(trf!("going back didn't finish; Corral {have} is still installed",
                         "la vuelta no terminó; sigue instalado Corral {have}"));
     }
@@ -3452,6 +3466,11 @@ mod tests {
             assert_eq!(back_to(&record(&format!(r#"{{"version":"0.3.9","updated_from":"{odd}"}}"#))), None, "{odd}");
         }
         assert_eq!(install_line_for("v0.3.8"), "curl -LsSf https://corral-term.dev/install.sh | CORRAL_VERSION=v0.3.8 sh");
+        // Done only when the record names the version asked for: a download that failed
+        // left sh nothing to run, and the old version.
+        assert!(installed(&record(r#"{"version":"0.3.8","updated_from":"0.3.9"}"#), "v0.3.8"));
+        assert!(!installed(&record(r#"{"version":"0.3.9","updated_from":"0.3.8"}"#), "v0.3.8"));
+        assert!(!installed(&Value::obj(), "v0.3.8"));
     }
 
     /// A program of yours gets the command that updates it, by where it lives.
