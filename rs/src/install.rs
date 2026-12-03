@@ -2867,7 +2867,7 @@ const REPO: &str = "paulovillarroel/corral-term";
 const INSTALL_LINE: &str = "curl -LsSf https://corral-term.dev/install.sh | sh";
 
 fn update_usage() -> &'static str {
-    tr("usage: corral update [--check]", "uso: corral update [--check]")
+    tr("usage: corral update [--check | --previous]", "uso: corral update [--check | --previous]")
 }
 
 /// The tag of the latest published version (v0.1.12): where GitHub's "latest"
@@ -2887,8 +2887,12 @@ fn latest_tag() -> Result<String, String> {
 /// "https://github.com/…/releases/tag/v0.1.12" → "v0.1.12".
 fn tag_of(url: &str) -> Option<String> {
     let tag = url.trim().rsplit_once("/tag/")?.1;
-    let numbers = tag.strip_prefix('v')?;
-    (numbers.split('.').count() == 3 && numbers.split('.').all(|n| n.parse::<u32>().is_ok())).then(|| tag.to_string())
+    is_version(tag.strip_prefix('v')?).then(|| tag.to_string())
+}
+
+/// A version as Corral's releases number them: three numbers, "0.3.9".
+fn is_version(v: &str) -> bool {
+    v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u32>().is_ok())
 }
 
 /// What `corral update` does with the installed version, the latest one and where
@@ -2910,25 +2914,30 @@ fn next_step(have: &str, latest: &str, from_clone: bool) -> Next {
     }
 }
 
-/// `corral update [--check]`: install the latest published version, with the same
-/// line as the first time, which checks the package's SHA-256 and, with the GitHub
-/// CLI, its build provenance. `--check` only says whether there is a newer one. A
-/// Corral installed from a copy of the repository is updated there, with git: this
-/// says how instead of replacing it. From the palette it runs in a popup
-/// (`corral _update`), which waits for Enter before closing.
+/// `corral update [--check | --previous]`: install the latest published version, with the
+/// same line as the first time, which checks the package's SHA-256 and, with the GitHub
+/// CLI, its build provenance. `--check` only says whether there is a newer one, and
+/// `--previous` goes back to the version the last update replaced (go_back). A Corral
+/// installed from a copy of the repository is updated there, with git: this says how
+/// instead of replacing it. From the palette it runs in a popup (`corral _update`), which
+/// waits for Enter before closing.
 pub fn cmd_update(args: &[String], in_popup: bool) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", update_usage());
         return Ok(());
     }
-    if let Some(bad) = args.iter().find(|a| a.as_str() != "--check") {
+    if let Some(bad) = args.iter().find(|a| !matches!(a.as_str(), "--check" | "--previous")) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", update_usage()));
+    }
+    let (check, back) = (args.iter().any(|a| a == "--check"), args.iter().any(|a| a == "--previous"));
+    if check && back {
+        return Err(trf!("--check and --previous don't go together\n{}", "--check y --previous no van juntos\n{}", update_usage()));
     }
     // From the palette there is no terminal to show the installation: a popup has one.
     if !in_popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
-        return crate::vars::open_popup(if args.iter().any(|a| a == "--check") { "update-look" } else { "update" }, &[]);
+        return crate::vars::open_popup(if check { "update-look" } else if back { "update-previous" } else { "update" }, &[]);
     }
-    let result = update(args.iter().any(|a| a == "--check"));
+    let result = if back { go_back() } else { update(check) };
     if in_popup {
         if let Err(e) = &result {
             println!("\n{e}");
@@ -2988,6 +2997,71 @@ fn update(check: bool) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// The version `corral update --previous` goes back to: the one the last update replaced
+/// (`updated_from` in the install record, written since 0.3.6), while it is older than the
+/// installed one. A fresh install has none, and so has one that already went back: its
+/// record names the newer version it came from.
+fn back_to(record: &Value) -> Option<String> {
+    let have = record.get("version").str().unwrap_or(VERSION);
+    let from = record.get("updated_from").str().filter(|v| is_version(v))?;
+    (as_tuple(from) < as_tuple(have)).then(|| from.to_string())
+}
+
+/// back_to for this installation, for the palette: it reads the install record and
+/// never asks GitHub.
+pub fn previous_version() -> Option<String> {
+    back_to(&env::read_json(&manifest()))
+}
+
+/// The install line with the version it installs written in, as you would type it.
+fn install_line_for(tag: &str) -> String {
+    INSTALL_LINE.replace("| sh", &format!("| CORRAL_VERSION={tag} sh"))
+}
+
+/// `corral update --previous`: install again the version the last update replaced, for
+/// when a new one breaks something you need. It runs the install line with that version
+/// (CORRAL_VERSION), so the package is checked as on any install, and that version's own
+/// installer puts back the programs it was tested with. `corral update` brings the latest
+/// back. A Corral installed from a copy of the repository goes back there, with git.
+fn go_back() -> Result<(), String> {
+    let s = style();
+    let done = env::read_json(&manifest());
+    let have = done.get("version").str().unwrap_or(VERSION).to_string();
+    let Some(prev) = back_to(&done) else {
+        match done.get("updated_from").str().filter(|v| is_version(v)) {
+            // It already went back: what it came from is newer.
+            Some(from) => println!("{}", trf!("Corral {have} came from {from}, a newer version, so there is nothing earlier to go back to; corral update installs the latest again.",
+                                              "Corral {have} vino de la {from}, una versión más nueva, así que no hay una anterior a la que volver; corral update instala de nuevo la última.")),
+            None => println!("{}", trf!("Corral {have} has no earlier version to go back to: going back installs the version an update replaced, and this installation didn't come from an update.",
+                                        "Corral {have} no tiene una versión anterior a la que volver: volver instala la versión que reemplazó una actualización, y esta instalación no vino de una actualización.")),
+        }
+        println!("{}", tr("To install a given version, put it in the install line:", "Para instalar una versión dada, ponla en la línea de instalación:"));
+        println!("  {}{}{}", s.bold, install_line_for("vX.Y.Z"), s.off);
+        println!("{}", trf!("Published versions: https://github.com/{REPO}/releases", "Versiones publicadas: https://github.com/{REPO}/releases"));
+        return Ok(());
+    };
+    if done.get("in_place") != &Value::Bool(false) {
+        let folder = done.get("folder").str().map(String::from).unwrap_or_else(|| env::repo().display().to_string());
+        println!("{}", trf!("This Corral runs from a copy of the repository, so go back to {prev} there:",
+                            "Este Corral corre desde una copia del repositorio, así que vuelve a la {prev} ahí:"));
+        println!("  {}git -C {folder} checkout v{prev}{}\n  {}sh {folder}/install.sh{}", s.bold, s.off, s.bold, s.off);
+        return Ok(());
+    }
+    let tag = format!("v{prev}");
+    println!("{}", trf!("Going back from Corral {have} to {prev}, the version you had before, with the install line:",
+                        "Vuelvo de Corral {have} a la {prev}, la versión que tenías antes, con la línea de instalación:"));
+    println!("  {}{}{}\n", s.dim, install_line_for(&tag), s.off);
+    let ok = Command::new("sh").args(["-c", INSTALL_LINE]).env("CORRAL_VERSION", &tag)
+        .status().map(|st| st.success()).unwrap_or(false);
+    if !ok {
+        return Err(trf!("going back didn't finish; Corral {have} is still installed",
+                        "la vuelta no terminó; sigue instalado Corral {have}"));
+    }
+    println!("\n{}", trf!("Consoles already open keep running {have}; the next ones you open use {prev}. corral update brings back the latest when you want it.",
+                          "Las consolas ya abiertas siguen con la {have}; las próximas que abras usan la {prev}. corral update trae de vuelta la última cuando la quieras."));
+    Ok(())
 }
 
 // ----------------------------------------------------------------------- uninstall
@@ -3360,6 +3434,24 @@ mod tests {
         assert_eq!(updated_from(&before(r#"{"version":"0.3.6","updated_from":"0.3.4"}"#), "0.3.7"), Some("0.3.6"));
         assert_eq!(updated_from(&Value::obj(), "0.3.6"), None);
         assert_eq!(updated_from(&before(r#"{"version":"0.3.6"}"#), "0.3.6"), None);
+    }
+
+    /// corral update --previous goes back to the version the last update replaced, and only
+    /// to an older one: after going back, the record names the newer version it came from.
+    #[test]
+    fn going_back_takes_the_version_an_update_replaced() {
+        let record = |s: &str| json::parse(s).unwrap();
+        assert_eq!(back_to(&record(r#"{"version":"0.3.10","updated_from":"0.3.9"}"#)).as_deref(), Some("0.3.9"));
+        // Compared as numbers: 0.3.10 is newer than 0.3.9.
+        assert_eq!(back_to(&record(r#"{"version":"0.4.0","updated_from":"0.3.10"}"#)).as_deref(), Some("0.3.10"));
+        assert_eq!(back_to(&record(r#"{"version":"0.3.9","updated_from":"0.3.10"}"#)), None, "already went back");
+        assert_eq!(back_to(&record(r#"{"version":"0.3.9"}"#)), None, "a fresh install");
+        assert_eq!(back_to(&record(r#"{"version":"0.3.9","updated_from":"0.3.9"}"#)), None);
+        // Only a version as releases number them reaches the install line.
+        for odd in ["0.3", "0.3.x", "0.3.8; rm -rf ~", "v0.3.8", ""] {
+            assert_eq!(back_to(&record(&format!(r#"{{"version":"0.3.9","updated_from":"{odd}"}}"#))), None, "{odd}");
+        }
+        assert_eq!(install_line_for("v0.3.8"), "curl -LsSf https://corral-term.dev/install.sh | CORRAL_VERSION=v0.3.8 sh");
     }
 
     /// A program of yours gets the command that updates it, by where it lives.
