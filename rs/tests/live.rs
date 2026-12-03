@@ -719,9 +719,11 @@ fn the_script_border_shows_the_git_branch() {
     assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?}", start.elapsed());
     // A key held in the variables pane (an arrow's repeat) doesn't hold the border back.
     let holding = std::sync::atomic::AtomicBool::new(true);
+    // The keys stop on their own after 30 s too, so a panic below ends the test.
+    let started = Instant::now();
     std::thread::scope(|s| {
         s.spawn(|| {
-            while holding.load(std::sync::atomic::Ordering::Relaxed) {
+            while holding.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_secs(30) {
                 live.run("herdr", &["pane", "send-keys", &live.vars, "down"]);
                 std::thread::sleep(Duration::from_millis(100));
             }

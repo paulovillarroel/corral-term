@@ -397,11 +397,14 @@ fn git_head(folder: &Path) -> Option<Head> {
 /// so anything else in their place (a FIFO that would never return, a huge file) is
 /// left unread instead of holding up the pane.
 fn small_text(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 4096 {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    // At most one byte past the limit, also if the file grew since its size was read.
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(4097).read_to_string(&mut text).ok()?;
+    (text.len() <= 4096).then_some(text)
 }
 
 /// What a HEAD file says: "ref: refs/heads/main" is the branch main; a commit's hash, no
@@ -513,7 +516,8 @@ impl Viewer {
         self.bordered = self.border.step(want.as_ref(), shown.as_deref(), &mut ask_herdr);
         // The script's border, with the branch: the header never shows it, so it changes
         // nothing here.
-        let want = self.wanted_script_title();
+        // Where herdr can't title panes, the repository isn't read at all.
+        let want = if self.script_border.no_titles { None } else { self.wanted_script_title() };
         let shown = want.as_ref().and_then(|(pane, _)| self.panes.iter().find(|p| herdr::pane_id(p) == pane))
             .and_then(|p| p.get("title").str()).map(String::from);
         self.script_border.step(want.as_ref(), shown.as_deref(), &mut ask_herdr);
