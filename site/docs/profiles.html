@@ -67,6 +67,41 @@
     </table>
 
     <h2 id="allows">What each one allows</h2>
+    <figure class="arch" tabindex="0" aria-label="Diagram: When an agent's request waits for your approval">
+      <svg viewBox="0 0 760 530" role="img" aria-labelledby="asks-t asks-d">
+        <title id="asks-t">When an agent's request waits for your approval</title>
+        <desc id="asks-d">An agent's request goes through the profile in effect. In open, it runs at once. In balanced, the default, it runs at once unless it is high risk: it deletes files or overwrites ones from before the session, runs system commands, reaches the network, installs packages, reads credentials, sends data out, runs code Corral can't see, ends or clears the session, or is SQL that deletes or changes rows. A high-risk request waits for your approval. In standard and sensitive, every request waits for your approval, and in sensitive the agent sees only the structure of the results. A request that waits shows in a popup with the exact code and why: Enter or y runs it, n refuses it, and with no answer in 5 minutes nothing runs. In balanced, a also allows overwriting files for the rest of the session. In every profile you see each request run in your console, and the audit log keeps it; balanced notes the everyday steps that change something, and corral audit --noted lists them.</desc>
+        <defs><marker id="asks-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+        <g class="ui"><rect x="220" y="12" width="320" height="58" rx="6"/><text class="t" x="380" y="32" text-anchor="middle" dominant-baseline="central">An agent asks to run code</text><text class="s" x="380" y="53" text-anchor="middle" dominant-baseline="central">corral eval, in R, Python or SQL</text></g>
+        <line class="arr" x1="380" y1="72" x2="380" y2="90"/>
+        <line class="arr" x1="85" y1="90" x2="675" y2="90"/>
+        <line class="arr" x1="85" y1="90" x2="85" y2="110" marker-end="url(#asks-arrow)"/>
+        <line class="arr" x1="303" y1="90" x2="303" y2="110" marker-end="url(#asks-arrow)"/>
+        <line class="arr" x1="521" y1="90" x2="521" y2="110" marker-end="url(#asks-arrow)"/>
+        <line class="arr" x1="675" y1="90" x2="675" y2="110" marker-end="url(#asks-arrow)"/>
+        <g class="ui"><rect x="14" y="112" width="142" height="54" rx="6"/><text class="t" x="85" y="131" text-anchor="middle" dominant-baseline="central">open</text><text class="s" x="85" y="152" text-anchor="middle" dominant-baseline="central">sees everything</text></g>
+        <g class="ui"><rect x="168" y="112" width="270" height="54" rx="6"/><text class="t" x="303" y="131" text-anchor="middle" dominant-baseline="central">balanced, the default</text><text class="s" x="303" y="152" text-anchor="middle" dominant-baseline="central">sees everything</text></g>
+        <g class="ui"><rect x="450" y="112" width="142" height="54" rx="6"/><text class="t" x="521" y="131" text-anchor="middle" dominant-baseline="central">standard</text><text class="s" x="521" y="152" text-anchor="middle" dominant-baseline="central">sees everything</text></g>
+        <g class="ui"><rect x="604" y="112" width="142" height="54" rx="6"/><text class="t" x="675" y="131" text-anchor="middle" dominant-baseline="central">sensitive</text><text class="s" x="675" y="152" text-anchor="middle" dominant-baseline="central">sees only the structure</text></g>
+        <line class="arr" x1="303" y1="168" x2="303" y2="184" marker-end="url(#asks-arrow)"/>
+        <g class="ui"><rect x="168" y="186" width="270" height="130" rx="6"/><text class="t" x="303" y="206" text-anchor="middle" dominant-baseline="central">High risk?</text><text class="s" x="303" y="228" text-anchor="middle" dominant-baseline="central">deletes files, overwrites earlier ones</text><text class="s" x="303" y="246" text-anchor="middle" dominant-baseline="central">system commands, network, packages</text><text class="s" x="303" y="264" text-anchor="middle" dominant-baseline="central">credentials, data going out</text><text class="s" x="303" y="282" text-anchor="middle" dominant-baseline="central">code Corral can't see, ending the session</text><text class="s" x="303" y="300" text-anchor="middle" dominant-baseline="central">SQL that deletes or changes rows</text></g>
+        <line class="arr" x1="85" y1="168" x2="85" y2="366" marker-end="url(#asks-arrow)"/>
+        <line class="arr" x1="240" y1="318" x2="240" y2="366" marker-end="url(#asks-arrow)"/>
+        <text class="s" x="232" y="342" text-anchor="end" dominant-baseline="central">no</text>
+        <line class="arr" x1="370" y1="318" x2="370" y2="366" marker-end="url(#asks-arrow)"/>
+        <text class="s" x="378" y="342" dominant-baseline="central">yes</text>
+        <line class="arr" x1="521" y1="168" x2="521" y2="366" marker-end="url(#asks-arrow)"/>
+        <line class="arr" x1="675" y1="168" x2="675" y2="366" marker-end="url(#asks-arrow)"/>
+        <g class="eng"><rect x="14" y="368" width="276" height="62" rx="6"/><text class="t" x="152" y="388" text-anchor="middle" dominant-baseline="central">Runs at once</text><text class="s" x="152" y="410" text-anchor="middle" dominant-baseline="central">without a popup</text></g>
+        <g class="core"><rect x="302" y="368" width="444" height="62" rx="6"/><text class="t" x="524" y="388" text-anchor="middle" dominant-baseline="central">Waits for your approval</text><text class="s" x="524" y="410" text-anchor="middle" dominant-baseline="central">a popup shows the exact code and why</text></g>
+        <text class="s" x="152" y="450" text-anchor="middle" dominant-baseline="central">balanced notes what it changed:</text>
+        <text class="s" x="152" y="468" text-anchor="middle" dominant-baseline="central">corral audit --noted lists it</text>
+        <text class="s" x="524" y="450" text-anchor="middle" dominant-baseline="central">Enter or y runs it, n refuses it;</text>
+        <text class="s" x="524" y="468" text-anchor="middle" dominant-baseline="central">with no answer in 5 minutes, nothing runs</text>
+        <text class="s" x="524" y="486" text-anchor="middle" dominant-baseline="central">balanced: a allows overwriting files for the rest of the session</text>
+        <text class="s" x="380" y="514" text-anchor="middle" dominant-baseline="central">In every profile you see each request run in your console, and the audit log keeps it.</text>
+      </svg>
+    </figure>
     <p>What happens to a request in each profile, by what its code does. <em>Runs</em>: it runs at once. <em>Noted</em>: it runs at once, and the audit log notes what it did under the request, for <code>corral audit --summary</code> and <code>--script</code> to show. <em>Asks</em>: it waits in a popup that shows the exact code and why, and runs only if you say yes. In every profile you see each request run in your console, and the audit log keeps it.</p>
     <table class="stack">
     <thead><tr><th>The request's code</th><th><code>open</code></th><th><code>balanced</code></th><th><code>standard</code></th><th><code>sensitive</code></th></tr></thead>
