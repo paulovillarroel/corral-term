@@ -400,6 +400,13 @@ title = "Corral: update to the latest version"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "update"]
 
+# Back to the version the last update replaced; the palette lists it only when there is one.
+[[actions]]
+id = "update-previous"
+title = "Corral: back to the previous version"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "update", "--previous"]
+
 # Whether there is a newer version, on request (the sensitive profile has no daily check).
 [[actions]]
 id = "update-look"
@@ -515,6 +522,15 @@ placement = "popup"
 width = "70%"
 height = "70%"
 command = ["../rs/target/release/corral", "_update"]
+
+# The version the last update replaced, installed again in a popup with the install line.
+[[panes]]
+id = "update-previous"
+title = "Corral: back to the previous version"
+placement = "popup"
+width = "70%"
+height = "70%"
+command = ["../rs/target/release/corral", "_update", "--previous"]
 
 # Whether there is a newer Corral, looked up on request and shown in a popup; nothing installed.
 [[panes]]

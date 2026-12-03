@@ -2327,6 +2327,23 @@ fn the_palette_says_where_a_pane_key_works() {
     live.wait_screen(&pane, &["works in the script"]);
 }
 
+/// After an update the palette offers the version it replaced, read from the install
+/// record, and herdr takes the plugin's action for it; without one there is no entry.
+#[test]
+#[ignore]
+fn the_palette_offers_the_version_an_update_replaced() {
+    let live = Live::start("previous");
+    live.link_plugin();
+    let actions = live.run("herdr", &["plugin", "action", "list"]);
+    assert!(actions.contains("update-previous"), "{actions}");
+    live.config(r#"{"update_check":"off"}"#);
+    assert!(!live.run("corral", &["keys", "--json"]).contains("herdr:update-previous"), "nothing to go back to");
+    std::fs::create_dir_all(live.dir.join("state/corral")).unwrap();
+    std::fs::write(live.dir.join("state/corral/install.json"), r#"{"version":"0.3.9","updated_from":"0.3.8","in_place":false}"#).unwrap();
+    let json = live.run("corral", &["keys", "--json"]);
+    assert!(json.contains("back to Corral 0.3.8"), "{json}");
+}
+
 /// The palette says what is in effect, with a real herdr and console: the global profile,
 /// and the console's project by its folder's name, the one in effect there when it is
 /// stricter. Its action acts on that same folder.
