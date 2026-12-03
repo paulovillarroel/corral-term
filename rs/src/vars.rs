@@ -832,19 +832,10 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
     let mut spanish = crate::i18n::es();
     let mut dirty = false;
     loop {
-        // Draw once the input that already arrived is handled: a burst of wheel
-        // events or key repeat must not queue a redraw (and a query) for each one.
-        if dirty && !scr.has_input() {
-            v.render(&scr);
-            dirty = false;
-        }
-        let key = scr.key(300);
-        if scr.size() != size {
-            size = scr.size();
-            v.render(&scr);
-        }
         // Once a second, also while keys arrive (a held arrow key): what other processes
-        // change, such as the data, the profile or a branch, still reaches the pane.
+        // change, such as the data, the profile or a branch, still reaches the pane. It
+        // runs before the next key is read, never between reading a key and handling it,
+        // so Enter opens the object that was selected on the list shown.
         if last_check.elapsed() >= Duration::from_secs(1) {
             last_check = Instant::now();
             let loaded = v.load();
@@ -888,6 +879,17 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
                 v.sel = v.sel.min(v.in_tab(v.tab).len().saturating_sub(1));
                 v.render(&scr);
             }
+        }
+        // Draw once the input that already arrived is handled: a burst of wheel
+        // events or key repeat must not queue a redraw (and a query) for each one.
+        if dirty && !scr.has_input() {
+            v.render(&scr);
+            dirty = false;
+        }
+        let key = scr.key(300);
+        if scr.size() != size {
+            size = scr.size();
+            v.render(&scr);
         }
         let Some(key) = key else { continue };
         let n = v.in_tab(v.tab).len();
