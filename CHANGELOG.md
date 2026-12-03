@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Back to the previous version.** If a new version breaks something you need, `corral update --previous` installs again the one the last update replaced, with the install line and its checks, and that version brings back the tools it was tested with; `corral update` brings the latest back. The palette lists "Update: back to Corral X, the version you had before" only after an update ([going back](https://corral-term.dev/docs/install.html#previous)).
+
 ## 0.3.9
 
 Mirador opens again from the variables pane, also while you search it (Ctrl+O); the palette says where a pane's key works; and the editor's keys stay with the focus, with the palette and the docs saying how to move it between the file explorer and the code.
