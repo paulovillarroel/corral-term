@@ -693,6 +693,36 @@ fn the_agent_border_follows_a_profile_change_at_once() {
     live.wait_screen(&live.vars, &["profile: balanced"]);
 }
 
+/// The script pane's border shows the git branch of the project's folder (the variables
+/// pane keeps it), follows a branch changed from elsewhere within seconds, and gives the
+/// pane its name back outside a repository.
+#[test]
+#[ignore]
+fn the_script_border_shows_the_git_branch() {
+    let live = Live::start("scriptbranch");
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&proj)
+            .stdout(Stdio::null()).status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "analysis"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down", "--cwd", proj.to_str().unwrap()]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "rename", &pane, "corral:script"]);
+    let title = || field(&live.run("herdr", &["pane", "get", &pane]), "title").unwrap_or_default();
+    wait_for(Duration::from_secs(15), "the branch in the script's border", || title() == "script · branch: analysis");
+    git(&["checkout", "-q", "-b", "fix/joins"]);
+    let start = Instant::now();
+    wait_for(Duration::from_secs(15), "the new branch in the script's border", || title() == "script · branch: fix/joins");
+    assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?}", start.elapsed());
+    git(&["checkout", "-q", "--detach"]);
+    wait_for(Duration::from_secs(15), "no branch in the script's border", || title().starts_with("script · no branch, at commit "));
+    std::fs::remove_dir_all(proj.join(".git")).unwrap();
+    wait_for(Duration::from_secs(15), "the pane's name back", || title().is_empty());
+}
+
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
 /// is: deleting a file still asks in the balanced profile, refused it doesn't run.
 #[test]
