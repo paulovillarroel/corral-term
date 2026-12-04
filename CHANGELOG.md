@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Overwriting a file from before the session asks also when R builds its path.** Under balanced, `write.csv(d, file.path("data", "raw.csv"))` or `readr::write_csv(d, here::here("data", "raw.csv"))` over a file that was there before the session ran without asking: the check read only paths written as a string. It now reads them as it reads the scripts `source()` runs: a string, `file.path()` or `here()` of strings, or a `for` loop over strings ([The balanced profile](https://corral-term.dev/docs/profiles.html#balanced)).
+
 ## 0.3.10
 
 Go back to the version you had with `corral update --previous`; herdr's sidebar names the agent that waits for your answer; the script pane's border shows the git branch; the variables pane keeps up while you hold a key; and the docs add a Concepts page, for people and agents, and a diagram of when each profile asks.
