@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Corral describes the balanced profile as it works.** Three places still listed what asked before 0.3.8: the notice of `corral profile balanced`, what `corral context` (the palette's "What your agent sees") says agents may do, and the notice of `corral config agents balanced`. They said a request waits for your approval when it writes files, changes the working folder, removes objects, drops, imputes or samples data, or is SQL that isn't a query, which balanced only notes for the audit log. They now name what asks: deleting files or changing one that was there before the session, system commands, the network, packages, credentials, sending data out, code Corral can't read, ending the session or clearing all its objects, and SQL that deletes data or reaches files ([The balanced profile](https://corral-term.dev/docs/profiles.html#balanced)).
+
 ## 0.3.9
 
 Mirador opens again from the variables pane, also while you search it (Ctrl+O); the palette says where a pane's key works; and the editor's keys stay with the focus, with the palette and the docs saying how to move it between the file explorer and the code.
