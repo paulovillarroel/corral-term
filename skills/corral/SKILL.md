@@ -131,7 +131,7 @@ corral config                    # the settings the user has set, as JSON
 corral --help                    # every command
 ```
 
-The user opens the same list with `ctrl+b space` (searchable; Enter runs the actions).
+The user opens the same list with `ctrl+b space` (searchable; Enter runs an action, or presses a key in the pane where it works).
 
 ## Working in someone else's session
 
