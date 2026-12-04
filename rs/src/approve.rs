@@ -107,9 +107,9 @@ fn type_into(note: &str, key: &str) -> Option<String> {
 }
 
 /// Who asks: the agent herdr sees in that pane, and the pane; or nobody's pane.
-fn who(pane: Option<&str>) -> String {
+fn who(pane: Option<&str>, agent: Option<&str>) -> String {
     let Some(pane) = pane else { return tr("outside herdr (no pane)", "fuera de herdr (sin panel)").into() };
-    let name = match crate::herdr::agent_in(pane).as_deref() {
+    let name = match agent {
         Some("claude") => "Claude Code".to_string(),
         Some("codex") => "Codex".to_string(),
         Some("gemini") => "Gemini CLI".to_string(),
@@ -130,27 +130,27 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn start(req: &Path, pane: Option<&str>) -> Option<Waiting> {
-        let pane = pane?;
+    fn start(req: &Path, pane: Option<&str>, agent: Option<&str>) -> Option<Waiting> {
+        let (pane, agent) = (pane?, agent?);
         if !crate::eval::notices_on() {
             return None;
         }
-        let agent = crate::herdr::agent_in(pane)?;
         let mark = waiting_mark(req);
         // The mark first: if this popup stops right after the report, eval still finds it.
         std::fs::write(&mark, format!("{pane}\n{agent}\n")).ok()?;
-        if crate::herdr::report_waiting(pane, &agent, tr("waiting for your answer in Corral", "esperando tu respuesta en Corral")).is_err() {
-            let _ = std::fs::remove_file(&mark);
-            return None;
-        }
-        Some(Waiting { mark, pane: pane.to_string(), agent })
+        // Kept when herdr answers with an error too: it may have taken the report before
+        // its reply was lost, and giving back what it didn't take is harmless.
+        let _ = crate::herdr::report_waiting(pane, agent, tr("waiting for your answer in Corral", "esperando tu respuesta en Corral"));
+        Some(Waiting { mark, pane: pane.to_string(), agent: agent.to_string() })
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        let _ = crate::herdr::stop_waiting(&self.pane, &self.agent);
-        let _ = std::fs::remove_file(&self.mark);
+        // The mark stays when herdr didn't take the state back, so eval tries again.
+        if crate::herdr::stop_waiting(&self.pane, &self.agent).is_ok() {
+            let _ = std::fs::remove_file(&self.mark);
+        }
     }
 }
 
@@ -186,7 +186,11 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         Some("sql") => "SQL",
         _ => "R",
     };
-    let agent = who(r.get("agent_pane").str());
+    let agent_pane = r.get("agent_pane").str();
+    // The agent herdr sees in that pane, looked up once: the popup names it, and herdr
+    // shows it as waiting.
+    let agent_name = agent_pane.and_then(crate::herdr::agent_in);
+    let agent = who(agent_pane, agent_name.as_deref());
     // What goes on screen: the code to approve, the result to review, or the setting.
     let mut body = if changing {
         format!("{}: {} → {}\n\n{}", setting.get("key").str().unwrap_or(""), setting.get("from").str().unwrap_or(""),
@@ -244,8 +248,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         let _ = answer(false);
         return Err(tr("no terminal to ask in", "no hay una terminal donde preguntar").into());
     };
-    // While the question is on screen, herdr shows the agent that asked as waiting for you.
-    let _waiting = Waiting::start(&req, r.get("agent_pane").str());
+    // While the question is on screen, herdr shows the agent that asked as waiting for you;
+    // reported after the first frame, so the question never waits on herdr to show.
+    let waiting = std::cell::OnceCell::new();
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn: (usize, usize, usize, Option<String>, Option<String>) = (0, 0, usize::MAX, None, None);
@@ -355,6 +360,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             out(&f);
         }
+        waiting.get_or_init(|| Waiting::start(&req, agent_pane, agent_name.as_deref()));
         let Some(key) = scr.key(500) else {
             if decision.exists() {
                 return Ok(()); // answered or expired: nothing left to ask

@@ -2601,10 +2601,13 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
     let agent = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     // A pane herdr sees Claude Code in, working.
     let working = || { live.run("herdr", &["pane", "report-agent", "--source", "corral-test", "--agent", "claude", "--state", "working", &agent]); };
-    // Never fails: it runs while eval waits for its answer, and a failure there would leave
-    // the test waiting with it.
-    let status = || live.command("herdr").args(["pane", "get", &agent]).output().ok()
-        .and_then(|o| field(&String::from_utf8_lossy(&o.stdout), "agent_status")).unwrap_or_default();
+    // The agent's state, or None when herdr couldn't say. Never fails: it runs while eval
+    // waits for its answer, and a failure there would leave the test waiting with it.
+    let status = || live.command("herdr").args(["pane", "get", &agent]).output().ok().filter(|o| o.status.success())
+        .and_then(|o| field(&String::from_utf8_lossy(&o.stdout), "agent_status")).filter(|s| !s.is_empty());
+    let blocked = || status().as_deref() == Some("blocked");
+    // Read, and something other than blocked.
+    let not_blocked = || status().is_some_and(|s| s != "blocked");
     let within = |limit: Duration, ready: &dyn Fn() -> bool| {
         let end = Instant::now() + limit;
         while !ready() {
@@ -2626,8 +2629,8 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
             (asking.join().unwrap(), seen)
         })
     };
-    let shown = |_: &Path| within(Duration::from_secs(10), &|| status() == "blocked");
-    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &|| status() != "blocked"), "{what}: the agent still shown as waiting");
+    let shown = |_: &Path| within(Duration::from_secs(10), &blocked);
+    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &not_blocked), "{what}: the agent still shown as waiting, or its state unread");
     live.config(r#"{"agents":"ask","update_check":"off"}"#);
     let (out, seen) = ask("run", &shown);
     assert!(seen, "herdr didn't show the agent waiting while its request waited");
@@ -2650,14 +2653,14 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
         if popup.is_empty() { return false; }
         let _ = Command::new("kill").arg("-9").args(&popup).status();
         std::thread::sleep(Duration::from_secs(1));
-        status() == "blocked"
+        blocked()
     });
     assert!(seen, "the agent wasn't left shown as waiting after its popup was killed");
     given_back("a killed popup");
 
     live.config(r#"{"agents":"ask","update_check":"off","approval_notice":"off"}"#);
-    let (_, seen) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); status() == "blocked" });
-    assert!(!seen, "with approval_notice off, herdr showed the agent waiting");
+    let (_, left) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); not_blocked() });
+    assert!(left, "with approval_notice off, herdr showed the agent waiting, or its state unread");
 }
 
 /// An agent that runs its commands in a terminal of its own still can't loosen the
