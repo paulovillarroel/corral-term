@@ -107,6 +107,16 @@ corral script --save analysis/model.R
 
 Don't save the scratch file on your own initiative; it is temporary on purpose.
 
+## Reports
+
+When the user asks for a report, a Quarto document (`.qmd`) in their project keeps the text, the code and its results together, with the code in chunks (```` ```{r} ````, ```` ```{python} ````, ```` ```{sql} ````). Run each chunk's code with `corral eval` as you write it, so the user sees its objects and plots in the session, then show the document rendered:
+
+```bash
+corral preview analysis/report.qmd
+```
+
+It opens in the user's browser and renders again each time the file is saved. Quarto runs apart from the consoles, in a tab of its own where the user sees its messages, so the report comes out the same each time. Corral doesn't install Quarto: if `corral preview` says it is missing, tell the user and leave the `.qmd`.
+
 ## Panes, shortcuts, settings and docs
 
 When the user asks to rearrange the Corral panes, or to see or change a keyboard shortcut, read [reference/panes-and-shortcuts.md](reference/panes-and-shortcuts.md) first. To understand what Corral is made of (layout, panes, consoles, sessions, requests, rules, the audit log) and which of its names are stable, read [reference/concepts.md](reference/concepts.md). For a setting, a command's options or any question about how Corral works, read [reference/settings-and-docs.md](reference/settings-and-docs.md): it lists the settings, the R and Python versions the consoles run (rig, uv), which settings you must never change (`agents`, `agent_output`, the profiles), and where Corral's docs are. The essentials:
