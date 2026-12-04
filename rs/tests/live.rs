@@ -774,6 +774,7 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
         // Quarto's own lines, on stderr, colors and all; then it waits, as a preview does.
         script("quarto", concat!(
             "#!/bin/sh\nprintf '%s\\nQUARTO_R=%s\\n' \"$*\" \"$QUARTO_R\" > \"$(dirname \"$0\")/../quarto-args\"\n",
+            "case \"$*\" in *broken.qmd*) printf 'ERROR: broken\\n' >&2; exit 1 ;; esac\n",
             "printf 'Output created: report.html\\n\\n\\033[32mWatching files for changes\\033[39m\\n",
             "\\033[32mBrowse at \\033[39m\\033[4m\\033[32mhttp://localhost:4321/\\033[39m\\033[24m\\n' >&2\n",
             "exec sleep 300\n"));
@@ -781,6 +782,7 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
         script("opener", "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/../opened\"\n");
         std::fs::write(proj.join("report.qmd"), "---\ntitle: Report\n---\n\n```{r}\nx <- 1\n```\n").unwrap();
         std::fs::write(proj.join("other.qmd"), "---\ntitle: Other\n---\n").unwrap();
+        std::fs::write(proj.join("broken.qmd"), "---\ntitle: Broken\n---\n").unwrap();
         let run = proj.parent().unwrap().join("run");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -838,6 +840,20 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     // Closing Corral stops it too: the preview is Corral's.
     live.corral(&["preview", "report.qmd"]);
     wait_for(Duration::from_secs(30), "the preview again", || opened().lines().count() == 4);
+    let out = live.corral(&["close"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(quarto_tabs(), 0);
+
+    // A render that fails: Quarto's error stays in its tab, and nothing previews.
+    live.corral(&["preview", "broken.qmd"]);
+    wait_for(Duration::from_secs(30), "the failed preview noted as over", || entry().contains(&live.workspace) && !entry().contains("broken.qmd"));
+    let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from).unwrap();
+    live.wait_screen(&pane, &["ERROR: broken", "preview ended (exit status: 1)"]);
+
+    // The next preview takes that tab's place; with no layout open, closing Corral stops it.
+    live.corral(&["preview", "report.qmd"]);
+    wait_for(Duration::from_secs(30), "the preview once more", || opened().lines().count() == 5);
+    assert_eq!(quarto_tabs(), 1);
     let out = live.corral(&["close"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(quarto_tabs(), 0);
