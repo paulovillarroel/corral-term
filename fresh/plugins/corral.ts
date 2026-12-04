@@ -321,61 +321,75 @@ function isDocument(path: string): boolean {
 // The console a chunk's engine runs in; other engines ({bash}, {ojs}) don't run here.
 const CHUNK_LANG: Record<string, string> = { r: "r", python: "python", sql: "sql" };
 
-// A chunk: its engine, its header ({sql connection=db}), the line of its opening fence,
-// its code (first..last, none when last < first) and its closing fence (lines.length
-// when it isn't closed).
-type Chunk = { engine: string; header: string; open: number; first: number; last: number; close: number };
+// A chunk: its engine, its header line, the indentation before its fence, the line of
+// that fence, its code (first..last, none when last < first) and its closing line
+// (lines.length when it isn't closed).
+type Chunk = { engine: string; header: string; indent: string; open: number; first: number; last: number; close: number };
 
-// The chunks of a document, in order. A fenced block that isn't a chunk (```r, ```{=html},
-// ```{{r}}) is passed over whole, so a chunk shown inside one doesn't count.
+// A chunk is what knitr runs: its own patterns for Markdown (knitr::all_patterns$md).
+// ```{r label, opt=…} with any indentation (or a > quote) before it, up to the next line
+// of backticks alone. ```r, ```{=html} and ```{{r}} only show code.
+const CHUNK_BEGIN = /^([\t >]*)```+\s*\{([a-zA-Z0-9_]+)( *[ ,].*)?\}\s*$/;
+const CHUNK_END = /^[\t >]*```+\s*$/;
+
 function chunksOf(lines: string[]): Chunk[] {
   const out: Chunk[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(lines[i]);
+    const m = CHUNK_BEGIN.exec(lines[i]);
     if (!m) continue;
-    const fence = m[1];
     let close = i + 1;
-    while (close < lines.length && !closesFence(lines[close], fence)) close++;
-    const engine = /^\{\s*([A-Za-z][A-Za-z0-9_]*)/.exec(m[2]);
-    if (engine) out.push({ engine: engine[1].toLowerCase(), header: m[2], open: i, first: i + 1, last: close - 1, close });
+    while (close < lines.length && !CHUNK_END.test(lines[close])) close++;
+    out.push({ engine: m[2].toLowerCase(), header: lines[i], indent: m[1], open: i, first: i + 1, last: close - 1, close });
     i = close;
   }
   return out;
 }
 
-// Whether a line closes a block opened with `fence`: its character, at least as many
-// times, and nothing else.
-function closesFence(line: string, fence: string): boolean {
-  const t = line.trim();
-  return t.length >= fence.length && t === fence[0].repeat(t.length);
+// A chunk's lines of code without the indentation before its fence, as knitr runs them
+// (a chunk inside a list item, say), one for each line of the document.
+function chunkCode(lines: string[], c: Chunk): string[] {
+  return lines.slice(c.first, c.last + 1).map((l) => (c.indent && l.startsWith(c.indent) ? l.slice(c.indent.length) : l));
 }
 
-// A chunk's option, in its header ({sql connection=db}) or in a #| or --| line at its
-// top (--| connection: db), as a plain name; null when the chunk doesn't set it.
+// Lines of chunk options (#| or --|, as knitr reads them in any engine).
+const OPTION_LINE = /^[\t >]*(#|--)\|/;
+
+// A chunk option's value as written, in its header (connection=db, connection="db") or
+// in an option line at its top (--| connection: db), its quotes taken off and nothing
+// cut; null when the chunk doesn't set it.
 function chunkOption(lines: string[], c: Chunk, key: string): string | null {
   const k = key.replace(/\./g, "\\.");
-  const name = `["']?([A-Za-z._][A-Za-z0-9._]*)["']?`;
-  const header = new RegExp(`[{\\s,]${k}\\s*=\\s*${name}`).exec(c.header);
-  if (header) return header[1];
-  for (let i = c.first; i <= c.last && /^\s*(#|--)\|/.test(lines[i]); i++) {
-    const m = new RegExp(`^\\s*(?:#|--)\\|\\s*${k}\\s*:\\s*${name}\\s*$`).exec(lines[i]);
-    if (m) return m[1];
+  const unquote = (v: string) => v.replace(/^(["'])(.*)\1$/, "$2");
+  const header = new RegExp(`[{\\s,]${k}\\s*=\\s*("[^"]*"|'[^']*'|[^\\s,}]+)`).exec(c.header);
+  if (header) return unquote(header[1]);
+  for (let i = c.first; i <= c.last && OPTION_LINE.test(lines[i]); i++) {
+    const m = new RegExp(`^[\\t >]*(?:#|--)\\|\\s*${k}\\s*:\\s*(.*?)\\s*$`).exec(lines[i]);
+    if (m) return unquote(m[1]);
   }
   return null;
 }
 
-// What `corral send` gets for code of a chunk. SQL runs as knitr runs it: on the
-// connection the chunk names, in R; or else with DuckDB over the session's data frames,
-// as a .sql file, in R when the document has R chunks (in Python when it has only
-// Python ones). Its output.var names the result, as Corral's `-- name:` line.
-function chunkSend(lines: string[], chunks: Chunk[], c: Chunk, code: string): string[] {
+// What `corral send` gets for code of a chunk, or null (with the reason in the status
+// bar) when it can't run. SQL runs as knitr runs it: on the connection the chunk names,
+// in R; or else with DuckDB over the session's data frames, as a .sql file, in R when
+// the document has R chunks (in Python when it has only Python ones). Its option lines
+// aren't SQL, so they don't go, and its output.var names the result, as Corral's
+// `-- name:` line.
+function chunkSend(lines: string[], chunks: Chunk[], c: Chunk, code: string): string[] | null {
   const lang = CHUNK_LANG[c.engine];
   if (lang !== "sql") return ["--lang", lang, "--", code];
   const con = chunkOption(lines, c, "connection");
   const within = chunks.some((x) => x.engine === "r") ? "r" : chunks.some((x) => x.engine === "python") ? "python" : null;
-  const where = con ? ["--connection", con] : within ? ["--in", within] : [];
+  const where = con !== null ? ["--connection", con] : within ? ["--in", within] : [];
   const result = chunkOption(lines, c, "output.var");
-  return ["--lang", "sql", ...where, "--", result ? `-- name: ${result}\n${code}` : code];
+  if (result !== null && !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(result)) {
+    editor.setStatus(tr(`Corral: output.var ${result} isn't a name`, `Corral: output.var ${result} no es un nombre`));
+    return null;
+  }
+  const sql = code.split("\n");
+  while (sql.length && OPTION_LINE.test(sql[0])) sql.shift();
+  const text = sql.join("\n");
+  return ["--lang", "sql", ...where, "--", result ? `-- name: ${result}\n${text}` : text];
 }
 
 // What counts as a blank line in a chunk's language: in SQL a comment belongs to the
@@ -430,7 +444,8 @@ async function runLineInDocument(buf: number, cur: CursorInfo): Promise<void> {
       return;
     }
     const code = CHUNK_LANG[c.engine] === "python" ? dedent(text) : text;
-    if (code.trim() && (await runCorral(["send", ...chunkSend(lines, chunks, c, code)])))
+    const args = code.trim() ? chunkSend(lines, chunks, c, code) : null;
+    if (args && (await runCorral(["send", ...args])))
       editor.setStatus(tr("Corral: selection sent to the console", "Corral: selección enviada a la consola"));
     return;
   }
@@ -443,14 +458,16 @@ async function runLineInDocument(buf: number, cur: CursorInfo): Promise<void> {
     editor.setStatus(notRun(c.engine));
     return;
   }
-  const code = lines.slice(c.first, c.last + 1);
+  const code = chunkCode(lines, c);
   const blank = blankIn(lang);
   let line = Math.max(at, c.first) - c.first;
   while (line < code.length - 1 && blank(code[line])) line++;
   if (!code.length || blank(code[line])) return await toNextChunk(buf, lines, chunks, c.close);
 
   const [first, last] = lang === "sql" ? sqlStatementAt(code, line) : lang === "python" ? pyStatementAt(code, line) : statementAt(code, line);
-  const ok = await runCorral(["send", ...chunkSend(lines, chunks, c, code.slice(first, last + 1).join("\n"))]);
+  const args = chunkSend(lines, chunks, c, code.slice(first, last + 1).join("\n"));
+  if (!args) return;
+  const ok = await runCorral(["send", ...args]);
 
   let next = last + 1;
   while (next < code.length && blank(code[next])) next++;
@@ -475,7 +492,7 @@ async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: 
       if (!left.includes(c.engine)) left.push(c.engine);
       continue;
     }
-    const code = lines.slice(c.first, c.last + 1).join("\n");
+    const code = chunkCode(lines, c).join("\n");
     if (!code.trim()) continue;
     const prev = pieces[pieces.length - 1];
     if (prev && prev.lang === lang && lang !== "sql") prev.code += "\n" + code;
@@ -487,7 +504,7 @@ async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: 
   }
   for (const p of pieces) {
     const args = p.lang === "sql" ? chunkSend(lines, chunks, p.c, p.code) : ["--lang", p.lang, "--source", "--name", path, "--", p.code];
-    if (!(await runCorral(["send", ...args]))) return;
+    if (!args || !(await runCorral(["send", ...args]))) return;
   }
   const engines = left.map((e) => `{${e}}`).join(", ");
   editor.setStatus(done + (left.length ? tr(`; ${engines} left out`, `; ${engines} quedaron fuera`) : ""));
@@ -593,8 +610,11 @@ registerHandler("corral_run_chunk", async function () {
       editor.setStatus(notRun(c.engine));
       return;
     }
-    const code = lines.slice(c.first, c.last + 1).join("\n");
-    if (code.trim() && !(await runCorral(["send", ...chunkSend(lines, chunks, c, code)]))) return;
+    const code = chunkCode(lines, c).join("\n");
+    if (code.trim()) {
+      const args = chunkSend(lines, chunks, c, code);
+      if (!args || !(await runCorral(["send", ...args]))) return;
+    }
     const next = nextChunkLine(lines, chunks, c.close);
     if (next !== null) await moveTo(buf, next);
     editor.setStatus(tr("Corral: chunk sent to the console", "Corral: chunk enviado a la consola"));
