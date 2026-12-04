@@ -15,7 +15,7 @@ A Corral layout has the agent pane on the left and, on the right, the script pan
 | `corral vars --json` | Reads the variables (no pane changes). | No |
 | `corral vars` | Opens the variables pane as a popup over the user's screen. | Yes |
 | `corral plots` / `corral mirador` | Brings the plot viewer to the front. | No |
-| `corral preview FILE` / `--stop` | Quarto's preview of a `.qmd`, `.Rmd` or `.md` in the browser, in a tab named quarto; `--stop` closes it. It runs the document's code again, outside the console's checks: preview only code you ran with `corral eval`. | No |
+| `corral preview FILE` / `--stop` | Quarto's preview of a `.qmd`, `.Rmd` or `.md` in the browser, in a tab named quarto; `--stop` closes it. It runs the document's code, so the user's rules apply as to `corral eval`: it may wait for their approval, and exits 3 when they refuse. | No |
 | `corral layout [--focus code\|notebook]` | Opens a Corral layout in a new tab; `--focus code` puts the script on the left, `--focus notebook` the script over the console on the left. With a layout already open in the workspace, it switches that one between agent first, code first and notebook in place, keeping the console, the draft and the agent. | Yes |
 | `corral layout --default-sizes` | Forgets the pane sizes the user left in each layout and gives the open one Corral's. Corral remembers the sizes by itself; use this only when the user asks for the original sizes. | Yes |
 | `corral close` | Closes script, console and variables; the R or Python session ends and the draft is discarded. | Yes, always |
