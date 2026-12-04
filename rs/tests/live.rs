@@ -2588,6 +2588,78 @@ fn sensitive_sessions_stay_sensitive_after_a_crash() {
     live.wait_screen(&pane, &["Restored", "marked sensitive"]);
 }
 
+/// While a request waits in its popup, herdr shows the agent that asked as waiting for
+/// you (blocked: its sidebar marks it as needing you), and gets its state back once the
+/// request is answered, also when the popup stopped without giving it back. With
+/// approval_notice off, only the popup.
+#[test]
+#[ignore]
+fn herdr_shows_the_agent_waiting_while_its_request_waits() {
+    let live = Live::start("waiting");
+    live.link_plugin();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let agent = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    // A pane herdr sees Claude Code in, working.
+    let working = || { live.run("herdr", &["pane", "report-agent", "--source", "corral-test", "--agent", "claude", "--state", "working", &agent]); };
+    // Never fails: it runs while eval waits for its answer, and a failure there would leave
+    // the test waiting with it.
+    let status = || live.command("herdr").args(["pane", "get", &agent]).output().ok()
+        .and_then(|o| field(&String::from_utf8_lossy(&o.stdout), "agent_status")).unwrap_or_default();
+    let within = |limit: Duration, ready: &dyn Fn() -> bool| {
+        let end = Instant::now() + limit;
+        while !ready() {
+            if Instant::now() >= end { return false; }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        true
+    };
+    // A request from the agent's pane. `meanwhile` looks at herdr while the popup waits,
+    // with the request's path; the popup is answered after it, and only then the test checks.
+    let ask = |answer: &str, meanwhile: &dyn Fn(&Path) -> bool| {
+        working();
+        std::thread::scope(|s| {
+            let asking = s.spawn(|| live.command("corral").env("HERDR_PANE_ID", &agent).args(["eval", "z <- 1"])
+                .stdin(Stdio::null()).output().unwrap());
+            let request = live.wait_popup(&[]);
+            let seen = meanwhile(&request);
+            live.answer_popup(&[], answer);
+            (asking.join().unwrap(), seen)
+        })
+    };
+    let shown = |_: &Path| within(Duration::from_secs(10), &|| status() == "blocked");
+    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &|| status() != "blocked"), "{what}: the agent still shown as waiting");
+    live.config(r#"{"agents":"ask","update_check":"off"}"#);
+    let (out, seen) = ask("run", &shown);
+    assert!(seen, "herdr didn't show the agent waiting while its request waited");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    given_back("run");
+    let (out, seen) = ask("refuse", &shown);
+    assert!(seen, "herdr didn't show the agent waiting while its request waited");
+    assert!(!out.status.success(), "a refused request ran");
+    given_back("refuse");
+
+    // The popup killed while it waits: it can't give the state back, and eval does once
+    // the question ends.
+    let (_, seen) = ask("refuse", &|request: &Path| {
+        if !shown(request) { return false; }
+        let name = request.file_name().unwrap().to_string_lossy().to_string();
+        let popup: Vec<String> = std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter(|e| std::fs::read(e.path().join("environ")).is_ok_and(|env| env.split(|b| *b == 0)
+                .any(|v| v.starts_with(b"CORRAL_REQUEST=") && v.ends_with(name.as_bytes()))))
+            .map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        if popup.is_empty() { return false; }
+        let _ = Command::new("kill").arg("-9").args(&popup).status();
+        std::thread::sleep(Duration::from_secs(1));
+        status() == "blocked"
+    });
+    assert!(seen, "the agent wasn't left shown as waiting after its popup was killed");
+    given_back("a killed popup");
+
+    live.config(r#"{"agents":"ask","update_check":"off","approval_notice":"off"}"#);
+    let (_, seen) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); status() == "blocked" });
+    assert!(!seen, "with approval_notice off, herdr showed the agent waiting");
+}
+
 /// An agent that runs its commands in a terminal of its own still can't loosen the
 /// harness by itself: from a pane herdr sees an agent in, it asks, and so it does from a
 /// Corral console's pane, where an agent's request runs. From your own terminal it doesn't.
