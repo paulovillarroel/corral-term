@@ -69,4 +69,5 @@ Corral's docs come with it. `corral --version` prints Corral's folder (`corral X
 | `themes.html` | Themes |
 | `install.html` | Installing, updating and uninstalling |
 | `troubleshooting.html` | Known problems and limits |
+| `concepts.html` | What Corral is made of and how the parts relate (in short: [concepts.md](concepts.md)) |
 | `performance.html`, `architecture.html`, `philosophy.html` | How fast it is, how it is built, and why it exists |

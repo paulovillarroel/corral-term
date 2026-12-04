@@ -1,0 +1,53 @@
+# Corral's concepts
+
+The model behind Corral, in short: what each part is, how the parts relate, which names you can build on, and where each thing is kept. The full page, with a diagram and links, is `site/docs/concepts.html` in Corral's folder (`corral --version` prints it), or https://corral-term.dev/docs/concepts.html.
+
+## The parts
+
+| Concept | What it is | How you reach it |
+|---|---|---|
+| herdr workspace | herdr's own space of tabs and panes. Corral keeps its state for each one by herdr's id. | herdr |
+| Layout | Corral's panes in a herdr tab labelled `corral`, at most one per workspace. | `corral layout`, `corral close` |
+| Panes | Agent (no label), `corral:script`, `corral:r` or `corral:python`, `corral:vars`, optional `corral:shell`. What isn't in view waits in a hidden tab, "corral (hidden)", and keeps running. | `corral toggle`, `corral switch` |
+| Console | A pane where R (on Ark by default) or Python (IPython through uv) runs with Corral on. One R and one Python per workspace; one in view. | `corral context --json` |
+| Session | One R or Python process with Corral on. Its folder, `~/.local/state/corral/sessions/<id>/`, holds `meta.json` and `vars.json`; the id is the pane's herdr id and the pid (`w1-p3-162502`). A new one after each restart; the folder goes when the console ends. | `corral context --json` (`session`) |
+| Sensitive session | A session marked stricter: every request asks, and output is never `full`. `corral_sensitive()`, or a project whose profile is `sensitive`. | `corral context --json` (`sensitive`) |
+| Language | Of a request: `r`, `python` or `sql`. SQL runs on DuckDB in the console in view; its result lands as `sql_result` or the `-- name:` given. | `corral eval --lang` |
+| Objects | What the session holds: name, kind (`data`, `value`, `function`, `plotobj`, `other`), class, preview, size. No preview for values that look like secrets. | `corral vars --json` |
+| Tables, plots | `View()` opens a table in the terminal viewer or Mirador; nothing is stored. Plots go to Mirador; you get each new one as a PNG. | `View()`, `corral eval --replace` |
+| Mirador | Corral's browser view for plots and tables, on `127.0.0.1` with a token. | `corral mirador --url` |
+| Checkpoint | A copy of a session's objects, packages and newest 30 plots; the next console in the same project gets them back after a crash. Removed when the user closes the console. | the `checkpoints` setting |
+| Script draft | A scratch file in the script pane, one per language, in the project's `.corral/`, deleted when the editor closes unless saved. | `corral script --read`, `--write`, `--save` |
+| Sending code | The user's keys and palette run code with `corral send`: no rules, no audit line. It refuses agents. | (not for you) |
+| Agent | You, or any program in a herdr pane that runs Corral's commands. herdr recognizes which agent is in a pane. | |
+| Request | Code you send with `corral eval` to one session. One queue per console. Exit codes: 0 ran, 1 error, 2 busy or out of time, 3 not allowed. | `corral eval`, `--check` |
+| Rules | Access (`agents`: `balanced`, `ask`, `on`, `off`) and output (`agent_output`: `full`, `review`, `structure`) for each session, from the global settings, the project's profile and the session's mark; the stricter wins. | `corral context --json` |
+| Security profile | A named pair of rules: `open`, `balanced`, `standard`, `sensitive`; any other mix is `custom`. A project folder can have its own, which only tightens. | `corral profile --json` |
+| Risk classifier | What `balanced` reads to decide: each finding has a kind (`deletes`, `files`, `system`, `network`, `packages`, `secrets`, `exports`…); high-risk ones ask, everyday ones are only noted. | the popup's reason, `corral audit --noted` |
+| Approval popup | The question to the user when the rules say a request asks: run, refuse, or refuse with a reason for you. No answer in 5 minutes: nothing runs. | |
+| Allowance | Overwriting files allowed for the rest of a session (the popup's `a`). | `corral context --json` (`allowed`) |
+| Audit log | One line per agent request: code, rules, decision (`ran`, `refused`, `not approved`, `blocked`, `not run`), why it asked, what was noted, how the data's shape changed. | `corral audit --json`, `--noted`, `--changes`, `--script` |
+| Settings | The user's choices in `~/.config/corral/config.json`. `agents`, `agent_output`, `audit_days` and the profiles are the user's controls over you. | `corral config` |
+| Palette | Everything the user can do, with ids `herdr:<action>` and `editor:<action>` and their keys. | `corral keys --json` |
+
+## Relations
+
+- A herdr workspace holds at most one layout; a layout arranges the agent, script, console and variables panes, and keeps one script draft per language.
+- A console runs one session at a time; a session holds objects and plots and has at most one checkpoint.
+- An agent sends any number of requests; each runs in exactly one session, queued per console.
+- The global settings, the project's profile and the session's mark make one set of rules per session; the rules judge every request, before it runs and again where the session ended up.
+- A request may wait in one approval popup, and is recorded as one audit line.
+
+## What you can rely on
+
+Stable: the commands and options (`corral --help`), `corral eval`'s exit codes, the JSON of `context`, `vars`, `profile`, `keys` and `audit`, the settings and their values, the profile names, the pane labels, the palette ids, `corral_sensitive()`, `View()`, `sql_result`, `-- name:`.
+
+Internal, and can change between versions: commands that start with `_`, the files of a request, `layout.json`, `sizes.json`, `drafts.json`, the checkpoints and the other state files. Read them only to understand Corral; never write them. Use the commands.
+
+## Where things are kept
+
+- `~/.local/state/corral/`: `sessions/`, `checkpoints/`, `audit.jsonl`, `layout.json`, `sizes.json`, `drafts.json`, `history-r.jsonl`, Mirador's files, `requests/` (setting requests waiting for the user), Ark's files, and the installer's records.
+- `~/.local/share/corral/`: Ark and Corral's copies of Fresh, DuckDB and Air (`tools/`).
+- `~/.local/share/corral-term/` (or `CORRAL_DIR`): Corral itself, with these docs in `site/docs/`.
+- `~/.config/corral/`: `config.json` and `palette.json`.
+- The project's `.corral/`: the script drafts.
