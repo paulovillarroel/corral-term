@@ -12,7 +12,7 @@ Read them whenever it helps to answer. Change one only when the user asks, and t
 | `start` | `r`, `python` | The console a new layout starts with, and its draft's language. |
 | `agents` | `balanced` (the default), `ask`, `on`, `off` | What agents may do with `corral eval`: `balanced` asks the user only for high-risk code (deleting files or changing ones from before the session, system commands, the network, packages, credentials, code Corral can't see) and notes everyday steps in the audit log. Never change it yourself (below). |
 | `agent_output` | `full`, `review`, `structure` | What an agent gets back. Never change it yourself (below). |
-| `approval_notice` | `on` (the default), `off` | Whether a request that waits for the user's answer marks the agent in herdr's sidebar as needing them, and after 10 s gets a notice in herdr and on their desktop, without the code. |
+| `approval_notice` | `on` (the default), `off` | Whether a request that waits for the user's answer names the agent in herdr's sidebar as needing them ("claude · needs you"), and after 10 s gets a notice in herdr and on their desktop, without the code. |
 | `audit_days` | `90`, a number of days, `forever` | How long the audit log keeps each agent request. Never change it yourself (below). |
 | `agent` | a command (`claude`) | The agent a new layout runs in its agent pane. |
 | `r_console` | `ark`, `r`, or a command | The R console: Ark, plain R, or the user's own command. Consoles opened afterwards. |
