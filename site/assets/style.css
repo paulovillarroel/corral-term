@@ -459,18 +459,42 @@ kbd {
 /* The demo video brings its own window, so it needs no frame around it. */
 .hero-video { margin: 0; border-radius: 12px; overflow: hidden; background: #17191d; box-shadow: 0 0 0 1px var(--line), 0 30px 80px rgba(0, 0, 0, 0.35); }
 .hero-video video { display: block; width: 100%; height: auto; }
-/* The herding dog, perched on the video's top right corner; the room it needs
-   above the video is padding, so the grid keeps it in the hero. */
-.hero-shot { position: relative; padding-top: 150px; }
-.hero-mascot { position: absolute; z-index: 2; top: 0; right: -12px; width: 210px; height: auto; pointer-events: none; filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.35)); }
-/* On one column it sits further in, so the bandana clears the video's speed badge. */
+/* The herding dog peeks over the video's top edge: its head behind the video, its paws
+   on the edge in front of it. The three pictures share one box; the edge falls at
+   86.5% of its height, so the room above the video (padding) is 83.4% of its width. */
+.hero-shot { --mw: 190px; position: relative; padding-top: calc(var(--mw) * 0.834); }
+.hero-video { position: relative; z-index: 1; }
+.mascot { position: absolute; top: 0; right: 9%; width: var(--mw); aspect-ratio: 420 / 405; pointer-events: none; }
+/* While a picture loads, some browsers show its alt text in its place. */
+.mascot img { position: absolute; inset: 0; width: 100%; height: auto; color: transparent; }
+.m-head { position: absolute; inset: 0; z-index: 0; }
+.m-tilt, .m-look { position: absolute; inset: 0; transform-origin: 50% 78%; }
+.m-paws { z-index: 2; filter: drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4)); }
+.m-blink { opacity: 0; }
+/* It comes up from behind the video once its pictures are in, rests its paws on the
+   edge, blinks now and then, and tilts its head at the video, more when you point at it. */
+@media (prefers-reduced-motion: no-preference) {
+  .mascot.wait .m-head { transform: translateY(92%); }
+  .mascot.wait .m-paws { opacity: 0; }
+  .mascot.awake .m-head { animation: m-rise 0.9s cubic-bezier(0.2, 0.8, 0.3, 1) 0.1s both; }
+  .mascot.awake .m-paws { animation: m-paws 0.4s cubic-bezier(0.3, 1.5, 0.5, 1) 0.65s both; }
+  .mascot.awake .m-blink { animation: m-blink 5.2s linear 1.6s infinite; }
+  .mascot.awake .m-look { animation: m-look 12s ease-in-out 3.5s infinite; }
+  .m-tilt { transition: transform 0.45s cubic-bezier(0.3, 1.4, 0.5, 1); }
+  .hero-shot:has(.hero-video:hover) .m-tilt { transform: rotate(-9deg); }
+}
+@keyframes m-rise { 0% { transform: translateY(92%); } 75% { transform: translateY(-2.5%); } 100% { transform: translateY(0); } }
+@keyframes m-paws { 0% { opacity: 0; transform: translateY(-9%); } 40% { opacity: 1; } 100% { opacity: 1; transform: translateY(0); } }
+@keyframes m-blink { 0%, 95% { opacity: 0; } 95.8%, 97.6% { opacity: 1; } 98.4%, 100% { opacity: 0; } }
+@keyframes m-look { 0%, 62% { transform: rotate(0); } 68%, 80% { transform: rotate(7deg); } 86%, 100% { transform: rotate(0); } }
+/* On one column it sits further in, so a paw stays clear of the video's speed badge. */
 @media (max-width: 1100px) {
-  .hero-shot { padding-top: 127px; }
-  .hero-mascot { width: 170px; right: 24px; }
+  .hero-shot { --mw: 160px; }
+  .mascot { right: 12%; }
 }
 @media (max-width: 640px) {
-  .hero-shot { padding-top: 80px; }
-  .hero-mascot { width: 110px; right: 8px; }
+  .hero-shot { --mw: 104px; }
+  .mascot { right: 11%; }
 }
 .shot-caption a { color: var(--text); }
 .points { list-style: none; margin: 28px 0 0; padding: 0; }
