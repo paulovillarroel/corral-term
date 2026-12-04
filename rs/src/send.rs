@@ -9,13 +9,14 @@ use crate::json::Value;
 use std::io::{IsTerminal, Read};
 
 fn usage() -> &'static str {
-    tr("usage: corral send [--lang r|python|sql] [--source] [--name FILE] [--clipboard] [CODE…]",
-       "uso: corral send [--lang r|python|sql] [--source] [--name ARCHIVO] [--clipboard] [CÓDIGO…]")
+    tr("usage: corral send [--lang r|python|sql] [--in r|python] [--connection NAME] [--source] [--name FILE] [--clipboard] [CODE…]",
+       "uso: corral send [--lang r|python|sql] [--in r|python] [--connection NOMBRE] [--source] [--name ARCHIVO] [--clipboard] [CÓDIGO…]")
 }
 
 pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
     let mut parts: Vec<String> = Vec::new();
     let (mut lang, mut source, mut name, mut clipboard) = (None::<String>, false, None::<String>, false);
+    let (mut connection, mut within) = (None::<String>, None::<String>);
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -28,6 +29,8 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
             "--lang" => lang = it.next().cloned(),
             "--source" => source = true,
             "--name" => name = it.next().cloned(),
+            "--connection" => connection = it.next().cloned(),
+            "--in" => within = it.next().cloned(),
             "--clipboard" => clipboard = true,
             "-h" | "--help" => {
                 println!("{}", usage());
@@ -42,6 +45,12 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
         }
     }
     if lang.as_deref().is_some_and(|l| l != "r" && l != "python" && l != "sql") {
+        return Err(usage().into());
+    }
+    // Where SQL runs: the console in view, or the one --in names (a document's {sql} chunk
+    // runs where knitr runs it); on a connection of the session ({sql connection=db}), in R.
+    if ((connection.is_some() || within.is_some()) && lang.as_deref() != Some("sql"))
+        || within.as_deref().is_some_and(|w| w != "r" && w != "python") {
         return Err(usage().into());
     }
 
@@ -92,10 +101,19 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
     let ws = env::current_workspace();
     let panes = herdr::panes(ws.as_deref())?;
     let current = env::active_lang(ws.as_deref(), &panes);
-    // SQL runs in the console in view, R or Python, as a corral_sql() call; a whole
-    // .sql file too, as one call.
-    let (lang, text, source) = match lang.as_deref() {
-        Some("sql") => (Some(current.clone()), console::sql_call(&current, &text), false),
+    // SQL runs in the console in view, R or Python (or the one --in names), as a
+    // corral_sql() call; a whole .sql file too, as one call.
+    let (lang, text, source) = match (lang.as_deref(), connection.as_deref()) {
+        (Some("sql"), Some(con)) => {
+            let call = console::sql_call_on(&text, con)
+                .ok_or_else(|| trf!("{con} isn't the name of a connection in R", "{con} no es el nombre de una conexión en R"))?;
+            (Some("r".to_string()), call, false)
+        }
+        (Some("sql"), None) => {
+            let console = within.clone().unwrap_or_else(|| current.clone());
+            let call = console::sql_call(&console, &text);
+            (Some(console), call, false)
+        }
         _ => (lang, text, source),
     };
     let lang = lang.unwrap_or_else(|| current.clone());

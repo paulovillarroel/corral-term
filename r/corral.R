@@ -967,15 +967,18 @@ local({
     paste(trimws(msg, "right"), collapse = "\n")
   }
 
-  env$corral_sql <- function(query, name = NULL) {
-    con <- sql_connection()
+  # `con`: a DBI connection of the session to run the SQL on instead, as knitr runs a
+  # document's {sql connection=db} chunk: its tables, not the session's data frames.
+  env$corral_sql <- function(query, name = NULL, con = NULL) {
+    own <- is.null(con)
+    if (own) con <- sql_connection()
     statements <- sql_statements(paste(query, collapse = "\n"))
     if (!length(statements)) return(invisible(NULL))
     t0 <- proc.time()[["elapsed"]]
     last <- NULL
     last_name <- NULL
     for (s in statements) {
-      sql_register(con, s)
+      if (own) sql_register(con, s)
       # The error is raised out here, so the console's trace shows corral_sql() only.
       failed <- tryCatch({
         if (sql_is_query(s)) {

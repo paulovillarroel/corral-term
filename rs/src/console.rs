@@ -199,6 +199,19 @@ pub fn sql_call(lang: &str, sql: &str) -> String {
     format!("corral_sql(r\"{dashes}({sql}){dashes}\")")
 }
 
+/// SQL run in R on one of the session's DBI connections, by its name, as knitr runs a
+/// document's {sql connection=db} chunk; None when the name isn't an R name.
+pub fn sql_call_on(sql: &str, connection: &str) -> Option<String> {
+    let mut chars = connection.chars();
+    let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '.');
+    let digit_after_dot = connection.starts_with('.') && connection[1..].starts_with(|c: char| c.is_ascii_digit());
+    if !starts || digit_after_dot || !chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+        return None;
+    }
+    let call = sql_call("r", sql);
+    Some(format!("{}, con = {connection})", &call[..call.len() - 1]))
+}
+
 /// How a pane starts its console: `corral _console <lang>`.
 /// What the Python console runs with, on top of the project's own packages (a
 /// version the project pins wins): IPython; cloudpickle, which keeps functions
@@ -471,5 +484,11 @@ mod tests {
         assert_eq!(sql_call("python", r#"SELECT "x""#), "corral_sql(r\"\"\"SELECT \"x\"\n\"\"\")");
         assert_eq!(sql_call("python", "SELECT 1"), "corral_sql(r\"\"\"SELECT 1\"\"\")");
         assert_eq!(sql_call("python", r#"SELECT '"""' AS q"#), r#"corral_sql("SELECT '\"\"\"' AS q")"#);
+        // On a connection of the session, by its name; anything else isn't a name.
+        assert_eq!(sql_call_on("SELECT 1", "db").as_deref(), Some(r#"corral_sql(r"(SELECT 1)", con = db)"#));
+        assert_eq!(sql_call_on("SELECT 1", ".con_2").as_deref(), Some(r#"corral_sql(r"(SELECT 1)", con = .con_2)"#));
+        for bad in ["", "1db", ".2x", "db)); unlink('x'", "db name", "_db"] {
+            assert_eq!(sql_call_on("SELECT 1", bad), None, "{bad:?}");
+        }
     }
 }
