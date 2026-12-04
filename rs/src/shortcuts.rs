@@ -366,9 +366,9 @@ fn on_enter(e: &Entry) -> Option<OnEnter> {
 }
 
 /// A key as the palette shows it, named as herdr's send-keys takes it: ↑ is up, F5 is f5,
-/// and a range (1–5) its first key. A letter keeps its case (G is shift+g). None for the
-/// keys send-keys doesn't take (herdr 0.7: page up and down, home, end): the palette then
-/// says where the key works.
+/// the editor's backtab is shift+tab, and a range (1–5) its first key. A letter keeps its
+/// case (G is shift+g). None for the keys send-keys doesn't take (page up and down, home,
+/// end, delete, insert): the palette then says where the key works.
 fn herdr_name(key: &str) -> Option<String> {
     let key = key.split('–').next().unwrap_or(key);
     let named = match key {
@@ -379,11 +379,21 @@ fn herdr_name(key: &str) -> Option<String> {
         k => k,
     };
     let (mods, last) = named.rsplit_once('+').filter(|(mods, _)| !mods.is_empty()).unwrap_or(("", named));
-    if matches!(last, "pgup" | "pgdn" | "pageup" | "pagedown" | "home" | "end") {
+    if matches!(last, "pgup" | "pgdn" | "pageup" | "pagedown" | "home" | "end" | "delete" | "insert") {
         return None;
     }
-    let last = if last.len() > 1 && last.starts_with('F') && last[1..].chars().all(|c| c.is_ascii_digit()) { last.to_lowercase() } else { last.to_string() };
-    Some(if mods.is_empty() { last } else { format!("{}+{last}", mods.to_lowercase()) })
+    let mut mods = mods.to_lowercase();
+    let last = match last {
+        "backtab" => {
+            if !mods.split('+').any(|m| m == "shift") {
+                mods = if mods.is_empty() { "shift".into() } else { format!("{mods}+shift") };
+            }
+            "tab".to_string()
+        }
+        f if f.len() > 1 && f.starts_with('F') && f[1..].chars().all(|c| c.is_ascii_digit()) => f.to_lowercase(),
+        k => k.to_string(),
+    };
+    Some(if mods.is_empty() { last } else { format!("{mods}+{last}") })
 }
 
 /// The pane with `label` in this workspace, by its id.
@@ -1385,10 +1395,11 @@ mod tests {
         assert_eq!(on_enter(&e("table:3", &["s"])), Some(OnEnter::Open("vars")));
         assert_eq!(on_enter(&e("herdr:help", &["ctrl+b ?"])), None);
         assert_eq!(on_enter(&e("profile-custom", &[])), None);
-        for (shown, named) in [("1–5", "1"), ("G", "G"), ("F12", "f12"), ("ctrl+F5", "ctrl+f5"), ("alt+enter", "alt+enter"), ("esc", "esc"), ("/", "/"), ("ctrl+/", "ctrl+/")] {
+        for (shown, named) in [("1–5", "1"), ("G", "G"), ("F12", "f12"), ("ctrl+F5", "ctrl+f5"), ("alt+enter", "alt+enter"), ("esc", "esc"), ("/", "/"),
+                               ("ctrl+/", "ctrl+/"), ("backtab", "shift+tab"), ("alt+backtab", "alt+shift+tab"), ("shift+backtab", "shift+tab")] {
             assert_eq!(herdr_name(shown).as_deref(), Some(named));
         }
-        for shown in ["pgdn", "pgup", "home", "ctrl+end"] {
+        for shown in ["pgdn", "pgup", "home", "ctrl+end", "pageup", "delete", "alt+insert"] {
             assert_eq!(herdr_name(shown), None, "send-keys doesn't take {shown}");
         }
         // Every key the palette lists for the editor, the console and the variables pane
