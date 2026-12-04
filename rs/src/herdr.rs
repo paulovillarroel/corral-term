@@ -64,22 +64,22 @@ pub fn agent_in(pane: &str) -> Option<String> {
         .and_then(|p| p.get("agent").str().map(String::from))
 }
 
-/// The source Corral reports an agent's state under, apart from the agent's own reports.
-const WAITING_SOURCE: &str = "corral";
+/// The source Corral names an agent as waiting under, apart from the pane titles it
+/// reports as "corral".
+const WAITING_SOURCE: &str = "corral:waiting";
 
-/// Show the agent in `pane` as waiting for the person: herdr's "blocked", the state an
-/// agent's own question has, so the sidebar marks it as needing you, and herdr plays its
-/// sound when that workspace isn't the one in view. herdr keeps this state over what it
-/// reads on the screen until `stop_waiting`.
-pub fn report_waiting(pane: &str, agent: &str, message: &str) -> Result<(), String> {
-    call("pane.report_agent", obj(vec![("pane_id", pane.into()), ("source", WAITING_SOURCE.into()), ("agent", agent.into()),
-                                       ("state", "blocked".into()), ("message", message.into())])).map(|_| ())
+/// Name the agent in `pane` as waiting for the person in herdr's sidebar (`label`,
+/// "claude · needs you"), while `agent` is the one in that pane. Display only: the
+/// agent's state (working, blocked…) stays herdr's, which an agent's herdr integration
+/// owns, Claude Code's included, so herdr takes no state from anyone else.
+pub fn show_waiting(pane: &str, agent: &str, label: &str) -> Result<(), String> {
+    call("pane.report_metadata", obj(vec![("pane_id", pane.into()), ("source", WAITING_SOURCE.into()), ("agent", agent.into()),
+                                          ("display_agent", label.into())])).map(|_| ())
 }
 
-/// Give the agent's state back to herdr, which reads it from the screen again (or from
-/// the agent's own reports). Harmless when nothing was reported.
-pub fn stop_waiting(pane: &str, agent: &str) -> Result<(), String> {
-    call("pane.release_agent", obj(vec![("pane_id", pane.into()), ("source", WAITING_SOURCE.into()), ("agent", agent.into())])).map(|_| ())
+/// Take back the name `show_waiting` gave. Harmless when there is none.
+pub fn stop_waiting(pane: &str) -> Result<(), String> {
+    call("pane.report_metadata", obj(vec![("pane_id", pane.into()), ("source", WAITING_SOURCE.into()), ("clear_display_agent", true.into())])).map(|_| ())
 }
 
 pub fn tab_id(p: &Value) -> &str {

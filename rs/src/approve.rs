@@ -119,54 +119,64 @@ fn who(pane: Option<&str>, agent: Option<&str>) -> String {
     trf!("{name} · pane {pane}", "{name} · panel {pane}")
 }
 
-/// The agent that asked, shown in herdr as waiting for you while its question is on
-/// screen: herdr's sidebar marks it as needing you. Not with `approval_notice off`, which
-/// leaves only the popup. A file next to the request names the pane and the agent, so
-/// `corral eval` gives the state back if this popup ends without doing so.
+/// The agent that asked, named in herdr's sidebar as needing you while its question is on
+/// screen ("claude · needs you"). Not with `approval_notice off`, which leaves only the
+/// popup. A file next to the request names the pane, so `corral eval` takes the name back
+/// if this popup ends without doing so.
 struct Waiting {
     mark: PathBuf,
     pane: String,
-    agent: String,
 }
 
 impl Waiting {
-    fn start(req: &Path, pane: Option<&str>, agent: Option<&str>) -> Option<Waiting> {
-        let (pane, agent) = (pane?, agent?);
+    fn start(req: &Path, pane: &str, agent: &str) -> Option<Waiting> {
         if !crate::eval::notices_on() {
             return None;
         }
         let mark = waiting_mark(req);
-        // The mark first: if this popup stops right after the report, eval still finds it.
-        std::fs::write(&mark, format!("{pane}\n{agent}\n")).ok()?;
-        // Kept when herdr answers with an error too: it may have taken the report before
-        // its reply was lost, and giving back what it didn't take is harmless.
-        let _ = crate::herdr::report_waiting(pane, agent, tr("waiting for your answer in Corral", "esperando tu respuesta en Corral"));
-        Some(Waiting { mark, pane: pane.to_string(), agent: agent.to_string() })
+        // The mark first: if this popup stops right after naming the agent, eval still finds it.
+        std::fs::write(&mark, format!("{pane}\n")).ok()?;
+        // Kept when herdr answers with an error too: it may have taken the name before its
+        // reply was lost, and taking back a name it doesn't have is harmless.
+        let _ = crate::herdr::show_waiting(pane, agent, &trf!("{agent} · needs you", "{agent} · te necesita"));
+        Some(Waiting { mark, pane: pane.to_string() })
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        // The mark stays when herdr didn't take the state back, so eval tries again.
-        if crate::herdr::stop_waiting(&self.pane, &self.agent).is_ok() {
+        // The mark stays when herdr didn't take the name back, so eval tries again.
+        if crate::herdr::stop_waiting(&self.pane).is_ok() {
             let _ = std::fs::remove_file(&self.mark);
         }
     }
 }
 
-/// The file that says a request's agent is shown as waiting, next to the request.
+/// A `Waiting` started in its own thread, so the popup shows its question and reads keys
+/// without waiting on herdr. When the popup ends, the thread is waited for first, so the
+/// name is never given after it was taken back.
+struct Background(Option<std::thread::JoinHandle<Option<Waiting>>>);
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The file that says a request's agent is named as waiting, next to the request.
 fn waiting_mark(req: &Path) -> PathBuf {
     req.with_extension("waiting")
 }
 
-/// Give herdr back the state a popup reported for `req`, if its mark is still there: the
+/// Take back the name a popup gave the agent for `req`, if its mark is still there: the
 /// popup ended without doing so (closed or stopped). Nothing when there is no mark.
 pub(crate) fn stop_waiting_for(req: &Path) {
     let mark = waiting_mark(req);
     let Ok(text) = std::fs::read_to_string(&mark) else { return };
-    let mut lines = text.lines();
-    if let (Some(pane), Some(agent)) = (lines.next(), lines.next()) {
-        let _ = crate::herdr::stop_waiting(pane, agent);
+    if let Some(pane) = text.lines().next() {
+        let _ = crate::herdr::stop_waiting(pane);
     }
     let _ = std::fs::remove_file(&mark);
 }
@@ -187,8 +197,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         _ => "R",
     };
     let agent_pane = r.get("agent_pane").str();
-    // The agent herdr sees in that pane, looked up once: the popup names it, and herdr
-    // shows it as waiting.
+    // The agent herdr sees in that pane, looked up once: the popup names it, and so does
+    // herdr's sidebar while the question waits.
     let agent_name = agent_pane.and_then(crate::herdr::agent_in);
     let agent = who(agent_pane, agent_name.as_deref());
     // What goes on screen: the code to approve, the result to review, or the setting.
@@ -248,9 +258,11 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         let _ = answer(false);
         return Err(tr("no terminal to ask in", "no hay una terminal donde preguntar").into());
     };
-    // While the question is on screen, herdr shows the agent that asked as waiting for you;
-    // reported after the first frame, so the question never waits on herdr to show.
-    let waiting = std::cell::OnceCell::new();
+    // While the question is on screen, herdr's sidebar names the agent that asked as needing you.
+    let _waiting = Background(agent_pane.zip(agent_name.clone()).map(|(pane, agent)| {
+        let (req, pane) = (req.clone(), pane.to_string());
+        std::thread::spawn(move || Waiting::start(&req, &pane, &agent))
+    }));
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn: (usize, usize, usize, Option<String>, Option<String>) = (0, 0, usize::MAX, None, None);
@@ -360,7 +372,6 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             }
             out(&f);
         }
-        waiting.get_or_init(|| Waiting::start(&req, agent_pane, agent_name.as_deref()));
         let Some(key) = scr.key(500) else {
             if decision.exists() {
                 return Ok(()); // answered or expired: nothing left to ask
