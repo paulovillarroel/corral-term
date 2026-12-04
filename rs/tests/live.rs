@@ -2716,8 +2716,10 @@ fn the_palette_offers_the_version_an_update_replaced() {
     assert!(actions.contains("update-previous"), "{actions}");
     live.config(r#"{"update_check":"off"}"#);
     assert!(!live.run("corral", &["keys", "--json"]).contains("herdr:update-previous"), "nothing to go back to");
+    // The record an update leaves: the running version, and the older one it replaced.
     std::fs::create_dir_all(live.dir.join("state/corral")).unwrap();
-    std::fs::write(live.dir.join("state/corral/install.json"), r#"{"version":"0.3.9","updated_from":"0.3.8","in_place":false}"#).unwrap();
+    let record = format!(r#"{{"version":"{}","updated_from":"0.3.8","in_place":false}}"#, env!("CARGO_PKG_VERSION"));
+    std::fs::write(live.dir.join("state/corral/install.json"), record).unwrap();
     let json = live.run("corral", &["keys", "--json"]);
     assert!(json.contains("back to Corral 0.3.8"), "{json}");
 }
