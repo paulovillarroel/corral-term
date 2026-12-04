@@ -15,7 +15,7 @@ R is the default. Add `--lang python` to every command for Python. Running code 
 test "${HERDR_ENV:-}" = 1 && corral context --json
 ```
 
-One call, nothing started: for each console (`consoles.r`, `consoles.python`) whether it is `running`, its `session`, `version`, `cwd`, whether it is `showing`, and whether SQL works there (`sql`); and the rules the user set, as they apply to that session: `access` (`on` runs, `balanced` runs but waits for their approval when the code is risky, `ask` waits for their approval for every request, `off` runs nothing) and `output` (`full`, `review` or `structure`), stricter when it is `sensitive`, and the `profile` they match (`open`, `balanced`, `standard`, `sensitive`; a project can have its own, and the stricter wins). `agents` gives the rules for a console not started yet. Plan around them: with `balanced`, keep risky steps (writing files, installing, dropping or imputing data) in requests of their own, so the user approves just those; with `ask`, put related code in one request; with `structure`, work from shapes; with `off`, ask the user to run it. (`corral eval --check [--lang python]` still answers for one console.)
+One call, nothing started: for each console (`consoles.r`, `consoles.python`) whether it is `running`, its `session`, `version`, `cwd`, whether it is `showing`, and whether SQL works there (`sql`); and the rules the user set, as they apply to that session: `access` (`on` runs, `balanced` runs but waits for their approval when the code is risky, `ask` waits for their approval for every request, `off` runs nothing) and `output` (`full`, `review` or `structure`), stricter when it is `sensitive`, and the `profile` they match (`open`, `balanced`, `standard`, `sensitive`; a project can have its own, and the stricter wins). `agents` gives the rules for a console not started yet. Plan around them: with `balanced`, keep high-risk steps (deleting or overwriting files, installing packages, the network) in requests of their own, so the user approves just those; with `ask`, put related code in one request; with `structure`, work from shapes; with `off`, ask the user to run it. (`corral eval --check [--lang python]` still answers for one console.)
 
 For R, `running: false` means there is no console, or R runs there without Corral active (Corral is opt-in per R session): tell the user they can open one with `ctrl+b a` or by typing `corral` in a terminal (workspace layout), or activate Corral in an existing R pane with `ctrl+b m` (or `corral_activate()` in that R). For Python, no console yet is normal (`starts_on_request`): `corral eval --lang python` starts it. Fall back to `Rscript` or a separate Python only if the user agrees.
 
@@ -67,6 +67,7 @@ Exit codes:
 | 0 | Ran without errors. |
 | 1 | Error. The message is the last line; in R execution stopped at the failing expression, in Python the traceback shows where. Earlier statements already ran. |
 | 2 | Console busy past `--wait-idle`, a half-typed line in the console, or `--timeout` reached (the code may still be running). |
+| 3 | Nothing ran: the user's rules don't allow it, or the user refused it or didn't answer in time. |
 
 ## Plots
 
@@ -108,7 +109,7 @@ Don't save the scratch file on your own initiative; it is temporary on purpose.
 
 ## Panes, shortcuts, settings and docs
 
-When the user asks to rearrange the Corral panes, or to see or change a keyboard shortcut, read [reference/panes-and-shortcuts.md](reference/panes-and-shortcuts.md) first. For a setting, a command's options or any question about how Corral works, read [reference/settings-and-docs.md](reference/settings-and-docs.md): it lists the settings, the R and Python versions the consoles run (rig, uv), which settings you must never change (`agents`, `agent_output`, the profiles), and where Corral's docs are. The essentials:
+When the user asks to rearrange the Corral panes, or to see or change a keyboard shortcut, read [reference/panes-and-shortcuts.md](reference/panes-and-shortcuts.md) first. To understand what Corral is made of (layout, panes, consoles, sessions, requests, rules, the audit log) and which of its names are stable, read [reference/concepts.md](reference/concepts.md). For a setting, a command's options or any question about how Corral works, read [reference/settings-and-docs.md](reference/settings-and-docs.md): it lists the settings, the R and Python versions the consoles run (rig, uv), which settings you must never change (`agents`, `agent_output`, the profiles), and where Corral's docs are. The essentials:
 
 ```bash
 corral toggle script            # the right column shows: script (agent, if focused on code), console or both

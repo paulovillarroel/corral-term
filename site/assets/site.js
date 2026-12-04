@@ -32,6 +32,7 @@ const NAV = [
     ["config.html", "Configuration"],
   ]],
   ["Reference", [
+    ["concepts.html", "Concepts"],
     ["architecture.html", "Architecture"],
     ["commands.html", "Commands"],
     ["performance.html", "Performance"],

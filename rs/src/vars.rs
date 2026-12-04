@@ -167,6 +167,8 @@ struct Viewer {
     border: Border,
     /// The details are in the agent pane's border, so the header leaves them out.
     bordered: bool,
+    /// The script pane's border, with the git branch, as herdr took it from this pane.
+    script_border: Border,
 }
 
 /// What came of asking herdr to set or clear a title.
@@ -362,11 +364,75 @@ fn border_title(agent: Option<&str>, profile: &str, meta: &Value, folder: &str) 
     as_herdr_keeps(&title)
 }
 
+/// Where a repository's HEAD points: a branch, or a commit when it is on none.
+#[derive(Debug, PartialEq)]
+enum Head {
+    Branch(String),
+    Detached(String),
+}
+
+/// HEAD of the repository that holds `folder`, the nearest `.git` above it as git finds
+/// it: a folder, or the file a worktree or submodule has, naming the folder that is.
+/// Read from the files, without running git, so asking every second costs nothing.
+fn git_head(folder: &Path) -> Option<Head> {
+    let mut dir = Some(folder);
+    while let Some(d) = dir {
+        let dot = d.join(".git");
+        if let Ok(meta) = std::fs::metadata(&dot) {
+            let git_dir = if meta.is_dir() {
+                dot
+            } else {
+                let text = small_text(&dot)?;
+                let named = Path::new(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+                if named.is_absolute() { named.to_path_buf() } else { d.join(named) }
+            };
+            return head_of(&small_text(&git_dir.join("HEAD"))?);
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// A small, regular file's text. Git's HEAD and a worktree's `.git` file are one line,
+/// so anything else in their place (a FIFO that would never return, a huge file) is
+/// left unread instead of holding up the pane.
+fn small_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // At most one byte past the limit, also if the file grew since its size was read.
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(4097).read_to_string(&mut text).ok()?;
+    (text.len() <= 4096).then_some(text)
+}
+
+/// What a HEAD file says: "ref: refs/heads/main" is the branch main; a commit's hash, no
+/// branch (shown by its first seven characters, as git does).
+fn head_of(text: &str) -> Option<Head> {
+    let text = text.trim();
+    if let Some(r) = text.strip_prefix("ref:") {
+        let r = r.trim();
+        let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+        return (!name.is_empty()).then(|| Head::Branch(name.to_string()));
+    }
+    (text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit())).then(|| Head::Detached(text[..7].to_string()))
+}
+
+/// The script pane's border: what it is and the branch, which herdr shows in place of the
+/// pane's name.
+fn script_title(head: &Head) -> String {
+    as_herdr_keeps(&match head {
+        Head::Branch(b) => trf!("script · branch: {}", "script · rama: {}", clean(b)),
+        Head::Detached(c) => trf!("script · no branch, at commit {c}", "script · sin rama, en el commit {c}"),
+    })
+}
+
 /// Closing the variables pane takes its details out of the agent's border, which shows
 /// the agent's name again.
 impl Drop for Viewer {
     fn drop(&mut self) {
-        for pane in self.border.all() {
+        for pane in self.border.all().into_iter().chain(self.script_border.all()) {
             let _ = ask_herdr(&pane, None);
         }
     }
@@ -448,7 +514,27 @@ impl Viewer {
         let shown = want.as_ref().and_then(|(pane, _)| self.panes.iter().find(|p| herdr::pane_id(p) == pane))
             .and_then(|p| p.get("title").str()).map(String::from);
         self.bordered = self.border.step(want.as_ref(), shown.as_deref(), &mut ask_herdr);
+        // The script's border, with the branch: the header never shows it, so it changes
+        // nothing here.
+        // Where herdr can't title panes, the repository isn't read at all.
+        let want = if self.script_border.no_titles { None } else { self.wanted_script_title() };
+        let shown = want.as_ref().and_then(|(pane, _)| self.panes.iter().find(|p| herdr::pane_id(p) == pane))
+            .and_then(|p| p.get("title").str()).map(String::from);
+        self.script_border.step(want.as_ref(), shown.as_deref(), &mut ask_herdr);
         before != self.bordered
+    }
+
+    /// The script pane of this workspace and what its border says: the git branch of the
+    /// folder it was opened in, read from the repository each second, so a branch changed
+    /// anywhere (a shell, the agent) shows within a second. Outside a repository, None:
+    /// herdr shows the pane's name again.
+    fn wanted_script_title(&self) -> Option<Title> {
+        if !self.follow {
+            return None;
+        }
+        let pane = herdr::labeled(&self.panes, "corral:script")?;
+        let folder = pane.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok())?;
+        Some((herdr::pane_id(pane).to_string(), script_title(&git_head(&folder)?)))
     }
 
     /// The agent pane of this workspace and what its border should say, when there is one
@@ -733,7 +819,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         tab_spans: Vec::new(), row_items: Vec::new(), colors: Colors::load(), theme_asked: None,
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
         settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(),
-        border: Border::default(), bordered: false,
+        border: Border::default(), bordered: false, script_border: Border::default(),
     };
     v.load();
     v.profile = v.current_profile();
@@ -746,6 +832,54 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
     let mut spanish = crate::i18n::es();
     let mut dirty = false;
     loop {
+        // Once a second, also while keys arrive (a held arrow key): what other processes
+        // change, such as the data, the profile or a branch, still reaches the pane. It
+        // runs before the next key is read, never between reading a key and handling it,
+        // so Enter opens the object that was selected on the list shown.
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            let loaded = v.load();
+            let mut changed = loaded;
+            changed |= v.palette_changed();
+            // The profile follows a change at once: the settings (a profile, from the
+            // palette or corral profile) or the session (it moved, or was marked sensitive).
+            let settings = mtime(&crate::theme::corral_config_file());
+            if loaded || settings != v.settings_seen {
+                v.settings_seen = settings;
+                let profile = v.current_profile();
+                changed |= profile != v.profile;
+                v.profile = profile;
+            }
+            // The language switched (corral config language): draw in the new one.
+            if crate::i18n::es() != spanish {
+                spanish = !spanish;
+                changed = true;
+            }
+            // A newer Corral (found once a day) or one just installed: three small
+            // files, read every 10 s.
+            if v.newer_at.elapsed() >= Duration::from_secs(10) {
+                v.newer_at = Instant::now();
+                let newer = crate::install::newer_version();
+                changed |= newer != v.newer;
+                v.newer = newer;
+                let remind = crate::install::check_reminder();
+                changed |= remind != v.remind;
+                v.remind = remind;
+                // The profile too, for what the settings' file doesn't show (the session's
+                // folder, from the process itself).
+                let profile = v.current_profile();
+                changed |= profile != v.profile;
+                v.profile = profile;
+            }
+            changed |= v.update_title();
+            if changed {
+                if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
+                    v.tab = v.first_useful_tab();
+                }
+                v.sel = v.sel.min(v.in_tab(v.tab).len().saturating_sub(1));
+                v.render(&scr);
+            }
+        }
         // Draw once the input that already arrived is handled: a burst of wheel
         // events or key repeat must not queue a redraw (and a query) for each one.
         if dirty && !scr.has_input() {
@@ -757,53 +891,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
             size = scr.size();
             v.render(&scr);
         }
-        let Some(key) = key else {
-            if last_check.elapsed() >= Duration::from_secs(1) {
-                last_check = Instant::now();
-                let loaded = v.load();
-                let mut changed = loaded;
-                changed |= v.palette_changed();
-                // The profile follows a change at once: the settings (a profile, from the
-                // palette or corral profile) or the session (it moved, or was marked sensitive).
-                let settings = mtime(&crate::theme::corral_config_file());
-                if loaded || settings != v.settings_seen {
-                    v.settings_seen = settings;
-                    let profile = v.current_profile();
-                    changed |= profile != v.profile;
-                    v.profile = profile;
-                }
-                // The language switched (corral config language): draw in the new one.
-                if crate::i18n::es() != spanish {
-                    spanish = !spanish;
-                    changed = true;
-                }
-                // A newer Corral (found once a day) or one just installed: three small
-                // files, read every 10 s.
-                if v.newer_at.elapsed() >= Duration::from_secs(10) {
-                    v.newer_at = Instant::now();
-                    let newer = crate::install::newer_version();
-                    changed |= newer != v.newer;
-                    v.newer = newer;
-                    let remind = crate::install::check_reminder();
-                    changed |= remind != v.remind;
-                    v.remind = remind;
-                    // The profile too, for what the settings' file doesn't show (the session's
-                    // folder, from the process itself).
-                    let profile = v.current_profile();
-                    changed |= profile != v.profile;
-                    v.profile = profile;
-                }
-                changed |= v.update_title();
-                if changed {
-                    if !v.tab_chosen && v.in_tab(v.tab).is_empty() {
-                        v.tab = v.first_useful_tab();
-                    }
-                    v.sel = v.sel.min(v.in_tab(v.tab).len().saturating_sub(1));
-                    v.render(&scr);
-                }
-            }
-            continue;
-        };
+        let Some(key) = key else { continue };
         let n = v.in_tab(v.tab).len();
         v.status.clear();
         if v.typing && !key.starts_with("mouse:") {
@@ -1026,6 +1114,61 @@ mod tests {
     /// The agent pane's border: the agent first (herdr shows the title in its place), then
     /// the profile, the console's language once its session is known, and the folder,
     /// under ~ when it is in your home.
+    /// The script's border names the branch of the repository that holds its folder, as git
+    /// finds it: a .git folder above, or the .git file of a worktree or submodule.
+    #[test]
+    fn the_script_border_names_the_git_branch() {
+        assert_eq!(head_of("ref: refs/heads/main\n"), Some(Head::Branch("main".into())));
+        assert_eq!(head_of("ref: refs/heads/fix/joins"), Some(Head::Branch("fix/joins".into())));
+        assert_eq!(head_of("3f9a1c27e0b8d4c6a5f1e2d3c4b5a6978f0e1d2c\n"), Some(Head::Detached("3f9a1c2".into())));
+        assert_eq!(head_of(""), None);
+        assert_eq!(head_of("ref: "), None);
+        assert_eq!(head_of("not a hash"), None);
+        let es = crate::i18n::es();
+        let (branch, detached) = if es { ("script · rama: main", "script · sin rama, en el commit 3f9a1c2") }
+                                 else { ("script · branch: main", "script · no branch, at commit 3f9a1c2") };
+        assert_eq!(script_title(&Head::Branch("main".into())), branch);
+        assert_eq!(script_title(&Head::Detached("3f9a1c2".into())), detached);
+        // A long name is cut where herdr cuts it, so the title compares with what it shows.
+        assert_eq!(script_title(&Head::Branch("b".repeat(200))).chars().count(), TITLE_MAX);
+
+        let root = std::env::temp_dir().join(format!("corral-test-git-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, deep, outside) = (root.join("repo"), root.join("repo/analysis/2026"), root.join("plain"));
+        for d in [&deep, &repo.join(".git"), &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/analysis-2026\n").unwrap();
+        assert_eq!(git_head(&repo), Some(Head::Branch("analysis-2026".into())));
+        assert_eq!(git_head(&deep), Some(Head::Branch("analysis-2026".into())), "a folder inside the repository");
+        assert_eq!(git_head(&outside), None, "no repository");
+        // A worktree: its .git is a file naming its own folder in the main repository.
+        let (tree, its_dir) = (root.join("tree"), repo.join(".git/worktrees/tree"));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(&its_dir).unwrap();
+        std::fs::write(its_dir.join("HEAD"), "ref: refs/heads/review\n").unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", its_dir.display())).unwrap();
+        assert_eq!(git_head(&tree), Some(Head::Branch("review".into())));
+        // A submodule names it relative to itself.
+        let sub = repo.join("analysis/lib");
+        std::fs::create_dir_all(repo.join(".git/modules/lib")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(repo.join(".git/modules/lib/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: ../../.git/modules/lib\n").unwrap();
+        assert_eq!(git_head(&sub), Some(Head::Detached("0123456".into())));
+        // Anything but a small file in HEAD's place is left unread: a huge file, and a
+        // FIFO, whose read would wait for a writer that never comes.
+        let odd = root.join("odd");
+        std::fs::create_dir_all(odd.join(".git")).unwrap();
+        std::fs::write(odd.join(".git/HEAD"), format!("ref: refs/heads/{}", "x".repeat(5000))).unwrap();
+        assert_eq!(git_head(&odd), None, "a huge HEAD");
+        std::fs::remove_file(odd.join(".git/HEAD")).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(odd.join(".git/HEAD")).status();
+        assert!(made.is_ok_and(|st| st.success()), "mkfifo");
+        assert_eq!(git_head(&odd), None, "a FIFO");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn the_border_names_agent_profile_language_and_folder() {
         let home = env::home().to_string_lossy().to_string();

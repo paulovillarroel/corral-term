@@ -244,6 +244,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("language-en", Group::Settings, "Language: English", "Language: English"),
     ("language-es", Group::Settings, "Idioma: español", "Idioma: español"),
     ("update", Group::Settings, "Update: install the latest version of Corral", "Actualizar: instalar la última versión de Corral"),
+    ("update-previous", Group::Settings, "Update: back to the previous version", "Actualizar: volver a la versión anterior"),
     ("update-look", Group::Settings, "Update: look for a newer version, without installing", "Actualizar: buscar una versión nueva, sin instalar"),
     ("update-check-on", Group::Settings, "Update: tell me when there is a new version", "Actualizar: avisarme cuando haya una versión nueva"),
     ("update-check-off", Group::Settings, "Update: don't check for new versions", "Actualizar: no revisar si hay versiones nuevas"),
@@ -366,14 +367,16 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     let allows = crate::profile::console_here()
         .map(|s| crate::profile::session_allows(std::path::Path::new(s.get("dir").str().unwrap_or(""))))
         .unwrap_or_default();
-    mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows);
+    let previous = crate::install::previous_version();
+    mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows, previous.as_deref());
 }
 
 /// mark_in_effect, given what is in effect: the profile and project, the audit log's
 /// days (None: forever) and the agent's command.
 /// `notice`: whether a waiting approval gets a notice; `allows`: what the console in view
-/// allowed for the rest of its session.
-fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64>, agent: &str, notice: bool, allows: &[String]) {
+/// allowed for the rest of its session; `previous`: the version an update replaced.
+fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64>, agent: &str, notice: bool, allows: &[String],
+        previous: Option<&str>) {
     let (global, console) = (now.global, now.console);
     let same = global == console;
     let active = tr("● active", "● activo");
@@ -446,6 +449,11 @@ fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64
                 let what = crate::profile::allows_words(allows);
                 e.desc = trf!("Requests: ask again before {what} (allowed for this session)",
                               "Peticiones: volver a preguntar antes de {what} (permitido en esta sesión)");
+            }
+            // Only after an update: the version it replaced, by name.
+            "update-previous" => {
+                let Some(v) = previous else { continue };
+                e.desc = trf!("Update: back to Corral {v}, the version you had before", "Actualizar: volver a Corral {v}, la versión que tenías antes");
             }
             "approval-notice-on" | "approval-notice-off" => {
                 e.current = if notice == id.ends_with("on") { "●" } else { "" };
@@ -1248,8 +1256,27 @@ mod tests {
         let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| matches!(a.1, Group::Security | Group::Agent)).map(|a| Entry {
             group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
         }).collect();
-        mark(&mut list, now, audit, agent, notice, allows);
+        mark(&mut list, now, audit, agent, notice, allows, None);
         list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current, e.desc)).collect()
+    }
+
+    /// The Update entries as the palette lists them, given the version an update replaced.
+    fn updates(previous: Option<&str>) -> Vec<(String, String)> {
+        let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("update")).map(|a| Entry {
+            group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
+        }).collect();
+        let now = InEffect { global: STANDARD, console: STANDARD, project: None };
+        mark(&mut list, &now, Some(90), "claude", true, &[], previous);
+        list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.desc)).collect()
+    }
+
+    #[test]
+    fn the_palette_offers_the_previous_version_only_after_an_update() {
+        assert!(!updates(None).iter().any(|(id, _)| id == "update-previous"), "nothing to go back to");
+        assert!(updates(None).iter().any(|(id, _)| id == "update"));
+        let list = updates(Some("0.3.9"));
+        let back = list.iter().find(|(id, _)| id == "update-previous").expect("the entry shows");
+        assert!(back.1.contains("0.3.9"), "{back:?}");
     }
 
     /// The marked entries: (id, mark).

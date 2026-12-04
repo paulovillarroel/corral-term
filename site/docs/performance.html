@@ -38,7 +38,7 @@
 <header class="top">
   <a class="logo" href="../">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
-    corral <span class="tag">docs · 0.3.9</span>
+    corral <span class="tag">docs · 0.3.10</span>
   </a>
   <nav class="nav">
     <button class="menu-toggle" type="button">Menu</button>
@@ -57,7 +57,7 @@
     <p class="intro">A full Corral layout has R ready in about 400 milliseconds and uses about 155 MB, or about 200 MB counting herdr. These are the measurements against Positron and Cursor, how long <code>View()</code> takes with a big table and SQL runs in the session, and the gains of each piece of Corral since it became one Rust binary.</p>
 
     <h2>Corral and Positron</h2>
-    <picture data-themed><source srcset="../assets/charts/vs-editors-dark.svg" media="all"><img src="../assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.45 s, 13.3 s and 12.9 s; 155 MB, 3.2 GB and 2.5 GB of memory; 0.36 %, 13.9 % and 8.9 % of one core at rest"></picture>
+    <picture data-themed><source srcset="../assets/charts/vs-editors-dark.svg" media="all"><img src="../assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.45 s, 13.3 s and 12.9 s; 155 MB, 3.2 GB and 2.5 GB of memory; 0.36%, 13.9% and 8.9% of one core at rest"></picture>
 
     <h3>How it was measured</h3>
     <ul>
@@ -73,7 +73,7 @@
     <tbody>
     <tr><td>From opening it to R ready</td><td>13.3–17.7 s</td><td>394–453 ms</td></tr>
     <tr><td>Memory in use</td><td>3.2 GB (1.55–1.58 GB in Windows and 1.64–1.66 GB in WSL)</td><td>154–155 MB</td></tr>
-    <tr><td>CPU at rest</td><td>13.9–19.6 % of one core (10.9–16.8 % in Windows and 2.9–3.0 % in WSL)</td><td>0.36 %</td></tr>
+    <tr><td>CPU at rest</td><td>13.9–19.6% of one core (10.9–16.8% in Windows and 2.9–3.0% in WSL)</td><td>0.36%</td></tr>
     <tr><td>R (Ark)</td><td>117 MB</td><td>99 MB</td></tr>
     <tr><td>From Ctrl+R to the result on screen</td><td>not measured</td><td>3–27 ms</td></tr>
     </tbody>
@@ -104,18 +104,18 @@
     </table>
     <p>R weighs about the same in both, because both run Ark. The difference is the interface. In Corral, <code>corral</code> runs as a few small processes: the console, the bridge to the language server, the variables pane.</p>
     <p>In an earlier measurement, Positron also started Python with its language server (about 440 MB), because the folder has a <code>pyproject.toml</code>. Corral opens Python only when you use it. Positron's time from <kbd>Ctrl</kbd>+<kbd>R</kbd> to the result wasn't measured, because that would mean driving its interface with clicks.</p>
-    <p>An earlier measurement, before Fresh, loading R and the language servers were optimized, gave Corral 181 MB and 0.7 % CPU at rest.</p>
+    <p>An earlier measurement, before Fresh, loading R and the language servers were optimized, gave Corral 181 MB and 0.7% CPU at rest.</p>
 
     <h3 id="herdr">herdr</h3>
     <p>Measured on its own the same day, with herdr 0.9.5: a herdr with only a Corral layout open, and its screen in a terminal of 200 × 50 characters, after 15 seconds and then 30 seconds at rest.</p>
     <table>
     <thead><tr><th>herdr</th><th>Memory</th><th>CPU at rest</th></tr></thead>
     <tbody>
-    <tr><td>The server (keeps the panes)</td><td>23 MB</td><td>0.20 %</td></tr>
-    <tr><td>The client (the screen you look at)</td><td>23 MB</td><td>0.20 %</td></tr>
+    <tr><td>The server (keeps the panes)</td><td>23 MB</td><td>0.20%</td></tr>
+    <tr><td>The client (the screen you look at)</td><td>23 MB</td><td>0.20%</td></tr>
     </tbody>
     </table>
-    <p>With herdr, Corral uses about 200 MB and 0.76 % of one core at rest. herdr grows with what it holds: in a day-to-day session with 10 workspaces and 16 panes, its server used 47 MB and its client 17 MB.</p>
+    <p>With herdr, Corral uses about 200 MB and 0.76% of one core at rest. herdr grows with what it holds: in a day-to-day session with 10 workspaces and 16 panes, its server used 47 MB and its client 17 MB.</p>
 
     <h2 id="cursor">Corral and Cursor</h2>
     <p>Cursor is the editor many developers already have open, so it was measured the same way as Positron. Here it has no R extension: its figures are Cursor alone, and R would add to them.</p>
@@ -133,7 +133,7 @@
     <tbody>
     <tr><td>From opening it to ready</td><td>12.9–19.0 s, without R</td><td>379–398 ms, with R ready</td></tr>
     <tr><td>Memory in use</td><td>2.5–2.9 GB (1.86–2.19 GB in Windows and 674–687 MB in WSL)</td><td>173 MB, herdr included</td></tr>
-    <tr><td>CPU at rest</td><td>8.9–10.4 % of one core (8.5–9.9 % in Windows and 0.4–0.5 % in WSL)</td><td>1.4–1.5 %, herdr included</td></tr>
+    <tr><td>CPU at rest</td><td>8.9–10.4% of one core (8.5–9.9% in Windows and 0.4–0.5% in WSL)</td><td>1.4–1.5%, herdr included</td></tr>
     </tbody>
     </table>
     <p>Most of Cursor's weight is its window in Windows. In WSL its server uses about 680 MB: one Node process of about 470 MB, the extension host, and two smaller ones.</p>
@@ -266,7 +266,7 @@
     <tbody>
     <tr><td><code>corral send</code> (<kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>, <kbd>ctrl+b</kbd> <kbd>enter</kbd>)</td><td>under 10 ms, 2.5 MB</td><td>about 50 ms, 26 MB</td></tr>
     <tr><td><code>toggle</code> and <code>switch</code> (<kbd>ctrl+b</kbd> <kbd>t</kbd>, <kbd>ctrl+b</kbd> <kbd>y</kbd>)</td><td>10–30 ms</td><td>50–60 ms</td></tr>
-    <tr><td>Variables pane (<code>corral vars --pane</code>)</td><td>3 MB, 0.1 % CPU</td><td>26 MB</td></tr>
+    <tr><td>Variables pane (<code>corral vars --pane</code>)</td><td>3 MB, 0.1% CPU</td><td>26 MB</td></tr>
     <tr><td>Bridge to Ark's language server (<code>corral _lsp r</code>)</td><td>3 MB</td><td>45 MB</td></tr>
     <tr><td>Mirador's server (<code>corral _mirador</code>)</td><td>3 MB</td><td>26 MB</td></tr>
     <tr><td><code>corral eval</code> (Claude runs code in your console)</td><td>20–40 ms</td><td>about 210 ms</td></tr>
@@ -279,9 +279,9 @@
     <tbody>
     <tr><td>R variables after each command</td><td>79 ms</td><td>3 ms, or 4 ms if a variable changed</td></tr>
     <tr><td>Python variables after each command</td><td>2.4 ms</td><td>0.4–0.6 ms</td></tr>
-    <tr><td>Fresh plugin at rest (the editor's CPU)</td><td>1.0 %</td><td>0.56 %</td></tr>
+    <tr><td>Fresh plugin at rest (the editor's CPU)</td><td>1.0%</td><td>0.56%</td></tr>
     <tr><td>The editor follows a herdr theme change</td><td>up to 2 s</td><td>0.4 s</td></tr>
-    <tr><td>Fresh at rest, with the plugins it doesn't use turned off</td><td>60 MB, 0.57 % CPU</td><td>46 MB, 0.20 %</td></tr>
+    <tr><td>Fresh at rest, with the plugins it doesn't use turned off</td><td>60 MB, 0.57% CPU</td><td>46 MB, 0.20%</td></tr>
     <tr><td>Loading Corral in R (<code>corral.R</code>)</td><td>85 ms, 23 MB</td><td>27 ms, 17 MB</td></tr>
     <tr><td>Python language servers</td><td>340 MB (pylsp and Ruff)</td><td>159 MB (ty and Ruff)</td></tr>
     <tr><td>Mirador shows a new plot</td><td>0 to 1.5 s (it asked every 1.5 s)</td><td>about 80 ms</td></tr>
@@ -298,7 +298,7 @@
 
     <h3>What changed in the editor</h3>
     <p>Corral's Fresh plugin no longer checks anything on a timer, except the theme every 5 seconds on a system where it can't watch the theme files. It copies the draft when you stop typing for 0.4 s (at least every 2 s if you keep typing), watches the theme files through the file system, and opens the folder view when a draft appears.</p>
-    <p>Fresh comes with about 50 plugins. Corral turns off the ones it doesn't use in <code>fresh/config.json</code>: agent orchestration, which herdr already does, welcome screens, Kubernetes, devcontainers, and languages such as C# or C++. With that, Fresh opens with 46 MB instead of 60, and at rest it uses 0.20 % CPU instead of 0.57 %. Checking every 2 s whether the open files changed (when Claude edits them, for example) costs so little that it doesn't show in the measurements, so it stays.</p>
+    <p>Fresh comes with about 50 plugins. Corral turns off the ones it doesn't use in <code>fresh/config.json</code>: agent orchestration, which herdr already does, welcome screens, Kubernetes, devcontainers, and languages such as C# or C++. With that, Fresh opens with 46 MB instead of 60, and at rest it uses 0.20% CPU instead of 0.57%. Checking every 2 s whether the open files changed (when Claude edits them, for example) costs so little that it doesn't show in the measurements, so it stays.</p>
 
     <h3>One binary</h3>
     <p>The binary talks to herdr over its socket and to Ark over the Jupyter protocol, on Unix sockets in Corral's private folder (ZeroMQ and HMAC-SHA256 signatures with a key from <code>/dev/urandom</code>, implemented in <code>rs/src/zmtp.rs</code> and <code>rs/src/sha256.rs</code>). Everything else is in the binary too: it reads herdr's configuration with its own TOML reader, unpacks Ark (published as a zip), Fresh, DuckDB and Air with its own decompressor (on macOS, Fresh comes as a .tar.xz, which the system's <code>tar</code> unpacks), and writes the editor's theme and the palette.</p>

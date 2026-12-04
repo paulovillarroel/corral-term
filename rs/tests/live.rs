@@ -693,6 +693,60 @@ fn the_agent_border_follows_a_profile_change_at_once() {
     live.wait_screen(&live.vars, &["profile: balanced"]);
 }
 
+/// The script pane's border shows the git branch of the project's folder (the variables
+/// pane keeps it), follows a branch changed from elsewhere within seconds, and gives the
+/// pane its name back outside a repository.
+#[test]
+#[ignore]
+fn the_script_border_shows_the_git_branch() {
+    let live = Live::start("scriptbranch");
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&proj)
+            .stdout(Stdio::null()).status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "analysis"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down", "--cwd", proj.to_str().unwrap()]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "rename", &pane, "corral:script"]);
+    let title = || field(&live.run("herdr", &["pane", "get", &pane]), "title").unwrap_or_default();
+    wait_for(Duration::from_secs(15), "the branch in the script's border", || title() == "script · branch: analysis");
+    git(&["checkout", "-q", "-b", "fix/joins"]);
+    let start = Instant::now();
+    wait_for(Duration::from_secs(15), "the new branch in the script's border", || title() == "script · branch: fix/joins");
+    assert!(start.elapsed() < Duration::from_secs(3), "the border took {:?}", start.elapsed());
+    // A key held in the variables pane (an arrow's repeat) doesn't hold the border back.
+    let holding = std::sync::atomic::AtomicBool::new(true);
+    // The keys stop on their own after 30 s too, so a panic below ends the test.
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while holding.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_secs(30) {
+                live.run("herdr", &["pane", "send-keys", &live.vars, "down"]);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        git(&["checkout", "-q", "-b", "held"]);
+        let start = Instant::now();
+        let mut shown = false;
+        while !shown && start.elapsed() < Duration::from_secs(10) {
+            shown = title() == "script · branch: held";
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let took = start.elapsed();
+        // Let the keys stop before asserting, so a failure ends the test instead of hanging it.
+        holding.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(shown && took < Duration::from_secs(3), "with a key held, the border showed the branch: {shown}, after {took:?}");
+    });
+    git(&["checkout", "-q", "--detach"]);
+    wait_for(Duration::from_secs(15), "no branch in the script's border", || title().starts_with("script · no branch, at commit "));
+    std::fs::remove_dir_all(proj.join(".git")).unwrap();
+    wait_for(Duration::from_secs(15), "the pane's name back", || title().is_empty());
+}
+
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
 /// is: deleting a file still asks in the balanced profile, refused it doesn't run.
 #[test]
@@ -2327,6 +2381,23 @@ fn the_palette_says_where_a_pane_key_works() {
     live.wait_screen(&pane, &["works in the script"]);
 }
 
+/// After an update the palette offers the version it replaced, read from the install
+/// record, and herdr takes the plugin's action for it; without one there is no entry.
+#[test]
+#[ignore]
+fn the_palette_offers_the_version_an_update_replaced() {
+    let live = Live::start("previous");
+    live.link_plugin();
+    let actions = live.run("herdr", &["plugin", "action", "list"]);
+    assert!(actions.contains("update-previous"), "{actions}");
+    live.config(r#"{"update_check":"off"}"#);
+    assert!(!live.run("corral", &["keys", "--json"]).contains("herdr:update-previous"), "nothing to go back to");
+    std::fs::create_dir_all(live.dir.join("state/corral")).unwrap();
+    std::fs::write(live.dir.join("state/corral/install.json"), r#"{"version":"0.3.9","updated_from":"0.3.8","in_place":false}"#).unwrap();
+    let json = live.run("corral", &["keys", "--json"]);
+    assert!(json.contains("back to Corral 0.3.8"), "{json}");
+}
+
 /// The palette says what is in effect, with a real herdr and console: the global profile,
 /// and the console's project by its folder's name, the one in effect there when it is
 /// stricter. Its action acts on that same folder.
@@ -2515,6 +2586,98 @@ fn sensitive_sessions_stay_sensitive_after_a_crash() {
     assert_eq!(status, 3, "it ran without approval: {text}\nscreen:\n{}", live.screen(&pane));
     assert!(!text.contains("42"), "{text}");
     live.wait_screen(&pane, &["Restored", "marked sensitive"]);
+}
+
+/// While a request waits in its popup, herdr's sidebar names the agent that asked as
+/// needing you ("claude · needs you"), also for Claude Code, whose herdr integration keeps
+/// its state to herdr; and its own name comes back once the request is answered, also
+/// when the popup stopped without taking it back. With approval_notice off, only the popup.
+#[test]
+#[ignore]
+fn herdr_names_the_agent_waiting_while_its_request_waits() {
+    let live = Live::start("waiting");
+    live.link_plugin();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let agent = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    // Claude Code as herdr sees it: a process named claude, with its session registered the
+    // way herdr's Claude Code integration does.
+    let claude = live.dir.join("agent/claude");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    // A loop, not exec: the process keeps the name herdr recognizes.
+    std::fs::write(&claude, "#!/bin/sh\nprintf 'ready\\n'\nwhile read -r line; do :; done\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    live.run("herdr", &["pane", "run", &agent, &claude.display().to_string()]);
+    wait_for(Duration::from_secs(10), "herdr seeing claude in the pane",
+             || field(&live.run("herdr", &["pane", "get", &agent]), "agent").as_deref() == Some("claude"));
+    {
+        use std::io::{BufRead, Write};
+        let mut sock = std::os::unix::net::UnixStream::connect(live.dir.join("config/herdr/herdr.sock")).unwrap();
+        let seq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        writeln!(sock, r#"{{"id":"t","method":"pane.report_agent_session","params":{{"pane_id":"{agent}","source":"herdr:claude","agent":"claude","seq":{seq},"agent_session_id":"corral-test"}}}}"#).unwrap();
+        let mut reply = String::new();
+        std::io::BufReader::new(&sock).read_line(&mut reply).unwrap();
+        assert!(reply.contains("\"ok\""), "herdr didn't take the session: {reply}");
+    }
+    // The name herdr's sidebar shows for the agent: Some(None) for its own, None when herdr
+    // couldn't say. Never fails: it runs while eval waits for its answer, and a failure
+    // there would leave the test waiting with it.
+    let named = || live.command("herdr").args(["pane", "get", &agent]).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .filter(|get| get.contains("\"pane_id\"")).map(|get| field(&get, "display_agent"));
+    let waiting = || named() == Some(Some("claude · needs you".to_string()));
+    let own_name = || named() == Some(None);
+    let within = |limit: Duration, ready: &dyn Fn() -> bool| {
+        let end = Instant::now() + limit;
+        while !ready() {
+            if Instant::now() >= end { return false; }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        true
+    };
+    // A request from the agent's pane. `meanwhile` looks at herdr while the popup waits,
+    // with the request's path; the popup is answered after it, and only then the test checks.
+    let ask = |answer: &str, meanwhile: &dyn Fn(&Path) -> bool| {
+        std::thread::scope(|s| {
+            let asking = s.spawn(|| live.command("corral").env("HERDR_PANE_ID", &agent).args(["eval", "z <- 1"])
+                .stdin(Stdio::null()).output().unwrap());
+            let request = live.wait_popup(&[]);
+            let seen = meanwhile(&request);
+            live.answer_popup(&[], answer);
+            (asking.join().unwrap(), seen)
+        })
+    };
+    let shown = |_: &Path| within(Duration::from_secs(10), &waiting);
+    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &own_name), "{what}: the agent still named as waiting, or its name unread");
+    live.config(r#"{"agents":"ask","update_check":"off"}"#);
+    let (out, seen) = ask("run", &shown);
+    assert!(seen, "herdr didn't name the agent as waiting while its request waited");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    given_back("run");
+    let (out, seen) = ask("refuse", &shown);
+    assert!(seen, "herdr didn't name the agent as waiting while its request waited");
+    assert!(!out.status.success(), "a refused request ran");
+    given_back("refuse");
+
+    // The popup killed while it waits: it can't take the name back, and eval does once the
+    // question ends.
+    let (_, seen) = ask("refuse", &|request: &Path| {
+        if !shown(request) { return false; }
+        let name = request.file_name().unwrap().to_string_lossy().to_string();
+        let popup: Vec<String> = std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter(|e| std::fs::read(e.path().join("environ")).is_ok_and(|env| env.split(|b| *b == 0)
+                .any(|v| v.starts_with(b"CORRAL_REQUEST=") && v.ends_with(name.as_bytes()))))
+            .map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        if popup.is_empty() { return false; }
+        let _ = Command::new("kill").arg("-9").args(&popup).status();
+        std::thread::sleep(Duration::from_secs(1));
+        waiting()
+    });
+    assert!(seen, "the agent wasn't left named as waiting after its popup was killed");
+    given_back("a killed popup");
+
+    live.config(r#"{"agents":"ask","update_check":"off","approval_notice":"off"}"#);
+    let (_, left) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); own_name() });
+    assert!(left, "with approval_notice off, herdr named the agent as waiting, or its name unread");
 }
 
 /// An agent that runs its commands in a terminal of its own still can't loosen the

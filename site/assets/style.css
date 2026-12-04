@@ -197,6 +197,9 @@ code, kbd, pre, .mono, .card, .install, .stats, .meta { font-variant-ligatures: 
 .stats span { font: 500 11px/1.4 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
 .stats span { display: block; margin-top: 10px; }
 .stats small { display: block; margin-top: 6px; font: 12px/1.4 var(--mono); color: var(--dim); }
+.stats-note { margin-top: 0; margin-bottom: 0; padding-bottom: 28px; font: 12px/1.5 var(--mono); color: var(--muted); }
+/* Read by screen readers and text tools (agents), not shown: the separator between a label and its text. */
+.sr-only { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 .section-label { display: flex; justify-content: space-between; margin: 104px 0 20px; font: 500 12px/1 var(--mono); letter-spacing: 0.22em; text-transform: uppercase; color: var(--text); }
 .section-label span:last-child { color: var(--muted); }
@@ -456,6 +459,19 @@ kbd {
 /* The demo video brings its own window, so it needs no frame around it. */
 .hero-video { margin: 0; border-radius: 12px; overflow: hidden; background: #17191d; box-shadow: 0 0 0 1px var(--line), 0 30px 80px rgba(0, 0, 0, 0.35); }
 .hero-video video { display: block; width: 100%; height: auto; }
+/* The herding dog, perched on the video's top right corner; the room it needs
+   above the video is padding, so the grid keeps it in the hero. */
+.hero-shot { position: relative; padding-top: 150px; }
+.hero-mascot { position: absolute; z-index: 2; top: 0; right: -12px; width: 210px; height: auto; pointer-events: none; filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.35)); }
+/* On one column it sits further in, so the bandana clears the video's speed badge. */
+@media (max-width: 1100px) {
+  .hero-shot { padding-top: 127px; }
+  .hero-mascot { width: 170px; right: 24px; }
+}
+@media (max-width: 640px) {
+  .hero-shot { padding-top: 80px; }
+  .hero-mascot { width: 110px; right: 8px; }
+}
 .shot-caption a { color: var(--text); }
 .points { list-style: none; margin: 28px 0 0; padding: 0; }
 .points li { display: grid; grid-template-columns: 140px 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }

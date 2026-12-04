@@ -38,7 +38,7 @@
 <header class="top">
   <a class="logo" href="../">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
-    corral <span class="tag">docs · 0.3.9</span>
+    corral <span class="tag">docs · 0.3.10</span>
   </a>
   <nav class="nav">
     <button class="menu-toggle" type="button">Menu</button>
@@ -97,15 +97,15 @@
     <table>
     <thead><tr><th>Where</th><th>Focused on the agent (<kbd>ctrl+b</kbd> <kbd>a</kbd>)</th><th>Focused on the code (<kbd>ctrl+b</kbd> <kbd>shift+s</kbd>)</th><th>Notebook (palette)</th></tr></thead>
     <tbody>
-    <tr><td>Left (52 % of the width, 62 % with the script)</td><td>Agent</td><td>Script</td><td>Script, over the console</td></tr>
+    <tr><td>Left (52% of the width, 62% with the script)</td><td>Agent</td><td>Script</td><td>Script, over the console</td></tr>
     <tr><td>Right, top</td><td>Script</td><td>Agent</td><td>Agent</td></tr>
     <tr><td>Right, middle</td><td>Console</td><td>Console</td><td>(the console is on the left)</td></tr>
     <tr><td>Right, bottom</td><td>Variables</td><td>Variables</td><td>Variables</td></tr>
     </tbody>
     </table>
-    <p>On the right, the two upper panes share 73 % of the height, 57/43, and the variables take the other 27 %. The editor opens with the file explorer in view, 31 columns wide in every layout; if you set your own <code>file_explorer.width</code> in Fresh's configuration, Corral keeps it.</p>
+    <p>On the right, the two upper panes share 73% of the height, 57/43, and the variables take the other 27%. The editor opens with the file explorer in view, 31 columns wide in every layout; if you set your own <code>file_explorer.width</code> in Fresh's configuration, Corral keeps it.</p>
     <p>A new layout also opens a tab named <code>terminal</code> behind it, with a shell in the project folder, one per workspace; <code>corral config terminal_tab off</code> (palette: "Layout: no terminal tab") leaves it out.</p>
-    <p><kbd>ctrl+b</kbd> <kbd>a</kbd> is the default: the agent gets the big pane. Use <kbd>ctrl+b</kbd> <kbd>shift+s</kbd> when you spend more time in the code; it needs the editor (Fresh). <strong>Notebook</strong> puts the script over the console on the left, like RStudio or Positron, and the agent over the variables on the right; it also needs the editor. It has no key of its own: it's "Layout: notebook" in the palette, and <kbd>Tab</kbd> there gives it one. The first layout you open goes in a new tab. Once it's open, the others rearrange it in place: the agent and the script swap sides, or the console moves under the script, and the console, its objects, the draft and the agent's conversation stay as they are. Only closing Corral (<kbd>ctrl+b</kbd> <kbd>shift+q</kbd>) ends them. The left column starts at about half the width when the agent is there, and at 62 % when the script is, since code needs the long lines. If you resize panes by hand, each layout keeps your sizes: Corral notes them when you switch layouts, press <kbd>ctrl+b</kbd> <kbd>t</kbd> or close Corral, and that layout opens with them again, in any workspace. "Layout: back to Corral's sizes" in the palette forgets them. All three are in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>), in the «Layouts and panes» group.</p>
+    <p><kbd>ctrl+b</kbd> <kbd>a</kbd> is the default: the agent gets the big pane. Use <kbd>ctrl+b</kbd> <kbd>shift+s</kbd> when you spend more time in the code; it needs the editor (Fresh). <strong>Notebook</strong> puts the script over the console on the left, like RStudio or Positron, and the agent over the variables on the right; it also needs the editor. It has no key of its own: it's "Layout: notebook" in the palette, and <kbd>Tab</kbd> there gives it one. The first layout you open goes in a new tab. Once it's open, the others rearrange it in place: the agent and the script swap sides, or the console moves under the script, and the console, its objects, the draft and the agent's conversation stay as they are. Only closing Corral (<kbd>ctrl+b</kbd> <kbd>shift+q</kbd>) ends them. The left column starts at about half the width when the agent is there, and at 62% when the script is, since code needs the long lines. If you resize panes by hand, each layout keeps your sizes: Corral notes them when you switch layouts, press <kbd>ctrl+b</kbd> <kbd>t</kbd> or close Corral, and that layout opens with them again, in any workspace. "Layout: back to Corral's sizes" in the palette forgets them. All three are in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>), in the «Layouts and panes» group.</p>
 
     <h3>From the command line</h3>
     <pre><code><span class="p">$ </span>corral layout
@@ -123,7 +123,7 @@
 
     <h2>Expand the script or the console</h2>
     <p><kbd>ctrl+b</kbd> <kbd>t</kbd> expands the pane you are in (the script or the console) to the whole area they share, above the variables. In the layout focused on the code, it expands the agent or the console; in the notebook, the script or the console, in the left column. <kbd>ctrl+b</kbd> <kbd>t</kbd> again brings both back, with the same proportion as before.</p>
-    <p>herdr doesn't shrink a pane below 10 %, so the pane that makes room moves to a tab of its own, "corral (hidden)", where it keeps running. <kbd>Ctrl</kbd>+<kbd>R</kbd> and the agent keep running code in the console even while you can't see it.</p>
+    <p>herdr doesn't shrink a pane below 10%, so the pane that makes room moves to a tab of its own, "corral (hidden)", where it keeps running. <kbd>Ctrl</kbd>+<kbd>R</kbd> and the agent keep running code in the console even while you can't see it.</p>
     <pre><code><span class="p">$ </span>corral toggle script
 <span class="p">$ </span>corral toggle console
 <span class="p">$ </span>corral toggle both</code></pre>

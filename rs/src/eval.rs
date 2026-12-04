@@ -294,6 +294,15 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     request.set("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null));
     request.set("decision", decision.to_string_lossy().to_string().into());
     env::write_json(&path, &request);
+    // However the question ends, herdr gets the agent's state back: the popup gives it
+    // back when it closes, and this covers a popup that ended without doing so.
+    struct GiveBack(PathBuf);
+    impl Drop for GiveBack {
+        fn drop(&mut self) {
+            crate::approve::stop_waiting_for(&self.0);
+        }
+    }
+    let _give_back = GiveBack(path.clone());
     let end = Instant::now() + Duration::from_secs(APPROVAL_SECS);
     loop {
         match crate::vars::open_popup(entrypoint, &[("CORRAL_REQUEST", &path.to_string_lossy())]) {
@@ -349,7 +358,7 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
 const NOTICE_AFTER: Duration = Duration::from_secs(10);
 
 /// Whether a question that waits gets a notice (`corral config approval_notice`, on by default).
-fn notices_on() -> bool {
+pub(crate) fn notices_on() -> bool {
     env::config().get("approval_notice").str() != Some("off")
 }
 
@@ -505,7 +514,7 @@ fn restricted_report(sdir: &Path, since: SystemTime, output: &str, result: &Valu
 /// Requests and their results older than a day go away; the audit log keeps the
 /// record. `last-plots.json` stays: `--replace` reads it.
 fn remove_old_requests(edir: &Path) {
-    for ext in ["R", "py", "out", "deadline", "decision", "shown"] {
+    for ext in ["R", "py", "out", "deadline", "decision", "shown", "waiting"] {
         env::remove_old(edir, ext, 86400);
     }
     let keep = edir.join("last-plots.json");
