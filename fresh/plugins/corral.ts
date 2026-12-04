@@ -375,9 +375,16 @@ function chunkCode(lines: string[], c: Chunk): string[] {
 // Lines of chunk options (#| or --|, as knitr reads them in any engine).
 const OPTION_LINE = /^[\t >]*(#|--)\|/;
 
+// An option line's value as YAML reads it: without its quotes, or without a comment
+// after it (eval: false # slow).
+function yamlValue(v: string): string {
+  const q = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(v);
+  return q ? q[2] : v.replace(/\s+#.*$/, "");
+}
+
 // A chunk option's value as written, in an option line at its top (--| connection: db)
-// or in its header (connection=db, connection="db"), its quotes taken off and nothing
-// cut; null when the chunk doesn't set it. As in knitr, an option line wins over the
+// or in its header (connection=db, connection="db"), its quotes taken off, and in an
+// option line a comment after it; null when the chunk doesn't set it. As in knitr, an option line wins over the
 // header, and in the header only what's outside quotes is an option (a caption that
 // mentions connection=db isn't one).
 function chunkOption(lines: string[], c: Chunk, key: string): string | null {
@@ -385,7 +392,7 @@ function chunkOption(lines: string[], c: Chunk, key: string): string | null {
   const unquote = (v: string) => v.replace(/^(["'])(.*)\1$/, "$2");
   for (let i = c.first; i <= c.last && OPTION_LINE.test(lines[i]); i++) {
     const m = new RegExp(`^[\\t >]*(?:#|--)\\|\\s*${k}\\s*:\\s*(.*?)\\s*$`).exec(lines[i]);
-    if (m) return unquote(m[1]);
+    if (m) return yamlValue(m[1]);
   }
   // The header with what's inside quotes blanked out, the same length, to find the key.
   const masked = c.header.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, (q) => q[0] + "_".repeat(q.length - 2) + q[0]);
@@ -514,7 +521,7 @@ async function runLineInDocument(buf: number, cur: CursorInfo): Promise<void> {
 // since the editor can't tell what it is.
 function notEvaluated(lines: string[], c: Chunk): boolean {
   const v = chunkOption(lines, c, "eval");
-  return v !== null && /^(false|FALSE|F)$/.test(v.trim());
+  return v !== null && /^(false|False|FALSE|F)$/.test(v.trim());
 }
 
 async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: string, done: string): Promise<void> {
