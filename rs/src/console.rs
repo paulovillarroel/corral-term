@@ -200,12 +200,23 @@ pub fn sql_call(lang: &str, sql: &str) -> String {
 }
 
 /// SQL run in R on one of the session's DBI connections, by its name, as knitr runs a
-/// document's {sql connection=db} chunk; None when the name isn't an R name.
+/// document's {sql connection=db} chunk; None when the name can't name an object of the
+/// session: a reserved word such as NULL is a value in R, and `...` or `..1` are arguments.
 pub fn sql_call_on(sql: &str, connection: &str) -> Option<String> {
+    const RESERVED: [&str; 20] = [
+        "if", "else", "repeat", "while", "function", "for", "next", "break", "in", "TRUE", "FALSE", "NULL", "Inf",
+        "NaN", "NA", "NA_integer_", "NA_real_", "NA_complex_", "NA_character_", "...",
+    ];
     let mut chars = connection.chars();
     let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '.');
     let digit_after_dot = connection.starts_with('.') && connection[1..].starts_with(|c: char| c.is_ascii_digit());
-    if !starts || digit_after_dot || !chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+    let dots = connection.strip_prefix("..").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if !starts
+        || digit_after_dot
+        || dots
+        || RESERVED.contains(&connection)
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    {
         return None;
     }
     let call = sql_call("r", sql);
@@ -487,7 +498,8 @@ mod tests {
         // On a connection of the session, by its name; anything else isn't a name.
         assert_eq!(sql_call_on("SELECT 1", "db").as_deref(), Some(r#"corral_sql(r"(SELECT 1)", con = db)"#));
         assert_eq!(sql_call_on("SELECT 1", ".con_2").as_deref(), Some(r#"corral_sql(r"(SELECT 1)", con = .con_2)"#));
-        for bad in ["", "1db", ".2x", "db)); unlink('x'", "db name", "_db"] {
+        assert_eq!(sql_call_on("SELECT 1", "NULLs").as_deref(), Some(r#"corral_sql(r"(SELECT 1)", con = NULLs)"#));
+        for bad in ["", "1db", ".2x", "db)); unlink('x'", "db name", "_db", "NULL", "TRUE", "NA_real_", "if", "in", "...", "..1"] {
             assert_eq!(sql_call_on("SELECT 1", bad), None, "{bad:?}");
         }
     }
