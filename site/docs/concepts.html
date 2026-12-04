@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<!-- Paint the page's own background from the first frame (no white flash between pages);
+     the saved theme applies before the stylesheets load. -->
+<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<title>Concepts · Corral docs</title>
+<meta name="description" content="What Corral is made of and how the parts relate: the layout and its panes, the live session, the agent's requests and the rules around them, and where each one is kept. A map for people and for agents.">
+<link rel="canonical" href="https://corral-term.dev/docs/concepts.html">
+<!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Corral">
+<meta property="og:title" content="Concepts · Corral docs">
+<meta property="og:description" content="What Corral is made of and how the parts relate: the layout and its panes, the live session, the agent's requests and the rules around them, and where each one is kept. A map for people and for agents.">
+<meta property="og:url" content="https://corral-term.dev/docs/concepts.html">
+<meta property="og:image" content="https://corral-term.dev/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live R, Python or SQL session">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<!-- Vercel Web Analytics: page views, no cookies. -->
+<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<script defer src="/_vercel/insights/script.js"></script>
+<!-- Vercel Speed Insights: real visitors' load times. -->
+<script>window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };</script>
+<script defer src="/_vercel/speed-insights/script.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <a class="logo" href="../">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
+    corral <span class="tag">docs · 0.3.9</span>
+  </a>
+  <nav class="nav">
+    <button class="menu-toggle" type="button">Menu</button>
+    <a class="hide-sm" href="./" aria-current="page">Docs</a>
+    <a class="hide-sm" href="https://github.com/paulovillarroel/corral-term">GitHub</a>
+    <span class="theme-switch"><button type="button" data-theme="ink">Ink</button><button type="button" data-theme="paper">Paper</button></span>
+    <a class="btn" href="install.html">Install</a>
+  </nav>
+</header>
+
+<div class="docs">
+  <aside class="side" aria-label="Documentation"><noscript><a href="./">All pages</a></noscript></aside>
+
+  <main class="content">
+    <h1>Concepts</h1>
+    <p class="intro">What Corral is made of and how the parts relate: the layout and its panes in herdr, the live R or Python session at the centre, the requests an agent sends and the rules around them, and where each thing is kept. It is a map for people and for agents finding their way around Corral: each concept has its own anchor (<code>concepts.html#session</code>), names the commands that act on it and links to the page with the details.</p>
+
+    <h2 id="model">The model</h2>
+    <p>You and your agent work on one live session. You reach it with your keys, from the script or the console; the agent reaches it with requests, which your rules judge and which wait for your approval when the rules say so. Everything the session holds stays in it, in plain sight, and every agent request leaves a line in the audit log.</p>
+    <figure class="arch" tabindex="0" aria-label="Diagram: Corral's concepts">
+      <svg viewBox="0 0 760 450" role="img" aria-labelledby="model-t model-d">
+        <title id="model-t">Corral's concepts</title>
+        <desc id="model-d">You run code in the session with your keys, from the script draft or the console. Your agent sends requests with corral eval: your rules (the profile and the session's mark) judge each one, and an approval popup asks you when the rules say so, before it runs in the same session. The session is R or Python, with SQL on DuckDB, and holds the objects and plots, saved in a checkpoint. What comes back to the agent is full, your review of it or only its structure. Every agent request goes in the audit log.</desc>
+        <defs><marker id="model-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+        <g class="ui"><rect x="10" y="10" width="210" height="56" rx="6"/><text class="t" x="115" y="29" text-anchor="middle" dominant-baseline="central">You</text><text class="s" x="115" y="49" text-anchor="middle" dominant-baseline="central">run code with your keys</text></g>
+        <g class="ui"><rect x="540" y="10" width="210" height="56" rx="6"/><text class="t" x="645" y="29" text-anchor="middle" dominant-baseline="central">Your agent</text><text class="s" x="645" y="49" text-anchor="middle" dominant-baseline="central">sends requests: corral eval</text></g>
+        <line class="arr" x1="115" y1="68" x2="115" y2="98" marker-end="url(#model-arrow)"/>
+        <line class="arr" x1="645" y1="68" x2="645" y2="98" marker-end="url(#model-arrow)"/>
+        <g class="ui"><rect x="10" y="100" width="210" height="56" rx="6"/><text class="t" x="115" y="119" text-anchor="middle" dominant-baseline="central">Script draft</text><text class="s" x="115" y="139" text-anchor="middle" dominant-baseline="central">or the console itself</text></g>
+        <g class="core"><rect x="540" y="100" width="210" height="56" rx="6"/><text class="t" x="645" y="119" text-anchor="middle" dominant-baseline="central">Rules</text><text class="s" x="645" y="139" text-anchor="middle" dominant-baseline="central">profile + session mark</text></g>
+        <line class="arr" x1="645" y1="158" x2="645" y2="188" marker-end="url(#model-arrow)"/>
+        <g class="core"><rect x="540" y="190" width="210" height="56" rx="6"/><text class="t" x="645" y="209" text-anchor="middle" dominant-baseline="central">Approval popup</text><text class="s" x="645" y="229" text-anchor="middle" dominant-baseline="central">only when the rules ask</text></g>
+        <g class="eng"><rect x="275" y="190" width="210" height="56" rx="6"/><text class="t" x="380" y="209" text-anchor="middle" dominant-baseline="central">Session</text><text class="s" x="380" y="229" text-anchor="middle" dominant-baseline="central">R or Python · SQL on DuckDB</text></g>
+        <path class="arr" d="M115 158 L115 218 L273 218" marker-end="url(#model-arrow)"/>
+        <line class="arr" x1="538" y1="218" x2="487" y2="218" marker-end="url(#model-arrow)"/>
+        <path class="arr" d="M380 188 L380 38 L538 38" marker-end="url(#model-arrow)"/>
+        <text class="s" x="372" y="83" text-anchor="end" dominant-baseline="central">result: full, review or structure</text>
+        <line class="arr" x1="320" y1="248" x2="262" y2="288"/>
+        <line class="arr" x1="380" y1="248" x2="380" y2="288"/>
+        <line class="arr" x1="440" y1="248" x2="498" y2="288"/>
+        <g class="eng"><rect x="200" y="290" width="118" height="50" rx="6"/><text class="t" x="259" y="306" text-anchor="middle" dominant-baseline="central">Objects</text><text class="s" x="259" y="325" text-anchor="middle" dominant-baseline="central">vars.json</text></g>
+        <g class="eng"><rect x="321" y="290" width="118" height="50" rx="6"/><text class="t" x="380" y="306" text-anchor="middle" dominant-baseline="central">Plots</text><text class="s" x="380" y="325" text-anchor="middle" dominant-baseline="central">in Mirador</text></g>
+        <g class="eng"><rect x="442" y="290" width="118" height="50" rx="6"/><text class="t" x="501" y="306" text-anchor="middle" dominant-baseline="central">Checkpoint</text><text class="s" x="501" y="325" text-anchor="middle" dominant-baseline="central">after a crash</text></g>
+        <line class="arr" x1="645" y1="248" x2="645" y2="368" marker-end="url(#model-arrow)"/>
+        <g class="out"><rect x="10" y="370" width="740" height="36" rx="6"/><text class="t" x="380" y="388" text-anchor="middle" dominant-baseline="central">Audit log: every agent request, what ran and why it asked</text></g>
+        <g class="legend"><rect class="ui-k" x="10" y="424" width="12" height="12" rx="3"/><text class="s" x="28" y="430" dominant-baseline="central">you and your agent</text><rect class="core-k" x="160" y="424" width="12" height="12" rx="3"/><text class="s" x="178" y="430" dominant-baseline="central">Corral</text><rect class="eng-k" x="250" y="424" width="12" height="12" rx="3"/><text class="s" x="268" y="430" dominant-baseline="central">your session, in plain sight</text></g>
+      </svg>
+    </figure>
+    <p>The panes that hold all this live in herdr: a <a href="#layout">layout</a> of an agent pane, a script, a console and a variables pane. The sections below take each concept in turn; <a href="#relations">Relations</a> sums them up in one table, <a href="#identifiers">What an agent can rely on</a> says which names are stable, and <a href="#on-disk">Where each thing is kept</a> lists every file.</p>
+
+    <h2 id="where">herdr, the layout and its panes</h2>
+
+    <h3 id="herdr-workspace">herdr workspace</h3>
+    <p>herdr's own workspace, the space in its sidebar that holds tabs and panes. Corral has no workspace of its own: it keeps its state for each herdr workspace by herdr's id (<code>workspace_id</code>, or <code>default</code>), and a session records the workspace it started in. A herdr workspace has at most one Corral layout. <code>corral --help</code> says "the workspace" for the layout it opens; this page keeps the two words apart.</p>
+
+    <h3 id="layout">Layout</h3>
+    <p>Corral's arrangement of panes in a new herdr tab, labelled <code>corral</code>. <code>corral layout</code> opens it (<kbd>ctrl+b</kbd> <kbd>a</kbd>, or <code>corral</code> typed in a terminal), focused on the agent, the code or a notebook (<code>--focus agent|code|notebook</code>); run again, it brings back the one already open instead of making another. <code>corral close</code> (<kbd>ctrl+b</kbd> <kbd>shift+q</kbd>) closes its panes, the agent and the terminal tab too when they are idle. Its first console follows the <code>start</code> setting, else the project's files, else whether R is installed. The sizes you leave it at are remembered for each focus and shared by every workspace; <code>corral layout --default-sizes</code> forgets them. <a href="layouts.html">Layouts and panes</a>.</p>
+
+    <h3 id="panes">Panes</h3>
+    <p>Each pane is a herdr pane, and Corral finds its own by their labels:</p>
+    <table>
+    <thead><tr><th>Pane</th><th>herdr label</th><th>What runs in it</th></tr></thead>
+    <tbody>
+    <tr><td>Agent</td><td>none; the layout remembers its id</td><td>the agent (Claude Code, Codex…), or a shell</td></tr>
+    <tr><td>Script</td><td><code>corral:script</code></td><td>the editor, Fresh, on the <a href="#script-draft">script draft</a></td></tr>
+    <tr><td>Console</td><td><code>corral:r</code>, <code>corral:python</code></td><td>the R or Python <a href="#console">console</a></td></tr>
+    <tr><td>Variables</td><td><code>corral:vars</code></td><td>the list of the session's <a href="#objects">objects</a></td></tr>
+    <tr><td>Shell</td><td><code>corral:shell</code></td><td>a shell, with <code>corral layout --shell</code></td></tr>
+    </tbody>
+    </table>
+    <p><code>corral toggle script|agent|console|both</code> (<kbd>ctrl+b</kbd> <kbd>t</kbd>) chooses what the shared column shows; what it moves out of view, and the console not in view, wait in a hidden tab, "corral (hidden)", and keep running. A layout can also open a tab named <code>terminal</code> with a shell in the project folder (<code>terminal_tab</code>).</p>
+
+    <h2 id="live-session">The live session</h2>
+
+    <h3 id="console">Console</h3>
+    <p>A pane where R or Python runs with Corral on. R runs on Ark with Corral's own console by default; plain R or a command of yours also work (<code>r_console</code>). Python is IPython in the project's uv environment. A workspace has one R console and one Python console at most, and one of them is in view: <code>corral switch r|python</code> (<kbd>ctrl+b</kbd> <kbd>y</kbd>) changes which. The first Python request from an agent starts the Python console. The R and Python versions come from rig and uv: <code>corral versions r|python</code>. If R crashes, Ark starts it again in the same pane. <a href="consoles.html">Consoles: R and Python</a>.</p>
+
+    <h3 id="session">Session</h3>
+    <p>One R or Python process with Corral active, which publishes itself in a folder: <code>~/.local/state/corral/sessions/&lt;id&gt;/</code>, holding <code>meta.json</code> (its language, version, process, pane, workspace, working folder, start time and whether SQL works) and <code>vars.json</code> (its objects). Its id is the console pane's herdr id and the process id, such as <code>w1-p3-162502</code>. A console runs one session at a time, and a new one after each restart. Corral is on in the consoles it starts; in a pane where you started R or IPython yourself, <kbd>ctrl+b</kbd> <kbd>m</kbd> (<code>corral console</code>) turns it on, as does <code>corral_activate()</code> in R. A session counts while its process runs; its folder goes when the console ends. Your keys and the agent's requests reach the same session: that is the idea Corral is built on (<a href="philosophy.html">Why Corral</a>).</p>
+
+    <h3 id="sensitive-session">Sensitive session</h3>
+    <p>A session marked stricter than the rest: every request waits for your approval and the agent gets your review of a result or only its structure, never all of it. <code>corral_sensitive()</code> marks it, in R or Python, until that console ends; a session that starts or works in a project whose profile is <code>sensitive</code> is marked by Corral itself. <a href="profiles.html">Security profiles</a>.</p>
+
+    <h3 id="language">Language</h3>
+    <p>A request's language is <code>r</code>, <code>python</code> or <code>sql</code>. SQL has no console of its own: it runs in the session in view, R or Python, on DuckDB, where the session's data frames are tables by name, and its result lands in the session as <code>sql_result</code> (or the name a <code>-- name: x</code> line gives it). Corral's own language, English or Spanish, is another thing: the <code>language</code> setting. <a href="sql.html">SQL</a>.</p>
+
+    <h3 id="objects">Objects</h3>
+    <p>What the session holds, as <code>vars.json</code> describes it: each object's name, kind (<code>data</code>, <code>value</code>, <code>function</code>, <code>plotobj</code>, <code>other</code>), class, preview and size. A value that looks like a secret gets no preview. The variables pane shows them (<kbd>ctrl+b</kbd> <kbd>d</kbd> as a popup), and an agent reads them with <code>corral vars --json</code>, which types nothing in the console and leaves out values the rules hide. <a href="data.html">Variables and tables</a>.</p>
+
+    <h3 id="tables">Tables</h3>
+    <p>A table is a view of a data frame, not something Corral keeps: <code>View(x)</code> opens it in the table viewer, a popup in the terminal, or in <a href="#mirador">Mirador</a> with <code>View(x, mirador = TRUE)</code> (<code>corral view FILE</code> from a shell). <a href="data.html">Variables and tables</a>.</p>
+
+    <h3 id="plots">Plots</h3>
+    <p>What the session draws: R through httpgd, Python through matplotlib and what draws with it. You see them in Mirador (<kbd>ctrl+b</kbd> <kbd>f</kbd>, <code>corral plots</code>); an agent gets each new plot of its request as a PNG file. <code>corral eval --replace</code> swaps the agent's previous plot for the corrected one instead of adding another. <a href="plots.html">Plots and Mirador</a>.</p>
+
+    <h3 id="mirador">Mirador</h3>
+    <p>Corral's view for plots and tables in your browser. Its server is part of the corral binary; it listens on <code>127.0.0.1</code> with a token, from the first time it opens until <code>corral mirador --stop</code>. <code>corral mirador --open</code> or <code>--url</code>; <kbd>m</kbd> in the variables pane sends a table there. <a href="plots.html">Plots and Mirador</a>.</p>
+
+    <h3 id="checkpoint">Checkpoint</h3>
+    <p>A copy of a session's objects on disk (<code>~/.local/state/corral/checkpoints/</code>), with the packages, the functions and the newest 30 plots, kept for each R and Python console. If the session ends without you closing it, the next console in the same project gets them back; if you close it, the checkpoint goes. <code>checkpoints</code> and <code>checkpoint_max_mb</code> set it. <a href="consoles.html#checkpoints">Objects that outlive a crash</a>.</p>
+
+    <h2 id="your-script">Your script</h2>
+
+    <h3 id="script-draft">Script draft</h3>
+    <p>A scratch file in the script pane, one for each language (<code>draft.R</code>, <code>draft.py</code>), kept in the project's <code>.corral/</code> folder, which git ignores. It is deleted when the editor closes, unless you save it. An agent reads it with <code>corral script --read</code>, adds to it with <code>--write</code> (one edit you can undo) and saves it with <code>--save FILE</code> when you ask. <a href="editor.html">The script editor</a>.</p>
+
+    <h3 id="send">Sending code</h3>
+    <p>Your keys in the editor (<kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>…), in herdr (<kbd>ctrl+b</kbd> <kbd>enter</kbd>) and the palette run code in the console with <code>corral send</code>: no rules, no approval and no audit line, since you are the one running it. <code>corral send</code> refuses an agent, which uses <code>corral eval</code>. <a href="keys.html">Keyboard shortcuts</a>.</p>
+
+    <h3 id="editor">Editor</h3>
+    <p>Fresh, in Corral's own tested copy, with a plugin that adds Corral's commands and runs code through <code>corral send</code>, and language servers through <code>corral _lsp</code>. <code>CORRAL_EDITOR</code> sets another. <a href="editor.html">The script editor</a>.</p>
+
+    <h2 id="agents">The agent and its requests</h2>
+
+    <h3 id="agent">Agent</h3>
+    <p>A program in a herdr pane that runs Corral's commands: Claude Code, Codex, Gemini CLI, opencode or any other. The layout opens the one in <code>--agent</code>, <code>CORRAL_AGENT</code> or the <code>agent</code> setting, else the first one installed. Corral knows which agent is in a pane from herdr, which recognizes it, and names it in the approval popup and, while a request waits, in herdr's sidebar. Any number of agents, in any pane, can send requests. Corral's skill teaches them how, in the open Agent Skills format. <a href="agents.html">Working with agents</a>.</p>
+
+    <h3 id="request">Request</h3>
+    <p>Code an agent sends with <code>corral eval</code>, to run in a session. Each console takes one request at a time: several agents queue. Its life: Corral works out the <a href="#rules">rules</a> for that session, asks for your <a href="#approval">approval</a> if they say so, types the code into the console where you see it, waits for it (300 seconds by default, <code>--timeout</code>), works out the rules again for where the session ended up, returns what they allow and writes one <a href="#audit-log">audit</a> line. Its exit code says how it went: 0 ran, 1 error, 2 busy or out of time, 3 not allowed. <code>corral eval --check</code> answers whether a request would run, without sending one. <a href="harness.html#a-request">The life of a request</a>.</p>
+
+    <h3 id="rules">Rules</h3>
+    <p>Two settings decide what a request may do. Access, <code>agents</code>: <code>balanced</code> (only high-risk requests ask, the default), <code>ask</code> (each one asks), <code>on</code> (none asks) or <code>off</code> (none runs). Output, <code>agent_output</code>: <code>full</code>, <code>review</code> (you see each result first) or <code>structure</code> (only whether it worked and the shape of the objects). For each session they combine the global settings, the project's <a href="#profile">profile</a> and the session's mark, and the stricter wins. An agent can read them (<code>corral context --json</code>) and can't loosen them through Corral without your yes in a popup. <a href="profiles.html">Security profiles</a>.</p>
+
+    <h3 id="profile">Security profile</h3>
+    <p>A named pair of rules: <code>open</code> (<code>on</code>, <code>full</code>), <code>balanced</code> (<code>balanced</code>, <code>full</code>), <code>standard</code> (<code>ask</code>, <code>full</code>) and <code>sensitive</code> (<code>ask</code>, <code>structure</code>; it also keeps Corral and herdr from connecting to the internet of their own accord). <code>corral profile NAME</code> sets the global one by writing those two settings, so its name is read from them, and any other mix shows as <code>custom</code>. <code>corral profile NAME --project</code> gives a project folder its own, kept by folder: it applies to sessions working in that folder or below, and can only make the rules stricter. <a href="profiles.html">Security profiles</a>.</p>
+
+    <h3 id="risk">Risk classifier</h3>
+    <p>What <code>balanced</code> uses to decide: it reads the code of a request, and the scripts and documents it runs, and gives each finding a kind (<code>deletes</code>, <code>files</code>, <code>system</code>, <code>network</code>, <code>packages</code>, <code>secrets</code>, <code>exports</code>…). A high-risk finding makes the request ask, and says why in the popup; an everyday one is only noted in the audit log. With <code>on</code>, everything found is noted. <a href="profiles.html#allows">What each one allows</a>.</p>
+
+    <h3 id="approval">Approval popup</h3>
+    <p>The question Corral puts to you when the rules say a request asks: the exact code, which agent asks, why and what it will see back. <kbd>Enter</kbd> runs it, <kbd>n</kbd> refuses it, <kbd>r</kbd> refuses it with your reason for the agent, and with no answer in 5 minutes nothing runs. While it waits, herdr's sidebar names the agent as needing you, and after 10 seconds herdr and your desktop show a notice (<code>approval_notice</code>). The same popup asks, with <code>agent_output review</code>, whether to share a result, and when an agent asks to loosen one of your settings. <a href="profiles.html#notice">When a request waits</a>.</p>
+
+    <h3 id="allowance">Allowance</h3>
+    <p>What you allowed for the rest of a session with the popup's <kbd>a</kbd>, offered when all a request asks about is overwriting files: later requests in that session do it without asking. It holds until the session ends, and <code>corral profile --forget</code> takes it back. <code>corral context --json</code> lists it under the console's <code>allowed</code>. <a href="profiles.html#allow-session">Allow it for the rest of the session</a>.</p>
+
+    <h3 id="audit-log">Audit log</h3>
+    <p>One line for each agent request, on your machine (<code>~/.local/state/corral/audit.jsonl</code>): when, which agent, the code, the rules it ran under, what was decided (<code>ran</code>, <code>refused</code>, <code>not approved</code>, <code>blocked</code>, <code>not run</code>), why it asked, what was noted and how it changed the data's shape. An agent's request to loosen a setting is there too. <code>corral audit</code> lists it, <code>--summary</code> sums up a session, <code>--noted</code> shows what ran without asking, <code>--changes</code> how the data changed and <code>--script</code> rebuilds what the agent ran as a script. It keeps 90 days (<code>audit_days</code>). <a href="security.html#audit-log">Audit log</a>.</p>
+
+    <h3 id="context">Context</h3>
+    <p>What an agent may know before it runs anything: <code>corral context --json</code> lists the consoles, whether each one runs and shows, its session, version, folder, whether SQL works, and the rules, profile and allowance that apply to it. It runs nothing. You see the same in the palette's "What your agent sees". <a href="agents.html#context">Working with agents</a>.</p>
+
+    <h2 id="settings">Settings and the palette</h2>
+
+    <h3 id="config">Settings</h3>
+    <p>Your choices, in <code>~/.config/corral/config.json</code>, read and set with <code>corral config [KEY [VALUE]]</code>; a key you never set has its default. <code>agents</code>, <code>agent_output</code>, <code>audit_days</code> and the profiles are your controls over agents: an agent that tries to loosen them gets a popup that asks you. Some settings have an environment variable that wins for one process (<code>CORRAL_LANG</code>, <code>CORRAL_AGENT</code>…). <a href="config.html">Configuration</a>.</p>
+
+    <h3 id="palette">Palette and keys</h3>
+    <p>The palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>, <code>corral keys</code>) lists everything Corral does, searchable, with its key; Enter runs it. Each entry has an id: <code>herdr:&lt;action&gt;</code> for Corral's actions in herdr, <code>editor:&lt;action&gt;</code> for the editor's. <code>corral keys --json</code> lists them with your current keys, and <code>corral keys --change ID KEY</code> or <code>--reset ID</code> changes one. <a href="keys.html">Keyboard shortcuts</a>.</p>
+
+    <h3 id="theme">Theme</h3>
+    <p>herdr's theme is the source: Corral paints its own windows and the editor from it (<code>corral theme</code>), or uses its own, <code>dark-2026</code>, for Corral and herdr (<code>corral config theme</code>). <a href="themes.html">Themes</a>.</p>
+
+    <h2 id="install">Installing and updating</h2>
+    <p>Corral lives in one folder, <code>~/.local/share/corral-term</code> (<code>CORRAL_DIR</code>), with its binary linked into <code>~/.local/bin</code>, its tested copies of Fresh, DuckDB and Air in <code>~/.local/share/corral/tools</code>, and its skill linked where agents look for skills. <code>corral install --check</code> says what is missing, <code>corral doctor</code> checks the installation and the running pieces, <code>corral update</code> installs a newer version, <code>corral update --previous</code> goes back to the one before, <code>corral news</code> shows what changed and <code>corral uninstall</code> removes what Corral added. The installer records what it changed, so going back and uninstalling undo exactly that, and it sends one anonymous count when it installs, updates or uninstalls (<code>telemetry off</code> stops it). <a href="install.html">Install</a>.</p>
+
+    <h2 id="relations">Relations</h2>
+    <table>
+    <thead><tr><th>Concept</th><th>Relation</th><th>Concept</th><th>How many</th></tr></thead>
+    <tbody>
+    <tr><td>herdr workspace</td><td>holds</td><td>layout</td><td>at most one</td></tr>
+    <tr><td>layout</td><td>arranges</td><td>panes</td><td>one agent, script, variables; one console in view, the other hidden</td></tr>
+    <tr><td>console</td><td>runs</td><td>session</td><td>one at a time; a new one after a restart</td></tr>
+    <tr><td>session</td><td>holds</td><td>objects, plots</td><td>any</td></tr>
+    <tr><td>session</td><td>is saved in</td><td>checkpoint</td><td>at most one</td></tr>
+    <tr><td>session</td><td>can be</td><td>sensitive</td><td>until its console ends</td></tr>
+    <tr><td>layout</td><td>keeps</td><td>script draft</td><td>one for each language</td></tr>
+    <tr><td>your keys</td><td>send code to</td><td>session</td><td>no rules, no audit line</td></tr>
+    <tr><td>agent</td><td>sends</td><td>requests</td><td>any; one queue for each console</td></tr>
+    <tr><td>request</td><td>runs in</td><td>session</td><td>exactly one</td></tr>
+    <tr><td>global settings, project profile, session mark</td><td>make</td><td>rules</td><td>one set for each session; the stricter wins</td></tr>
+    <tr><td>rules</td><td>judge</td><td>request</td><td>every request, again where it ended up</td></tr>
+    <tr><td>request</td><td>may wait in</td><td>approval popup</td><td>at most one</td></tr>
+    <tr><td>popup's <kbd>a</kbd></td><td>adds</td><td>allowance</td><td>for the rest of the session</td></tr>
+    <tr><td>request</td><td>is recorded in</td><td>audit log</td><td>one line</td></tr>
+    <tr><td>project folder</td><td>has</td><td>profile</td><td>at most one; it applies to the folders below</td></tr>
+    </tbody>
+    </table>
+
+    <h2 id="identifiers">What an agent can rely on</h2>
+    <p>These names are documented and kept stable; scripts and agents can build on them:</p>
+    <ul>
+      <li>The commands and their options (<code>corral --help</code>, <code>corral COMMAND --help</code>, <a href="commands.html">Commands</a>), and <code>corral eval</code>'s exit codes.</li>
+      <li>The JSON of <code>corral context --json</code>, <code>corral vars --json</code>, <code>corral profile --json</code>, <code>corral keys --json</code> and <code>corral audit --json</code>.</li>
+      <li>The settings and their values (<a href="config.html">Configuration</a>), the profile names, and the access and output values.</li>
+      <li>The pane labels <code>corral:r</code>, <code>corral:python</code>, <code>corral:script</code>, <code>corral:vars</code> and <code>corral:shell</code>.</li>
+      <li>In the session: <code>corral_sensitive()</code>, <code>corral_activate()</code>, <code>View()</code>, <code>sql_result</code> and <code>-- name:</code>.</li>
+      <li>The palette's ids (<code>herdr:…</code>, <code>editor:…</code>) and the <code>CORRAL_*</code> variables on the Configuration page.</li>
+    </ul>
+    <p>The rest is how Corral works today and can change between versions: the commands that start with <code>_</code>, the files of a request and the words its popup writes, <code>layout.json</code>, <code>sizes.json</code>, <code>drafts.json</code>, the checkpoints' layout and the other state files below. Read them to understand Corral; don't write them, and use the commands instead.</p>
+
+    <h2 id="on-disk">Where each thing is kept</h2>
+    <p>Corral keeps no database: what it remembers is in plain files, under <code>$XDG_STATE_HOME</code>, <code>$XDG_DATA_HOME</code> and <code>$XDG_CONFIG_HOME</code> instead of the folders below when you set them.</p>
+    <table>
+    <thead><tr><th>Where</th><th>What</th></tr></thead>
+    <tbody>
+    <tr><td><code>~/.local/state/corral/sessions/&lt;id&gt;/</code></td><td>One folder for each running session: <code>meta.json</code>, <code>vars.json</code>, its plots' address, its sensitive mark and allowance, and <code>eval/</code> with the requests' code, results and plots, removed after a day. The folder goes when the console ends.</td></tr>
+    <tr><td><code>~/.local/state/corral/checkpoints/</code></td><td>The <a href="#checkpoint">checkpoints</a>, one folder for each session.</td></tr>
+    <tr><td><code>~/.local/state/corral/audit.jsonl</code></td><td>The <a href="#audit-log">audit log</a>.</td></tr>
+    <tr><td><code>~/.local/state/corral/layout.json</code>, <code>sizes.json</code></td><td>The open layouts, for each herdr workspace, and the sizes you left them at.</td></tr>
+    <tr><td><code>~/.local/state/corral/drafts.json</code></td><td>Which <a href="#script-draft">draft</a> each workspace uses.</td></tr>
+    <tr><td><code>~/.local/state/corral/history-r.jsonl</code></td><td>The R console's history.</td></tr>
+    <tr><td><code>~/.local/state/corral/mirador.json</code>, <code>mirador-tables.json</code>, <code>mirador.log</code></td><td>Mirador's address, token and process, the tables it shows, and its log.</td></tr>
+    <tr><td><code>~/.local/state/corral/requests/</code></td><td>Agents' requests to change a setting, while they wait for your answer.</td></tr>
+    <tr><td><code>~/.local/state/corral/ark/</code>, <code>ark.log</code></td><td>Ark's connection files and its log.</td></tr>
+    <tr><td><code>~/.local/state/corral/install.json</code>, <code>update-check.json</code>, <code>news.json</code>, <code>tools.json</code></td><td>What the installer changed, the last look for a newer version, the release notes already shown, and the editor's language servers found.</td></tr>
+    <tr><td><code>~/.local/share/corral/</code></td><td>Ark (<code>ark/</code>) and Corral's copies of Fresh, DuckDB and Air (<code>tools/</code>).</td></tr>
+    <tr><td><code>~/.local/share/corral-term/</code></td><td>Corral itself: the binary, the R and Python code, the plugins, the skill and these docs (<code>site/docs/</code>).</td></tr>
+    <tr><td><code>~/.config/corral/config.json</code>, <code>palette.json</code></td><td>Your <a href="#config">settings</a>, and the colours Corral took from herdr's theme.</td></tr>
+    <tr><td>The project's <code>.corral/</code></td><td>The script drafts, ignored by git.</td></tr>
+    </tbody>
+    </table>
+    <p>Outside Corral's folders it adds its keys and theme to herdr's and the editor's settings, and links its skill into the agents' skill folders (<code>~/.agents/skills/corral</code>, and Claude Code's and Gemini CLI's when they are installed). <a href="security.html">Security model</a> says what each file can hold and for how long.</p>
+
+    <h2 id="for-agents">Finding your way as an agent</h2>
+    <p>An agent new to Corral can learn the whole of it without running anything in the user's session:</p>
+    <ol>
+      <li><code>corral context --json</code>: which consoles run, which one shows, and the rules for each.</li>
+      <li><code>corral vars --json</code>: what the session holds.</li>
+      <li><code>corral profile --json</code> and <code>corral config</code>: the user's profile and settings.</li>
+      <li><code>corral keys --json</code>: everything the user can do, with its key.</li>
+      <li><code>corral --help</code> and <code>corral COMMAND --help</code>: every command, safe to run.</li>
+      <li>The docs that come with Corral: <code>corral --version</code> prints its folder, and the pages are in <code>site/docs/</code> inside it, as on <a href="https://corral-term.dev/docs/">corral-term.dev/docs</a>. <a href="https://corral-term.dev/llms.txt">llms.txt</a> lists them for agents.</li>
+    </ol>
+    <p>Corral's skill, installed with it, tells an agent how to work in the user's session: it reads <code>reference/concepts.md</code> for this model in short.</p>
+
+    <div class="pager"></div>
+  </main>
+
+  <aside class="toc" aria-label="On this page"></aside>
+</div>
+
+<footer class="foot">
+  <span>Corral · R, Python and SQL</span>
+  <span><a href="../">Home</a><a href="install.html">Install</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a></span>
+</footer>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>

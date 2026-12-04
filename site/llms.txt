@@ -1,0 +1,43 @@
+# Corral
+
+> Corral is an agentic data science IDE for R, Python and SQL in the terminal, built on herdr. You and your coding agent work on the same live R or Python session: you run code with your keys from a script or the console, and the agent runs code with `corral eval`, under rules you set (security profiles, approval popups, what output it sees) and with every request in an audit log on your machine.
+
+Start with Concepts: it names every part of Corral, how the parts relate and which identifiers are stable. If Corral is installed, its docs are also on disk: `corral --version` prints Corral's folder, and the pages are in `site/docs/` inside it. `corral --help` and `corral COMMAND --help` are safe to run, and `corral context --json` says what an agent may do in the user's consoles.
+
+## Model
+
+- [Concepts](https://corral-term.dev/docs/concepts.html): what Corral is made of, the relations between its parts, stable identifiers and where each thing is kept
+- [Architecture](https://corral-term.dev/docs/architecture.html): herdr, one Rust binary and the engines it drives
+- [Why Corral](https://corral-term.dev/docs/philosophy.html): one live session shared by a person and an agent
+
+## Agents and security
+
+- [Working with agents](https://corral-term.dev/docs/agents.html): `corral eval`, Corral's skill, reading variables, writing in the draft
+- [The harness](https://corral-term.dev/docs/harness.html): the life of a request and who decides what
+- [Security profiles](https://corral-term.dev/docs/profiles.html): open, balanced, standard and sensitive
+- [Security model](https://corral-term.dev/docs/security.html): approval, restricted output, the audit log and its limits
+- [Threat model](https://corral-term.dev/docs/threats.html): what Corral protects, from whom and how
+
+## Using Corral
+
+- [Quick start](https://corral-term.dev/docs/quickstart.html)
+- [Layouts and panes](https://corral-term.dev/docs/layouts.html)
+- [The script editor](https://corral-term.dev/docs/editor.html)
+- [Consoles: R and Python](https://corral-term.dev/docs/consoles.html)
+- [SQL](https://corral-term.dev/docs/sql.html)
+- [Variables and tables](https://corral-term.dev/docs/data.html)
+- [Plots and Mirador](https://corral-term.dev/docs/plots.html)
+- [Keyboard shortcuts](https://corral-term.dev/docs/keys.html)
+
+## Reference
+
+- [Commands](https://corral-term.dev/docs/commands.html): every command and its options
+- [Configuration](https://corral-term.dev/docs/config.html): every setting, environment variable and R option, and where Corral keeps its files
+- [Install](https://corral-term.dev/docs/install.html): installing, updating and uninstalling
+
+## Optional
+
+- [Themes](https://corral-term.dev/docs/themes.html)
+- [Performance](https://corral-term.dev/docs/performance.html)
+- [Troubleshooting](https://corral-term.dev/docs/troubleshooting.html)
+- [Source code](https://github.com/paulovillarroel/corral-term)
