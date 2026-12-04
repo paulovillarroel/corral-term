@@ -48,13 +48,15 @@
   .stats b { display: block; font-size: 38px; font-weight: 800; letter-spacing: -0.03em; }
   .stats span { display: block; margin-top: 8px; font: 500 14px/1.2 "JetBrains Mono", monospace; color: #98999b; }
   .shot {
-    position: absolute; left: 690px; top: 82px; width: 840px;
+    position: absolute; left: 690px; top: 140px; width: 840px;
     border: 1px solid #3a3d44; background: #101010; box-shadow: 0 40px 90px rgba(0, 0, 0, 0.55);
   }
   .bar { display: flex; align-items: center; gap: 8px; padding: 11px 14px; background: #1a1a1a; border-bottom: 1px solid #2a2a2a; }
   .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3a3a; }
   .bar span { margin-left: 10px; font: 13px/1 "JetBrains Mono", monospace; color: #8c8c8c; }
   .shot img { display: block; width: 100%; height: auto; }
+  /* The herding dog, perched on the window's title bar, as on the landing's demo. */
+  .mascot { position: absolute; left: 994px; top: 4px; width: 184px; filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.45)); }
   .url {
     position: absolute; right: 0; bottom: 0; padding: 14px 22px 14px 24px; background: #8fd3a7; color: #0f1a13;
     font: 700 19px/1 "JetBrains Mono", monospace; letter-spacing: 0.02em;
@@ -81,6 +83,7 @@
     <div class="bar"><i></i><i></i><i></i><span>herdr · ~/projects/sales</span></div>
     <img src="shots/hero.webp" alt="">
   </figure>
+  <img class="mascot" src="mascot.webp" alt="">
   <div class="url"><span>Try it free →</span> corral-term.dev</div>
 </body>
 </html>
