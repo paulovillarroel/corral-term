@@ -354,19 +354,24 @@ function chunkCode(lines: string[], c: Chunk): string[] {
 // Lines of chunk options (#| or --|, as knitr reads them in any engine).
 const OPTION_LINE = /^[\t >]*(#|--)\|/;
 
-// A chunk option's value as written, in its header (connection=db, connection="db") or
-// in an option line at its top (--| connection: db), its quotes taken off and nothing
-// cut; null when the chunk doesn't set it.
+// A chunk option's value as written, in an option line at its top (--| connection: db)
+// or in its header (connection=db, connection="db"), its quotes taken off and nothing
+// cut; null when the chunk doesn't set it. As in knitr, an option line wins over the
+// header, and in the header only what's outside quotes is an option (a caption that
+// mentions connection=db isn't one).
 function chunkOption(lines: string[], c: Chunk, key: string): string | null {
   const k = key.replace(/\./g, "\\.");
   const unquote = (v: string) => v.replace(/^(["'])(.*)\1$/, "$2");
-  const header = new RegExp(`[{\\s,]${k}\\s*=\\s*("[^"]*"|'[^']*'|[^\\s,}]+)`).exec(c.header);
-  if (header) return unquote(header[1]);
   for (let i = c.first; i <= c.last && OPTION_LINE.test(lines[i]); i++) {
     const m = new RegExp(`^[\\t >]*(?:#|--)\\|\\s*${k}\\s*:\\s*(.*?)\\s*$`).exec(lines[i]);
     if (m) return unquote(m[1]);
   }
-  return null;
+  // The header with what's inside quotes blanked out, the same length, to find the key.
+  const masked = c.header.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, (q) => q[0] + "_".repeat(q.length - 2) + q[0]);
+  const m = new RegExp(`[{\\s,]${k}\\s*=\\s*("[^"]*"|'[^']*'|[^\\s,}]+)`).exec(masked);
+  if (!m) return null;
+  const at = m.index + m[0].length - m[1].length;
+  return unquote(c.header.slice(at, at + m[1].length));
 }
 
 // What `corral send` gets for code of a chunk, or null (with the reason in the status
