@@ -672,6 +672,23 @@ registerHandler("corral_run_above", async function () {
   }
 });
 
+// Quarto's preview of the document in view, in the browser, rendered again each time
+// you save; Quarto runs in the workspace's quarto tab (corral preview).
+registerHandler("corral_preview", async function () {
+  try {
+    const path = editor.getBufferPath(editor.getActiveBufferId()) || "";
+    if (!/\.(qmd|Rmd|rmd|md|ipynb)$/.test(path)) {
+      editor.setStatus(tr("Corral: Quarto previews .qmd, .Rmd and .md documents", "Corral: Quarto muestra documentos .qmd, .Rmd y .md"));
+      return;
+    }
+    if (await runCorral(["preview", path]))
+      editor.setStatus(tr("Corral: Quarto's preview runs in the quarto tab and opens in the browser; save to update it",
+                          "Corral: la vista previa de Quarto corre en la pestaña quarto y se abre en el navegador; guarda para actualizarla"));
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
 // Scratch files: Fresh does not let outside programs read unsaved buffers, so
 // mirror each Corral scratch buffer to ".live.R" next to it (".live.py" for a
 // Python draft, so the two drafts of a session don't overwrite each other). `corral script
@@ -887,7 +904,8 @@ editor.setTimeout(800, "corral_scratch_shown");
 // change an unsaved buffer, so `corral script --write` leaves a request in
 // the draft's folder (.request.json) and this applies it to the buffer as one
 // edit (Ctrl+Z undoes it), then answers in .reply.json. "open" (from
-// `corral switch`) opens the other language's draft in a tab, or shows it.
+// `corral switch`) opens the other language's draft in a tab, or shows it, and
+// "active" (from `corral preview`) answers with the file in view.
 const scratchWatches: Record<number, string> = {}; // watch handle -> draft folder
 const watchedFolders: Record<string, boolean> = {};
 let lastRequest = "";
@@ -916,10 +934,15 @@ registerHandler("corral_scratch_request", async function (args: { handle: number
   lastRequest = req.id;
   let ok = false;
   let msg = "";
+  let path = "";
   try {
     const names = req.file && SCRATCH_NAME.test(req.file) ? [req.file] : ["draft.R", "borrador.R", "draft.py", "borrador.py"];
     const id = names.map((name) => editor.findBufferByPath(folder + "/" + name)).find((b) => b) || 0;
-    if (req.mode === "open") {
+    if (req.mode === "active") {
+      // The file in view (`corral preview` from the palette previews it).
+      path = editor.getBufferPath(editor.getActiveBufferId()) || "";
+      ok = true;
+    } else if (req.mode === "open") {
       // The draft of the console now in view: show its tab, or open it next to the other one.
       ok = id ? editor.showBuffer(id) : editor.openFile(folder + "/" + names[0], null, null);
       if (!ok) msg = tr("the editor could not open the draft", "el editor no pudo abrir el borrador");
@@ -947,7 +970,7 @@ registerHandler("corral_scratch_request", async function (args: { handle: number
   } catch (e) {
     msg = String(e);
   }
-  editor.replaceFile(folder + "/.reply.json", JSON.stringify({ id: req.id, ok, msg }));
+  editor.replaceFile(folder + "/.reply.json", JSON.stringify({ id: req.id, ok, msg, path }));
 });
 editor.on("path_changed", "corral_scratch_request");
 
@@ -1000,6 +1023,8 @@ editor.registerCommand(tr("Corral: run chunk", "Corral: ejecutar chunk"),
   tr("Sends the chunk under the cursor to the console of its language (Quarto, R Markdown)", "Envía el chunk bajo el cursor a la consola de su lenguaje (Quarto, R Markdown)"), "corral_run_chunk", null);
 editor.registerCommand(tr("Corral: run chunks above", "Corral: ejecutar chunks de arriba"),
   tr("Sends the chunks above the cursor, in order (Quarto, R Markdown)", "Envía los chunks de arriba del cursor, en orden (Quarto, R Markdown)"), "corral_run_above", null);
+editor.registerCommand(tr("Corral: Quarto preview", "Corral: vista previa de Quarto"),
+  tr("Quarto's preview of the document in the browser, updated each time you save", "La vista previa de Quarto del documento en el navegador, al día cada vez que guardas"), "corral_preview", null);
 editor.registerCommand(tr("Corral: save", "Corral: guardar"),
   tr("Saves; for a temporary draft, asks where", "Guarda; en un borrador temporal, pregunta dónde"), "corral_save", null);
 editor.registerCommand(tr("Corral: insert <-", "Corral: insertar <-"),
