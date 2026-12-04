@@ -151,6 +151,19 @@
     <h3 id="editor">Editor</h3>
     <p>Fresh, in Corral's own tested copy, with a plugin that adds Corral's commands and runs code through <code>corral send</code>, and language servers through <code>corral _lsp</code>. <code>CORRAL_EDITOR</code> sets another. <a href="editor.html">The script editor</a>.</p>
 
+    <h2 id="documents">Documents</h2>
+
+    <h3 id="document">Document and chunks</h3>
+    <p>A Quarto or R Markdown document (<code>.qmd</code>, <code>.Rmd</code>) in the script pane: text with code in chunks, each in its language (<code>{r}</code>, <code>{python}</code>, <code>{sql}</code>). Your keys run a chunk, the ones above it or all of them in the consoles, in the live session, as any code you send. A <code>.md</code> runs no code; a notebook (<code>.ipynb</code>) runs only when Quarto renders it. <a href="quarto.html">Quarto and R Markdown</a>.</p>
+
+    <h3 id="preview">Preview</h3>
+    <p>Quarto's rendering of a document in the browser, from the top and apart from the consoles, rendered again after each save your rules let through. One per herdr workspace, in a tab named <code>quarto</code>. <code>corral preview FILE</code>, <code>--stop</code>. <a href="quarto.html#preview">Quarto's preview</a>.</p>
+
+    <h3 id="render">Render</h3>
+    <p>The finished document, as Quarto writes it: HTML, PDF, Word… next to the document. <code>corral render FILE [--to FORMAT]</code>, or the palette, which shows Quarto's messages in a popup. <a href="quarto.html#render">Rendering the finished document</a>.</p>
+
+    <p>Both run the document's code, so an agent's preview or render is judged by the rules of the document's folder, as a request is: it may wait in the approval popup, and goes in the audit log as <code>preview</code> or <code>render</code>. Yours run without asking. A <code>quarto render</code> an agent runs in its own shell is outside Corral's rules.</p>
+
     <h2 id="agents">The agent and its requests</h2>
 
     <h3 id="agent">Agent</h3>
@@ -175,7 +188,7 @@
     <p>What you allowed for the rest of a session with the popup's <kbd>a</kbd>, offered when all a request asks about is overwriting files: later requests in that session do it without asking. It holds until the session ends, and <code>corral profile --forget</code> takes it back. <code>corral context --json</code> lists it under the console's <code>allowed</code>. <a href="profiles.html#allow-session">Allow it for the rest of the session</a>.</p>
 
     <h3 id="audit-log">Audit log</h3>
-    <p>One line for each agent request, on your machine (<code>~/.local/state/corral/audit.jsonl</code>): when, which agent, the code, the rules it ran under, what was decided (<code>ran</code>, <code>refused</code>, <code>not approved</code>, <code>blocked</code>, <code>not run</code>), why it asked, what was noted and how it changed the data's shape. An agent's request to loosen a setting is there too. <code>corral audit</code> lists it, <code>--summary</code> sums up a session, <code>--noted</code> shows what ran without asking, <code>--changes</code> how the data changed and <code>--script</code> rebuilds what the agent ran as a script. It keeps 90 days (<code>audit_days</code>). <a href="security.html#audit-log">Audit log</a>.</p>
+    <p>One line for each agent request, on your machine (<code>~/.local/state/corral/audit.jsonl</code>): when, which agent, the code, the rules it ran under, what was decided (<code>ran</code>, <code>refused</code>, <code>not approved</code>, <code>blocked</code>, <code>not run</code>; <code>allowed</code> for a preview or render that didn't need to ask), why it asked, what was noted and how it changed the data's shape. An agent's request to loosen a setting is there too. <code>corral audit</code> lists it, <code>--summary</code> sums up a session, <code>--noted</code> shows what ran without asking, <code>--changes</code> how the data changed and <code>--script</code> rebuilds what the agent ran as a script. It keeps 90 days (<code>audit_days</code>). <a href="security.html#audit-log">Audit log</a>.</p>
 
     <h3 id="context">Context</h3>
     <p>What an agent may know before it runs anything: <code>corral context --json</code> lists the consoles, whether each one runs and shows, its session, version, folder, whether SQL works, and the rules, profile and allowance that apply to it. It runs nothing. You see the same in the palette's "What your agent sees". <a href="agents.html#context">Working with agents</a>.</p>
@@ -214,6 +227,10 @@
     <tr><td>popup's <kbd>a</kbd></td><td>adds</td><td>allowance</td><td>for the rest of the session</td></tr>
     <tr><td>request</td><td>is recorded in</td><td>audit log</td><td>one line</td></tr>
     <tr><td>project folder</td><td>has</td><td>profile</td><td>at most one; it applies to the folders below</td></tr>
+    <tr><td>document</td><td>holds</td><td>chunks</td><td>any; each runs in the console of its language</td></tr>
+    <tr><td>herdr workspace</td><td>runs</td><td>preview</td><td>at most one, of one document</td></tr>
+    <tr><td>preview, render</td><td>are judged by</td><td>rules</td><td>the document folder's, when an agent asks</td></tr>
+    <tr><td>render</td><td>writes</td><td>finished document</td><td>one file for each format</td></tr>
     </tbody>
     </table>
 
@@ -241,7 +258,8 @@
     <tr><td><code>~/.local/state/corral/drafts.json</code></td><td>Which <a href="#script-draft">draft</a> each workspace uses.</td></tr>
     <tr><td><code>~/.local/state/corral/history-r.jsonl</code></td><td>The R console's history.</td></tr>
     <tr><td><code>~/.local/state/corral/mirador.json</code>, <code>mirador-tables.json</code>, <code>mirador.log</code></td><td>Mirador's address, token and process, the tables it shows, and its log.</td></tr>
-    <tr><td><code>~/.local/state/corral/requests/</code></td><td>Agents' requests to change a setting, while they wait for your answer.</td></tr>
+    <tr><td><code>~/.local/state/corral/requests/</code></td><td>Agents' requests to change a setting, and their previews and renders, while they wait for your answer.</td></tr>
+    <tr><td><code>~/.local/state/corral/previews.json</code>, <code>previews.lock</code></td><td>The <a href="#preview">preview</a> each workspace runs: its document, tab and address.</td></tr>
     <tr><td><code>~/.local/state/corral/ark/</code>, <code>ark.log</code></td><td>Ark's connection files and its log.</td></tr>
     <tr><td><code>~/.local/state/corral/install.json</code>, <code>update-check.json</code>, <code>news.json</code>, <code>tools.json</code></td><td>What the installer changed, the last look for a newer version, the release notes already shown, and the editor's language servers found.</td></tr>
     <tr><td><code>~/.local/share/corral/</code></td><td>Ark (<code>ark/</code>) and Corral's copies of Fresh, DuckDB and Air (<code>tools/</code>).</td></tr>
