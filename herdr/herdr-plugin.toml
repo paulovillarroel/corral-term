@@ -49,6 +49,19 @@ title = "Corral: layout, back to Corral's sizes"
 contexts = ["global", "workspace"]
 command = ["../rs/target/release/corral", "layout", "--default-sizes"]
 
+# Quarto's preview of the document in the script editor (corral preview).
+[[actions]]
+id = "quarto-preview"
+title = "Corral: Quarto preview of the document in the editor"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "preview"]
+
+[[actions]]
+id = "quarto-stop"
+title = "Corral: stop Quarto's preview"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "preview", "--stop"]
+
 [[actions]]
 id = "send"
 title = "Corral: send the selection to the console (R or Python)"
