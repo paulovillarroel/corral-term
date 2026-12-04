@@ -97,11 +97,11 @@ fn gather() -> Value {
     ])
 }
 
-fn access_words(access: &str) -> &'static str {
+pub(crate) fn access_words(access: &str) -> &'static str {
     match access {
         "on" => tr("run code without asking", "ejecutan código sin preguntar"),
-        "balanced" => tr("run code without asking, except requests that write or delete files, run system commands, reach the network, install packages, change the working folder or environment, read credentials, send data out by the clipboard or email, hide what they run, remove objects, drop, impute or sample data they keep, or run SQL that isn't a query: those wait for the user's approval",
-                         "ejecutan código sin preguntar, salvo peticiones que escriben o borran archivos, ejecutan comandos del sistema, se conectan a la red, instalan paquetes, cambian la carpeta de trabajo o el entorno, leen credenciales, sacan datos por el portapapeles o el correo, ocultan lo que ejecutan, borran objetos, descartan, imputan o muestrean datos que conservan, o ejecutan SQL que no es una consulta: esas esperan la aprobación del usuario"),
+        "balanced" => tr("run code without asking, except requests that delete files or change or move one that was there before the session, run system commands, reach the network, install or remove packages, read credentials, send data out by the clipboard or email, run code built from text or a script Corral can't read, end the session or clear all its objects, or run SQL that deletes data or reaches files or extensions: those wait for the user's approval",
+                         "ejecutan código sin preguntar, salvo peticiones que borran archivos o cambian o mueven uno que ya estaba antes de la sesión, ejecutan comandos del sistema, se conectan a la red, instalan o quitan paquetes, leen credenciales, sacan datos por el portapapeles o el correo, ejecutan código armado desde texto o un script que Corral no puede leer, terminan la sesión o borran todos sus objetos, o ejecutan SQL que borra datos o llega a archivos o extensiones: esas esperan la aprobación del usuario"),
         "off" => tr("can't run code", "no pueden ejecutar código"),
         _ => tr("ask before each request", "preguntan antes de cada petición"),
     }

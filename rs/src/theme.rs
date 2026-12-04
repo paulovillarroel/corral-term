@@ -633,12 +633,12 @@ pub(crate) fn agent_caller() -> bool {
 }
 
 /// What a harness setting means, for the notice and for the approval popup.
-fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
+pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
     let m = |t: &str, b: &str| Some((t.to_string(), b.to_string()));
     match (key, value) {
         ("agents", "on") => m(tr("Agents: on", "Agentes: activados"), tr("They run code in your console without asking.", "Ejecutan código en tu consola sin preguntar.")),
         ("agents", "ask") => m(tr("Agents: ask", "Agentes: preguntan"), tr("Each request waits until you approve it.", "Cada petición espera hasta que la apruebes.")),
-        ("agents", "balanced") => m(tr("Agents: balanced", "Agentes: equilibrado"), tr("Only risky requests wait for your approval: files, system commands, the network, packages, the working folder, credentials, sending data out, hidden code, removing objects, dropping or imputing data, SQL that isn't a query.", "Solo las peticiones riesgosas esperan tu aprobación: archivos, comandos del sistema, la red, paquetes, la carpeta de trabajo, credenciales, sacar datos, código oculto, borrar objetos, descartar o imputar datos, SQL que no es una consulta.")),
+        ("agents", "balanced") => m(tr("Agents: balanced", "Agentes: equilibrado"), tr("Only high-risk requests wait for your approval: deleting files or changing ones from before the session, system commands, the network, packages, credentials, sending data out, code Corral can't read, ending or clearing the session, SQL that deletes data or reaches files.", "Solo las peticiones de alto riesgo esperan tu aprobación: borrar archivos o cambiar los que había antes de la sesión, comandos del sistema, la red, paquetes, credenciales, sacar datos, código que Corral no puede leer, terminar o vaciar la sesión, SQL que borra datos o llega a archivos.")),
         ("agents", "off") => m(tr("Agents: off", "Agentes: desactivados"), tr("They can't run code in your consoles.", "No pueden ejecutar código en tus consolas.")),
         ("agent_output", "full") => m(tr("Agent output: full", "Salida para agentes: completa"), tr("They see what their code prints, and new plots.", "Ven lo que imprime su código, y los gráficos nuevos.")),
         ("agent_output", "review") => m(tr("Agent output: review", "Salida para agentes: revisar"), tr("You see each result first, and decide whether they get it.", "Ves cada resultado primero y decides si lo reciben.")),

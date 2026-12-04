@@ -1808,6 +1808,25 @@ mod tests {
         k
     }
 
+    /// What people read about balanced (the notice of `corral profile balanced`, `corral
+    /// context`, the notice of `corral config agents balanced`) names what asks() asks
+    /// about, in either language: the steps it only notes aren't among them.
+    #[test]
+    fn balanced_is_described_by_what_it_asks() {
+        let (_, harness) = crate::theme::meaning_of("agents", "balanced").unwrap();
+        for text in [crate::profile::meaning("balanced"), crate::context::access_words("balanced"), harness.as_str()] {
+            for noted in ["writes files", "write files", "working folder", "removes objects", "remove objects", "sample",
+                          "SQL that isn't a query", "escribe archivos", "escriben archivos", "carpeta de trabajo", "borra objetos",
+                          "borran objetos", "muestrea", "SQL que no es una consulta"] {
+                assert!(!text.contains(noted), "{noted:?} in: {text}");
+            }
+        }
+        // The steps the descriptions leave out are the ones asks() only notes.
+        assert!(!asks(Kind::Files, "write.csv") && !asks(Kind::Environment, "setwd") && !asks(Kind::Bias, "sample_n"));
+        assert!(!asks(Kind::Destroys, "rm") && !asks(Kind::Database, "CREATE") && !asks(Kind::Dynamic, "do.call"));
+        assert!(asks(Kind::Deletes, "unlink") && asks(Kind::Destroys, "q") && asks(Kind::Database, "DELETE"));
+    }
+
     #[test]
     fn everyday_r_runs_without_asking() {
         for code in [
