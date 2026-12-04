@@ -112,7 +112,6 @@
       <div class="meta"><a href="docs/install.html#before-you-install">What you need</a><a href="docs/quickstart.html">Quick start</a><a class="docs-link" href="docs/" data-text="Read the docs">Read the docs</a><a class="gh" href="https://github.com/paulovillarroel/corral-term"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>Star on GitHub</a></div>
     </div>
     <div class="hero-shot">
-      <img class="hero-mascot" src="assets/mascot.webp" width="440" height="400" decoding="async" alt="Corral's mascot: a plush herding dog with floppy ears, a white blaze and a violet bandana, perched on the video">
       <figure class="hero-video">
         <video poster="assets/demo-poster.webp" width="1600" height="900" muted loop playsinline controls preload="none"
                aria-label="A real Corral session: you type corral and the layout opens; Claude Code is asked to plot monthly revenue by region and update the monthly totals; it reads the data and draws the plot in your live R console without asking, and the plot opens in Mirador; only the request that overwrites output/monthly.csv, a file from before the session, opens an approval popup, with the exact code and why it asks; it runs, and Claude sums up what it found">
@@ -120,6 +119,24 @@
           <source src="assets/demo.mp4" type="video/mp4">
         </video>
       </figure>
+      <div class="mascot">
+        <div class="m-head"><div class="m-tilt"><div class="m-look">
+          <img src="assets/mascot-head.webp" width="420" height="405" decoding="async" alt="Corral's mascot, a plush herding dog with floppy ears, a white blaze and a violet bandana, peeking over the video with its paws on the edge">
+          <img class="m-blink" src="assets/mascot-blink.webp" width="420" height="405" decoding="async" alt="">
+        </div></div></div>
+        <img class="m-paws" src="assets/mascot-paws.webp" width="420" height="405" decoding="async" alt="">
+      </div>
+      <script>
+        // The dog comes up once its pictures are in, so it doesn't rise as blank boxes.
+        (() => {
+          const m = document.currentScript.previousElementSibling;
+          try { if (matchMedia("(prefers-reduced-motion: reduce)").matches) return; } catch (e) { return; }
+          m.classList.add("wait");
+          const up = () => m.classList.replace("wait", "awake");
+          Promise.all([...m.querySelectorAll("img")].map((i) => i.decode ? i.decode().catch(() => {}) : null)).then(up, up);
+          setTimeout(up, 4000);
+        })();
+      </script>
   <p class="shot-caption">A real session, with the waits sped up: you ask, the agent works in your live R console, the plot opens in Mirador, and only overwriting a file you already had waits for your yes. <a href="assets/demo.mp4">Full size</a></p>
     </div>
   </div>
