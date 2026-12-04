@@ -755,6 +755,94 @@ fn fresh_under_test() -> String {
     if own.is_file() { own.display().to_string() } else { "fresh".into() }
 }
 
+/// Quarto's preview: `corral preview FILE` opens a tab named quarto where Quarto runs
+/// (here a stand-in that prints Quarto's line with the address), and the browser opens on
+/// that address. The same document again only opens the browser again; another one takes
+/// the tab's place; without a file it previews what the editor shows; --stop closes it.
+#[test]
+#[ignore]
+fn quarto_preview_runs_in_a_tab_of_its_own() {
+    let dir = PathBuf::from(format!("/tmp/corral-live-preview-{}", std::process::id()));
+    let opener = dir.join("bin/opener");
+    let run = dir.join("run");
+    let live = Live::start_full("preview", &[("CORRAL_BROWSER", opener.to_str().unwrap()), ("XDG_RUNTIME_DIR", run.to_str().unwrap())], |proj| {
+        let bin = proj.parent().unwrap().join("bin");
+        let script = |name: &str, body: &str| {
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // Quarto's own lines, on stderr, colors and all; then it waits, as a preview does.
+        script("quarto", concat!(
+            "#!/bin/sh\nprintf '%s\\nQUARTO_R=%s\\n' \"$*\" \"$QUARTO_R\" > \"$(dirname \"$0\")/../quarto-args\"\n",
+            "printf 'Output created: report.html\\n\\n\\033[32mWatching files for changes\\033[39m\\n",
+            "\\033[32mBrowse at \\033[39m\\033[4m\\033[32mhttp://localhost:4321/\\033[39m\\033[24m\\n' >&2\n",
+            "exec sleep 300\n"));
+        // The browser: it only writes down the address.
+        script("opener", "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/../opened\"\n");
+        std::fs::write(proj.join("report.qmd"), "---\ntitle: Report\n---\n\n```{r}\nx <- 1\n```\n").unwrap();
+        std::fs::write(proj.join("other.qmd"), "---\ntitle: Other\n---\n").unwrap();
+        let run = proj.parent().unwrap().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    });
+    let opened = || std::fs::read_to_string(live.dir.join("opened")).unwrap_or_default();
+    let quarto_tabs = || live.run("herdr", &["tab", "list", "--workspace", &live.workspace]).matches("\"label\":\"quarto\"").count();
+    let entry = || std::fs::read_to_string(live.dir.join("state/corral/previews.json")).unwrap_or_default();
+
+    let out = live.corral(&["preview", "report.qmd"]);
+    assert!(out.status.success(), "corral preview: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("starts in the quarto tab"), "{}", String::from_utf8_lossy(&out.stdout));
+    wait_for(Duration::from_secs(30), "the browser on the preview's address", || opened().contains("http://localhost:4321/"));
+    assert_eq!(quarto_tabs(), 1);
+    let args = std::fs::read_to_string(live.dir.join("quarto-args")).unwrap();
+    let report = live.dir.join("proj/report.qmd");
+    assert!(args.starts_with(&format!("preview {} --no-browser\n", report.display())), "{args}");
+    // Quarto's messages show in the tab.
+    let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from)
+        .unwrap_or_else(|| panic!("no pane in {}", entry()));
+    live.wait_screen(&pane, &["Browse at http://localhost:4321/"]);
+
+    // The same document: the browser again, the same tab.
+    let out = live.corral(&["preview", "report.qmd"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the preview of report.qmd: http://localhost:4321/"), "{}", String::from_utf8_lossy(&out.stdout));
+    wait_for(Duration::from_secs(10), "the browser again", || opened().lines().count() == 2);
+    assert_eq!(quarto_tabs(), 1);
+
+    // Another document takes the tab's place: one preview per workspace.
+    live.corral(&["preview", "other.qmd"]);
+    wait_for(Duration::from_secs(30), "the other document's preview", || opened().lines().count() == 3);
+    assert!(std::fs::read_to_string(live.dir.join("quarto-args")).unwrap().contains("other.qmd"));
+    assert_eq!(quarto_tabs(), 1);
+
+    // Without a file: what the script editor shows, here its draft, which isn't a document.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    let out = live.corral(&["script", "--editor", &fresh_under_test()]);
+    assert!(out.status.success(), "corral script: {}", String::from_utf8_lossy(&out.stderr));
+    let mut said = String::new();
+    wait_for(Duration::from_secs(30), "the editor's answer", || {
+        said = String::from_utf8_lossy(&live.corral(&["preview"]).stderr).into_owned();
+        said.contains("isn't a document Quarto previews")
+    });
+    assert!(said.contains("draft.R"), "{said}");
+
+    let out = live.corral(&["preview", "--stop"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(quarto_tabs(), 0);
+    assert!(!entry().contains(&live.workspace), "{}", entry());
+    let out = live.corral(&["preview", "--stop"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no Quarto preview runs"), "{}", String::from_utf8_lossy(&out.stdout));
+
+    // Closing Corral stops it too: the preview is Corral's.
+    live.corral(&["preview", "report.qmd"]);
+    wait_for(Duration::from_secs(30), "the preview again", || opened().lines().count() == 4);
+    let out = live.corral(&["close"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(quarto_tabs(), 0);
+}
+
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
 /// the cursor in the console of its chunk's language and moves on, from the text to the
 /// next chunk; F6 runs the chunk, F7 the chunks above, F5 all of them. A {sql} chunk runs
