@@ -727,6 +727,15 @@ pub fn close(args: &[String]) -> Result<(), String> {
     let opened = saved.get(&key).clone();
     let from_tab = opened.get("from_tab").str().map(String::from);
     if targets.is_empty() {
+        // A preview started without a layout is all of Corral there is in the workspace:
+        // it stops. With a layout in another tab, nothing here is Corral's to close.
+        let alone = !all.iter().any(is_corral);
+        if alone && ws.as_deref().map(crate::quarto::stop_in).transpose()?.unwrap_or(false) {
+            let note = tr("Quarto's preview stopped", "la vista previa de Quarto se detuvo");
+            env::notify(tr("Corral closed", "Corral cerrado"), note);
+            println!("{note}");
+            return Ok(());
+        }
         env::notify("Corral", tr("no Corral panes in this tab", "no hay paneles de Corral en esta pestaña"));
         return Ok(());
     }
@@ -745,7 +754,7 @@ pub fn close(args: &[String]) -> Result<(), String> {
     }
     let kept = close_what_it_opened(&opened, &all, from_tab.as_deref(), tab.as_deref());
     // Quarto's preview is Corral's too: its tab goes with the layout.
-    let preview_stopped = ws.as_deref().is_some_and(crate::quarto::stop_in);
+    let preview = ws.as_deref().map(crate::quarto::stop_in).unwrap_or(Ok(false));
     // Back to the tab Corral was opened from, if it is still there.
     if let (Some(ws), Some(from)) = (&ws, &from_tab) {
         let open = herdr::tabs(ws).map(|t| t.iter().any(|t| t.get("tab_id").str() == Some(from.as_str()))).unwrap_or(false);
@@ -755,8 +764,11 @@ pub fn close(args: &[String]) -> Result<(), String> {
     }
     let n = targets.len();
     let mut note = trf!("{n} panes closed; the unsaved draft was discarded", "{n} paneles cerrados; el borrador sin guardar se descartó");
-    if preview_stopped {
-        note.push_str(tr("; Quarto's preview stopped", "; la vista previa de Quarto se detuvo"));
+    match preview {
+        Ok(true) => note.push_str(tr("; Quarto's preview stopped", "; la vista previa de Quarto se detuvo")),
+        Ok(false) => {}
+        Err(e) => note.push_str(&trf!("; Quarto's preview didn't stop ({e}): corral preview --stop",
+                                      "; la vista previa de Quarto no se detuvo ({e}): corral preview --stop")),
     }
     if !kept.is_empty() {
         note.push_str(&trf!("; still open: {}", "; siguen abiertos: {}", kept.join(", ")));
