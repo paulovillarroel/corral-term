@@ -195,6 +195,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // name, and whether a change to it, which anyone may have made, is what asks.
     let preview = r.get("preview").str().map(String::from);
     let changed = r.get("changed") == &Value::Bool(true);
+    let render = r.get("render") == &Value::Bool(true);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -299,6 +300,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let c = Colors::load();
             let previewing = preview.as_deref().map(|name| if changed {
                 trf!("{name} changed: Quarto's preview would run this", "{name} cambió: la vista previa de Quarto ejecutaría esto")
+            } else if render {
+                trf!("An agent wants to render {name}: Quarto runs this", "Un agente quiere renderizar {name}: Quarto ejecuta esto")
             } else {
                 trf!("An agent wants to preview {name}: Quarto runs this", "Un agente quiere la vista previa de {name}: Quarto ejecuta esto")
             });
@@ -312,6 +315,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let sub = if preview.is_some() && changed {
                 tr("whoever saved it, you or an agent · Quarto runs it apart from your consoles, for your browser",
                    "lo haya guardado quien sea, tú o un agente · Quarto lo ejecuta aparte de tus consolas, para tu navegador").to_string()
+            } else if preview.is_some() && render {
+                trf!("from {agent} · Quarto runs it apart from your consoles, and writes the finished document",
+                     "desde {agent} · Quarto lo ejecuta aparte de tus consolas, y escribe el documento terminado")
             } else if preview.is_some() {
                 trf!("from {agent} · Quarto runs it apart from your consoles, for your browser",
                      "desde {agent} · Quarto lo ejecuta aparte de tus consolas, para tu navegador")

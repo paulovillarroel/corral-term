@@ -67,6 +67,7 @@ Code and data
   mirador      Mirador, the view in your browser (--open, --url, --stop)
   open         opens a local link in the browser
   preview      Quarto's preview of a document in the browser, updated when you save (--stop)
+  render       the finished document, as Quarto writes it (--to pdf, docx…)
 
 Setup
   config       reads or changes the settings (language, agent, theme, R console…)
@@ -106,6 +107,7 @@ Código y datos
   mirador      Mirador, la vista en el navegador (--open, --url, --stop)
   open         abre un enlace local en el navegador
   preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
+  render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
 
 Instalación y ajustes
   config       lee o cambia la configuración (idioma, agente, tema, consola de R…)
@@ -179,6 +181,8 @@ fn main() {
         Some("open") => plots::cmd_open(rest),
         Some("preview") => quarto::preview(rest),
         Some("_preview") => quarto::serve(rest),
+        Some("render") => quarto::render(rest),
+        Some("_render") => quarto::render_popup(rest),
         Some("mirador") => plots::cmd_mirador(rest),
         Some("ark") => setup::cmd_ark(rest),
         Some("doctor") => setup::cmd_doctor(rest),
