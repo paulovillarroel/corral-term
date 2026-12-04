@@ -44,7 +44,7 @@ The files behind it, for reference: herdr's bindings are in `~/.config/herdr/con
 
 ## Where the user finds them
 
-- `ctrl+b space`: the searchable list; Enter runs the actions.
+- `ctrl+b space`: the searchable list; Enter runs an action, or presses a key of the editor, the R console or the variables pane in that pane.
 - In Mirador: `?`.
 - In the editor: `Ctrl+P`, then "Corral: keyboard shortcuts".
 - `ctrl+b ?` shows herdr's own keys (panes, tabs, workspaces).
