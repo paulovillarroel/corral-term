@@ -426,10 +426,6 @@ kbd {
 /* Mirador: the text beside the screenshot, so the picture keeps a reasonable size. */
 .mirador-grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 72px; align-items: center; }
 .mirador-grid .browser { margin: 0; }
-/* Why Corral: the text, and the herding dog that keeps the corral. */
-.why-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: 72px; align-items: center; }
-.mascot { margin: 0; justify-self: center; }
-.mascot img { display: block; width: 100%; max-width: 380px; height: auto; }
 /* Layouts: the text and a choice of three beside one screenshot, like Mirador's;
    radio buttons pick which screenshot shows, no script. */
 .layouts { position: relative; display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 72px; align-items: center; }
@@ -463,6 +459,19 @@ kbd {
 /* The demo video brings its own window, so it needs no frame around it. */
 .hero-video { margin: 0; border-radius: 12px; overflow: hidden; background: #17191d; box-shadow: 0 0 0 1px var(--line), 0 30px 80px rgba(0, 0, 0, 0.35); }
 .hero-video video { display: block; width: 100%; height: auto; }
+/* The herding dog, perched on the video's top right corner; the room it needs
+   above the video is padding, so the grid keeps it in the hero. */
+.hero-shot { position: relative; padding-top: 150px; }
+.hero-mascot { position: absolute; z-index: 2; top: 0; right: -12px; width: 210px; height: auto; pointer-events: none; filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.35)); }
+/* On one column it sits further in, so the bandana clears the video's speed badge. */
+@media (max-width: 1100px) {
+  .hero-shot { padding-top: 127px; }
+  .hero-mascot { width: 170px; right: 24px; }
+}
+@media (max-width: 640px) {
+  .hero-shot { padding-top: 80px; }
+  .hero-mascot { width: 110px; right: 8px; }
+}
 .shot-caption a { color: var(--text); }
 .points { list-style: none; margin: 28px 0 0; padding: 0; }
 .points li { display: grid; grid-template-columns: 140px 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -474,8 +483,7 @@ kbd {
 /* Security: the same request seen from your console and from the agent, one over the other. */
 .security-shot pre + .tui-bar { border-top: 1px solid #2a2a2a; }
 @media (max-width: 1180px) {
-  .split, .show-head, .show-grid, .mirador-grid, .why-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
-  .mascot img { max-width: 240px; }
+  .split, .show-head, .show-grid, .mirador-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
 }
 @media (max-width: 640px) {
   .showcase { padding: 64px 0; }
