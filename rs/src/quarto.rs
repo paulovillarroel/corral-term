@@ -14,6 +14,7 @@ use crate::i18n::tr;
 use crate::json::{obj, Value};
 use crate::{env, herdr};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -54,7 +55,10 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     }
     let ws = env::current_workspace();
     if stop {
-        let stopped = ws.as_deref().is_some_and(stop_in);
+        let stopped = match ws.as_deref() {
+            Some(ws) => stop_in(ws)?,
+            None => false,
+        };
         println!("{}", if stopped { tr("Quarto's preview stopped", "la vista previa de Quarto se detuvo") }
                        else { tr("no Quarto preview runs in this workspace", "no hay una vista previa de Quarto en este workspace") });
         return Ok(());
@@ -109,7 +113,11 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     let mut all = env::read_json(&previews_file());
     all.set(&ws, obj(vec![("tab", tab.as_str().into()), ("pane", pane.as_str().into()), ("file", shown.as_str().into())]));
     env::write_json(&previews_file(), &all);
-    herdr::start(&pane, &format!("{} _preview {}", crate::console::program(), env::sh_quote(&shown)))?;
+    if let Err(e) = herdr::start(&pane, &format!("{} _preview {}", crate::console::program(), env::sh_quote(&shown))) {
+        let _ = herdr::cli(&["tab", "close", &tab]);
+        forget(&ws);
+        return Err(e);
+    }
     println!("{}", trf!("Quarto's preview of {name} starts in the quarto tab; it opens in the browser when it's ready, and updates each time you save",
                         "la vista previa de {name} parte en la pestaña quarto; se abre en el navegador cuando esté lista, y se actualiza cada vez que guardas"));
     Ok(())
@@ -135,12 +143,13 @@ fn running(ws: &str) -> Option<(String, Value)> {
     open.then_some((tab, entry))
 }
 
-/// Stop the preview of `ws`, closing its tab; false when none runs.
-pub fn stop_in(ws: &str) -> bool {
-    let Some((tab, _)) = running(ws) else { return false };
-    let _ = herdr::cli(&["tab", "close", &tab]);
+/// Stop the preview of `ws`, closing its tab; false when none runs. A tab herdr didn't
+/// close stays noted, for the next --stop.
+pub fn stop_in(ws: &str) -> Result<bool, String> {
+    let Some((tab, _)) = running(ws) else { return Ok(false) };
+    herdr::cli(&["tab", "close", &tab])?;
     forget(ws);
-    true
+    Ok(true)
 }
 
 fn forget(ws: &str) {
@@ -190,6 +199,29 @@ pub fn serve(args: &[String]) -> Result<(), String> {
 }
 
 fn run(file: &Path) -> Result<(), String> {
+    let ended = quarto_until_it_ends(file);
+    // However it ended, Quarto stopping or never starting, nothing previews now: its tab
+    // keeps Quarto's messages until the next preview takes its place or --stop closes it.
+    update_mine(|all, ws| {
+        let mut entry = all.get(ws).clone();
+        entry.remove("file");
+        entry.remove("url");
+        all.set(ws, entry);
+    });
+    let status = ended?;
+    let again = tr("corral preview (or the palette, ctrl+b space) starts it again",
+                   "corral preview (o la paleta, ctrl+b space) la vuelve a iniciar");
+    // Ctrl+C stops it as asked; anything else that ends it is Quarto's error, said above.
+    if status.success() || status.code() == Some(130) || status.signal() == Some(SIGINT) {
+        println!("\n{}", trf!("Quarto's preview ended; {again}", "la vista previa de Quarto terminó; {again}"));
+        return Ok(());
+    }
+    Err(trf!("Quarto's preview ended ({status}); {again}", "la vista previa de Quarto terminó ({status}); {again}"))
+}
+
+/// Quarto's preview of `file`, its messages shown as they come and the browser opened
+/// on the address it prints, until it ends.
+fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String> {
     let file = file.to_path_buf();
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(env::home);
@@ -224,14 +256,7 @@ fn run(file: &Path) -> Result<(), String> {
             line.clear();
         }
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    update_mine(|all, ws| {
-        all.remove(ws);
-    });
-    let how = if status.success() { String::new() } else { trf!(" ({status})", " ({status})") };
-    println!("\n{}", trf!("Quarto's preview ended{how}; corral preview (or the palette, ctrl+b space) starts it again",
-                          "la vista previa de Quarto terminó{how}; corral preview (o la paleta, ctrl+b space) la vuelve a iniciar"));
-    Ok(())
+    child.wait().map_err(|e| e.to_string())
 }
 
 /// The command that previews `file`: Quarto, through uv with the console's Python when
