@@ -3,6 +3,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://corral-term.dev/</loc></url>
   <url><loc>https://corral-term.dev/docs/agents.html</loc></url>
+  <url><loc>https://corral-term.dev/docs/concepts.html</loc></url>
   <url><loc>https://corral-term.dev/docs/architecture.html</loc></url>
   <url><loc>https://corral-term.dev/docs/commands.html</loc></url>
   <url><loc>https://corral-term.dev/docs/config.html</loc></url>
