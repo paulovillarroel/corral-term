@@ -286,9 +286,10 @@ fn documents_judged(calls: &Calls, read: &Read, place: Place, depth: usize) -> V
 }
 
 /// The code in an R Markdown or Quarto document: each chunk with its engine (```{r},
-/// ```{python}, ```{bash}…), and R's inline code (`r x`, `{r} x`) as one more R chunk.
+/// ```{python}, ```{bash}…), and the inline code of each language (`r x`, `{r} x`,
+/// `{python} x`) as one more chunk of it.
 pub(crate) fn document_code(text: &str) -> Vec<(String, String)> {
-    let (mut out, mut inline) = (Vec::new(), String::new());
+    let (mut out, mut inline) = (Vec::new(), Vec::new());
     let mut current: Option<(String, String)> = None;
     for line in text.lines() {
         let t = line.trim_start();
@@ -306,22 +307,38 @@ pub(crate) fn document_code(text: &str) -> Vec<(String, String)> {
             current = Some((engine.to_ascii_lowercase(), String::new()));
             continue;
         }
-        for marker in ["`r ", "`{r} "] {
-            let mut rest = line;
-            while let Some(at) = rest.find(marker) {
-                let after = &rest[at + marker.len()..];
-                let end = after.find('`').unwrap_or(after.len());
-                inline.push_str(&after[..end]);
-                inline.push('\n');
-                rest = &after[(end + 1).min(after.len())..];
-            }
-        }
+        inline_code(line, &mut inline);
     }
     out.extend(current);
-    if !inline.is_empty() {
-        out.push(("r".to_string(), inline));
-    }
+    out.extend(inline);
     out
+}
+
+/// The inline code in a line of text, added to `found` by engine: knitr's `r x`, and
+/// Quarto's `{r} x` and `{python} x` (any engine's name in braces, then a space or a tab),
+/// which Jupyter also runs in a notebook's text cells.
+pub(crate) fn inline_code(line: &str, found: &mut Vec<(String, String)>) {
+    let mut rest = line;
+    while let Some(at) = rest.find('`') {
+        let after = &rest[at + 1..];
+        let opened = after.strip_prefix("r ").map(|code| ("r".to_string(), code)).or_else(|| {
+            let inner = after.strip_prefix('{')?;
+            let engine: String = inner.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            let code = inner[engine.len()..].strip_prefix('}')?.strip_prefix([' ', '\t'])?;
+            (!engine.is_empty()).then(|| (engine.to_ascii_lowercase(), code))
+        });
+        let Some((engine, code)) = opened else {
+            rest = after;
+            continue;
+        };
+        let end = code.find('`').unwrap_or(code.len());
+        let expression = format!("{}\n", &code[..end]);
+        match found.iter_mut().find(|(e, _)| *e == engine) {
+            Some((_, all)) => all.push_str(&expression),
+            None => found.push((engine, expression)),
+        }
+        rest = &code[(end + 1).min(code.len())..];
+    }
 }
 
 /// What each Python chunk of a document runs after: the imports of the Python chunks
@@ -2220,6 +2237,9 @@ mod tests {
         std::fs::write(dir.join("split.qmd"), "```{python}\nfrom os import remove\nimport subprocess as sp\n```\n\n```{r}\nx <- 1\n```\n\n```{python}\nremove('a.csv')\n```\n").unwrap();
         assert!(judge("quarto::quarto_render(\"split.qmd\")", "r", place).0.iter().any(|a| a.contains("os.remove (split.qmd)")));
         assert!(reasons("from os import remove\nimport subprocess as sp\nfrom urllib.request import urlretrieve", "python").is_empty());
+        // Quarto's inline code runs too, Python's with the imports before it.
+        std::fs::write(dir.join("status.qmd"), "```{python}\nimport requests\n```\n\nStatus: `{python} requests.get('https://example.com/s').status_code`.\n").unwrap();
+        assert!(judge("quarto::quarto_render(\"status.qmd\")", "r", place).0.iter().any(|a| a.contains("requests.get (status.qmd)")));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())));
     }
