@@ -287,7 +287,7 @@ pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value)
 /// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
 /// for the rest of the session), refuse, share, keep, allow.
 fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<String, NoAnswer> {
-    let notice = waiting_notice(entrypoint, request.get("lang").str());
+    let notice = waiting_notice(entrypoint, request.get("lang").str(), request.get("preview").str().is_some());
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
     let decision = edir.join(format!("{rid}.{entrypoint}.decision"));
     request.set("kind", entrypoint.into());
@@ -364,7 +364,7 @@ pub(crate) fn notices_on() -> bool {
 
 /// The notice for a question nobody has answered yet: what kind of question, never its
 /// code or its result, which a notification can show on a locked screen.
-fn waiting_notice(entrypoint: &str, lang: Option<&str>) -> (String, String) {
+fn waiting_notice(entrypoint: &str, lang: Option<&str>, preview: bool) -> (String, String) {
     let lang = match lang {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -375,6 +375,8 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>) -> (String, String) {
                        "Un resultado espera tu revisión antes de llegar al agente. Responde en herdr.").to_string(),
         "setting" => tr("It wants to change one of Corral's rules. Answer in herdr.",
                         "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
+        _ if preview => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
+                           "La vista previa de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
         _ if lang == "SQL" => tr("It wants to run SQL in your session. Answer in herdr.", "Quiere ejecutar SQL en tu sesión. Responde en herdr.").to_string(),
         _ => trf!("It wants to run code in your {lang} console. Answer in herdr.", "Quiere ejecutar código en tu consola de {lang}. Responde en herdr."),
     };
@@ -412,7 +414,7 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
 
 /// The user's answer to the approval popup.
 #[derive(PartialEq, Debug)]
-enum Approval {
+pub(crate) enum Approval {
     Run,
     /// Run it, and stop asking about its kinds of risk for the rest of the session.
     RunForSession,
@@ -453,12 +455,33 @@ fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, wh
     if !words.is_empty() {
         request.set("allow", words.join(tr(" and ", " e ")).into());
     }
-    ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(|why| match why {
+    ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
+}
+
+/// Why nothing ran when the user couldn't be asked, or didn't answer.
+fn not_asked(why: NoAnswer) -> String {
+    match why {
         NoAnswer::Busy => tr("another Corral window stayed open in herdr, so the user couldn't be asked; nothing ran",
                              "otra ventana de Corral siguió abierta en herdr, así que no pude preguntarle al usuario; no se ejecutó nada").into(),
         NoAnswer::Failed(e) => trf!("couldn't ask the user ({e}); nothing ran", "no pude preguntarle al usuario ({e}); no se ejecutó nada"),
         NoAnswer::Timeout => trf!("the user didn't answer within {APPROVAL_SECS} s; nothing ran", "el usuario no respondió en {APPROVAL_SECS} s; no se ejecutó nada"),
-    })
+    }
+}
+
+/// Ask before Quarto's preview runs a document's code (crate::quarto): an agent starting
+/// it, or a change to the document while it runs (`changed`; who made it is unknown).
+/// `name` is the document's, `code` its chunks as the popup shows them.
+pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String], changed: bool) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("preview", name.into()), ("changed", changed.into())]);
+    if !why.is_empty() {
+        request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
 }
 
 /// Review mode: show the user the result before the agent gets it; true to share it.
@@ -983,12 +1006,13 @@ mod tests {
 
     #[test]
     fn a_waiting_notice_says_what_kind_of_question_and_never_the_code() {
-        let (title, body) = waiting_notice("approve", Some("python"));
+        let (title, body) = waiting_notice("approve", Some("python"), false);
         assert!(title.contains("waiting for you"), "{title}");
         assert!(body.contains("code in your Python console") && body.contains("herdr"), "{body}");
-        assert!(waiting_notice("approve", Some("sql")).1.contains("SQL"));
-        assert!(waiting_notice("review", Some("r")).1.contains("review"));
-        assert!(waiting_notice("setting", None).1.contains("rules"));
+        assert!(waiting_notice("approve", Some("sql"), false).1.contains("SQL"));
+        assert!(waiting_notice("approve", Some("r"), true).1.contains("Quarto's preview"));
+        assert!(waiting_notice("review", Some("r"), false).1.contains("review"));
+        assert!(waiting_notice("setting", None, false).1.contains("rules"));
     }
 
     #[test]
