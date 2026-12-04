@@ -4,6 +4,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## Unreleased
 
+- **Corral describes the balanced profile as it works.** Three places still listed what asked before 0.3.8: the notice of `corral profile balanced`, what `corral context` (the palette's "What your agent sees") says agents may do, and the notice of `corral config agents balanced`. They said a request waits for your approval when it writes files, changes the working folder, removes objects, drops, imputes or samples data, or is SQL that isn't a query, which balanced only notes for the audit log. They now name what asks: deleting files or changing one that was there before the session, system commands, the network, packages, credentials, sending data out, code Corral can't read, ending the session or clearing all its objects, and SQL that changes or deletes existing data, writes a file, attaches a database or installs an extension ([The balanced profile](https://corral-term.dev/docs/profiles.html#balanced)).
 - **Overwriting a file from before the session asks also when R builds its path.** Under balanced, `write.csv(d, file.path("data", "raw.csv"))` or `readr::write_csv(d, here::here("data", "raw.csv"))` over a file that was there before the session ran without asking: the check read only paths written as a string. It now reads them as it reads the scripts `source()` runs: a string, `file.path()` or `here()` of strings, or a `for` loop over strings ([The balanced profile](https://corral-term.dev/docs/profiles.html#balanced)).
 
 ## 0.3.10
