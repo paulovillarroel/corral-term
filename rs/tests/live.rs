@@ -299,6 +299,19 @@ impl Live {
         self.run("herdr", &["plugin", "link", plugin.to_str().unwrap()]);
     }
 
+    /// How many of this test's processes run `corral NAME`, its popups among them; another
+    /// herdr's, the user's or another test's, don't count.
+    fn running(&self, name: &str) -> usize {
+        let Ok(procs) = std::fs::read_dir("/proc") else { return 0 };
+        procs.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
+            .filter(|&pid| self.ours(pid))
+            .filter(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+                let mut args = c.split(|b| *b == 0);
+                args.next().is_some_and(|a| a.ends_with(b"corral")) && args.next() == Some(name.as_bytes())
+            }))
+            .count()
+    }
+
     /// Wait for a popup's request (approve or review) newer than `seen`, and answer it
     /// as the popup would: the decision file next to it.
     fn answer_popup(&self, seen: &[PathBuf], word: &str) -> String {
@@ -381,17 +394,22 @@ impl Live {
         }
     }
 
-    /// The processes still running with this test's state (XDG_STATE_HOME inside its
-    /// folder), and so started by it: their pids and command lines.
-    fn leftovers(&self) -> Vec<(i64, String)> {
+    /// Whether a process runs with this test's state (XDG_STATE_HOME inside its folder),
+    /// and so was started by it or by its herdr.
+    fn ours(&self, pid: i64) -> bool {
         use std::os::unix::ffi::OsStrExt;
-        let ours = |pid: i64| std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
+        std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
             env.split(|b| *b == 0).filter_map(|v| v.strip_prefix(b"XDG_STATE_HOME="))
                 .any(|v| Path::new(std::ffi::OsStr::from_bytes(v)).starts_with(&self.dir))
-        });
+        })
+    }
+
+    /// The processes still running with this test's state, and so started by it: their
+    /// pids and command lines.
+    fn leftovers(&self) -> Vec<(i64, String)> {
         let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
         procs.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
-            .filter(|&pid| alive(pid) && ours(pid))
+            .filter(|&pid| alive(pid) && self.ours(pid))
             .map(|pid| (pid, String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()).replace('\0', " ").trim().to_string()))
             .collect()
     }
@@ -3112,12 +3130,10 @@ fn update_from_the_palette_runs_in_a_popup() {
     live.run("herdr", &["pane", "send-text", &pane, "\r"]);
     wait_for(Duration::from_secs(10), "the popup to close on Enter", || !live.screen(&pane).trim_end().ends_with("Press Enter to close."));
 
-    // From the palette: the action opens that popup.
-    let running = || std::fs::read_dir("/proc").unwrap().flatten()
-        .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
-        .any(|c| String::from_utf8_lossy(&c).replace('\0', " ").ends_with("corral _update "));
+    // From the palette: the action opens that popup, once the pane's one is gone.
+    wait_for(Duration::from_secs(10), "the pane's corral _update to end", || live.running("_update") == 0);
     live.run("herdr", &["plugin", "action", "invoke", "update", "--plugin", "corral"]);
-    wait_for(Duration::from_secs(20), "the update popup", running);
+    wait_for(Duration::from_secs(20), "the update popup", || live.running("_update") > 0);
 }
 
 /// A shell that asks something as it starts (zsh's compinit does, about insecure
@@ -3182,15 +3198,8 @@ fn an_update_shows_whats_new_once() {
     let state = live.dir.join("state/corral");
     let seen = state.join("news.json");
     let seen_now = || std::fs::read_to_string(&seen).unwrap_or_default();
-    // Processes of the corral under test running `corral NAME`, its popups among them.
-    let running = |name: &str| std::fs::read_dir("/proc").unwrap().flatten()
-        .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
-        .filter(|c| {
-            let args: Vec<String> = c.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-            args.len() > 1 && args[0].contains(env!("CARGO_MANIFEST_DIR").trim_end_matches("/rs"))
-                && args[0].ends_with("corral") && args[1] == name
-        })
-        .count();
+    // This test's processes running `corral NAME`, its popups among them.
+    let running = |name: &str| live.running(name);
 
     // A fresh install (no record, here) opened the workspace without notes to show.
     assert!(!seen.exists(), "a fresh install showed what's new: {}", seen_now());
