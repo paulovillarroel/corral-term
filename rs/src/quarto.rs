@@ -39,6 +39,30 @@ fn previews_file() -> PathBuf {
     env::state_dir().join("previews.json")
 }
 
+/// previews.json, read and changed under a lock: two workspaces changing their entries
+/// at once both keep theirs, and nobody reads it half written. What `change` returns.
+fn with_previews<T>(change: impl FnOnce(&mut Value) -> T) -> T {
+    use std::os::fd::AsRawFd;
+    let path = previews_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let lock = std::fs::File::create(path.with_extension("lock")).ok();
+    if let Some(l) = &lock {
+        // SAFETY: flock on a file we keep open; released when it closes, at the end.
+        unsafe {
+            crate::eval::flock(l.as_raw_fd(), crate::eval::LOCK_EX);
+        }
+    }
+    let mut all = env::read_json(&path);
+    let before = all.to_json();
+    let out = change(&mut all);
+    if all.to_json() != before {
+        env::write_json(&path, &all);
+    }
+    out
+}
+
 pub fn preview(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", usage());
@@ -87,7 +111,7 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     // Outside herdr there is no tab to put it in: it runs here.
     let Some(ws) = ws.filter(|_| in_herdr()) else { return run(&file) };
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some((tab, entry)) = running(&ws) {
+    if let Some((tab, entry)) = running(&ws)? {
         if entry.get("file").str() == Some(shown.as_str()) {
             // The same document: its preview is there, in the browser again.
             match entry.get("url").str() {
@@ -100,8 +124,9 @@ pub fn preview(args: &[String]) -> Result<(), String> {
             }
             return Ok(());
         }
-        // Another document: one preview per workspace.
-        let _ = herdr::cli(&["tab", "close", &tab]);
+        // Another document: one preview per workspace. A tab that doesn't close stays its
+        // workspace's preview, and says why.
+        herdr::cli(&["tab", "close", &tab])?;
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(env::home);
     let made = herdr::cli(&["tab", "create", "--workspace", &ws, "--label", TAB, "--cwd", &dir.to_string_lossy(), "--no-focus"])?;
@@ -110,9 +135,7 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     let (Some(tab), Some(pane)) = (tab, pane) else {
         return Err(tr("herdr didn't create the quarto tab", "herdr no creó la pestaña quarto").into());
     };
-    let mut all = env::read_json(&previews_file());
-    all.set(&ws, obj(vec![("tab", tab.as_str().into()), ("pane", pane.as_str().into()), ("file", shown.as_str().into())]));
-    env::write_json(&previews_file(), &all);
+    with_previews(|all| all.set(&ws, obj(vec![("tab", tab.as_str().into()), ("pane", pane.as_str().into()), ("file", shown.as_str().into())])));
     if let Err(e) = herdr::start(&pane, &format!("{} _preview {}", crate::console::program(), env::sh_quote(&shown))) {
         let _ = herdr::cli(&["tab", "close", &tab]);
         forget(&ws);
@@ -136,39 +159,39 @@ fn previews(file: &Path) -> bool {
 }
 
 /// The preview of `ws` whose tab is still open: its tab and what previews.json holds.
-fn running(ws: &str) -> Option<(String, Value)> {
-    let entry = env::read_json(&previews_file()).get(ws).clone();
-    let tab = entry.get("tab").str()?.to_string();
-    let open = herdr::tabs(ws).ok()?.iter().any(|t| t.get("tab_id").str() == Some(tab.as_str()));
-    open.then_some((tab, entry))
+/// None when there is none; an error when herdr can't say which tabs are open.
+fn running(ws: &str) -> Result<Option<(String, Value)>, String> {
+    let entry = with_previews(|all| all.get(ws).clone());
+    let Some(tab) = entry.get("tab").str().map(String::from) else { return Ok(None) };
+    let open = herdr::tabs(ws)?.iter().any(|t| t.get("tab_id").str() == Some(tab.as_str()));
+    Ok(open.then_some((tab, entry)))
 }
 
 /// Stop the preview of `ws`, closing its tab; false when none runs. A tab herdr didn't
 /// close stays noted, for the next --stop.
 pub fn stop_in(ws: &str) -> Result<bool, String> {
-    let Some((tab, _)) = running(ws) else { return Ok(false) };
+    let Some((tab, _)) = running(ws)? else { return Ok(false) };
     herdr::cli(&["tab", "close", &tab])?;
     forget(ws);
     Ok(true)
 }
 
 fn forget(ws: &str) {
-    let mut all = env::read_json(&previews_file());
-    all.remove(ws);
-    env::write_json(&previews_file(), &all);
+    with_previews(|all| all.remove(ws));
 }
 
 /// Change the entry of the preview this pane runs, while it is still its workspace's.
 fn update_mine(change: impl FnOnce(&mut Value, &str)) {
     let Some(pane) = env::current_pane() else { return };
-    let mut all = env::read_json(&previews_file());
-    let ws = match &all {
-        Value::Obj(items) => items.iter().find(|(_, e)| e.get("pane").str() == Some(pane.as_str())).map(|(ws, _)| ws.clone()),
-        _ => None,
-    };
-    let Some(ws) = ws else { return };
-    change(&mut all, &ws);
-    env::write_json(&previews_file(), &all);
+    with_previews(|all| {
+        let ws = match &*all {
+            Value::Obj(items) => items.iter().find(|(_, e)| e.get("pane").str() == Some(pane.as_str())).map(|(ws, _)| ws.clone()),
+            _ => None,
+        };
+        if let Some(ws) = ws {
+            change(all, &ws);
+        }
+    });
 }
 
 /// The languages of a document's code: (R, Python). A notebook's is its kernel's.
