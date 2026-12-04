@@ -2588,26 +2588,44 @@ fn sensitive_sessions_stay_sensitive_after_a_crash() {
     live.wait_screen(&pane, &["Restored", "marked sensitive"]);
 }
 
-/// While a request waits in its popup, herdr shows the agent that asked as waiting for
-/// you (blocked: its sidebar marks it as needing you), and gets its state back once the
-/// request is answered, also when the popup stopped without giving it back. With
-/// approval_notice off, only the popup.
+/// While a request waits in its popup, herdr's sidebar names the agent that asked as
+/// needing you ("claude · needs you"), also for Claude Code, whose herdr integration keeps
+/// its state to herdr; and its own name comes back once the request is answered, also
+/// when the popup stopped without taking it back. With approval_notice off, only the popup.
 #[test]
 #[ignore]
-fn herdr_shows_the_agent_waiting_while_its_request_waits() {
+fn herdr_names_the_agent_waiting_while_its_request_waits() {
     let live = Live::start("waiting");
     live.link_plugin();
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let agent = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
-    // A pane herdr sees Claude Code in, working.
-    let working = || { live.run("herdr", &["pane", "report-agent", "--source", "corral-test", "--agent", "claude", "--state", "working", &agent]); };
-    // The agent's state, or None when herdr couldn't say. Never fails: it runs while eval
-    // waits for its answer, and a failure there would leave the test waiting with it.
-    let status = || live.command("herdr").args(["pane", "get", &agent]).output().ok().filter(|o| o.status.success())
-        .and_then(|o| field(&String::from_utf8_lossy(&o.stdout), "agent_status")).filter(|s| !s.is_empty());
-    let blocked = || status().as_deref() == Some("blocked");
-    // Read, and something other than blocked.
-    let not_blocked = || status().is_some_and(|s| s != "blocked");
+    // Claude Code as herdr sees it: a process named claude, with its session registered the
+    // way herdr's Claude Code integration does.
+    let claude = live.dir.join("agent/claude");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    // A loop, not exec: the process keeps the name herdr recognizes.
+    std::fs::write(&claude, "#!/bin/sh\nprintf 'ready\\n'\nwhile read -r line; do :; done\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    live.run("herdr", &["pane", "run", &agent, &claude.display().to_string()]);
+    wait_for(Duration::from_secs(10), "herdr seeing claude in the pane",
+             || field(&live.run("herdr", &["pane", "get", &agent]), "agent").as_deref() == Some("claude"));
+    {
+        use std::io::{BufRead, Write};
+        let mut sock = std::os::unix::net::UnixStream::connect(live.dir.join("config/herdr/herdr.sock")).unwrap();
+        let seq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        writeln!(sock, r#"{{"id":"t","method":"pane.report_agent_session","params":{{"pane_id":"{agent}","source":"herdr:claude","agent":"claude","seq":{seq},"agent_session_id":"corral-test"}}}}"#).unwrap();
+        let mut reply = String::new();
+        std::io::BufReader::new(&sock).read_line(&mut reply).unwrap();
+        assert!(reply.contains("\"ok\""), "herdr didn't take the session: {reply}");
+    }
+    // The name herdr's sidebar shows for the agent: Some(None) for its own, None when herdr
+    // couldn't say. Never fails: it runs while eval waits for its answer, and a failure
+    // there would leave the test waiting with it.
+    let named = || live.command("herdr").args(["pane", "get", &agent]).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .filter(|get| get.contains("\"pane_id\"")).map(|get| field(&get, "display_agent"));
+    let waiting = || named() == Some(Some("claude · needs you".to_string()));
+    let own_name = || named() == Some(None);
     let within = |limit: Duration, ready: &dyn Fn() -> bool| {
         let end = Instant::now() + limit;
         while !ready() {
@@ -2619,7 +2637,6 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
     // A request from the agent's pane. `meanwhile` looks at herdr while the popup waits,
     // with the request's path; the popup is answered after it, and only then the test checks.
     let ask = |answer: &str, meanwhile: &dyn Fn(&Path) -> bool| {
-        working();
         std::thread::scope(|s| {
             let asking = s.spawn(|| live.command("corral").env("HERDR_PANE_ID", &agent).args(["eval", "z <- 1"])
                 .stdin(Stdio::null()).output().unwrap());
@@ -2629,20 +2646,20 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
             (asking.join().unwrap(), seen)
         })
     };
-    let shown = |_: &Path| within(Duration::from_secs(10), &blocked);
-    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &not_blocked), "{what}: the agent still shown as waiting, or its state unread");
+    let shown = |_: &Path| within(Duration::from_secs(10), &waiting);
+    let given_back = |what: &str| assert!(within(Duration::from_secs(10), &own_name), "{what}: the agent still named as waiting, or its name unread");
     live.config(r#"{"agents":"ask","update_check":"off"}"#);
     let (out, seen) = ask("run", &shown);
-    assert!(seen, "herdr didn't show the agent waiting while its request waited");
+    assert!(seen, "herdr didn't name the agent as waiting while its request waited");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     given_back("run");
     let (out, seen) = ask("refuse", &shown);
-    assert!(seen, "herdr didn't show the agent waiting while its request waited");
+    assert!(seen, "herdr didn't name the agent as waiting while its request waited");
     assert!(!out.status.success(), "a refused request ran");
     given_back("refuse");
 
-    // The popup killed while it waits: it can't give the state back, and eval does once
-    // the question ends.
+    // The popup killed while it waits: it can't take the name back, and eval does once the
+    // question ends.
     let (_, seen) = ask("refuse", &|request: &Path| {
         if !shown(request) { return false; }
         let name = request.file_name().unwrap().to_string_lossy().to_string();
@@ -2653,14 +2670,14 @@ fn herdr_shows_the_agent_waiting_while_its_request_waits() {
         if popup.is_empty() { return false; }
         let _ = Command::new("kill").arg("-9").args(&popup).status();
         std::thread::sleep(Duration::from_secs(1));
-        blocked()
+        waiting()
     });
-    assert!(seen, "the agent wasn't left shown as waiting after its popup was killed");
+    assert!(seen, "the agent wasn't left named as waiting after its popup was killed");
     given_back("a killed popup");
 
     live.config(r#"{"agents":"ask","update_check":"off","approval_notice":"off"}"#);
-    let (_, left) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); not_blocked() });
-    assert!(left, "with approval_notice off, herdr showed the agent waiting, or its state unread");
+    let (_, left) = ask("refuse", &|_: &Path| { std::thread::sleep(Duration::from_secs(2)); own_name() });
+    assert!(left, "with approval_notice off, herdr named the agent as waiting, or its name unread");
 }
 
 /// An agent that runs its commands in a terminal of its own still can't loosen the
