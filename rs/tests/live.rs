@@ -798,7 +798,7 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     assert_eq!(quarto_tabs(), 1);
     let args = std::fs::read_to_string(live.dir.join("quarto-args")).unwrap();
     let report = live.dir.join("proj/report.qmd");
-    assert!(args.starts_with(&format!("preview {} --no-browser\n", report.display())), "{args}");
+    assert!(args.starts_with(&format!("preview {} --no-browser --no-watch-inputs\n", report.display())), "{args}");
     // Quarto's messages show in the tab.
     let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from)
         .unwrap_or_else(|| panic!("no pane in {}", entry()));
@@ -857,6 +857,124 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     let out = live.corral(&["close"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(quarto_tabs(), 0);
+}
+
+/// Your rules on Quarto's preview, here balanced: an agent's preview of a document with
+/// nothing high risk starts without asking; while it runs, Quarto renders again only when
+/// Corral asks (a stand-in server that writes down each request), after a save whose new
+/// code nothing asks about, or that you approved in the popup; code you refused isn't
+/// asked about again while it stays; and an agent's preview of a risky document waits for
+/// you, and doesn't start when you refuse it. The audit log keeps each answer.
+#[test]
+#[ignore]
+fn quarto_preview_runs_what_your_rules_allow() {
+    let dir = PathBuf::from(format!("/tmp/corral-live-gate-{}", std::process::id()));
+    let opener = dir.join("bin/opener");
+    let run = dir.join("run");
+    let live = Live::start_full("gate", &[("CORRAL_BROWSER", opener.to_str().unwrap()), ("XDG_RUNTIME_DIR", run.to_str().unwrap())], |proj| {
+        let bin = proj.parent().unwrap().join("bin");
+        let script = |name: &str, body: &str| {
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // Quarto's preview server, as far as Corral uses it: the address on stderr, and
+        // "rendered" for each request, written down.
+        std::fs::write(bin.join("quarto.py"), concat!(
+            "import http.server, os, sys\n",
+            "here = os.path.dirname(os.path.abspath(sys.argv[0]))\n",
+            "class H(http.server.BaseHTTPRequestHandler):\n",
+            "    def do_GET(self):\n",
+            "        with open(os.path.join(here, '..', 'renders'), 'a') as f:\n",
+            "            f.write(self.path + '\\n')\n",
+            "        self.send_response(200)\n",
+            "        self.send_header('Content-Length', '8')\n",
+            "        self.end_headers()\n",
+            "        self.wfile.write(b'rendered')\n",
+            "    def log_message(self, *args):\n",
+            "        pass\n",
+            "s = http.server.HTTPServer(('127.0.0.1', 0), H)\n",
+            "sys.stderr.write('Browse at http://127.0.0.1:%d/\\n' % s.server_address[1])\n",
+            "sys.stderr.flush()\n",
+            "s.serve_forever()\n")).unwrap();
+        script("quarto", "#!/bin/sh\nexec python3 -I \"$(dirname \"$0\")/quarto.py\" \"$@\"\n");
+        script("opener", "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/../opened\"\n");
+        std::fs::write(proj.join("report.qmd"), "# Report\n\n```{r}\nd <- data.frame(x = 1:3)\nsummary(d)\n```\n").unwrap();
+        std::fs::write(proj.join("risky.qmd"), "```{r}\ndownload.file('https://example.com/a.csv', 'a.csv')\n```\n").unwrap();
+        let run = proj.parent().unwrap().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let report = live.dir.join("proj/report.qmd");
+    let renders = || std::fs::read_to_string(live.dir.join("renders")).unwrap_or_default().lines().count();
+    let opened = || std::fs::read_to_string(live.dir.join("opened")).unwrap_or_default();
+    let pane = || {
+        let entry = std::fs::read_to_string(live.dir.join("state/corral/previews.json")).unwrap_or_default();
+        entry.split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from).unwrap()
+    };
+    // No popup should open in between: none is answered, and the request would wait.
+    let no_popup = |what: &str| {
+        let requests = live.dir.join("state/corral/requests");
+        let open: Vec<_> = std::fs::read_dir(&requests).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(".approve.json"))
+            .filter(|p| std::fs::read_to_string(p).ok().and_then(|r| field(&r, "decision")).is_some_and(|d| !Path::new(&d).exists()))
+            .collect();
+        assert!(open.is_empty(), "{what} asked: {open:?}");
+    };
+
+    // Nothing high risk: the agent's preview starts without asking.
+    let out = live.corral(&["preview", "report.qmd"]);
+    assert!(out.status.success(), "corral preview: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    wait_for(Duration::from_secs(30), "the browser on the preview", || opened().contains("http://127.0.0.1:"));
+    no_popup("starting it");
+    assert_eq!(renders(), 0);
+
+    // Text, and code that only analyses: Quarto renders again, asked by Corral.
+    std::fs::write(&report, "# Sales\n\n```{r}\nd <- data.frame(x = 1:3)\nsummary(d)\nplot(d)\n```\n").unwrap();
+    wait_for(Duration::from_secs(20), "a render after the save", || renders() == 1);
+    assert_eq!(std::fs::read_to_string(live.dir.join("renders")).unwrap().trim(), "/quarto-render/");
+    no_popup("a save with nothing risky");
+
+    // A download: it waits for you, and refused, it isn't rendered.
+    let risky = "# Sales\n\n```{r}\nd <- data.frame(x = 1:3)\n```\n\n```{r}\ndownload.file('https://example.com/b.csv', 'b.csv')\n```\n";
+    std::fs::write(&report, risky).unwrap();
+    let request = live.answer_popup(&[], "refuse");
+    assert!(request.contains("\"preview\":\"report.qmd\"") && request.contains("\"changed\":true"), "{request}");
+    assert!(request.contains("download.file") && !request.contains("data.frame"), "only the new code shows: {request}");
+    live.wait_screen(&pane(), &["not rendered, you refused it"]);
+    // Saved again as it is: not asked again, still not rendered.
+    std::fs::write(&report, format!("{risky}\nMore text.\n")).unwrap();
+    live.wait_screen(&pane(), &["still has the code you refused"]);
+    no_popup("the code you refused, saved again");
+    assert_eq!(renders(), 1);
+
+    // Changed, it asks again; approved, Quarto renders it.
+    std::fs::write(&report, risky.replace("b.csv", "c.csv")).unwrap();
+    live.answer_popup(&[], "run");
+    wait_for(Duration::from_secs(20), "the render you approved", || renders() == 2);
+
+    // An agent's preview of a document with a download waits for you; refused, it doesn't start.
+    let out = live.corral(&["preview", "--stop"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
+    let asked = std::thread::scope(|s| {
+        let waiting = s.spawn(|| live.corral(&["preview", "risky.qmd"]));
+        let request = live.answer_popup(&[], "refuse");
+        assert!(request.contains("\"preview\":\"risky.qmd\"") && request.contains("\"changed\":false"), "{request}");
+        waiting.join().unwrap()
+    });
+    assert_eq!(asked.status.code(), Some(3), "{}", String::from_utf8_lossy(&asked.stdout));
+    assert!(String::from_utf8_lossy(&asked.stdout).contains("the preview didn't start"), "{}", String::from_utf8_lossy(&asked.stdout));
+    let tabs = live.run("herdr", &["tab", "list", "--workspace", &live.workspace]);
+    assert!(!tabs.contains("\"label\":\"quarto\""), "{tabs}");
+
+    // The audit log keeps each answer, as for corral eval.
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let previews: Vec<&str> = audit.lines().filter(|l| l.contains("\"lang\":\"preview\"")).collect();
+    for decision in ["allowed", "refused"] {
+        assert!(previews.iter().any(|l| l.contains(&format!("\"decision\":\"{decision}\""))), "no {decision} in {previews:?}");
+    }
+    assert!(previews.iter().any(|l| l.contains("risky.qmd") && l.contains("\"decision\":\"refused\"")), "{previews:?}");
 }
 
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
