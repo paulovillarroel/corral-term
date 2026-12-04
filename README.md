@@ -1,4 +1,4 @@
-<p align="center"><img src="site/assets/favicon.svg" width="56" alt=""></p>
+<p align="center"><img src="site/assets/mascot.webp" width="180" alt="Corral's mascot: a plush herding dog with floppy ears, a white blaze and a violet bandana"></p>
 
 <h1 align="center">Corral</h1>
 
