@@ -115,7 +115,7 @@ When the user asks for a report, a Quarto document (`.qmd`) in their project kee
 corral preview analysis/report.qmd
 ```
 
-It opens in the user's browser and renders again each time the file is saved. Quarto runs apart from the consoles, in a tab of its own where the user sees its messages, so the report comes out the same each time. It starts from nothing, without the session's objects: the document loads its own data in its first chunks (reads the file, opens the connection) before any chunk uses it, in each language it runs. The render runs the document's code again outside the console's checks, so preview only code you ran with `corral eval`. Corral doesn't install Quarto: if `corral preview` says it is missing, tell the user and leave the `.qmd`.
+It opens in the user's browser and renders again each time the file is saved. Quarto runs apart from the consoles, in a tab of its own where the user sees its messages, so the report comes out the same each time. It starts from nothing, without the session's objects: the document loads its own data in its first chunks (reads the file, opens the connection) before any chunk uses it, in each language it runs. Quarto runs it from the document's folder, and the console from the project's: keep the report in the project's folder, so the same relative paths (`data/sales.csv`) work in both. The render runs the document's code again outside the console's checks, so preview only code you ran with `corral eval`. Corral doesn't install Quarto: if `corral preview` says it is missing, tell the user and leave the `.qmd`.
 
 ## Panes, shortcuts, settings and docs
 
