@@ -426,6 +426,10 @@ kbd {
 /* Mirador: the text beside the screenshot, so the picture keeps a reasonable size. */
 .mirador-grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 72px; align-items: center; }
 .mirador-grid .browser { margin: 0; }
+/* Why Corral: the text, and the herding dog that keeps the corral. */
+.why-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: 72px; align-items: center; }
+.mascot { margin: 0; justify-self: center; }
+.mascot img { display: block; width: 100%; max-width: 380px; height: auto; }
 /* Layouts: the text and a choice of three beside one screenshot, like Mirador's;
    radio buttons pick which screenshot shows, no script. */
 .layouts { position: relative; display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 72px; align-items: center; }
@@ -470,7 +474,8 @@ kbd {
 /* Security: the same request seen from your console and from the agent, one over the other. */
 .security-shot pre + .tui-bar { border-top: 1px solid #2a2a2a; }
 @media (max-width: 1180px) {
-  .split, .show-head, .show-grid, .mirador-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .split, .show-head, .show-grid, .mirador-grid, .why-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .mascot img { max-width: 240px; }
 }
 @media (max-width: 640px) {
   .showcase { padding: 64px 0; }
