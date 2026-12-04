@@ -126,11 +126,12 @@
 
 <section class="stats-band" aria-label="Measured against Positron on the same machine">
   <div class="wrap stats">
-    <div><b>0.45 s</b><span>From launch to R ready</span><small>Positron: 13.3 s</small></div>
-    <div><b>155 MB</b><span>Memory in use</span><small>Positron: 3.2 GB · with herdr: 200 MB</small></div>
-    <div><b>0.36 %</b><span>Idle CPU</span><small>Positron: 13.9 % · with herdr: 0.76 %</small></div>
-    <div><b>~5 ms</b><span>Ctrl+R to result</span><small>in your live console · the first, ~25 ms</small></div>
+    <div><b>0.45 s<span class="sr-only">: </span></b><span>From launch to R ready</span><small><span class="sr-only"> · </span>Positron: 13.3 s</small></div>
+    <div><b>155 MB<span class="sr-only">: </span></b><span>Memory in use</span><small><span class="sr-only"> · </span>Positron: 3.2 GB · with herdr: 200 MB</small></div>
+    <div><b>0.36 %<span class="sr-only">: </span></b><span>CPU at rest, one core</span><small><span class="sr-only"> · </span>Positron: 13.9 % · with herdr: 0.76 %</small></div>
+    <div><b>~5 ms<span class="sr-only">: </span></b><span>Ctrl+R to result</span><small><span class="sr-only"> · </span>in your live console · the first, ~25 ms</small></div>
   </div>
+  <p class="wrap stats-note">Measured on one Windows laptop with WSL (Ubuntu 24.04), R 4.6.1 and Positron 2026.11.1 connected to WSL, in November 2026; CPU is the share of one core at rest, and Corral's figures leave out herdr and the terminal app. <a href="docs/performance.html">How it was measured</a></p>
 </section>
 
 <div class="wrap">
@@ -154,14 +155,14 @@
         <h2>The agent proposes. You decide.</h2>
         <p>When your agent runs code in your session, it goes through <code>corral eval</code>: the code is typed into the console you are looking at, and its objects, tables and plots stay there for both of you to inspect and build on. Corral Harness is the set of rules around each request that keeps this joint work safe. They live in Corral's own code, so they hold whatever the model was told. Commands an agent runs with its own tools, outside Corral, are up to its own permissions.</p>
         <ul class="points">
-          <li><b>In plain sight</b><span>you watch each request run in your console, one at a time</span></li>
-          <li><b>Your call</b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
-          <li><b>What it reads</b><span>full results, your review first, or only their structure</span></li>
-          <li><b>Profiles</b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
-          <li><b>It knows the rules</b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
-          <li><b>No loosening</b><span>an agent can't give itself more room: that needs your yes too</span></li>
-          <li><b>Recorded</b><span>every request, and every change it asks for, in a local audit log, with a digest of each session</span></li>
-          <li><b>Any agent</b><span>Claude Code, Codex, Gemini, opencode: shell commands and an open Agent Skills skill</span></li>
+          <li><b>In plain sight<span class="sr-only">: </span></b><span>you watch each request run in your console, one at a time</span></li>
+          <li><b>Your call<span class="sr-only">: </span></b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
+          <li><b>What it sees<span class="sr-only">: </span></b><span>full results, your review first, or only their structure</span></li>
+          <li><b>Profiles<span class="sr-only">: </span></b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
+          <li><b>It knows the rules<span class="sr-only">: </span></b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
+          <li><b>No loosening<span class="sr-only">: </span></b><span>an agent can't give itself more room: that needs your yes too</span></li>
+          <li><b>Recorded<span class="sr-only">: </span></b><span>every request, and every change it asks for, in a local audit log, with a digest of each session</span></li>
+          <li><b>Any agent<span class="sr-only">: </span></b><span>Claude Code, Codex, Gemini, opencode: shell commands and an open Agent Skills skill</span></li>
         </ul>
         <p class="more-links"><a href="docs/agents.html#the-agent-harness">How the harness works</a><a href="docs/security.html">Security model</a></p>
       </div>
@@ -179,11 +180,11 @@
         <h2>Built for data you have to protect.</h2>
         <p>Data science runs on records about people: patients, clients, students. Corral treats protecting them as part of the work. It decides how much of each result reaches your agent's model, keeps your sessions closed to everyone else on the machine, deletes its copies of your data when you ask, and writes down where its protection ends.</p>
         <ul class="points">
-          <li><b>Values stay out</b><span>in a sensitive project the agent learns whether the code worked and the shape of your objects, not their values, and each request waits for you to read its code, since an error's first line could still carry one; your plots stay with you</span></li>
-          <li><b>Closed to others</b><span>on a shared server, other users can't read your sessions: R talks to Corral over sockets in a folder only you can open, and every local server asks for a token</span></li>
-          <li><b>Copies deleted</b><span>turn checkpoints off and the copies of your objects are deleted, not just no longer made: at once for consoles that have ended, at its next command for one still open</span></li>
-          <li><b>Verified install</b><span>every program the installer downloads itself is checked by SHA-256 before it is used, Corral's package also by its build provenance; sudo only on your yes, or where it needs no password; Corral itself has no third-party Rust dependencies</span></li>
-          <li><b>Honest limits</b><span>a threat model that says what Corral protects, from whom, and what stays with your agent's permissions, its model provider and your machine</span></li>
+          <li><b>Values stay out<span class="sr-only">: </span></b><span>in a sensitive project the agent learns whether the code worked and the shape of your objects, not their values, and each request waits for you to read its code, since an error's first line could still carry one; your plots stay with you</span></li>
+          <li><b>Closed to others<span class="sr-only">: </span></b><span>on a shared server, other users can't read your sessions: R talks to Corral over sockets in a folder only you can open, and every local server asks for a token but one: the editor's language server, which takes only the first connection, Corral's, a few milliseconds after Ark opens it</span></li>
+          <li><b>Copies deleted<span class="sr-only">: </span></b><span>turn checkpoints off and the copies of your objects are deleted, not just no longer made: at once for consoles that have ended, at its next command for one still open</span></li>
+          <li><b>Verified install<span class="sr-only">: </span></b><span>every program the installer downloads itself is checked by SHA-256 before it is used, Corral's package also by its build provenance; sudo only on your yes, or where it needs no password; Corral itself has no third-party Rust dependencies</span></li>
+          <li><b>Honest limits<span class="sr-only">: </span></b><span>a threat model that says what Corral protects, from whom, and what stays with your agent's permissions, its model provider and your machine</span></li>
         </ul>
         <p class="more-links"><a href="docs/threats.html">Threat model</a><a href="docs/security.html#for-sensitive-data">Setup for sensitive data</a><a href="docs/security.html">Security model</a></p>
       </div>
@@ -216,7 +217,7 @@
             <line class="no" x1="147" y1="392" x2="147" y2="362"/><line class="no" x1="137" y1="362" x2="157" y2="362"/>
             <text class="no-t" x="56" y="406" dominant-baseline="central">another user on the machine: can't open it</text>
             <line class="no" x1="500" y1="392" x2="500" y2="362"/><line class="no" x1="490" y1="362" x2="510" y2="362"/>
-            <text class="no-t" x="400" y="406" dominant-baseline="central">a web page: local servers ask for a token</text>
+            <text class="no-t" x="400" y="406" dominant-baseline="central">a web page: a token on every server but one</text>
             <g class="legend">
               <rect class="ui-k" x="40" y="442" width="12" height="12" rx="3"/><text class="s" x="58" y="448" dominant-baseline="central">the agent</text>
               <rect class="core-k" x="140" y="442" width="12" height="12" rx="3"/><text class="s" x="158" y="448" dominant-baseline="central">Corral</text>
@@ -249,11 +250,11 @@
       <h2>herdr runs the panes. Corral turns them into a workbench.</h2>
       <p><a href="https://herdr.dev/tui/">herdr</a> is the terminal multiplexer Corral runs on: workspaces, tabs and panes that keep running when you close the window, with your agents in them. Corral doesn't stop there. It builds on herdr and takes it further, into a full data science workspace:</p>
       <ul class="points">
-        <li><b>One key</b><span>ctrl+b a lays out the agent, the script, the console and the variables, sized for data work</span></li>
-        <li><b>A live session</b><span>R on Ark or Python in IPython, shared with your agent</span></li>
-        <li><b>Views</b><span>the variables, tables through DuckDB and plots over your panes; Mirador in the browser</span></li>
-        <li><b>The harness</b><span>rules around every agent request, enforced in Corral's own code</span></li>
-        <li><b>One palette</b><span>every Corral and herdr action under ctrl+b space</span></li>
+        <li><b>One key<span class="sr-only">: </span></b><span>ctrl+b a lays out the agent, the script, the console and the variables, sized for data work</span></li>
+        <li><b>A live session<span class="sr-only">: </span></b><span>R on Ark or Python in IPython, shared with your agent</span></li>
+        <li><b>Views<span class="sr-only">: </span></b><span>the variables, tables through DuckDB and plots over your panes; Mirador in the browser</span></li>
+        <li><b>The harness<span class="sr-only">: </span></b><span>rules around every agent request, enforced in Corral's own code</span></li>
+        <li><b>One palette<span class="sr-only">: </span></b><span>every Corral and herdr action under ctrl+b space</span></li>
       </ul>
       <p class="more-links"><a href="docs/layouts.html">Layouts and panes</a><a href="docs/architecture.html">Architecture</a></p>
     </div>
@@ -265,10 +266,10 @@
       <h2>A crash doesn't take your work with it.</h2>
       <p>herdr keeps the panes and your agent running when you close the window. Corral keeps what you built in the session: as you work, it saves a checkpoint of your objects, without the prompt feeling it, and puts them back when R or Python start again. The tables, the models, the functions you wrote, the packages you loaded, and the plots you drew: the newest 30 come back first in Mirador.</p>
       <ul class="points">
-        <li><b>Window closed</b><span>everything keeps running: R, Python, the agent and Mirador (herdr)</span></li>
-        <li><b>LSP drops</b><span>nothing is lost: the editor's language server only talks to R, which keeps its objects; completion comes back when the editor restarts it</span></li>
-        <li><b>R crashes</b><span>a new session about a second later, with your objects and plots back, and why it ended (out of memory, a package, stopped from outside); Python's come back the next time you run it (Corral)</span></li>
-        <li><b>Server stops</b><span>wsl --shutdown or a Windows restart: herdr brings the panes back, and Corral the objects and plots, in the next console of the project</span></li>
+        <li><b>Window closed<span class="sr-only">: </span></b><span>everything keeps running: R, Python, the agent and Mirador (herdr)</span></li>
+        <li><b>LSP drops<span class="sr-only">: </span></b><span>nothing is lost: the editor's language server only talks to R, which keeps its objects; completion comes back when the editor restarts it</span></li>
+        <li><b>R crashes<span class="sr-only">: </span></b><span>a new session about a second later, with your objects and plots back, and why it ended (out of memory, a package, stopped from outside); Python's come back the next time you run it (Corral)</span></li>
+        <li><b>Server stops<span class="sr-only">: </span></b><span>wsl --shutdown or a Windows restart: herdr brings the panes back, and Corral the objects and plots, in the next console of the project</span></li>
       </ul>
       <p>What can't come back: connections to a database or a file, objects over 1 GB (you can raise it), and an R plot too heavy to keep, a scatter of more than about 200,000 points; kept in a variable, it comes back as an object and draws again.</p>
       <p class="more-links"><a href="docs/consoles.html#survives">What survives what</a><a href="docs/performance.html#checkpoints">What it costs</a></p>
@@ -441,10 +442,10 @@
         <h2>Mirador: every plot, a glance away.</h2>
         <p>Corral's own viewer in the browser, written from scratch and exclusive to Corral: a Rust server inside the <code>corral</code> binary, with DuckDB behind its tables. Every plot from R or Python lands here about 80 ms after the command that drew it, sized to the window, with the session's history underneath.</p>
         <ul class="points">
-          <li><b>~80 ms</b><span>from the command to the plot on screen</span></li>
-          <li><b>History</b><span>every plot of the session, <kbd>←</kbd> <kbd>→</kbd></span></li>
-          <li><b>SVG, PNG, copy</b><span>straight into emails and documents</span></li>
-          <li><b>Tables too</b><span>when you send them (<kbd>m</kbd>, or <code>View(df, mirador = TRUE)</code>), with the same search, filters and keys as the terminal</span></li>
+          <li><b>~80 ms<span class="sr-only">: </span></b><span>from the command to the plot on screen</span></li>
+          <li><b>History<span class="sr-only">: </span></b><span>every plot of the session, <kbd>←</kbd> <kbd>→</kbd></span></li>
+          <li><b>SVG, PNG, copy<span class="sr-only">: </span></b><span>straight into emails and documents</span></li>
+          <li><b>Tables too<span class="sr-only">: </span></b><span>when you send them (<kbd>m</kbd>, or <code>View(df, mirador = TRUE)</code>), with the same search, filters and keys as the terminal</span></li>
         </ul>
       </div>
       <figure class="browser">
@@ -478,10 +479,10 @@
     </picture>
     <div class="section-label day-label"><span>Over a day's work</span><span>measured in long sessions</span></div>
     <div class="stats day-stats">
-      <div><b>1.1 s</b><span>10 million rows in View()</span><small>then about 15 ms each screen · DuckDB closes when idle</small></div>
-      <div><b>~80 ms</b><span>From command to plot</span><small>in Mirador, sized to the window</small></div>
-      <div><b>0.7 ms</b><span>Corral's work per command</span><small>keeping your objects safe · memory steady over 1,000 commands</small></div>
-      <div><b>1.2 s</b><span>Back after R crashes</span><small>with your objects and packages</small></div>
+      <div><b>1.1 s<span class="sr-only">: </span></b><span>10 million rows in View()</span><small><span class="sr-only"> · </span>then about 15 ms each screen · DuckDB closes when idle</small></div>
+      <div><b>~80 ms<span class="sr-only">: </span></b><span>From command to plot</span><small><span class="sr-only"> · </span>in Mirador, sized to the window</small></div>
+      <div><b>0.7 ms<span class="sr-only">: </span></b><span>Corral's work per command</span><small><span class="sr-only"> · </span>keeping your objects safe · memory steady over 1,000 commands</small></div>
+      <div><b>1.2 s<span class="sr-only">: </span></b><span>Back after R crashes</span><small><span class="sr-only"> · </span>with your objects and packages</small></div>
     </div>
   </section>
 
@@ -491,11 +492,11 @@
       <h2>A corral for the herd.</h2>
       <p>Corral runs on herdr, and a herd needs a corral: one place where you gather the consoles, the editor, the data, the plots and your agent, and work with them under rules you set. Behind it is one idea: in data science the work happens in a live session, so the agent should work there too, where you can see it.</p>
       <ul class="points">
-        <li><b>The session</b><span>the agent works in your live session, not in a script you run again to get its objects back</span></li>
-        <li><b>A harness</b><span>no chat and no model of its own: the agent you already use, with rules around it</span></li>
-        <li><b>Seen, and your call</b><span>every request is typed in your console; by default, only those Corral reads as high risk wait for your approval and say why</span></li>
-        <li><b>Light</b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
-        <li><b>Where it fits</b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
+        <li><b>The session<span class="sr-only">: </span></b><span>the agent works in your live session, not in a script you run again to get its objects back</span></li>
+        <li><b>A harness<span class="sr-only">: </span></b><span>no chat and no model of its own: the agent you already use, with rules around it</span></li>
+        <li><b>Seen, and your call<span class="sr-only">: </span></b><span>every request is typed in your console; by default, only those Corral reads as high risk wait for your approval and say why</span></li>
+        <li><b>Light<span class="sr-only">: </span></b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
+        <li><b>Where it fits<span class="sr-only">: </span></b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
       </ul>
       <p class="more-links"><a href="docs/philosophy.html">Why Corral</a></p>
     </div>
