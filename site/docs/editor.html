@@ -60,6 +60,7 @@
     <ul>
     <li><kbd>Ctrl</kbd>+<kbd>R</kbd> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>) runs the selection or, without one, the whole statement under the cursor, including <code>|&gt;</code> or <code>+</code> chains over several lines, and moves to the next statement.</li>
     <li><kbd>F5</kbd> (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) runs the whole file with <code>source(echo = TRUE)</code>.</li>
+    <li>In a Quarto or R Markdown document, <kbd>F6</kbd> runs the chunk under the cursor and <kbd>F7</kbd> the chunks above it, each in the console of its language (<a href="#documents">below</a>).</li>
     <li><kbd>Ctrl</kbd>+<kbd>L</kbd> inserts <code>&lt;-</code> and <kbd>Ctrl</kbd>+<kbd>U</kbd> inserts <code>|&gt;</code>.</li>
     <li>In a <code>.sql</code> file, <kbd>Ctrl</kbd>+<kbd>R</kbd> runs the statement under the cursor, up to its <code>;</code>, and <kbd>F5</kbd> the whole file, as SQL in the console in view (<a href="sql.html">SQL</a>).</li>
     </ul>
@@ -68,6 +69,11 @@
 
     <h3>In Python</h3>
     <p><kbd>Ctrl</kbd>+<kbd>R</kbd> sends the whole statement under the cursor: a function with all its body (blank lines included), an <code>if</code> with its <code>else</code>, a call spread over several lines, or a function with its decorators. The code reaches IPython as one pasted block and shows up at <code>In [n]:</code>. A selection is sent without its common indentation. <kbd>F5</kbd> runs the file with <code>%run -i</code>, which leaves the variables in the session. <kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd> do nothing in a <code>.py</code> file.</p>
+
+    <h3 id="documents">Quarto and R Markdown</h3>
+    <p>In a <code>.qmd</code> or <code>.Rmd</code> document, each chunk runs in the console of its language, in the same session you and your agent work in: <code>```{r}</code> in R and <code>```{python}</code> in Python. <kbd>Ctrl</kbd>+<kbd>R</kbd> runs the statement under the cursor inside its chunk and moves to the next one, or to the next chunk at the end of one; on the text between chunks it only moves to the next chunk. <kbd>F6</kbd> (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd>) runs the chunk under the cursor, <kbd>F7</kbd> (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>) the chunks above it, to rebuild what it needs, and <kbd>F5</kbd> every chunk in order. A chunk in another engine (<code>{bash}</code>, <code>{ojs}</code>) doesn't run, and a fenced block that only shows code (<code>```r</code>) isn't a chunk.</p>
+    <p>A <code>{sql}</code> chunk runs as knitr runs it: in R when the document has R chunks, in Python when it has only Python ones, with DuckDB over the session's data frames, as a <code>.sql</code> file does. When the chunk names a connection (<code>{sql connection=db}</code>, or <code>--| connection: db</code> at its top), it runs on that connection, in R, and queries its tables, not a data frame of the same name; <code>output.var</code> names the result. A connection set for every chunk with <code>knitr::opts_chunk$set()</code> isn't read: name it on the chunk.</p>
+    <p>Corral runs the chunks; it doesn't render the document. Quarto (<code>quarto render</code>, <code>quarto preview</code>) runs the code again in a process of its own, which is what makes the document come out the same each time, and in R Markdown a Python chunk shares objects with R through reticulate, which Corral's two consoles don't. Corral doesn't install Quarto; <kbd>Ctrl</kbd>+click on the address <code>quarto preview</code> prints opens it in the browser (<a href="plots.html">Plots</a>).</p>
 
     <h3>From any pane</h3>
     <p>Select text with the mouse in any pane, for example code your agent wrote; herdr copies it on its own. Then press <kbd>ctrl+b</kbd> <kbd>enter</kbd> to run it in the console in view. Without a selection, it sends what is in the clipboard.</p>
