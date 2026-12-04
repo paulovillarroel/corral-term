@@ -342,6 +342,96 @@ fn works_in(id: &str) -> Option<&'static str> {
     })
 }
 
+/// What Enter does with an entry that has no action of its own: press its key in the pane
+/// it works in (the script editor, Corral's R console, the variables pane), or open the
+/// window where it works when Corral can't press keys there (Mirador; the variables, from
+/// which a table opens in the viewer). None for herdr's own keys and an entry that only
+/// says what is in effect.
+#[derive(Debug, PartialEq)]
+enum OnEnter {
+    Press { label: &'static str, key: String },
+    Open(&'static str),
+}
+
+fn on_enter(e: &Entry) -> Option<OnEnter> {
+    let key = || e.keys.first().and_then(|k| herdr_name(k));
+    match e.id.split(':').next().unwrap_or("") {
+        "editor" | "editor-fixed" => Some(OnEnter::Press { label: "corral:script", key: key()? }),
+        "console" => Some(OnEnter::Press { label: "corral:r", key: key()? }),
+        "vars" => Some(OnEnter::Press { label: "corral:vars", key: key()? }),
+        "mirador" | "mirador-table" => Some(OnEnter::Open("mirador")),
+        "table" => Some(OnEnter::Open("vars")),
+        _ => None,
+    }
+}
+
+/// A key as the palette shows it, named as herdr's send-keys takes it: ↑ is up, F5 is f5,
+/// and a range (1–5) its first key. A letter keeps its case (G is shift+g). None for the
+/// keys send-keys doesn't take (herdr 0.7: page up and down, home, end): the palette then
+/// says where the key works.
+fn herdr_name(key: &str) -> Option<String> {
+    let key = key.split('–').next().unwrap_or(key);
+    let named = match key {
+        "↑" => "up",
+        "↓" => "down",
+        "←" => "left",
+        "→" => "right",
+        k => k,
+    };
+    let (mods, last) = named.rsplit_once('+').filter(|(mods, _)| !mods.is_empty()).unwrap_or(("", named));
+    if matches!(last, "pgup" | "pgdn" | "pageup" | "pagedown" | "home" | "end") {
+        return None;
+    }
+    let last = if last.len() > 1 && last.starts_with('F') && last[1..].chars().all(|c| c.is_ascii_digit()) { last.to_lowercase() } else { last.to_string() };
+    Some(if mods.is_empty() { last } else { format!("{}+{last}", mods.to_lowercase()) })
+}
+
+/// The pane with `label` in this workspace, by its id.
+fn pane_here(label: &str) -> Option<String> {
+    let ws = env::current_workspace()?;
+    let panes = crate::herdr::panes(Some(&ws)).ok()?;
+    crate::herdr::labeled(&panes, label).map(|p| crate::herdr::pane_id(p).to_string())
+}
+
+/// What the palette does once it closes: run an action, or press a key in a pane.
+enum Chosen {
+    Run((String, Vec<String>)),
+    Press(String, String),
+}
+
+/// Press `key` in `pane` once the popup has closed, with the focus there so you see it:
+/// `corral _press PANE KEY`, on its own like run_action.
+fn press_later(pane: &str, key: &str) {
+    let mut cmd = Command::new(std::env::current_exe().unwrap_or_else(|_| "corral".into()));
+    cmd.args(["_press", pane, key])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // SAFETY: setsid() is async-signal-safe and touches nothing of the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    let _ = cmd.spawn();
+}
+
+/// `corral _press PANE KEY`: after the palette's popup has closed, focus the pane and
+/// press the key there, as herdr's send-keys names it.
+pub fn press(args: &[String]) -> Result<(), String> {
+    let [pane, key] = args else { return Err("usage: corral _press PANE KEY".into()) };
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let mut last = String::new();
+    for _ in 0..6 {
+        let _ = crate::herdr::focus(pane);
+        match crate::herdr::cli(&["pane", "send-keys", pane, key]) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err(last)
+}
+
 fn fixed(group: Group, prefix: &str, category: (&str, &str), items: &[(&str, &str, &[&str])]) -> Vec<Entry> {
     items.iter().enumerate().map(|(i, (en, es_text, keys))| Entry {
         group,
@@ -671,7 +761,7 @@ fn draw(c: &Colors, cols: usize, height: usize, q: &str, shown: &[&Entry], total
                 let desc_w = cols.saturating_sub(key_w + 8);
                 let on = *i == sel;
                 let (bg, mark) = if on { (c.sel_bg.as_str(), format!("{}▸{RESET}{}", c.accent, c.sel_bg)) } else { ("", " ".to_string()) };
-                let runnable = if e.run.is_some() && on { format!(" {}↵", c.dim) } else { String::new() };
+                let runnable = if (e.run.is_some() || on_enter(e).is_some()) && on { format!(" {}↵", c.dim) } else { String::new() };
                 // What is in effect, after the text and never cut by it.
                 let current_w = if e.current.is_empty() { 0 } else { width(e.current) + 2 };
                 let current = if e.current.is_empty() { String::new() } else { format!("  {}{}{}", c.accent, e.current, c.text) };
@@ -690,20 +780,25 @@ fn draw(c: &Colors, cols: usize, height: usize, q: &str, shown: &[&Entry], total
         return;
     }
     let tab = shown.get(sel).is_some_and(|e| changeable(&e.id));
-    // A key that works only in its own pane or window: Enter can't run it from here, so say
-    // where it works instead of doing nothing without a word.
-    // One you can change (an editor action) says it too, with Tab.
-    let elsewhere = shown.get(sel).filter(|e| e.run.is_none()).and_then(|e| works_in(&e.id).map(|w| (w, e.keys.join(" "))));
+    // A key that works in its own pane or window: what Enter does with it, there.
+    // One you can change (an editor action) says Tab too.
+    let elsewhere = shown.get(sel).filter(|e| e.run.is_none()).and_then(|e| Some((on_enter(e), works_in(&e.id)?, e.keys.first()?.clone())));
     let elsewhere_hint;
     let hint = match shown.get(sel) {
         Some(_) if elsewhere.is_some() => {
-            let (place, keys) = elsewhere.unwrap_or_default();
+            let (enter, place, key) = elsewhere.unwrap_or((None, "", String::new()));
+            let does = match enter {
+                Some(OnEnter::Press { .. }) => trf!("Enter presses {key} {place}", "Enter presiona {key} {place}"),
+                Some(OnEnter::Open("mirador")) => trf!("{key} works {place}; Enter opens Mirador", "{key} funciona {place}; Enter abre Mirador"),
+                Some(OnEnter::Open(_)) => trf!("{key} works {place}; Enter opens the variables, where a table opens",
+                                               "{key} funciona {place}; Enter abre las variables, donde se abre una tabla"),
+                // A key herdr can't press for you.
+                None => trf!("{key} works {place}, not from here", "{key} funciona {place}, no desde aquí"),
+            };
             elsewhere_hint = if tab {
-                trf!("{keys} works {place}, not from here · ↑↓ select · Tab change key · Esc close · type to search",
-                     "{keys} funciona {place}, no desde aquí · ↑↓ elegir · Tab cambiar tecla · Esc cerrar · escribe para buscar")
+                trf!("{does} · ↑↓ select · Tab change key · Esc close", "{does} · ↑↓ elegir · Tab cambiar tecla · Esc cerrar")
             } else {
-                trf!("{keys} works {place}, not from here · ↑↓ select · Esc close · type to search",
-                     "{keys} funciona {place}, no desde aquí · ↑↓ elegir · Esc cerrar · escribe para buscar")
+                trf!("{does} · ↑↓ select · Esc close", "{does} · ↑↓ elegir · Esc cerrar")
             };
             elsewhere_hint.as_str()
         }
@@ -745,7 +840,7 @@ fn palette() -> Result<(), String> {
     let c = Colors::load();
     let prefix = herdr_bindings(&std::fs::read_to_string(herdr_config_path()).unwrap_or_default()).0;
     let (mut q, mut sel, mut top, mut dirty) = (String::new(), 0usize, 0usize, true);
-    let mut chosen: Option<(String, Vec<String>)> = None;
+    let mut chosen: Option<Chosen> = None;
     // Changing a shortcut (Tab): its id, and what went wrong with the last key pressed.
     let mut change: Option<(String, String)> = None;
     let mut note: Vec<String> = Vec::new();
@@ -807,9 +902,42 @@ fn palette() -> Result<(), String> {
                 (sel, top) = (0, 0);
             }
             "enter" => {
-                if let Some(run) = shown.get(sel).and_then(|e| e.run.clone()) {
-                    chosen = Some(run);
+                let Some(e) = shown.get(sel) else {
+                    dirty = false;
+                    continue;
+                };
+                // Its action; else its key, pressed in its pane; else the window it works in.
+                let action = |id: &str| all.iter().find(|a| a.id == format!("herdr:{id}")).and_then(|a| a.run.clone());
+                if let Some(run) = e.run.clone() {
+                    chosen = Some(Chosen::Run(run));
                     break;
+                }
+                match on_enter(e) {
+                    Some(OnEnter::Press { label, key }) => match pane_here(label) {
+                        Some(pane) => {
+                            chosen = Some(Chosen::Press(pane, key));
+                            break;
+                        }
+                        // Without the variables pane, they open over the terminal.
+                        None if label == "corral:vars" => {
+                            chosen = action("vars").map(Chosen::Run);
+                            break;
+                        }
+                        None => {
+                            let missing = if label == "corral:r" {
+                                tr("Corral's R console isn't open here: its keys work there", "La consola de R de Corral no está abierta aquí: sus teclas funcionan ahí")
+                            } else {
+                                tr("There's no script editor here: “Layout: add the script editor above the console” adds it",
+                                   "No hay editor de scripts aquí: «Layout: agregar el editor de scripts sobre la consola» lo agrega")
+                            };
+                            note = vec![missing.into(), tr("Any key goes on", "Cualquier tecla sigue").into()];
+                        }
+                    },
+                    Some(OnEnter::Open(id)) => {
+                        chosen = action(id).map(Chosen::Run);
+                        break;
+                    }
+                    None => dirty = false,
                 }
             }
             m if m.starts_with("mouse:") => {
@@ -828,8 +956,10 @@ fn palette() -> Result<(), String> {
         }
     }
     drop(scr);
-    if let Some((id, args)) = chosen {
-        run_action(&id, &args);
+    match chosen {
+        Some(Chosen::Run((id, args))) => run_action(&id, &args),
+        Some(Chosen::Press(pane, key)) => press_later(&pane, &key),
+        None => {}
     }
     Ok(())
 }
@@ -1239,6 +1369,38 @@ mod tests {
         assert!(works_in("editor-fixed:2").is_some() && works_in("console:1").is_some());
         assert!(works_in("editor:corral_run_line").is_some(), "one you can change says where too");
         assert_eq!(works_in("herdr:mirador"), None, "an action: Enter runs it");
+    }
+
+    /// Enter on a key the palette describes presses it in its pane, as herdr names keys,
+    /// or opens the window where it works.
+    #[test]
+    fn enter_presses_a_key_in_its_pane() {
+        let e = |id: &str, keys: &[&str]| Entry { group: Group::Editor, keys: keys.iter().map(|k| k.to_string()).collect(),
+                                                  desc: String::new(), id: id.into(), run: None, current: "" };
+        assert_eq!(on_enter(&e("editor:corral_run_file", &["F5", "ctrl+shift+enter"])), Some(OnEnter::Press { label: "corral:script", key: "f5".into() }));
+        assert_eq!(on_enter(&e("editor:corral_run_chunk", &["ctrl+alt+c"])), Some(OnEnter::Press { label: "corral:script", key: "ctrl+alt+c".into() }));
+        assert_eq!(on_enter(&e("console:3", &["↑", "↓"])), Some(OnEnter::Press { label: "corral:r", key: "up".into() }));
+        assert_eq!(on_enter(&e("vars:1", &["←", "→", "1–5"])), Some(OnEnter::Press { label: "corral:vars", key: "left".into() }));
+        assert_eq!(on_enter(&e("mirador:2", &["c"])), Some(OnEnter::Open("mirador")));
+        assert_eq!(on_enter(&e("table:3", &["s"])), Some(OnEnter::Open("vars")));
+        assert_eq!(on_enter(&e("herdr:help", &["ctrl+b ?"])), None);
+        assert_eq!(on_enter(&e("profile-custom", &[])), None);
+        for (shown, named) in [("1–5", "1"), ("G", "G"), ("F12", "f12"), ("ctrl+F5", "ctrl+f5"), ("alt+enter", "alt+enter"), ("esc", "esc"), ("/", "/"), ("ctrl+/", "ctrl+/")] {
+            assert_eq!(herdr_name(shown).as_deref(), Some(named));
+        }
+        for shown in ["pgdn", "pgup", "home", "ctrl+end"] {
+            assert_eq!(herdr_name(shown), None, "send-keys doesn't take {shown}");
+        }
+        // Every key the palette lists for the editor, the console and the variables pane
+        // has its first one pressed: none is a key send-keys refuses. The editor's, as
+        // Corral's editor configuration ships them.
+        for e in entries().iter().filter(|e| ["editor-fixed", "console", "vars"].contains(&e.id.split(':').next().unwrap_or(""))) {
+            assert!(matches!(on_enter(e), Some(OnEnter::Press { .. })), "Enter does nothing on {} ({:?})", e.id, e.keys);
+        }
+        let shipped = crate::json::parse(include_str!("../../fresh/config.json")).unwrap();
+        for kb in shipped.get("keybindings").arr() {
+            assert!(herdr_name(&fresh_key(kb)).is_some(), "send-keys doesn't take the editor's {}", fresh_key(kb));
+        }
     }
 
     use super::*;

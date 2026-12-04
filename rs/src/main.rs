@@ -152,6 +152,7 @@ fn main() {
         Some("_editor") => editor::run(rest),
         Some("keys") => shortcuts::run(rest, false),
         Some("_keys") => shortcuts::run(rest, true),
+        Some("_press") => shortcuts::press(rest),
         Some("toggle") => layout::toggle(rest),
         Some("switch") => layout::switch(rest),
         Some("_lsp") => lsp::run(rest),
