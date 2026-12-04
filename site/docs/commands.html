@@ -134,11 +134,13 @@
 
     <h3>corral send</h3>
     <pre><code><span class="p">$ </span>corral send 'summary(mtcars)'</code></pre>
-    <p>Sends code to the console in view, bringing it into view (and starting it) if needed; this is what <kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd> and <kbd>ctrl+b</kbd> <kbd>enter</kbd> run. Without code in the arguments, it reads stdin or herdr's selection. It is for your keys, the palette and your terminal: from a pane herdr sees an agent in, or a shell outside herdr without a terminal, it refuses (exit code 3) and records the attempt in the audit log, since an agent runs code with <code>corral eval</code>, which applies your rules.</p>
+    <p>Sends code to the console in view, bringing it into view (and starting it) if needed; this is what <kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>, <kbd>F6</kbd>, <kbd>F7</kbd> and <kbd>ctrl+b</kbd> <kbd>enter</kbd> run. Without code in the arguments, it reads stdin or herdr's selection. It is for your keys, the palette and your terminal: from a pane herdr sees an agent in, or a shell outside herdr without a terminal, it refuses (exit code 3) and records the attempt in the audit log, since an agent runs code with <code>corral eval</code>, which applies your rules.</p>
     <table>
     <thead><tr><th>Option</th><th>What it does</th></tr></thead>
     <tbody>
     <tr><td><code>--lang r|python|sql</code></td><td>Send to that console instead of the one in view; <code>sql</code> runs the code as SQL in the console in view (<a href="sql.html">SQL</a>)</td></tr>
+    <tr><td><code>--in r|python</code></td><td>With <code>--lang sql</code>: the console the SQL runs in, instead of the one in view (a document's <code>{sql}</code> chunk runs in R when the document has R chunks)</td></tr>
+    <tr><td><code>--connection NAME</code></td><td>With <code>--lang sql</code>: run it in R on that DBI connection of the session, as knitr runs a <code>{sql connection=db}</code> chunk, instead of on DuckDB over the data frames</td></tr>
     <tr><td><code>--source</code></td><td>Run the code as a file: <code>source()</code> in R, <code>%run -i</code> in Python</td></tr>
     <tr><td><code>--name FILE</code></td><td>The file's name, shown with <code>--source</code></td></tr>
     <tr><td><code>--clipboard</code></td><td>Read the clipboard when there is nothing else to send (from a herdr shortcut, it always does)</td></tr>

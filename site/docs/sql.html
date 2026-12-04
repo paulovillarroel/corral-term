@@ -64,6 +64,7 @@ GROUP BY region
 ORDER BY total DESC;</code></pre>
     <ul>
     <li>In a <code>.sql</code> file, <kbd>Ctrl</kbd>+<kbd>R</kbd> runs the statement under the cursor, up to its <code>;</code> and with the comments above it, and moves to the next one. <kbd>F5</kbd> runs the whole file.</li>
+    <li>In a Quarto or R Markdown document, a <code>{sql}</code> chunk runs the same way, with <kbd>Ctrl</kbd>+<kbd>R</kbd> or the chunk keys, in R when the document has R chunks; one that names a connection (<code>{sql connection=db}</code>) runs on it (<a href="editor.html#documents">Quarto and R Markdown</a>).</li>
     <li>Anywhere else, in an R script, a Markdown file or the terminal, select the SQL and choose <strong>Console: run the selection as SQL</strong> in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>).</li>
     <li>In the console it is a function, the same in R and Python: <code>corral_sql("SELECT …")</code>, with <code>name =</code> to name the result.</li>
     <li>From a terminal or a script: <code>corral send --lang sql 'SELECT …'</code>.</li>
