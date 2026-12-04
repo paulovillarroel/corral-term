@@ -865,7 +865,7 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     let mut said = String::new();
     wait_for(Duration::from_secs(30), "the editor's answer", || {
         said = String::from_utf8_lossy(&live.corral(&["preview"]).stderr).into_owned();
-        said.contains("isn't a document Quarto previews")
+        said.contains("isn't a document Quarto renders")
     });
     assert!(said.contains("draft.R"), "{said}");
 
@@ -1014,6 +1014,76 @@ fn quarto_preview_runs_what_your_rules_allow() {
         assert!(previews.iter().any(|l| l.contains(&format!("\"decision\":\"{decision}\""))), "no {decision} in {previews:?}");
     }
     assert!(previews.iter().any(|l| l.contains("risky.qmd") && l.contains("\"decision\":\"refused\"")), "{previews:?}");
+}
+
+/// `corral render`, from an agent, under the balanced profile: a document with nothing high
+/// risk is rendered at once, with Quarto's messages, in the format asked for too; one that
+/// downloads waits for the user, and refused, isn't rendered (exit 3). With results kept
+/// from the agent, it hears only where the document went; a format's name is checked; each
+/// render goes in the audit log.
+#[test]
+#[ignore]
+fn quarto_render_runs_what_your_rules_allow() {
+    let live = Live::start_full("render", &[], |proj| {
+        let bin = proj.parent().unwrap().join("bin");
+        // Quarto's render, as far as Corral uses it: the document next to its source, in
+        // the format asked for, and Quarto's messages on stderr (one with a result).
+        std::fs::write(bin.join("quarto.py"), concat!(
+            "import os, sys\n",
+            "args = sys.argv[1:]\n",
+            "if args[0] != 'render':\n",
+            "    sys.exit(2)\n",
+            "to = args[args.index('--to') + 1] if '--to' in args else 'html'\n",
+            "out = os.path.splitext(args[1])[0] + '.' + to\n",
+            "sys.stderr.write('processing file: report.qmd\\n  mean income: 52817\\n')\n",
+            "open(out, 'w').write('rendered\\n')\n",
+            "sys.stderr.write('Output created: %s\\n' % os.path.basename(out))\n")).unwrap();
+        std::fs::write(bin.join("quarto"), "#!/bin/sh\nexec python3 -I \"$(dirname \"$0\")/quarto.py\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(bin.join("quarto"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(proj.join("report.qmd"), "# Report\n\n```{r}\nd <- data.frame(x = 1:3)\nsummary(d)\n```\n").unwrap();
+        std::fs::write(proj.join("risky.qmd"), "```{r}\ndownload.file('https://example.com/a.csv', 'a.csv')\n```\n").unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+
+    // Nothing high risk: rendered at once, and the agent sees what Quarto said.
+    let out = live.corral(&["render", "report.qmd"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(proj.join("report.html").exists());
+    assert!(said(&out).contains("Output created: report.html") && said(&out).contains("mean income"), "{}", said(&out));
+    let out = live.corral(&["render", "report.qmd", "--to", "pdf"]);
+    assert!(out.status.success() && proj.join("report.pdf").exists(), "{}", said(&out));
+    // Only a format's name: nothing Quarto would read as an option or a path.
+    let out = live.corral(&["render", "report.qmd", "--to=../x"]);
+    assert!(!out.status.success() && said(&out).contains("isn't a format's name"), "{}", said(&out));
+
+    // A download waits for the user; refused, nothing is rendered.
+    let corral = corral_under_test();
+    let risky = std::thread::spawn({
+        let mut cmd = live.command(corral.to_str().unwrap());
+        cmd.args(["render", "risky.qmd"]).stdin(Stdio::null());
+        move || cmd.output().unwrap()
+    });
+    let request = live.answer_popup(&[], "refuse");
+    assert!(request.contains("\"render\":true") && request.contains("download.file"), "{request}");
+    let out = risky.join().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(said(&out).contains("it wasn't rendered"), "{}", said(&out));
+    assert!(!proj.join("risky.html").exists(), "rendered though refused");
+
+    // Results kept from the agent: where the document went, not Quarto's messages.
+    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    std::fs::remove_file(proj.join("report.html")).unwrap();
+    let out = live.corral(&["render", "report.qmd"]);
+    assert!(out.status.success() && proj.join("report.html").exists(), "{}", said(&out));
+    assert!(said(&out).contains("Quarto rendered report.qmd: report.html") && said(&out).contains("agent_output structure"), "{}", said(&out));
+    assert!(!said(&out).contains("mean income"), "a result reached the agent: {}", said(&out));
+
+    // Each render the agent asked for, in the audit log.
+    let audit = live.run("corral", &["audit", "--json", "--last", "10"]);
+    assert!(audit.contains("\"lang\":\"render\"") || audit.contains("\"lang\": \"render\""), "{audit}");
 }
 
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
