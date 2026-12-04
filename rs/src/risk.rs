@@ -271,8 +271,9 @@ fn documents_judged(calls: &Calls, read: &Read, place: Place, depth: usize) -> V
             continue;
         };
         let p = &paths[0];
-        for (engine, code) in document_code(&text) {
-            for mut f in chunk_found(&engine, &code, place, depth + 1) {
+        let chunks = document_code(&text);
+        for ((engine, code), before) in chunks.iter().zip(imports_before(&chunks)) {
+            for mut f in chunk_found(engine, &format!("{before}{code}"), place, depth + 1) {
                 if !f.from_script {
                     f.what = format!("{} ({p})", f.what);
                     f.from_script = true;
@@ -321,6 +322,27 @@ pub(crate) fn document_code(text: &str) -> Vec<(String, String)> {
         out.push(("r".to_string(), inline));
     }
     out
+}
+
+/// What each Python chunk of a document runs after: the imports of the Python chunks
+/// before it, one to a line, since a document's Python chunks share one session
+/// (`from os import remove` in one, `remove(path)` in a later one). Empty for the others.
+/// Imports alone find nothing: python_imports blanks them.
+pub(crate) fn imports_before(chunks: &[(String, String)]) -> Vec<String> {
+    let mut so_far = String::new();
+    chunks.iter().map(|(engine, code)| {
+        if engine != "python" {
+            return String::new();
+        }
+        let before = so_far.clone();
+        for statement in statements(&read_code(code, true).text, true) {
+            if is_import(&statement) {
+                so_far.push_str(statement.trim());
+                so_far.push('\n');
+            }
+        }
+        before
+    }).collect()
 }
 
 /// The calls in R or Python code, read once: each with its name as written and resolved
@@ -701,14 +723,43 @@ fn paths_of(calls: &Calls, read: &Read, arg: &Arg, python: bool) -> Option<Vec<S
     found
 }
 
+thread_local! {
+    /// The scripts read while judging, kept while with_scripts_read wants them.
+    static SCRIPTS_READ: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `judge` returns, and a mark for each script it read on the way: its name and a
+/// sha256 of what it says (when it was last written and its size, for one Corral doesn't
+/// read). What tells that a script changed when what the profile finds in it stays the
+/// same: the preview's gate (crate::quarto) judges a chunk again then.
+pub(crate) fn with_scripts_read<T>(judge: impl FnOnce() -> T) -> (T, Vec<String>) {
+    SCRIPTS_READ.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let out = judge();
+    (out, SCRIPTS_READ.with(|s| s.borrow_mut().take()).unwrap_or_default())
+}
+
 /// A script's text, when it is a file inside `folder` (followed through links), not too
 /// big; for Python a .py or .ipy file.
 fn read_script(folder: &Path, p: &str, python: bool) -> Option<String> {
     let path = resolve_path(Some(folder), p)?;
+    let text = script_text(folder, &path, python);
+    SCRIPTS_READ.with(|s| {
+        if let Some(list) = s.borrow_mut().as_mut() {
+            let mark = match &text {
+                Some(t) => crate::sha256::sha256_hex(t.as_bytes()),
+                None => std::fs::metadata(&path).map(|m| format!("{:?} {}", m.modified().ok(), m.len())).unwrap_or_default(),
+            };
+            list.push(format!("{p} {mark}"));
+        }
+    });
+    text
+}
+
+fn script_text(folder: &Path, path: &Path, python: bool) -> Option<String> {
     if python && !matches!(path.extension().and_then(|e| e.to_str()), Some("py" | "ipy")) {
         return None;
     }
-    let real = std::fs::canonicalize(&path).ok()?;
+    let real = std::fs::canonicalize(path).ok()?;
     if !real.starts_with(std::fs::canonicalize(folder).ok()?) {
         return None;
     }
@@ -1277,10 +1328,7 @@ fn python_imports(text: &str) -> (Imports, String) {
     // and its place counted in characters from there, so a long request costs once.
     let (mut cursor, mut chars_before) = (0usize, 0usize);
     for statement in statements(text, true) {
-        // import or from, then a space or a line continuation (import\ on its own line).
-        let trimmed = statement.trim();
-        let begins = |kw: &str| trimmed.strip_prefix(kw).is_some_and(|r| r.starts_with(|c: char| c.is_whitespace() || c == '\\'));
-        if !(begins("import") || begins("from")) {
+        if !is_import(&statement) {
             continue;
         }
         // Where it is (in characters, as names_at counts), so a later import doesn't change
@@ -1349,6 +1397,14 @@ fn python_imports(text: &str) -> (Imports, String) {
         by_name.entry(alias).or_default().push((at, full));
     }
     (Imports(by_name), body)
+}
+
+/// Whether a Python statement imports: import or from, then a space or a line
+/// continuation (import\ on its own line).
+fn is_import(statement: &str) -> bool {
+    let trimmed = statement.trim();
+    let begins = |kw: &str| trimmed.strip_prefix(kw).is_some_and(|r| r.starts_with(|c: char| c.is_whitespace() || c == '\\'));
+    begins("import") || begins("from")
 }
 
 /// The names imports give, each with where it was given and what it means, in order.
@@ -2159,6 +2215,11 @@ mod tests {
         assert!(judge("knitr::knit(\"shell.Rmd\")", "r", place).0.iter().any(|a| a.contains("{bash} chunk (shell.Rmd)")));
         assert!(judge("rmarkdown::render(input = \"inline.Rmd\")", "r", place).0.iter().any(|a| a.contains("unlink (inline.Rmd)")));
         assert!(judge("rmarkdown::render(\"missing.Rmd\")", "r", place).0.iter().any(|a| a.contains("render")));
+        // A document's Python chunks share one session: an import in one names what a
+        // later one calls. Imports alone find nothing.
+        std::fs::write(dir.join("split.qmd"), "```{python}\nfrom os import remove\nimport subprocess as sp\n```\n\n```{r}\nx <- 1\n```\n\n```{python}\nremove('a.csv')\n```\n").unwrap();
+        assert!(judge("quarto::quarto_render(\"split.qmd\")", "r", place).0.iter().any(|a| a.contains("os.remove (split.qmd)")));
+        assert!(reasons("from os import remove\nimport subprocess as sp\nfrom urllib.request import urlretrieve", "python").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())));
     }
