@@ -460,8 +460,10 @@ fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findi
                 if copies && Some(i) == source {
                     continue;
                 }
-                if let Some(p) = calls.literal(read, arg) {
-                    if was_there_before(place, p) {
+                // The path as written, or (R) built with file.path() or here(), or taken by a
+                // for loop from strings, as for the scripts source() runs.
+                for p in paths_of(calls, read, arg, python).unwrap_or_default() {
+                    if was_there_before(place, &p) {
                         out.push((Kind::Overwrites, format!("{short} → {p}")));
                     }
                 }
@@ -2006,7 +2008,11 @@ mod tests {
                              ("r", "write(1, file = \"data/raw.csv\")"),
                              ("r", "file.rename(\"data/raw.csv\", \"data/old.csv\")"), ("r", "cat(\"x\", file = \"data/raw.csv\")"),
                              ("python", "df.to_csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\", \"w\")"),
-                             ("python", "import shutil\nshutil.move(\"data/raw.csv\", \"old.csv\")")] {
+                             ("python", "import shutil\nshutil.move(\"data/raw.csv\", \"old.csv\")"),
+                             // A path built as R code usually builds one, as for source().
+                             ("r", "write.csv(d, file.path(\"data\", \"raw.csv\"))"),
+                             ("r", "readr::write_csv(d, file = here::here(\"data\", \"raw.csv\"))"),
+                             ("r", "for (f in c(\"data/raw.csv\", \"data/new.csv\")) write.csv(d, f)")] {
             let (asks, _) = judge(code, lang, place);
             assert!(asks.iter().any(|a| a.contains("before this session") && a.contains("data/raw.csv")), "{lang}: {code}: {asks:?}");
         }
@@ -2015,7 +2021,9 @@ mod tests {
                              ("r", "fs::file_copy(path = \"data/raw.csv\", new_path = \"backup.csv\")"),
                              ("r", "d <- read.csv(\"data/raw.csv\")"), ("python", "f = open(\"data/raw.csv\")"),
                              ("python", "import shutil\nshutil.copy(\"data/raw.csv\", \"backup.csv\")"),
-                             ("python", "import shutil\nshutil.copy(src=\"data/raw.csv\", dst=\"backup.csv\")")] {
+                             ("python", "import shutil\nshutil.copy(src=\"data/raw.csv\", dst=\"backup.csv\")"),
+                             ("r", "write.csv(d, file.path(\"data\", \"new.csv\"))"),
+                             ("r", "file.copy(file.path(\"data\", \"raw.csv\"), \"backup.csv\")")] {
             assert!(judge(code, lang, place).0.is_empty(), "{lang}: {code}");
         }
         // Made during the session (after its start): rewriting it is everyday.
