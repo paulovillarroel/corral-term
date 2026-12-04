@@ -531,6 +531,17 @@ fn scratch_request(scratch: &Path, mode: &str, text: &str, wait: Duration) -> Re
     Ok(reply)
 }
 
+/// The file the script editor of this workspace shows, as its plugin answers through
+/// the draft's folder; None without an editor, or when it doesn't answer.
+pub fn editor_file() -> Option<PathBuf> {
+    let ws = env::current_workspace();
+    let panes = herdr::panes(ws.as_deref()).ok()?;
+    labeled(&panes, "corral:script")?;
+    let draft = PathBuf::from(env::read_json(&scratch_index()).get(ws.as_deref().unwrap_or("default")).str()?);
+    let reply = scratch_request(&draft, "active", "", Duration::from_secs(2)).ok()??;
+    reply.get("path").str().filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
 /// The draft for `lang` next to `draft`, in the same folder and naming:
 /// draft.R and draft.py, or borrador.R and borrador.py.
 fn sibling_draft(draft: &Path, lang: &str) -> Option<PathBuf> {
@@ -733,6 +744,8 @@ pub fn close(args: &[String]) -> Result<(), String> {
         env::write_json(&env::layout_file(), &saved);
     }
     let kept = close_what_it_opened(&opened, &all, from_tab.as_deref(), tab.as_deref());
+    // Quarto's preview is Corral's too: its tab goes with the layout.
+    let preview_stopped = ws.as_deref().is_some_and(crate::quarto::stop_in);
     // Back to the tab Corral was opened from, if it is still there.
     if let (Some(ws), Some(from)) = (&ws, &from_tab) {
         let open = herdr::tabs(ws).map(|t| t.iter().any(|t| t.get("tab_id").str() == Some(from.as_str()))).unwrap_or(false);
@@ -742,6 +755,9 @@ pub fn close(args: &[String]) -> Result<(), String> {
     }
     let n = targets.len();
     let mut note = trf!("{n} panes closed; the unsaved draft was discarded", "{n} paneles cerrados; el borrador sin guardar se descartó");
+    if preview_stopped {
+        note.push_str(tr("; Quarto's preview stopped", "; la vista previa de Quarto se detuvo"));
+    }
     if !kept.is_empty() {
         note.push_str(&trf!("; still open: {}", "; siguen abiertos: {}", kept.join(", ")));
     }

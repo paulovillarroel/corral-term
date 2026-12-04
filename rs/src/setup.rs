@@ -378,6 +378,10 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let vd = env::which("vd");
     report.check(vd.is_some(), "VisiData", vd.as_ref().map(|p| shown(p, "--version"))
         .unwrap_or_else(|| tr("optional; tables show in Corral's viewer", "opcional; las tablas se ven con el visor de Corral").into()));
+    let quarto = env::which("quarto");
+    report.check(quarto.is_some(), "Quarto", quarto.as_ref().map(|p| shown(p, "--version"))
+        .unwrap_or_else(|| tr("optional; previews .qmd and .Rmd documents (corral preview); Corral doesn't install it",
+                              "opcional; muestra documentos .qmd y .Rmd (corral preview); Corral no lo instala").into()));
     let browser = plots::browser_argv("URL");
     let shown = match &browser {
         Some(argv) => {
