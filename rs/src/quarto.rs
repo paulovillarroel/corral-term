@@ -119,7 +119,7 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     if files.len() > 1 {
         return Err(usage().into());
     }
-    let file = document(files.first(), Job::Preview)?;
+    let file = document(files.first(), Job::Preview, false)?;
     let shown = file.display().to_string();
     // An agent's preview runs the document's code: its rules decide first (it exits when
     // they don't let it run). Yours, from the palette, the editor or your terminal, runs.
@@ -175,7 +175,7 @@ pub fn preview(args: &[String]) -> Result<(), String> {
 
 /// The document a preview or a render is for: the one named, else the one in the script
 /// editor; a document Quarto knows, saved. Quarto must be installed.
-fn document(given: Option<&String>, job: Job) -> Result<PathBuf, String> {
+fn document(given: Option<&String>, job: Job, save: bool) -> Result<PathBuf, String> {
     if env::which("quarto").is_none() {
         return Err(tr("Quarto isn't installed, and Corral doesn't install it: https://quarto.org/docs/get-started/",
                       "Quarto no está instalado, y Corral no lo instala: https://quarto.org/docs/get-started/").into());
@@ -188,7 +188,7 @@ fn document(given: Option<&String>, job: Job) -> Result<PathBuf, String> {
     };
     let file = match given {
         Some(f) => std::path::absolute(f).map_err(|e| format!("{f}: {e}"))?,
-        None => crate::workspace::editor_file().ok_or(none)?,
+        None => crate::workspace::editor_file(save)?.ok_or(none)?,
     };
     let shown = file.display().to_string();
     if !previews(&file) {
@@ -804,8 +804,10 @@ pub fn render(args: &[String]) -> Result<(), String> {
     if let Some(t) = to.as_deref().filter(|t| !format_name(t)) {
         return Err(trf!("{t} isn't a format's name (html, pdf, docx…)", "{t} no es el nombre de un formato (html, pdf, docx…)"));
     }
-    let file = document(files.first(), Job::Render)?;
+    // A person's render saves the document in the editor first; an agent's renders the
+    // file as it is on disk, without touching what the person hasn't saved.
     let agent = crate::theme::agent_caller();
+    let file = document(files.first(), Job::Render, !agent)?;
     if agent {
         agent_may_run(&file, Job::Render);
     }
@@ -859,7 +861,8 @@ fn render_here(file: &Path, to: Option<&str>, kept: Option<&str>) -> Result<(), 
     if let Some(err) = child.stderr.take() {
         for line in BufReader::new(err).lines().map_while(Result::ok) {
             if let Some(out) = strip_ansi(&line).trim().strip_prefix("Output created:") {
-                created.push(out.trim().to_string());
+                // As Quarto prints it, relative to its folder: from there, for whoever reads it.
+                created.push(dir.join(out.trim()).display().to_string());
             }
         }
     }

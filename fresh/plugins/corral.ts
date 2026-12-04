@@ -711,13 +711,27 @@ registerHandler("corral_preview", async function () {
   }
 });
 
+// Quarto renders the file on disk: the document in view, with unsaved changes, is saved
+// first, as Ctrl+S saves it. False when it still has them after 2 s.
+async function savedFirst(id: number): Promise<boolean> {
+  if (!editor.isBufferModified(id)) return true;
+  editor.executeAction("save");
+  for (let i = 0; i < 10 && editor.isBufferModified(id); i++) await editor.delay(200);
+  return !editor.isBufferModified(id);
+}
+
 // Quarto's render of the document in view: the finished file, in its formats, written
 // where Quarto writes it; its messages show in a popup over herdr (corral render).
 registerHandler("corral_render", async function () {
   try {
-    const path = editor.getBufferPath(editor.getActiveBufferId()) || "";
+    const id = editor.getActiveBufferId();
+    const path = editor.getBufferPath(id) || "";
     if (!/\.(qmd|Rmd|rmd|md|ipynb)$/.test(path)) {
       editor.setStatus(tr("Corral: Quarto renders .qmd, .Rmd, .md and .ipynb documents", "Corral: Quarto renderiza documentos .qmd, .Rmd, .md e .ipynb"));
+      return;
+    }
+    if (!(await savedFirst(id))) {
+      editor.setStatus(tr("Corral: the document has unsaved changes the editor could not save", "Corral: el documento tiene cambios que el editor no pudo guardar"));
       return;
     }
     await runCorral(["render", "--popup", path]);
@@ -942,7 +956,7 @@ editor.setTimeout(800, "corral_scratch_shown");
 // the draft's folder (.request.json) and this applies it to the buffer as one
 // edit (Ctrl+Z undoes it), then answers in .reply.json. "open" (from
 // `corral switch`) opens the other language's draft in a tab, or shows it, and
-// "active" (from `corral preview`) answers with the file in view.
+// "active" (from `corral preview` and `corral render`) answers with the file in view.
 const scratchWatches: Record<number, string> = {}; // watch handle -> draft folder
 const watchedFolders: Record<string, boolean> = {};
 let lastRequest = "";
@@ -976,9 +990,12 @@ registerHandler("corral_scratch_request", async function (args: { handle: number
     const names = req.file && SCRATCH_NAME.test(req.file) ? [req.file] : ["draft.R", "borrador.R", "draft.py", "borrador.py"];
     const id = names.map((name) => editor.findBufferByPath(folder + "/" + name)).find((b) => b) || 0;
     if (req.mode === "active") {
-      // The file in view (`corral preview` from the palette previews it).
-      path = editor.getBufferPath(editor.getActiveBufferId()) || "";
-      ok = true;
+      // The file in view (`corral preview` from the palette previews it); "save" (a
+      // person's `corral render`) saves a document with unsaved changes first.
+      const active = editor.getActiveBufferId();
+      path = editor.getBufferPath(active) || "";
+      ok = req.text !== "save" || !/\.(qmd|Rmd|rmd|md|ipynb)$/.test(path) || await savedFirst(active);
+      if (!ok) msg = tr("the document has unsaved changes the editor could not save", "el documento tiene cambios que el editor no pudo guardar");
     } else if (req.mode === "open") {
       // The draft of the console now in view: show its tab, or open it next to the other one.
       ok = id ? editor.showBuffer(id) : editor.openFile(folder + "/" + names[0], null, null);
