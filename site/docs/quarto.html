@@ -121,6 +121,7 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <ul>
     <li><code>--to</code> picks one format by its name: <code>html</code>, <code>pdf</code>, <code>docx</code>, <code>revealjs</code>… A PDF needs a LaTeX Quarto can use (<code>quarto install tinytex</code>).</li>
     <li>Without a file, it renders the document the script editor shows. Outside herdr, and for agents, it runs in the terminal it was started from, with Quarto's messages and its exit status.</li>
+    <li>Quarto renders the file on disk. Your render, from the palette, the editor or your terminal, saves the document in the editor first when it has unsaved changes. An agent's render leaves them alone and renders the file as you last saved it.</li>
     <li>A render runs the document's code from the top, as the preview does, by the same rules (<a href="#rules">below</a>). To look at a document while you write it, the preview is the one to use; render when you need the file.</li>
     </ul>
 
