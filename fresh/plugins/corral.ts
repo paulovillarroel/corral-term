@@ -4,6 +4,8 @@
 //                             (multi-line pipes and ggplot chains included), then
 //                             move to the next statement
 //   F5 (or Ctrl+Shift+Enter)  the whole file, with source(echo = TRUE)
+//   F6 (or Ctrl+Alt+C)        in a .qmd or .Rmd, the chunk under the cursor
+//   F7 (or Ctrl+Alt+P)        in a .qmd or .Rmd, the chunks above it
 //   Ctrl+L (or Alt+-)         " <- "
 //   Ctrl+U (or Ctrl+Shift+M)  " |> "
 //   Ctrl+S                    save; in the temporary scratch file, ask for a name in the project
@@ -12,7 +14,8 @@
 //
 // Code from a .py file goes to the Python console and code from a .R file to
 // the R console; corral brings the right one into view (and starts Python the
-// first time). Other files go to whichever console is showing.
+// first time). Other files go to whichever console is showing. In a Quarto or R
+// Markdown document each chunk goes to the console of its language ({r}, {python}, {sql}).
 //
 // Through Warp and herdr, Ctrl+Enter arrives as plain Enter and Alt chords get
 // split, so the first key of each pair is the one that works there.
@@ -307,6 +310,189 @@ function dedent(text: string): string {
   return cut ? lines.map((l) => l.slice(Math.min(cut, l.length - l.replace(/^[ \t]+/, "").length))).join("\n") : text;
 }
 
+// ---- R Markdown and Quarto documents
+
+// A .qmd or .Rmd document: its code is in chunks (```{r}, ```{python}, ```{sql}), each
+// run in the console of its language, in the same session; the text around them isn't code.
+function isDocument(path: string): boolean {
+  return /\.(qmd|Rmd|rmd)$/.test(path);
+}
+
+// The console a chunk's engine runs in; other engines ({bash}, {ojs}) don't run here.
+const CHUNK_LANG: Record<string, string> = { r: "r", python: "python", sql: "sql" };
+
+// A chunk: its engine, its header ({sql connection=db}), the line of its opening fence,
+// its code (first..last, none when last < first) and its closing fence (lines.length
+// when it isn't closed).
+type Chunk = { engine: string; header: string; open: number; first: number; last: number; close: number };
+
+// The chunks of a document, in order. A fenced block that isn't a chunk (```r, ```{=html},
+// ```{{r}}) is passed over whole, so a chunk shown inside one doesn't count.
+function chunksOf(lines: string[]): Chunk[] {
+  const out: Chunk[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const fence = m[1];
+    let close = i + 1;
+    while (close < lines.length && !closesFence(lines[close], fence)) close++;
+    const engine = /^\{\s*([A-Za-z][A-Za-z0-9_]*)/.exec(m[2]);
+    if (engine) out.push({ engine: engine[1].toLowerCase(), header: m[2], open: i, first: i + 1, last: close - 1, close });
+    i = close;
+  }
+  return out;
+}
+
+// Whether a line closes a block opened with `fence`: its character, at least as many
+// times, and nothing else.
+function closesFence(line: string, fence: string): boolean {
+  const t = line.trim();
+  return t.length >= fence.length && t === fence[0].repeat(t.length);
+}
+
+// A chunk's option, in its header ({sql connection=db}) or in a #| or --| line at its
+// top (--| connection: db), as a plain name; null when the chunk doesn't set it.
+function chunkOption(lines: string[], c: Chunk, key: string): string | null {
+  const k = key.replace(/\./g, "\\.");
+  const name = `["']?([A-Za-z._][A-Za-z0-9._]*)["']?`;
+  const header = new RegExp(`[{\\s,]${k}\\s*=\\s*${name}`).exec(c.header);
+  if (header) return header[1];
+  for (let i = c.first; i <= c.last && /^\s*(#|--)\|/.test(lines[i]); i++) {
+    const m = new RegExp(`^\\s*(?:#|--)\\|\\s*${k}\\s*:\\s*${name}\\s*$`).exec(lines[i]);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// What `corral send` gets for code of a chunk. SQL runs as knitr runs it: on the
+// connection the chunk names, in R; or else with DuckDB over the session's data frames,
+// as a .sql file, in R when the document has R chunks (in Python when it has only
+// Python ones). Its output.var names the result, as Corral's `-- name:` line.
+function chunkSend(lines: string[], chunks: Chunk[], c: Chunk, code: string): string[] {
+  const lang = CHUNK_LANG[c.engine];
+  if (lang !== "sql") return ["--lang", lang, "--", code];
+  const con = chunkOption(lines, c, "connection");
+  const within = chunks.some((x) => x.engine === "r") ? "r" : chunks.some((x) => x.engine === "python") ? "python" : null;
+  const where = con ? ["--connection", con] : within ? ["--in", within] : [];
+  const result = chunkOption(lines, c, "output.var");
+  return ["--lang", "sql", ...where, "--", result ? `-- name: ${result}\n${code}` : code];
+}
+
+// What counts as a blank line in a chunk's language: in SQL a comment belongs to the
+// statement under it (-- name: x).
+function blankIn(lang: string): (l: string) => boolean {
+  return lang === "sql" ? (l: string) => l.trim() === "" : isBlank;
+}
+
+// The first line of code of the next chunk that runs here, after `line`; null if none.
+function nextChunkLine(lines: string[], chunks: Chunk[], line: number): number | null {
+  for (const c of chunks) {
+    if (c.open <= line || !CHUNK_LANG[c.engine]) continue;
+    const blank = blankIn(CHUNK_LANG[c.engine]);
+    for (let i = c.first; i <= c.last; i++) if (!blank(lines[i])) return i;
+  }
+  return null;
+}
+
+async function moveTo(buf: number, line: number): Promise<void> {
+  const pos = await editor.getLineStartPosition(line);
+  if (pos !== null) editor.setBufferCursor(buf, pos);
+}
+
+function notRun(engine: string): string {
+  return tr(`Corral: a {${engine}} chunk doesn't run in Corral's consoles; {r}, {python} and {sql} do`,
+            `Corral: un chunk {${engine}} no corre en las consolas de Corral; {r}, {python} y {sql} sí`);
+}
+
+async function toNextChunk(buf: number, lines: string[], chunks: Chunk[], line: number): Promise<void> {
+  const next = nextChunkLine(lines, chunks, line);
+  if (next === null) {
+    editor.setStatus(tr("Corral: no chunk below", "Corral: no hay un chunk más abajo"));
+    return;
+  }
+  await moveTo(buf, next);
+  editor.setStatus(tr("Corral: on the next chunk", "Corral: en el chunk siguiente"));
+}
+
+// Ctrl+R in a document: the selection, or the statement under the cursor, in the console
+// of its chunk's language, then on to the next statement or the next chunk. On the text
+// between chunks it only moves to the next chunk.
+async function runLineInDocument(buf: number, cur: CursorInfo): Promise<void> {
+  const lines = (await editor.getBufferText(buf)).split("\n");
+  const chunks = chunksOf(lines);
+  if (cur.selection && cur.selection.end > cur.selection.start) {
+    const text = await editor.getBufferText(buf, cur.selection.start, cur.selection.end);
+    const from = (await editor.getBufferText(buf, 0, cur.selection.start)).split("\n").length - 1;
+    const to = from + text.replace(/\n+$/, "").split("\n").length - 1;
+    const c = chunks.find((c) => c.first <= from && to <= c.last);
+    if (!c || !CHUNK_LANG[c.engine]) {
+      editor.setStatus(tr("Corral: select code inside one chunk", "Corral: selecciona código dentro de un chunk"));
+      return;
+    }
+    const code = CHUNK_LANG[c.engine] === "python" ? dedent(text) : text;
+    if (code.trim() && (await runCorral(["send", ...chunkSend(lines, chunks, c, code)])))
+      editor.setStatus(tr("Corral: selection sent to the console", "Corral: selección enviada a la consola"));
+    return;
+  }
+  const at = cur.line;
+  if (at === null) return;
+  const c = chunks.find((c) => c.open <= at && at <= c.last);
+  if (!c) return await toNextChunk(buf, lines, chunks, at);
+  const lang = CHUNK_LANG[c.engine];
+  if (!lang) {
+    editor.setStatus(notRun(c.engine));
+    return;
+  }
+  const code = lines.slice(c.first, c.last + 1);
+  const blank = blankIn(lang);
+  let line = Math.max(at, c.first) - c.first;
+  while (line < code.length - 1 && blank(code[line])) line++;
+  if (!code.length || blank(code[line])) return await toNextChunk(buf, lines, chunks, c.close);
+
+  const [first, last] = lang === "sql" ? sqlStatementAt(code, line) : lang === "python" ? pyStatementAt(code, line) : statementAt(code, line);
+  const ok = await runCorral(["send", ...chunkSend(lines, chunks, c, code.slice(first, last + 1).join("\n"))]);
+
+  let next = last + 1;
+  while (next < code.length && blank(code[next])) next++;
+  const target = next < code.length ? c.first + next : nextChunkLine(lines, chunks, c.close) ?? Math.min(c.close, lines.length - 1);
+  await moveTo(buf, target);
+  if (ok) {
+    const n = last - first + 1;
+    const s = n === 1 ? "" : "s";
+    editor.setStatus(tr(`Corral: ${n} line${s} sent to the console`, `Corral: ${n} línea${s} enviada${s} a la consola`));
+  }
+}
+
+// Chunks in order, as F5 runs a script: the code of consecutive R or Python chunks as one
+// copy (source(echo = TRUE), %run -i), each SQL chunk as one corral_sql() call. A chunk
+// in another engine ({bash}) is left out, and the status says so.
+async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: string, done: string): Promise<void> {
+  const pieces: { c: Chunk; lang: string; code: string }[] = [];
+  const left: string[] = [];
+  for (const c of list) {
+    const lang = CHUNK_LANG[c.engine];
+    if (!lang) {
+      if (!left.includes(c.engine)) left.push(c.engine);
+      continue;
+    }
+    const code = lines.slice(c.first, c.last + 1).join("\n");
+    if (!code.trim()) continue;
+    const prev = pieces[pieces.length - 1];
+    if (prev && prev.lang === lang && lang !== "sql") prev.code += "\n" + code;
+    else pieces.push({ c, lang, code });
+  }
+  if (!pieces.length) {
+    editor.setStatus(tr("Corral: no chunk to run", "Corral: no hay chunks para ejecutar"));
+    return;
+  }
+  for (const p of pieces) {
+    const args = p.lang === "sql" ? chunkSend(lines, chunks, p.c, p.code) : ["--lang", p.lang, "--source", "--name", path, "--", p.code];
+    if (!(await runCorral(["send", ...args]))) return;
+  }
+  const engines = left.map((e) => `{${e}}`).join(", ");
+  editor.setStatus(done + (left.length ? tr(`; ${engines} left out`, `; ${engines} quedaron fuera`) : ""));
+}
+
 async function runCorral(args: string[]): Promise<boolean> {
   const res = await editor.spawnProcess("corral", args);
   if (res.exit_code !== 0) {
@@ -322,6 +508,7 @@ registerHandler("corral_run_line", async function () {
     const buf = editor.getActiveBufferId();
     const cur = editor.getPrimaryCursor();
     if (!cur) return;
+    if (isDocument(editor.getBufferPath(buf) || "")) return await runLineInDocument(buf, cur);
 
     const lang = langArgs(buf);
     const python = lang[1] === "python";
@@ -368,11 +555,72 @@ registerHandler("corral_run_file", async function () {
     const text = await editor.getBufferText(buf);
     if (!text.trim()) return;
     const path = editor.getBufferPath(buf) || "script";
+    if (isDocument(path)) {
+      const lines = text.split("\n");
+      const chunks = chunksOf(lines);
+      return await runChunks(lines, chunks, chunks, path,
+        tr("Corral: every chunk sent to the console", "Corral: todos los chunks enviados a la consola"));
+    }
     const lang = langArgs(buf);
     // A .sql file goes as one corral_sql() call; R and Python files are run as a copy.
     const how = lang[1] === "sql" ? [] : ["--source", "--name", path];
     if (await runCorral(["send", ...lang, ...how, "--", text]))
       editor.setStatus(tr("Corral: whole file sent to the console", "Corral: archivo completo enviado a la consola"));
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
+// The chunk under the cursor, whole, in the console of its language; then on to the next.
+registerHandler("corral_run_chunk", async function () {
+  try {
+    const buf = editor.getActiveBufferId();
+    const cur = editor.getPrimaryCursor();
+    if (!cur || cur.line === null) return;
+    const at = cur.line;
+    if (!isDocument(editor.getBufferPath(buf) || "")) {
+      editor.setStatus(tr("Corral: chunks are in .qmd and .Rmd documents; F5 runs the whole file", "Corral: los chunks están en documentos .qmd y .Rmd; F5 ejecuta el archivo completo"));
+      return;
+    }
+    const lines = (await editor.getBufferText(buf)).split("\n");
+    const chunks = chunksOf(lines);
+    const c = chunks.find((c) => c.open <= at && at <= c.close);
+    if (!c) {
+      editor.setStatus(tr("Corral: the cursor isn't in a chunk", "Corral: el cursor no está en un chunk"));
+      return;
+    }
+    if (!CHUNK_LANG[c.engine]) {
+      editor.setStatus(notRun(c.engine));
+      return;
+    }
+    const code = lines.slice(c.first, c.last + 1).join("\n");
+    if (code.trim() && !(await runCorral(["send", ...chunkSend(lines, chunks, c, code)]))) return;
+    const next = nextChunkLine(lines, chunks, c.close);
+    if (next !== null) await moveTo(buf, next);
+    editor.setStatus(tr("Corral: chunk sent to the console", "Corral: chunk enviado a la consola"));
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
+// The chunks above the cursor, in order: to rebuild the session a chunk needs.
+registerHandler("corral_run_above", async function () {
+  try {
+    const buf = editor.getActiveBufferId();
+    const cur = editor.getPrimaryCursor();
+    if (!cur || cur.line === null) return;
+    const at = cur.line;
+    const path = editor.getBufferPath(buf) || "";
+    if (!isDocument(path)) {
+      editor.setStatus(tr("Corral: chunks are in .qmd and .Rmd documents; F5 runs the whole file", "Corral: los chunks están en documentos .qmd y .Rmd; F5 ejecuta el archivo completo"));
+      return;
+    }
+    const lines = (await editor.getBufferText(buf)).split("\n");
+    const chunks = chunksOf(lines);
+    const here = chunks.find((c) => c.open <= at && at <= c.close);
+    const limit = here ? here.open : at;
+    await runChunks(lines, chunks, chunks.filter((c) => c.close < limit), path,
+      tr("Corral: the chunks above sent to the console", "Corral: los chunks de arriba enviados a la consola"));
   } catch (e) {
     editor.setStatus("Corral: " + String(e));
   }
@@ -702,6 +950,10 @@ editor.registerCommand(tr("Corral: run line or selection", "Corral: ejecutar lí
   tr("Sends the code to the console (R or Python, depending on the file)", "Envía el código a la consola (R o Python, según el archivo)"), "corral_run_line", null);
 editor.registerCommand(tr("Corral: run file", "Corral: ejecutar archivo"),
   tr("Runs the whole file in the console (R or Python, depending on the file)", "Ejecuta el archivo completo en la consola (R o Python, según el archivo)"), "corral_run_file", null);
+editor.registerCommand(tr("Corral: run chunk", "Corral: ejecutar chunk"),
+  tr("Sends the chunk under the cursor to the console of its language (Quarto, R Markdown)", "Envía el chunk bajo el cursor a la consola de su lenguaje (Quarto, R Markdown)"), "corral_run_chunk", null);
+editor.registerCommand(tr("Corral: run chunks above", "Corral: ejecutar chunks de arriba"),
+  tr("Sends the chunks above the cursor, in order (Quarto, R Markdown)", "Envía los chunks de arriba del cursor, en orden (Quarto, R Markdown)"), "corral_run_above", null);
 editor.registerCommand(tr("Corral: save", "Corral: guardar"),
   tr("Saves; for a temporary draft, asks where", "Guarda; en un borrador temporal, pregunta dónde"), "corral_save", null);
 editor.registerCommand(tr("Corral: insert <-", "Corral: insertar <-"),

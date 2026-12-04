@@ -747,6 +747,96 @@ fn the_script_border_shows_the_git_branch() {
     wait_for(Duration::from_secs(15), "the pane's name back", || title().is_empty());
 }
 
+/// The editor Corral runs: its own copy of Fresh when it's there, else the one on the PATH.
+fn fresh_under_test() -> String {
+    let data = std::env::var("XDG_DATA_HOME").map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"));
+    let own = data.join("corral/tools/bin/fresh");
+    if own.is_file() { own.display().to_string() } else { "fresh".into() }
+}
+
+/// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
+/// the cursor in the console of its chunk's language and moves on, from the text to the
+/// next chunk; F6 runs the chunk, F7 the chunks above, F5 all of them. A {sql} chunk runs
+/// in R, as knitr runs it, on the session's data frames or on the connection it names.
+#[test]
+#[ignore]
+fn a_quarto_document_runs_chunk_by_chunk() {
+    let live = Live::start_full("quarto", &[], |proj| {
+        std::fs::write(proj.join("report.qmd"), concat!(
+            "---\ntitle: \"Chunks\"\n---\n\nText before the chunks.\n\n",
+            "```{r}\nd <- data.frame(g = c(\"a\", \"b\", \"b\"))\nn <- nrow(d) |>\n  sum()\n",
+            "db <- DBI::dbConnect(duckdb::duckdb())\ninvisible(DBI::dbExecute(db, \"CREATE TABLE t AS SELECT 1 AS v\"))\n",
+            "t <- data.frame(v = 2)\n```\n\n",
+            "```{python}\ndef twice(v):\n    return v * 2\n\ny = twice(21)\n```\n\n",
+            "```{sql}\n--| output.var: counts\nSELECT g, count(*) AS k FROM d GROUP BY g ORDER BY g\n```\n\n",
+            "```{sql connection=db, output.var=\"from_db\"}\nSELECT v FROM t\n```\n\n",
+            "```{r}\nz <- nrow(counts) + from_db$v\n```\n",
+        )).unwrap();
+    });
+    // Corral's editor configuration and plugin, as an install leaves them.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    // Fresh's sockets go in a folder of the test's own.
+    let run = live.dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane,
+        &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en report.qmd", run.display(), fresh_under_test())]);
+    live.wait_screen(&pane, &["Text before the chunks."]);
+
+    let r = |code: &str| live.eval(&[code]).1;
+    let key = |k: &str| live.run("herdr", &["pane", "send-keys", &pane, k]);
+    let until = |what: &str, code: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !r(code).contains("TRUE") {
+            assert!(Instant::now() < end, "{what} wasn't ready after 30s\nconsole:\n{}\neditor:\n{}", live.screen(&live.console), live.screen(&pane));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    // From the text, Ctrl+R only moves to the next chunk (to its first line, Ln 8: the
+    // status bar is too narrow here for the message); then it runs statement by statement.
+    key("ctrl+r");
+    live.wait_screen(&pane, &["Ln 8, Col 1"]);
+    // Each key once the one before it has moved the cursor, as a person presses them.
+    key("ctrl+r");
+    live.wait_screen(&pane, &["Ln 9, Col 1"]);
+    key("ctrl+r");
+    live.wait_screen(&pane, &["Ln 11, Col 1"]);
+    until("n, from a statement over two lines", "cat(exists('n') && n == 3)");
+    assert!(r("cat(exists('db'))").contains("FALSE"), "Ctrl+R ran more than the statement");
+    // F6: the whole chunk, then the cursor is on the next one, in Python.
+    key("f6");
+    until("the rest of the R chunk", "cat(exists('db'))");
+    live.wait_screen(&pane, &["Ln 17, Col 1"]);
+    key("f6");
+    wait_for(Duration::from_secs(60), "y in Python", || live.eval(&["--lang", "python", "print(y)"]).1.contains("42"));
+    live.wait_screen(&pane, &["Ln 24, Col 1"]);
+    // A {sql} chunk runs in R, where the data frame d is, and output.var names its result.
+    key("ctrl+r");
+    until("counts, from SQL on the session's data frames", "cat(exists('counts') && nrow(counts) == 2)");
+    live.wait_screen(&pane, &["Ln 29, Col 1"]);
+    // On the connection the chunk names: its table t, not the data frame t of the session.
+    key("f6");
+    until("from_db, from the connection", "cat(exists('from_db') && from_db$v == 1)");
+    live.wait_screen(&pane, &["Ln 33, Col 1"]);
+    key("ctrl+r");
+    until("z, from the last chunk", "cat(exists('z') && z == 3)");
+    live.wait_screen(&pane, &["Ln 34, Col 1"]);
+    // F7 runs the chunks above the cursor, not the one it is in; F5 runs them all.
+    r("rm(z, counts)");
+    key("f7");
+    until("counts again, from the chunks above", "cat(exists('counts'))");
+    assert!(r("cat(exists('z'))").contains("FALSE"), "F7 ran the chunk the cursor is in");
+    key("f5");
+    until("z again, from every chunk", "cat(exists('z') && z == 3)");
+}
+
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
 /// is: deleting a file still asks in the balanced profile, refused it doesn't run.
 #[test]
