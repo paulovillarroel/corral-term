@@ -509,10 +509,24 @@ async function runLineInDocument(buf: number, cur: CursorInfo): Promise<void> {
 // Chunks in order, as F5 runs a script: the code of consecutive R or Python chunks as one
 // copy (source(echo = TRUE), %run -i), each SQL chunk as one corral_sql() call. A chunk
 // in another engine ({bash}) is left out, and the status says so.
+// A chunk knitr leaves out when it renders: eval set to false (eval=FALSE in its header,
+// #| eval: false at its top). Only a plain false: a value R works out (eval=!on_ci) runs,
+// since the editor can't tell what it is.
+function notEvaluated(lines: string[], c: Chunk): boolean {
+  const v = chunkOption(lines, c, "eval");
+  return v !== null && /^(false|FALSE|F)$/.test(v.trim());
+}
+
 async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: string, done: string): Promise<void> {
   const pieces: { c: Chunk; lang: string; code: string }[] = [];
   const left: string[] = [];
+  let off = 0;
   for (const c of list) {
+    // F5 and F7 run what the document runs; F6 or Ctrl+R still run such a chunk.
+    if (notEvaluated(lines, c)) {
+      off++;
+      continue;
+    }
     const lang = CHUNK_LANG[c.engine];
     if (!lang) {
       if (!left.includes(c.engine)) left.push(c.engine);
@@ -533,7 +547,8 @@ async function runChunks(lines: string[], chunks: Chunk[], list: Chunk[], path: 
     if (!args || !(await runCorral(["send", ...args]))) return;
   }
   const engines = left.map((e) => `{${e}}`).join(", ");
-  editor.setStatus(done + (left.length ? tr(`; ${engines} left out`, `; ${engines} quedaron fuera`) : ""));
+  editor.setStatus(done + (left.length ? tr(`; ${engines} left out`, `; ${engines} quedaron fuera`) : "")
+    + (off ? tr(`; ${off} with eval: false left out`, `; ${off} con eval: false quedaron fuera`) : ""));
 }
 
 async function runCorral(args: string[]): Promise<boolean> {
