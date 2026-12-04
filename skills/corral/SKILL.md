@@ -117,6 +117,15 @@ corral preview analysis/report.qmd
 
 It opens in the user's browser and renders again each time the file is saved. Quarto runs apart from the consoles, in a tab of its own where the user sees its messages, so the report comes out the same each time. It starts from nothing, without the session's objects: the document loads its own data in its first chunks (reads the file, opens the connection) before any chunk uses it, in each language it runs. Quarto runs it from the document's folder, and the console from the project's: keep the report in the project's folder, so the same relative paths (`data/sales.csv`) work in both. Previewing runs the document's code, so the user's rules apply as to `corral eval`: with `balanced`, a report with something high risk (a download, deleting files) waits for their approval, and exit 3 means they refused or weren't there, so don't preview it again unless they ask. While the preview runs, a save with new high-risk code waits for them before Quarto renders it. Corral doesn't install Quarto: if `corral preview` says it is missing, tell the user and leave the `.qmd`.
 
+When the user asks you to render a document, or to show it, preview it: `corral preview` opens it in their browser, and that is what they want to see. Write the file only when they ask for the file itself (an HTML to send, a PDF, a Word document):
+
+```bash
+corral render analysis/report.qmd            # the formats the document names, next to it
+corral render analysis/report.qmd --to pdf   # one format
+```
+
+Never run `quarto render` or `quarto preview` in your own shell: Corral's rules wouldn't see them. `corral render` follows the rules as the preview does (exit 3: refused, don't render it again unless they ask). When the user's rules keep results from you, it tells you only where the file went: don't open it; tell the user where it is.
+
 ## Panes, shortcuts, settings and docs
 
 When the user asks to rearrange the Corral panes, or to see or change a keyboard shortcut, read [reference/panes-and-shortcuts.md](reference/panes-and-shortcuts.md) first. To understand what Corral is made of (layout, panes, consoles, sessions, requests, rules, the audit log) and which of its names are stable, read [reference/concepts.md](reference/concepts.md). For a setting, a command's options or any question about how Corral works, read [reference/settings-and-docs.md](reference/settings-and-docs.md): it lists the settings, the R and Python versions the consoles run (rig, uv), which settings you must never change (`agents`, `agent_output`, the profiles), and where Corral's docs are. The essentials:
