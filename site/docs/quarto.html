@@ -119,7 +119,8 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <p>Jupyter runs only the Python chunks: a <code>{sql}</code> chunk shows as code in the rendered document, without its result. In a Python document that renders, run the query in a Python chunk (<code>duckdb.sql("…").df()</code>).</p>
 
     <h2 id="agents">Reports from your agent</h2>
-    <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>. If Quarto isn't installed, it says so and leaves the <code>.qmd</code>.</p>
+    <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>. The document loads its own data in its first chunks, since the render starts without the session's objects. If Quarto isn't installed, the agent says so and leaves the <code>.qmd</code>.</p>
+    <p>The security profile (<a href="profiles.html">Security profiles</a>) checks the code agents run in the consoles, so each chunk the agent runs with <code>corral eval</code> passes its check. The preview runs the document again in Quarto's own processes, as <code>quarto render</code> in a terminal does, without that check; the skill has the agent preview only code it already ran with <code>corral eval</code>, and your agent's own permissions decide whether it may run <code>corral preview</code>.</p>
 
     <h2 id="needs">What it needs</h2>
     <ul>
