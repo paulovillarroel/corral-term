@@ -114,12 +114,12 @@
     <div class="hero-shot">
       <figure class="hero-video">
         <video poster="assets/demo-poster.webp" width="1600" height="900" muted loop playsinline controls preload="none"
-               aria-label="A real Corral session: you type corral and the layout opens; Claude Code is asked to plot monthly revenue by region and save the monthly totals; it reads the data in your live R console without asking; only the request that writes a file opens an approval popup, with the exact code and why it asks; it runs, the plot opens in Mirador, and Claude sums up what it found">
+               aria-label="A real Corral session: you type corral and the layout opens; Claude Code is asked to plot monthly revenue by region and update the monthly totals; it reads the data and draws the plot in your live R console without asking, and the plot opens in Mirador; only the request that overwrites output/monthly.csv, a file from before the session, opens an approval popup, with the exact code and why it asks; it runs, and Claude sums up what it found">
           <source src="assets/demo-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
           <source src="assets/demo.mp4" type="video/mp4">
         </video>
       </figure>
-  <p class="shot-caption">A real session, with the waits sped up: you ask, the agent works in your live R console, only writing the file waits for your yes, and the plot opens in Mirador. <a href="assets/demo.mp4">Full size</a></p>
+  <p class="shot-caption">A real session, with the waits sped up: you ask, the agent works in your live R console, the plot opens in Mirador, and only overwriting a file you already had waits for your yes. <a href="assets/demo.mp4">Full size</a></p>
     </div>
   </div>
 </section>
@@ -168,7 +168,7 @@
       </div>
       <figure class="browser harness-shot">
         <div class="browser-bar"><i></i><i></i><i></i><span>Corral: approve the agent's code</span></div>
-        <img src="assets/shots/harness.webp" width="1760" height="966" loading="lazy" alt="Corral's approval popup over the IDE in the balanced profile: Claude Code's request, which summarizes the sales, plots them and saves the totals, asks because it writes files (dir.create, write.csv); the exact code, which agent asks, what it will see back, and Enter to run it, a to run it and allow writing files for the rest of the session, or n to refuse">
+        <img src="assets/shots/harness.webp" width="1760" height="966" loading="lazy" alt="Corral's approval popup over the IDE in the balanced profile: Claude Code's request, which saves the monthly totals over output/monthly.csv, asks because it changes a file that was there before the session (write.csv → output/monthly.csv); the exact code, which agent asks, what it will see back, and Enter to run it, a to run it and allow overwriting files for the rest of the session, n to refuse, or r to refuse saying why">
       </figure>
     </div>
   </section>
