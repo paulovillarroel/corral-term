@@ -191,6 +191,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let reviewing = r.get("kind").str() == Some("review");
     let setting = r.get("setting").clone();
     let changing = !setting.is_null();
+    // Quarto's preview about to run a document's code (crate::quarto): the document's
+    // name, and whether a change to it, which anyone may have made, is what asks.
+    let preview = r.get("preview").str().map(String::from);
+    let changed = r.get("changed") == &Value::Bool(true);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -293,13 +297,25 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         if drawn != state {
             drawn = state;
             let c = Colors::load();
+            let previewing = preview.as_deref().map(|name| if changed {
+                trf!("{name} changed: Quarto's preview would run this", "{name} cambió: la vista previa de Quarto ejecutaría esto")
+            } else {
+                trf!("An agent wants to preview {name}: Quarto runs this", "Un agente quiere la vista previa de {name}: Quarto ejecuta esto")
+            });
             let title = match (reviewing, lang) {
+                _ if previewing.is_some() => previewing.as_deref().unwrap_or(""),
                 _ if changing => tr("An agent wants to change a Corral setting", "Un agente quiere cambiar un ajuste de Corral"),
                 (false, "R") => tr("An agent wants to run this in your R console", "Un agente quiere ejecutar esto en tu consola de R"),
                 (false, _) => tr("An agent wants to run this in your Python console", "Un agente quiere ejecutar esto en tu consola de Python"),
                 (true, _) => tr("Share this result with the agent?", "¿Compartir este resultado con el agente?"),
             };
-            let sub = if changing {
+            let sub = if preview.is_some() && changed {
+                tr("whoever saved it, you or an agent · Quarto runs it apart from your consoles, for your browser",
+                   "lo haya guardado quien sea, tú o un agente · Quarto lo ejecuta aparte de tus consolas, para tu navegador").to_string()
+            } else if preview.is_some() {
+                trf!("from {agent} · Quarto runs it apart from your consoles, for your browser",
+                     "desde {agent} · Quarto lo ejecuta aparte de tus consolas, para tu navegador")
+            } else if changing {
                 trf!("from {agent} · an agent can't loosen Corral's rules on its own, so you decide",
                      "desde {agent} · un agente no puede aflojar las reglas de Corral por su cuenta, así que decides tú")
             } else if reviewing {
