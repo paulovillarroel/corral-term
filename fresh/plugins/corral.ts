@@ -322,14 +322,18 @@ function isDocument(path: string): boolean {
 const CHUNK_LANG: Record<string, string> = { r: "r", python: "python", sql: "sql" };
 
 // A chunk: its engine, its header line, the indentation before its fence, the line of
-// that fence, its code (first..last, none when last < first) and its closing line
-// (lines.length when it isn't closed).
+// that fence, its code (first..last, none when last < first) and its closing line (its
+// last line when the next chunk opens without one, lines.length at the end).
 type Chunk = { engine: string; header: string; indent: string; open: number; first: number; last: number; close: number };
 
-// A chunk is what knitr runs: its own patterns for Markdown (knitr::all_patterns$md).
-// ```{r label, opt=…} with any indentation (or a > quote) before it, up to the next line
-// of backticks alone. ```r, ```{=html} and ```{{r}} only show code.
-const CHUNK_BEGIN = /^([\t >]*)```+\s*\{([a-zA-Z0-9_]+)( *[ ,].*)?\}\s*$/;
+// A chunk is what knitr runs, by its own patterns for Markdown (knitr::all_patterns$md)
+// and its rules (knitr:::group_indices): ```{r label, opt=…} with any indentation (or a
+// > quote) before it, up to a line of the same indentation and as many backticks alone.
+// Another line of backticks inside is code (a string that holds one) when that closing
+// line comes later with no chunk opening before it; otherwise it closes the chunk, where
+// knitr stops with an error. A line that opens a chunk with the same fence starts the
+// next one, as when a closing line is missing. ```r, ```{=html} and ```{{r}} only show code.
+const CHUNK_BEGIN = /^([\t >]*```+)\s*\{([a-zA-Z0-9_]+)( *[ ,].*)?\}\s*$/;
 const CHUNK_END = /^[\t >]*```+\s*$/;
 
 function chunksOf(lines: string[]): Chunk[] {
@@ -337,9 +341,26 @@ function chunksOf(lines: string[]): Chunk[] {
   for (let i = 0; i < lines.length; i++) {
     const m = CHUNK_BEGIN.exec(lines[i]);
     if (!m) continue;
-    let close = i + 1;
-    while (close < lines.length && !CHUNK_END.test(lines[close])) close++;
-    out.push({ engine: m[2].toLowerCase(), header: lines[i], indent: m[1], open: i, first: i + 1, last: close - 1, close });
+    const fence = m[1];
+    const then = (l: string, rest: RegExp) => l.startsWith(fence) && rest.test(l.slice(fence.length));
+    const closes = (l: string) => then(l, /^\s*$/);
+    let end = i + 1;
+    let next = false;
+    for (; end < lines.length; end++) {
+      const l = lines[end];
+      if (CHUNK_BEGIN.test(l) && then(l, /^\{/)) {
+        next = true;
+        break;
+      }
+      if (!CHUNK_END.test(l)) continue;
+      if (closes(l)) break;
+      let k = end + 1;
+      while (k < lines.length && !closes(lines[k])) k++;
+      if (k === lines.length || lines.slice(end + 1, k).some((b) => then(b, /^`*\{/))) break;
+    }
+    const indent = fence.replace(/`+$/, "");
+    const close = next ? end - 1 : end;
+    out.push({ engine: m[2].toLowerCase(), header: lines[i], indent, open: i, first: i + 1, last: end - 1, close });
     i = close;
   }
   return out;
