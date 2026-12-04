@@ -233,10 +233,11 @@ fn kernel_language(nb: &Value) -> String {
         .or_else(|| nb.get("metadata").get("language_info").get("name").str()).unwrap_or("python").to_ascii_lowercase()
 }
 
-/// The code Quarto runs when it renders `file`, each chunk with its engine: a .qmd's or
-/// .Rmd's chunks and R's inline code; nothing of a .md, which Quarto only converts; a
-/// notebook's code cells only when it asks for them to run (execute: enabled: true),
-/// since Quarto renders a notebook with the outputs it already has.
+/// The code Quarto may run when it renders `file`, each chunk with its engine: a .qmd's
+/// or .Rmd's chunks and R's inline code; nothing of a .md, which Quarto only converts
+/// (its markdown engine claims every .md); a notebook's code cells. Quarto runs those
+/// only when the notebook, its folder or its project asks for it (execute: enabled:
+/// true, in YAML that can say it many ways), so Corral judges them always.
 fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
     match file.extension().and_then(|e| e.to_str()) {
         Some("md") => Vec::new(),
@@ -251,14 +252,14 @@ fn notebook_code(text: &str) -> Vec<(String, String)> {
         Value::Arr(lines) => lines.iter().filter_map(|l| l.str()).collect::<String>(),
         other => other.str().unwrap_or("").to_string(),
     };
-    let cells = nb.get("cells").arr();
-    let executes = cells.iter().any(|c| c.get("cell_type").str() == Some("raw")
-        && source(c).lines().any(|l| l.trim().strip_prefix("enabled:").is_some_and(|v| v.trim() == "true")));
-    if !executes {
-        return Vec::new();
-    }
     let lang = kernel_language(&nb);
-    cells.iter().filter(|c| c.get("cell_type").str() == Some("code")).map(|c| (lang.clone(), source(c))).collect()
+    nb.get("cells").arr().iter().filter(|c| c.get("cell_type").str() == Some("code")).map(|c| (lang.clone(), source(c))).collect()
+}
+
+/// Each chunk with the imports of the Python chunks before it, which it runs after.
+fn with_imports(chunks: Vec<(String, String)>) -> Vec<(String, String, String)> {
+    let before = crate::risk::imports_before(&chunks);
+    chunks.into_iter().zip(before).map(|((e, c), b)| (e, c, b)).collect()
 }
 
 /// The folder a document renders in: its own.
@@ -274,11 +275,11 @@ fn access_for(dir: &Path) -> &'static str {
 }
 
 /// What in a chunk is high risk, by the balanced profile, run from the document's folder
-/// (where the scripts it runs are found). No file counts as there before: a render
-/// writes its outputs again each time.
-fn asking(engine: &str, code: &str, dir: &Path) -> Vec<String> {
+/// (where the scripts it runs are found) after the imports `before` it. No file counts
+/// as there before: a render writes its outputs again each time.
+fn asking(engine: &str, code: &str, before: &str, dir: &Path) -> Vec<String> {
     let place = crate::risk::Place { folder: Some(dir), since: None };
-    crate::risk::chunk_reasons(engine, code, place).into_iter().filter(|r| r.asks).map(|r| r.text).collect()
+    crate::risk::chunk_reasons(engine, &format!("{before}{code}"), place).into_iter().filter(|r| r.asks).map(|r| r.text).collect()
 }
 
 /// Chunks as the approval popup and the audit log show them: each in its fence.
@@ -346,7 +347,7 @@ fn agent_may_preview(file: &Path) {
     let dir = folder_of(file);
     let access = access_for(&dir);
     let code = shown_chunks(chunks.iter());
-    let why = once(chunks.iter().flat_map(|(e, c)| asking(e, c, &dir)));
+    let why = once(with_imports(chunks.clone()).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir)));
     match access {
         "on" => return audit("allowed", file, access, &code, &[], false, false, None),
         "balanced" if why.is_empty() => return audit("allowed", file, access, &code, &[], false, false, None),
@@ -384,8 +385,8 @@ fn agent_may_preview(file: &Path) {
 
 /// What Quarto's preview may render without asking, while it runs: each chunk as it was
 /// when the preview started (you started it, or approved it for the agent that did) or
-/// as you approved it since, keyed with what the profile found in it then, so a script
-/// it runs that changes is judged again.
+/// as you approved it since, keyed with what the profile found in it then and the
+/// scripts it read, so a chunk whose scripts change is judged again.
 struct Gate {
     file: PathBuf,
     dir: PathBuf,
@@ -397,16 +398,16 @@ struct Gate {
 impl Gate {
     fn new(file: &Path, text: &str) -> Gate {
         let mut gate = Gate { file: file.to_path_buf(), dir: folder_of(file), accepted: HashSet::new(), refused: None };
-        for (e, c) in runs(file, text) {
-            let (key, _) = gate.key(&e, &c);
+        for (e, c, b) in with_imports(runs(file, text)) {
+            let (key, _) = gate.key(&e, &c, &b);
             gate.accepted.insert(key);
         }
         gate
     }
 
-    fn key(&self, engine: &str, code: &str) -> (String, Vec<String>) {
-        let asks = asking(engine, code, &self.dir);
-        (format!("{engine}\0{code}\0{}", asks.join("\0")), asks)
+    fn key(&self, engine: &str, code: &str, before: &str) -> (String, Vec<String>) {
+        let (asks, scripts) = crate::risk::with_scripts_read(|| asking(engine, code, before, &self.dir));
+        (format!("{engine}\0{code}\0{}\0{}", asks.join("\0"), scripts.join("\0")), asks)
     }
 
     /// Whether Quarto may render the document as `text` has it: yes when none of its new
@@ -458,8 +459,8 @@ impl Gate {
     /// are accepted on the way. None when nothing asks, as with your rules on `on`.
     fn new_code(&mut self, text: &str, access: &str) -> Option<New> {
         let mut new = New { keys: Vec::new(), why: Vec::new(), chunks: Vec::new() };
-        for (e, c) in runs(&self.file, text) {
-            let (key, asks) = self.key(&e, &c);
+        for (e, c, b) in with_imports(runs(&self.file, text)) {
+            let (key, asks) = self.key(&e, &c, &b);
             if access == "on" || asks.is_empty() || self.accepted.contains(&key) {
                 self.accepted.insert(key);
             } else {
@@ -506,6 +507,12 @@ fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::Syst
             }
             std::thread::sleep(Duration::from_millis(200));
         };
+        // The popup can wait minutes: render only what the gate read, and judge a newer
+        // save first.
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            seen = None;
+            continue;
+        }
         if let Err(e) = render_again(&address) {
             println!("\n{}", trf!("Corral: couldn't ask Quarto to render again ({e}); stop the preview and start it again",
                                   "Corral: no pude pedirle a Quarto que renderice de nuevo ({e}); detén la vista previa y vuelve a iniciarla"));
@@ -707,19 +714,22 @@ mod tests {
     }
 
     #[test]
-    fn quarto_runs_a_documents_chunks_not_a_markdown_files_or_a_notebooks_by_default() {
+    fn quarto_runs_a_documents_chunks_and_a_notebooks_cells_not_a_markdown_files() {
         let doc = "```{r}\nx <- 1\n```\nThe mean is `r mean(x)`.\n```{python}\ny = 2\n```\n";
         let engines = |f: &str, t: &str| runs(Path::new(f), t).into_iter().map(|(e, _)| e).collect::<Vec<_>>();
         assert_eq!(engines("a.qmd", doc), ["r", "python", "r"]);
         assert_eq!(engines("a.Rmd", doc), ["r", "python", "r"]);
         assert!(engines("notes.md", doc).is_empty());
+        // A notebook's cells, whatever its front matter says: its folder or project can
+        // have Quarto run them too.
         let nb = |raw: &str| format!(r#"{{"metadata": {{"kernelspec": {{"language": "python"}}}}, "cells": [
             {{"cell_type": "raw", "source": ["---\n", "{raw}\n", "---\n"]}},
             {{"cell_type": "code", "source": ["import os\n", "x = 1\n"]}},
             {{"cell_type": "markdown", "source": "text"}}]}}"#);
-        assert!(runs(Path::new("a.ipynb"), &nb("title: A")).is_empty());
-        let cells = runs(Path::new("a.ipynb"), &nb("execute:\n  enabled: true"));
-        assert_eq!(cells, [("python".to_string(), "import os\nx = 1\n".to_string())]);
+        for raw in ["title: A", "execute:\n  enabled: true # always", "execute: {enabled: true}"] {
+            let cells = runs(Path::new("a.ipynb"), &nb(raw));
+            assert_eq!(cells, [("python".to_string(), "import os\nx = 1\n".to_string())], "{raw}");
+        }
     }
 
     #[test]
@@ -743,6 +753,30 @@ mod tests {
         assert!(gate.new_code(&risky.replace("x.csv'", "y.csv'"), "balanced").is_some());
         // With your rules on `on`, nothing asks.
         assert!(gate.new_code(&risky.replace("example.com", "example.org"), "on").is_none());
+    }
+
+    #[test]
+    fn a_running_preview_reads_python_chunks_together_and_the_scripts_they_run() {
+        // Python's chunks share one session: an import in one names what a later one calls.
+        let file = Path::new("/nowhere/report.qmd");
+        let start = "```{python}\nfrom urllib.request import urlretrieve\n```\n\n```{python}\nx = 1\n```\n";
+        let mut gate = Gate::new(file, start);
+        let fetch = start.replace("x = 1", "urlretrieve('https://example.com/a.csv', 'a.csv')");
+        let new = gate.new_code(&fetch, "balanced").expect("the download should ask");
+        assert!(new.why.iter().any(|w| w.contains("urllib.request.urlretrieve")), "{:?}", new.why);
+        // A script a chunk runs, approved, then changed: what the profile finds in it reads
+        // the same, and it asks again.
+        let dir = std::env::temp_dir().join(format!("corral-quarto-{}-scripts", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("clean.R"), "unlink('tmp', recursive = TRUE)\n").unwrap();
+        let doc = "```{r}\nsource('clean.R')\n```\n";
+        let mut gate = Gate::new(&dir.join("report.qmd"), doc);
+        assert!(gate.new_code(doc, "balanced").is_none());
+        std::fs::write(dir.join("clean.R"), "unlink('data', recursive = TRUE)\n").unwrap();
+        let new = gate.new_code(doc, "balanced").expect("the changed script should ask");
+        assert!(new.why.iter().any(|w| w.contains("unlink (clean.R)")), "{:?}", new.why);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
