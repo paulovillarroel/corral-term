@@ -120,7 +120,7 @@ It opens in the user's browser and renders again each time the file is saved. Qu
 When the user asks you to render a document, or to show it, preview it: `corral preview` opens it in their browser, and that is what they want to see. Write the file only when they ask for the file itself (an HTML to send, a PDF, a Word document):
 
 ```bash
-corral render analysis/report.qmd            # the formats the document names, next to it
+corral render analysis/report.qmd            # the formats the document names, where Quarto writes them
 corral render analysis/report.qmd --to pdf   # one format
 ```
 

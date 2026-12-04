@@ -19,7 +19,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 | Checkpoint | A copy of a session's objects, packages and newest 30 plots; the next console in the same project gets them back after a crash. Removed when the user closes the console. | the `checkpoints` setting |
 | Document | A Quarto or R Markdown file (`.qmd`, `.Rmd`) with code in chunks (`{r}`, `{python}`, `{sql}`); the user's keys run chunks in the consoles. | the script pane |
 | Preview | Quarto's rendering of a document in the user's browser, rendered again after each save the rules let through; one per workspace, in a tab named `quarto`. | `corral preview FILE`, `--stop` |
-| Render | The finished document (HTML, PDF, Word…) Quarto writes next to it. Like the preview, it runs the document's code under the folder's rules and goes in the audit log (`preview`, `render`). | `corral render FILE [--to FORMAT]` |
+| Render | The finished document (HTML, PDF, Word…) Quarto writes next to it, or in the project's output folder. Like the preview, it runs the document's code under the folder's rules and goes in the audit log (`preview`, `render`). | `corral render FILE [--to FORMAT]` |
 | Script draft | A scratch file in the script pane, one per language, in the project's `.corral/`, deleted when the editor closes unless saved. | `corral script --read`, `--write`, `--save` |
 | Sending code | The user's keys and palette run code with `corral send`: no rules, no audit line. It refuses agents. | (not for you) |
 | Agent | You, or any program in a herdr pane that runs Corral's commands. herdr recognizes which agent is in a pane. | |
