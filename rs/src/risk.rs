@@ -5,12 +5,12 @@
 //! reads credentials, sends data out by the clipboard or email, runs code it builds from
 //! text or a script Corral can't read, ends the session or clears all its objects, and
 //! SQL that changes or deletes existing data, writes a file, attaches a database or
-//! installs an extension. Everyday steps it only notes, for the audit log: writing new
-//! files, do.call and get, removing an object, dropping, imputing or sampling data,
-//! changing the working folder, creating tables. A script run with source() (or %run in
-//! Python) is read and judged by what it does. Choices that only context can judge (a
-//! filter that changes the population, recoding, a threshold picked after seeing
-//! results) are the agent's to propose, by the skill's rules.
+//! installs or loads an extension. Everyday steps it only notes, for the audit log:
+//! writing new files, do.call and get, removing an object, dropping, imputing or
+//! sampling data, changing the working folder, creating tables. A script run with
+//! source() (or %run in Python) is read and judged by what it does. Choices that only
+//! context can judge (a filter that changes the population, recoding, a threshold
+//! picked after seeing results) are the agent's to propose, by the skill's rules.
 //!
 //! It reads the code: comments and the contents of strings are set aside first, so a
 //! word in a title or a comment doesn't count, and then the calls are matched by name.
@@ -161,8 +161,8 @@ const RUNS_SCRIPT: &[&str] = &["source", "sys.source", "%run", "runpy.run_path"]
 const BY_NAME: &[&str] = &["do.call", "get", "get0", "mget", "match.fun", "dynGet", "getattr"];
 /// SQL and database calls that are only noted: creating tables, inserting rows, loading
 /// a file, settings, and the R and Python calls whose SQL is judged on its own. Any other
-/// asks, an unknown statement included (FORCE INSTALL): those that delete or change rows,
-/// or reach files and extensions.
+/// asks, an unknown statement included (FORCE INSTALL): those that change or delete
+/// existing data, write a file, attach a database or install or load an extension.
 const DATABASE_NOTED: &[&str] = &["CREATE", "INSERT", "COPY … FROM", "DETACH", "SET", "RESET", "PRAGMA", "USE", "CHECKPOINT", "BEGIN",
                                   "dbExecute", "dbSendStatement", "dbWriteTable", "dbAppendTable", "dbCreateTable", ".to_sql",
                                   ".write_database", "sqlite3.connect", "create_engine"];
@@ -1827,6 +1827,8 @@ mod tests {
             // only reads a file.
             assert!(text.contains("SQL that changes or deletes existing data") || text.contains("SQL que cambia o borra datos existentes"), "{text}");
             assert!(!text.contains("reaches files") && !text.contains("llega a archivos"), "{text}");
+            // LOAD asks like INSTALL.
+            assert!(text.contains("installs or loads an extension") || text.contains("instala o carga una extensión"), "{text}");
         }
         // The steps the descriptions leave out are the ones asks() only notes.
         assert!(!asks(Kind::Files, "write.csv") && !asks(Kind::Environment, "setwd") && !asks(Kind::Bias, "sample_n"));
@@ -1835,6 +1837,18 @@ mod tests {
         assert!(asks(Kind::Database, "UPDATE") && asks(Kind::Database, "COMMIT") && asks(Kind::Database, "COPY … TO"));
         assert!(!asks(Kind::Database, "INSERT") && !asks(Kind::Database, "COPY … FROM"));
         assert!(kinds("SELECT * FROM read_csv('payroll.csv')", "sql").is_empty());
+        // The SQL the profiles page lists as asking (#balanced), and as only noted (#noted).
+        for q in ["DROP TABLE t", "DELETE FROM t", "UPDATE t SET x = 1", "ALTER TABLE t ADD COLUMN y INTEGER", "TRUNCATE t",
+                  "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = s.x", "CREATE OR REPLACE TABLE t AS SELECT 1",
+                  "INSERT OR REPLACE INTO t VALUES (1)", "INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET x = 1", "COMMIT", "ROLLBACK",
+                  "COPY t TO 'out.csv'", "EXPORT DATABASE 'backup'", "IMPORT DATABASE 'backup'", "ATTACH 'other.duckdb'",
+                  "INSTALL spatial", "LOAD spatial", "CALL dbgen(sf = 1)"] {
+            assert!(!judge(q, "sql", Place::default()).0.is_empty(), "{q} should ask");
+        }
+        for q in ["CREATE TABLE t AS SELECT 1", "INSERT INTO t VALUES (1)", "COPY t FROM 'in.csv'", "SET threads = 2", "BEGIN",
+                  "DETACH other", "SELECT * FROM t USING SAMPLE 10%"] {
+            assert!(judge(q, "sql", Place::default()).0.is_empty(), "{q} shouldn't ask");
+        }
     }
 
     #[test]
