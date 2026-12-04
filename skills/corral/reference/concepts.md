@@ -17,6 +17,9 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 | Tables, plots | `View()` opens a table in the terminal viewer or Mirador; nothing is stored. Plots go to Mirador; you get each new one as a PNG. | `View()`, `corral eval --replace` |
 | Mirador | Corral's browser view for plots and tables, on `127.0.0.1` with a token. | `corral mirador --url` |
 | Checkpoint | A copy of a session's objects, packages and newest 30 plots; the next console in the same project gets them back after a crash. Removed when the user closes the console. | the `checkpoints` setting |
+| Document | A Quarto or R Markdown file (`.qmd`, `.Rmd`) with code in chunks (`{r}`, `{python}`, `{sql}`); the user's keys run chunks in the consoles. | the script pane |
+| Preview | Quarto's rendering of a document in the user's browser, rendered again after each save the rules let through; one per workspace, in a tab named `quarto`. | `corral preview FILE`, `--stop` |
+| Render | The finished document (HTML, PDF, Word…) Quarto writes next to it. Like the preview, it runs the document's code under the folder's rules and goes in the audit log (`preview`, `render`). | `corral render FILE [--to FORMAT]` |
 | Script draft | A scratch file in the script pane, one per language, in the project's `.corral/`, deleted when the editor closes unless saved. | `corral script --read`, `--write`, `--save` |
 | Sending code | The user's keys and palette run code with `corral send`: no rules, no audit line. It refuses agents. | (not for you) |
 | Agent | You, or any program in a herdr pane that runs Corral's commands. herdr recognizes which agent is in a pane. | |
@@ -37,6 +40,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 - An agent sends any number of requests; each runs in exactly one session, queued per console.
 - The global settings, the project's profile and the session's mark make one set of rules per session; the rules judge every request, before it runs and again where the session ended up.
 - A request may wait in one approval popup, and is recorded as one audit line.
+- A document holds chunks; a workspace runs at most one preview; an agent's preview or render is judged by the rules of the document's folder, may wait in the approval popup and is recorded in the audit log. A `quarto render` in your own shell is outside the rules.
 
 ## What you can rely on
 
@@ -46,7 +50,7 @@ Internal, and can change between versions: commands that start with `_`, the fil
 
 ## Where things are kept
 
-- `~/.local/state/corral/`: `sessions/`, `checkpoints/`, `audit.jsonl`, `layout.json`, `sizes.json`, `drafts.json`, `history-r.jsonl`, Mirador's files, `requests/` (setting requests waiting for the user), Ark's files, and the installer's records.
+- `~/.local/state/corral/`: `sessions/`, `checkpoints/`, `audit.jsonl`, `layout.json`, `sizes.json`, `drafts.json`, `history-r.jsonl`, Mirador's files, `requests/` (setting requests, previews and renders waiting for the user), `previews.json` (each workspace's preview), Ark's files, and the installer's records.
 - `~/.local/share/corral/`: Ark and Corral's copies of Fresh, DuckDB and Air (`tools/`).
 - `~/.local/share/corral-term/` (or `CORRAL_DIR`): Corral itself, with these docs in `site/docs/`.
 - `~/.config/corral/`: `config.json` and `palette.json`.
