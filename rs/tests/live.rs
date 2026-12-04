@@ -2715,8 +2715,9 @@ fn the_sensitive_profile_skips_the_version_check() {
     assert!(beyond.is_empty(), "connections beyond the machine:\n{}", beyond.join("\n"));
 }
 
-/// A palette entry that is a key of a pane, not an action, says where it works when it is
-/// selected, instead of Enter doing nothing without a word; an action still says Enter runs it.
+/// A palette entry that is a key of a pane, not an action, says what Enter does with it
+/// when it is selected: presses it there, or opens the window where it works; an action
+/// still says Enter runs it.
 #[test]
 #[ignore]
 fn the_palette_says_where_a_pane_key_works() {
@@ -2739,9 +2740,48 @@ fn the_palette_says_where_a_pane_key_works() {
     for _ in 0.."mirador: open it in the browser".len() {
         live.run("herdr", &["pane", "send-keys", &pane, "backspace"]);
     }
-    // An editor action you can change with Tab says where it works too.
+    // An editor action you can change with Tab: Enter presses its key in the editor.
     live.run("herdr", &["pane", "send-text", &pane, "editor: run the line"]);
-    live.wait_screen(&pane, &["works in the script"]);
+    live.wait_screen(&pane, &["Enter presses ctrl+r in the script"]);
+}
+
+/// Enter on a key the palette describes presses it in its pane, with the focus there:
+/// "Editor: run the whole file" presses F5 in the script editor, which sends the file to
+/// the console, as if you had pressed F5 yourself.
+#[test]
+#[ignore]
+fn enter_in_the_palette_presses_the_key_in_its_pane() {
+    let live = Live::start_full("paletteenter", &[], |proj| {
+        std::fs::write(proj.join("draft.R"), "answer <- 41 + 1\n").unwrap();
+    });
+    // Corral's editor configuration and plugin, as an install leaves them.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    let run = live.dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // The editor next to the console, labeled as the layout labels it.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "right"]);
+    let script = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "rename", &script, "corral:script"]);
+    live.run("herdr", &["pane", "run", &script,
+        &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en draft.R", run.display(), fresh_under_test())]);
+    live.wait_screen(&script, &["answer <- 41 + 1"]);
+    // The palette, inline in a pane of its own: the popup herdr opens takes no typing here.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let palette = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &palette, "corral _keys"]);
+    // Half a pane wide, the count of shortcuts covers part of the search line.
+    live.wait_screen(&palette, &["shortcuts"]);
+    live.run("herdr", &["pane", "send-text", &palette, "editor: run the whole file"]);
+    live.wait_screen(&palette, &["Enter presses F5"]);
+    live.run("herdr", &["pane", "send-keys", &palette, "enter"]);
+    wait_for(Duration::from_secs(30), "answer, from the file F5 sent", || live.eval(&["cat(exists('answer') && answer == 42)"]).1.contains("TRUE"));
+    // The focus went to the editor, where the key was pressed.
+    let pane = live.run("herdr", &["pane", "get", &script]);
+    assert!(pane.contains("\"focused\":true"), "the editor doesn't have the focus: {pane}");
 }
 
 /// After an update the palette offers the version it replaced, read from the install
