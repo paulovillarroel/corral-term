@@ -270,7 +270,7 @@ fn documents_judged(calls: &Calls, read: &Read, place: Place, depth: usize) -> V
 
 /// The code in an R Markdown or Quarto document: each chunk with its engine (```{r},
 /// ```{python}, ```{bash}…), and R's inline code (`r x`, `{r} x`) as one more R chunk.
-fn document_code(text: &str) -> Vec<(String, String)> {
+pub(crate) fn document_code(text: &str) -> Vec<(String, String)> {
     let (mut out, mut inline) = (Vec::new(), String::new());
     let mut current: Option<(String, String)> = None;
     for line in text.lines() {

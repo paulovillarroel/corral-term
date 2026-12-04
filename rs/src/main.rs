@@ -22,6 +22,7 @@ mod news;
 mod os;
 mod plots;
 mod profile;
+mod quarto;
 mod risk;
 mod send;
 mod setup;
@@ -65,6 +66,7 @@ Code and data
   plots        the plots (ctrl+b f)
   mirador      Mirador, the view in your browser (--open, --url, --stop)
   open         opens a local link in the browser
+  preview      Quarto's preview of a document in the browser, updated when you save (--stop)
 
 Setup
   config       reads or changes the settings (language, agent, theme, R console…)
@@ -103,6 +105,7 @@ Código y datos
   plots        los gráficos (ctrl+b f)
   mirador      Mirador, la vista en el navegador (--open, --url, --stop)
   open         abre un enlace local en el navegador
+  preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
 
 Instalación y ajustes
   config       lee o cambia la configuración (idioma, agente, tema, consola de R…)
@@ -173,6 +176,8 @@ fn main() {
         Some("_show-object") => plots::cmd_show_object(rest),
         Some("view") => plots::cmd_view(rest),
         Some("open") => plots::cmd_open(rest),
+        Some("preview") => quarto::preview(rest),
+        Some("_preview") => quarto::serve(rest),
         Some("mirador") => plots::cmd_mirador(rest),
         Some("ark") => setup::cmd_ark(rest),
         Some("doctor") => setup::cmd_doctor(rest),
