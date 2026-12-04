@@ -532,14 +532,25 @@ fn scratch_request(scratch: &Path, mode: &str, text: &str, wait: Duration) -> Re
 }
 
 /// The file the script editor of this workspace shows, as its plugin answers through
-/// the draft's folder; None without an editor, or when it doesn't answer.
-pub fn editor_file() -> Option<PathBuf> {
+/// the draft's folder; None without an editor, or when it doesn't answer. With `save`,
+/// the editor first saves a document with unsaved changes (Quarto reads the file on
+/// disk), and says when it couldn't.
+pub fn editor_file(save: bool) -> Result<Option<PathBuf>, String> {
     let ws = env::current_workspace();
-    let panes = herdr::panes(ws.as_deref()).ok()?;
-    labeled(&panes, "corral:script")?;
-    let draft = PathBuf::from(env::read_json(&scratch_index()).get(ws.as_deref().unwrap_or("default")).str()?);
-    let reply = scratch_request(&draft, "active", "", Duration::from_secs(2)).ok()??;
-    reply.get("path").str().filter(|p| !p.is_empty()).map(PathBuf::from)
+    let Some(draft) = herdr::panes(ws.as_deref()).ok()
+        .filter(|panes| labeled(panes, "corral:script").is_some())
+        .and_then(|_| env::read_json(&scratch_index()).get(ws.as_deref().unwrap_or("default")).str().map(PathBuf::from))
+    else {
+        return Ok(None);
+    };
+    let wait = Duration::from_secs(if save { 4 } else { 2 });
+    let Some(reply) = scratch_request(&draft, "active", if save { "save" } else { "" }, wait).ok().flatten() else {
+        return Ok(None);
+    };
+    match reply.get("msg").str().filter(|m| !m.is_empty()) {
+        Some(msg) => Err(trf!("the script editor: {msg}", "el editor de scripts: {msg}")),
+        None => Ok(reply.get("path").str().filter(|p| !p.is_empty()).map(PathBuf::from)),
+    }
 }
 
 /// The draft for `lang` next to `draft`, in the same folder and naming:
