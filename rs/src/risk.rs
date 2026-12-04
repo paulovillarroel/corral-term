@@ -4,12 +4,13 @@
 //! the session, runs system commands, reaches the network, installs or removes packages,
 //! reads credentials, sends data out by the clipboard or email, runs code it builds from
 //! text or a script Corral can't read, ends the session or clears all its objects, and
-//! SQL that deletes data or reaches files and extensions. Everyday steps it only notes,
-//! for the audit log: writing new files, do.call and get, removing an object, dropping,
-//! imputing or sampling data, changing the working folder, creating tables. A script run
-//! with source() (or %run in Python) is read and judged by what it does. Choices that only
-//! context can judge (a filter that changes the population, recoding, a threshold picked
-//! after seeing results) are the agent's to propose, by the skill's rules.
+//! SQL that changes or deletes data, writes a file, attaches a database or installs an
+//! extension. Everyday steps it only notes, for the audit log: writing new files,
+//! do.call and get, removing an object, dropping, imputing or sampling data, changing
+//! the working folder, creating tables. A script run with source() (or %run in Python)
+//! is read and judged by what it does. Choices that only context can judge (a filter
+//! that changes the population, recoding, a threshold picked after seeing results) are
+//! the agent's to propose, by the skill's rules.
 //!
 //! It reads the code: comments and the contents of strings are set aside first, so a
 //! word in a title or a comment doesn't count, and then the calls are matched by name.
@@ -76,7 +77,7 @@ pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
 /// that updates its own outputs repeats. Everything else asks every time: deleting files,
 /// system commands, the network, installing packages (each one is code from someone
 /// else, so you see which before it comes in), credentials, sending data out, hidden
-/// code, ending the session and SQL that deletes data.
+/// code, ending the session and SQL that changes or deletes data.
 pub fn allowable(kind: &str) -> Option<&'static str> {
     match kind {
         "files" => Some(tr("overwriting files", "sobrescribir archivos")),
@@ -1820,11 +1821,16 @@ mod tests {
                           "borran objetos", "muestrea", "SQL que no es una consulta"] {
                 assert!(!text.contains(noted), "{noted:?} in: {text}");
             }
+            // SQL asks when it changes data (UPDATE, COMMIT), not when it only reads a file.
+            assert!(text.contains("SQL that changes or deletes data") || text.contains("SQL que cambia o borra datos"), "{text}");
+            assert!(!text.contains("reaches files") && !text.contains("llega a archivos"), "{text}");
         }
         // The steps the descriptions leave out are the ones asks() only notes.
         assert!(!asks(Kind::Files, "write.csv") && !asks(Kind::Environment, "setwd") && !asks(Kind::Bias, "sample_n"));
         assert!(!asks(Kind::Destroys, "rm") && !asks(Kind::Database, "CREATE") && !asks(Kind::Dynamic, "do.call"));
         assert!(asks(Kind::Deletes, "unlink") && asks(Kind::Destroys, "q") && asks(Kind::Database, "DELETE"));
+        assert!(asks(Kind::Database, "UPDATE") && asks(Kind::Database, "COMMIT") && asks(Kind::Database, "COPY … TO"));
+        assert!(kinds("SELECT * FROM read_csv('payroll.csv')", "sql").is_empty());
     }
 
     #[test]
