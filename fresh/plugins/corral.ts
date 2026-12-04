@@ -711,6 +711,21 @@ registerHandler("corral_preview", async function () {
   }
 });
 
+// Quarto's render of the document in view: the finished file, in its formats, written
+// where Quarto writes it; its messages show in a popup over herdr (corral render).
+registerHandler("corral_render", async function () {
+  try {
+    const path = editor.getBufferPath(editor.getActiveBufferId()) || "";
+    if (!/\.(qmd|Rmd|rmd|md|ipynb)$/.test(path)) {
+      editor.setStatus(tr("Corral: Quarto renders .qmd, .Rmd, .md and .ipynb documents", "Corral: Quarto renderiza documentos .qmd, .Rmd, .md e .ipynb"));
+      return;
+    }
+    await runCorral(["render", "--popup", path]);
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
 // Scratch files: Fresh does not let outside programs read unsaved buffers, so
 // mirror each Corral scratch buffer to ".live.R" next to it (".live.py" for a
 // Python draft, so the two drafts of a session don't overwrite each other). `corral script
@@ -1047,6 +1062,8 @@ editor.registerCommand(tr("Corral: run chunks above", "Corral: ejecutar chunks d
   tr("Sends the chunks above the cursor, in order (Quarto, R Markdown)", "Envía los chunks de arriba del cursor, en orden (Quarto, R Markdown)"), "corral_run_above", null);
 editor.registerCommand(tr("Corral: Quarto preview", "Corral: vista previa de Quarto"),
   tr("Quarto's preview of the document in the browser, updated each time you save", "La vista previa de Quarto del documento en el navegador, al día cada vez que guardas"), "corral_preview", null);
+editor.registerCommand(tr("Corral: Quarto render", "Corral: renderizar con Quarto"),
+  tr("The finished document, in the formats it names, written by Quarto", "El documento terminado, en los formatos que indica, escrito por Quarto"), "corral_render", null);
 editor.registerCommand(tr("Corral: save", "Corral: guardar"),
   tr("Saves; for a temporary draft, asks where", "Guarda; en un borrador temporal, pregunta dónde"), "corral_save", null);
 editor.registerCommand(tr("Corral: insert <-", "Corral: insertar <-"),

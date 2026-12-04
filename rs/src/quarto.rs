@@ -1,5 +1,7 @@
 //! `corral preview [FILE]`: Quarto's preview of a document (.qmd, .Rmd, .md, .ipynb) in
-//! the browser, rendered again each time you save it. Quarto renders in processes of its
+//! the browser, rendered again each time you save it. `corral render [FILE]`: the
+//! finished document, in the formats it names (or --to), in the terminal it runs from
+//! or, from the palette and the editor, in a popup. Quarto renders in processes of its
 //! own, apart from the consoles you share with your agent, so the document comes out the
 //! same each time. It runs in a tab of the workspace named quarto, where its messages
 //! and errors show; `--stop` closes that tab. Corral doesn't install Quarto.
@@ -30,8 +32,26 @@ use std::time::Duration;
 /// The label of the tab the preview runs in.
 const TAB: &str = "quarto";
 
-/// The documents Quarto previews.
+/// The documents Quarto previews and renders.
 const KINDS: [&str; 5] = ["qmd", "Rmd", "rmd", "md", "ipynb"];
+
+/// What Quarto does with a document: preview it in the browser, or render the finished
+/// file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Job {
+    Preview,
+    Render,
+}
+
+impl Job {
+    /// Its name in the audit log (as the entry's lang) and in the popup's request.
+    fn id(self) -> &'static str {
+        match self {
+            Job::Preview => "preview",
+            Job::Render => "render",
+        }
+    }
+}
 
 /// What Quarto needs to run Python chunks, on top of the console's packages: it checks
 /// for jupyter_core, nbformat, nbclient and ipykernel (nbclient brings the first two),
@@ -99,31 +119,15 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     if files.len() > 1 {
         return Err(usage().into());
     }
-    if env::which("quarto").is_none() {
-        return Err(tr("Quarto isn't installed, and Corral doesn't install it: https://quarto.org/docs/get-started/",
-                      "Quarto no está instalado, y Corral no lo instala: https://quarto.org/docs/get-started/").into());
-    }
-    let file = match files.first() {
-        Some(f) => std::path::absolute(f).map_err(|e| format!("{f}: {e}"))?,
-        None => crate::workspace::editor_file().ok_or(tr(
-            "no document to preview: open it in the script editor, or name it (corral preview report.qmd)",
-            "no hay documento para la vista previa: ábrelo en el editor de scripts, o nómbralo (corral preview informe.qmd)"))?,
-    };
+    let file = document(files.first(), Job::Preview)?;
     let shown = file.display().to_string();
-    if !previews(&file) {
-        return Err(trf!("{shown} isn't a document Quarto previews (.qmd, .Rmd, .md, .ipynb)",
-                        "{shown} no es un documento que Quarto muestre (.qmd, .Rmd, .md, .ipynb)"));
-    }
-    if !file.is_file() {
-        return Err(trf!("{shown} doesn't exist (save it first)", "{shown} no existe (guárdalo primero)"));
-    }
     // An agent's preview runs the document's code: its rules decide first (it exits when
     // they don't let it run). Yours, from the palette, the editor or your terminal, runs.
     let agent = crate::theme::agent_caller();
     // Outside herdr there is no tab to put it in: it runs here.
     let Some(ws) = ws.filter(|_| in_herdr()) else {
         if agent {
-            agent_may_preview(&file);
+            agent_may_run(&file, Job::Preview);
         }
         return run(&file);
     };
@@ -144,7 +148,7 @@ pub fn preview(args: &[String]) -> Result<(), String> {
         }
     }
     if agent {
-        agent_may_preview(&file);
+        agent_may_run(&file, Job::Preview);
     }
     // Another document: one preview per workspace. A tab that doesn't close stays its
     // workspace's preview, and says why.
@@ -167,6 +171,34 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     println!("{}", trf!("Quarto's preview of {name} starts in the quarto tab; it opens in the browser when it's ready, and updates each time you save",
                         "la vista previa de {name} parte en la pestaña quarto; se abre en el navegador cuando esté lista, y se actualiza cada vez que guardas"));
     Ok(())
+}
+
+/// The document a preview or a render is for: the one named, else the one in the script
+/// editor; a document Quarto knows, saved. Quarto must be installed.
+fn document(given: Option<&String>, job: Job) -> Result<PathBuf, String> {
+    if env::which("quarto").is_none() {
+        return Err(tr("Quarto isn't installed, and Corral doesn't install it: https://quarto.org/docs/get-started/",
+                      "Quarto no está instalado, y Corral no lo instala: https://quarto.org/docs/get-started/").into());
+    }
+    let none = match job {
+        Job::Preview => tr("no document to preview: open it in the script editor, or name it (corral preview report.qmd)",
+                           "no hay documento para la vista previa: ábrelo en el editor de scripts, o nómbralo (corral preview informe.qmd)"),
+        Job::Render => tr("no document to render: open it in the script editor, or name it (corral render report.qmd)",
+                          "no hay documento para renderizar: ábrelo en el editor de scripts, o nómbralo (corral render informe.qmd)"),
+    };
+    let file = match given {
+        Some(f) => std::path::absolute(f).map_err(|e| format!("{f}: {e}"))?,
+        None => crate::workspace::editor_file().ok_or(none)?,
+    };
+    let shown = file.display().to_string();
+    if !previews(&file) {
+        return Err(trf!("{shown} isn't a document Quarto renders (.qmd, .Rmd, .md, .ipynb)",
+                        "{shown} no es un documento que Quarto renderice (.qmd, .Rmd, .md, .ipynb)"));
+    }
+    if !file.is_file() {
+        return Err(trf!("{shown} doesn't exist (save it first)", "{shown} no existe (guárdalo primero)"));
+    }
+    Ok(file)
 }
 
 /// Run from herdr: a pane of it, the palette, or a command given the workspace. Not a
@@ -323,15 +355,15 @@ fn popup_lang(chunks: &[(String, String)]) -> &'static str {
     if has("python") && !has("r") { "python" } else { "r" }
 }
 
-/// One audit line for a preview: what Quarto may run, and how it came to (decision:
-/// allowed, refused, not approved, blocked). `changed`: a change to a running preview,
-/// whose author Corral can't tell, so no agent pane.
+/// One audit line for a preview or a render (its lang): what Quarto may run, and how it
+/// came to (decision: allowed, refused, not approved, blocked). `changed`: a change to a
+/// running preview, whose author Corral can't tell, so no agent pane.
 #[allow(clippy::too_many_arguments)]
-fn audit(decision: &str, file: &Path, access: &str, code: &str, why: &[String], asked: bool, changed: bool, note: Option<&str>) {
+fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, why: &[String], asked: bool, changed: bool, note: Option<&str>) {
     let pane = if changed { Value::Null } else { std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null) };
     let mut e = obj(vec![
         ("decision", decision.into()),
-        ("lang", "preview".into()),
+        ("lang", job.id().into()),
         ("agent_pane", pane),
         ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
         ("access", access.into()),
@@ -364,15 +396,35 @@ fn once(reasons: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
-/// An agent starting a preview has Quarto run the document's code, so its rules apply
-/// as to `corral eval`: on runs it, off refuses, balanced asks only about what is high
-/// risk, and ask (or a sensitive project) always asks. When they don't let it run, it
-/// says why and exits as `corral eval` does (3); nothing started. The popup can wait
+/// An agent starting a preview or a render has Quarto run the document's code, so its
+/// rules apply as to `corral eval`: on runs it, off refuses, balanced asks only about what
+/// is high risk, and ask (or a sensitive project) always asks. When they don't let it run,
+/// it says why and exits as `corral eval` does (3); nothing started. The popup can wait
 /// minutes: when the document or a script it runs changed meanwhile, it asks again.
-fn agent_may_preview(file: &Path) {
+fn agent_may_run(file: &Path, job: Job) {
     let dir = folder_of(file);
     // Why a document asks, and the scripts it runs as they are.
     let judge = |text: &str| crate::risk::with_scripts_read(|| once(with_imports(runs(file, text)).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir))));
+    // What the agent is told: its rules are off; you refused, with your reason after it;
+    // you refused, without one.
+    let (off, refused, again) = match job {
+        Job::Preview => (
+            tr("[corral] agents can't run code here (corral config agents off), and Quarto's preview runs the document's code: it didn't start. Ask the user to preview it from the palette.",
+               "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y la vista previa de Quarto ejecuta el código del documento: no partió. Pídele al usuario que la abra desde la paleta."),
+            tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. They said why; take it into account:",
+               "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. Dijo por qué; tenlo en cuenta:"),
+            tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. Don't preview it again unless they ask for it.",
+               "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. No la vuelvas a pedir salvo que te lo pida."),
+        ),
+        Job::Render => (
+            tr("[corral] agents can't run code here (corral config agents off), and rendering runs the document's code: it wasn't rendered. Ask the user to render it from the palette.",
+               "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y renderizar ejecuta el código del documento: no se renderizó. Pídele al usuario que lo renderice desde la paleta."),
+            tr("[corral] the user refused to let Quarto run this document's code: it wasn't rendered. They said why; take it into account:",
+               "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: no se renderizó. Dijo por qué; tenlo en cuenta:"),
+            tr("[corral] the user refused to let Quarto run this document's code: it wasn't rendered. Don't render it again unless they ask for it.",
+               "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: no se renderizó. No lo vuelvas a renderizar salvo que te lo pida."),
+        ),
+    };
     loop {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let chunks = runs(file, &text);
@@ -383,40 +435,37 @@ fn agent_may_preview(file: &Path) {
         let code = shown_chunks(chunks.iter());
         let (why, scripts) = judge(&text);
         match access {
-            "on" => return audit("allowed", file, access, &code, &[], false, false, None),
-            "balanced" if why.is_empty() => return audit("allowed", file, access, &code, &[], false, false, None),
+            "on" => return audit("allowed", job, file, access, &code, &[], false, false, None),
+            "balanced" if why.is_empty() => return audit("allowed", job, file, access, &code, &[], false, false, None),
             "off" => {
-                audit("blocked", file, access, &code, &[], false, false, None);
-                println!("{}", tr("[corral] agents can't run code here (corral config agents off), and Quarto's preview runs the document's code: it didn't start. Ask the user to preview it from the palette.",
-                                  "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y la vista previa de Quarto ejecuta el código del documento: no partió. Pídele al usuario que la abra desde la paleta."));
+                audit("blocked", job, file, access, &code, &[], false, false, None);
+                println!("{off}");
                 std::process::exit(3);
             }
             _ => {}
         }
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false) {
+        match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false, job == Job::Render) {
             Ok(crate::eval::Approval::Refused(note)) => {
-                audit("refused", file, access, &code, &why, true, false, note.as_deref());
+                audit("refused", job, file, access, &code, &why, true, false, note.as_deref());
                 match &note {
                     Some(n) => {
-                        println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. They said why; take it into account:",
-                                          "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. Dijo por qué; tenlo en cuenta:"));
+                        println!("{refused}");
                         println!("[corral] \"{n}\"");
                     }
-                    None => println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. Don't preview it again unless they ask for it.",
-                                              "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. No la vuelvas a pedir salvo que te lo pida.")),
+                    None => println!("{again}"),
                 }
                 std::process::exit(3);
             }
             Ok(_) => {
                 let now = std::fs::read_to_string(file).unwrap_or_default();
                 if now == text && judge(&now).1 == scripts {
-                    return audit("allowed", file, access, &code, &why, true, false, None);
+                    return audit("allowed", job, file, access, &code, &why, true, false, None);
                 }
-                audit("allowed", file, access, &code, &why, true, false, Some("changed while the popup waited: asked again"));
+                audit("allowed", job, file, access, &code, &why, true, false, Some("changed while the popup waited: asked again"));
             }
             Err(e) => {
-                audit("not approved", file, access, &code, &why, true, false, None);
+                audit("not approved", job, file, access, &code, &why, true, false, None);
                 println!("[corral] {e}");
                 std::process::exit(3);
             }
@@ -466,21 +515,21 @@ impl Gate {
                               "Corral: {name} tiene código nuevo por el que pregunta tu perfil de seguridad ({}); Quarto lo renderiza cuando lo apruebes en la ventana",
                               why.join("; ")));
         let code = shown_chunks(new.iter());
-        match crate::eval::approve_render(&name, &code, popup_lang(&new), &why, true) {
+        match crate::eval::approve_render(&name, &code, popup_lang(&new), &why, true, false) {
             Ok(crate::eval::Approval::Refused(note)) => {
-                audit("refused", &self.file, access, &code, &why, true, true, note.as_deref());
+                audit("refused", Job::Preview, &self.file, access, &code, &why, true, true, note.as_deref());
                 self.refused = Some(keys);
                 Err(tr("Corral: not rendered, you refused it; the browser keeps the last render",
                        "Corral: no se renderizó, lo rechazaste; el navegador mantiene el último render").into())
             }
             Ok(_) => {
-                audit("allowed", &self.file, access, &code, &why, true, true, None);
+                audit("allowed", Job::Preview, &self.file, access, &code, &why, true, true, None);
                 self.accepted.extend(keys);
                 self.refused = None;
                 Ok(())
             }
             Err(e) => {
-                audit("not approved", &self.file, access, &code, &why, true, true, None);
+                audit("not approved", Job::Preview, &self.file, access, &code, &why, true, true, None);
                 Err(trf!("Corral: not rendered: {e}", "Corral: no se renderizó: {e}"))
             }
         }
@@ -633,7 +682,7 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
     let seen = stamp(&file);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = folder_of(&file);
-    let mut cmd = command(&file, &dir, languages(&file, &text));
+    let mut cmd = command(&file, &dir, languages(&file, &text), Job::Preview, None);
     cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
     // Ctrl+C in the tab stops Quarto; this one stays to say so (after starting Quarto,
@@ -676,9 +725,10 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
     child.wait().map_err(|e| e.to_string())
 }
 
-/// The command that previews `file`: Quarto, through uv with the console's Python when
-/// the document runs Python and not R, and with the console's R when there is one.
-fn command(file: &Path, dir: &Path, (r, python): (bool, bool)) -> Command {
+/// The command that previews or renders `file` (in the format `to`, else the ones it
+/// names): Quarto, through uv with the console's Python when the document runs Python and
+/// not R, and with the console's R when there is one.
+fn command(file: &Path, dir: &Path, (r, python): (bool, bool), job: Job, to: Option<&str>) -> Command {
     let cfg = env::config();
     let own_python = cfg.get("python_console").str().is_some();
     let mut c = if python && !r && !own_python && env::which("uv").is_some() {
@@ -697,8 +747,18 @@ fn command(file: &Path, dir: &Path, (r, python): (bool, bool)) -> Command {
     } else {
         Command::new("quarto")
     };
-    // Corral watches the file, and has Quarto render after a save your rules let run.
-    c.arg("preview").arg(file).arg("--no-browser").arg("--no-watch-inputs");
+    match job {
+        // Corral watches the file, and has Quarto render after a save your rules let run.
+        Job::Preview => {
+            c.arg("preview").arg(file).arg("--no-browser").arg("--no-watch-inputs");
+        }
+        Job::Render => {
+            c.arg("render").arg(file);
+            if let Some(to) = to {
+                c.args(["--to", to]);
+            }
+        }
+    }
     // The R the console runs (one chosen with rig), unless you named Quarto's own.
     if std::env::var_os("QUARTO_R").is_none() {
         if let Some(rscript) = crate::versions::rscript() {
@@ -706,6 +766,112 @@ fn command(file: &Path, dir: &Path, (r, python): (bool, bool)) -> Command {
         }
     }
     c
+}
+
+fn render_usage() -> &'static str {
+    tr("usage: corral render [FILE] [--to FORMAT] [--popup]", "uso: corral render [ARCHIVO] [--to FORMATO] [--popup]")
+}
+
+/// A format Quarto knows by name: html, pdf, docx, gfm, revealjs, commonmark+footnotes…
+fn format_name(to: &str) -> bool {
+    to.starts_with(|c: char| c.is_ascii_alphanumeric()) && to.chars().all(|c| c.is_ascii_alphanumeric() || "-_+".contains(c))
+}
+
+/// `corral render [FILE] [--to FORMAT] [--popup]`: the finished document, written by
+/// Quarto where it says (next to the document, or the project's output folder), in the
+/// formats it names or in FORMAT. It runs here, with Quarto's messages and its exit code;
+/// with --popup, as the palette and the editor run it, in a popup over herdr. An agent's
+/// render runs the document's code, so its rules decide first, as for a preview.
+pub fn render(args: &[String]) -> Result<(), String> {
+    if env::wants_help(args) {
+        println!("{}", render_usage());
+        return Ok(());
+    }
+    let (mut files, mut to, mut popup) = (Vec::new(), None::<String>, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--popup" => popup = true,
+            "--to" => to = Some(rest.next().ok_or(render_usage())?.clone()),
+            o if o.starts_with("--to=") => to = Some(o["--to=".len()..].to_string()),
+            o if o.starts_with("--") => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", render_usage())),
+            f => files.push(f.to_string()),
+        }
+    }
+    if files.len() > 1 {
+        return Err(render_usage().into());
+    }
+    if let Some(t) = to.as_deref().filter(|t| !format_name(t)) {
+        return Err(trf!("{t} isn't a format's name (html, pdf, docx…)", "{t} no es el nombre de un formato (html, pdf, docx…)"));
+    }
+    let file = document(files.first(), Job::Render)?;
+    let agent = crate::theme::agent_caller();
+    if agent {
+        agent_may_run(&file, Job::Render);
+    }
+    if popup && in_herdr() {
+        let shown = file.display().to_string();
+        crate::vars::open_popup("render", &[("CORRAL_RENDER_FILE", &shown), ("CORRAL_RENDER_TO", to.as_deref().unwrap_or(""))])?;
+        return Ok(());
+    }
+    // An agent whose rules keep results from it gets only how it went: Quarto's messages
+    // and the document hold them.
+    let rules = crate::profile::folder_rules(&folder_of(&file));
+    let kept = agent && (rules.sensitive || rules.output != "full");
+    render_here(&file, to.as_deref(), kept.then_some(if rules.sensitive { "structure" } else { rules.output }))
+}
+
+/// `corral _render`, in the popup the palette and the editor open: Quarto's render of
+/// CORRAL_RENDER_FILE (in CORRAL_RENDER_TO, when set), its messages as they come, until
+/// Enter closes it.
+pub fn render_popup(_args: &[String]) -> Result<(), String> {
+    let file = PathBuf::from(std::env::var("CORRAL_RENDER_FILE").map_err(|_| tr("CORRAL_RENDER_FILE is missing", "falta CORRAL_RENDER_FILE"))?);
+    let to = std::env::var("CORRAL_RENDER_TO").ok().filter(|t| !t.is_empty());
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    println!("{}\n", trf!("Quarto renders {name}…", "Quarto renderiza {name}…"));
+    let done = render_here(&file, to.as_deref(), None);
+    let close = tr("Enter closes this window", "Enter cierra esta ventana");
+    match &done {
+        Ok(()) => println!("\n{}", trf!("Done; {close}.", "Listo; {close}.")),
+        Err(e) => println!("\n{e}\n{close}."),
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    Ok(())
+}
+
+/// Quarto's render of `file`, here: its messages as they come and its exit status. With
+/// `kept` (the agent's output rule that keeps results from it), only where the finished
+/// document went, or that it failed.
+fn render_here(file: &Path, to: Option<&str>, kept: Option<&str>) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let dir = folder_of(file);
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut cmd = command(file, &dir, languages(file, &text), Job::Render, to);
+    cmd.current_dir(&dir).stdin(Stdio::null());
+    let Some(rule) = kept else {
+        let status = cmd.status().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
+        return if status.success() { Ok(()) } else { Err(trf!("Quarto couldn't render {name} ({status})", "Quarto no pudo renderizar {name} ({status})")) };
+    };
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
+    let mut created = Vec::new();
+    if let Some(err) = child.stderr.take() {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            if let Some(out) = strip_ansi(&line).trim().strip_prefix("Output created:") {
+                created.push(out.trim().to_string());
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(trf!("Quarto couldn't render {name} ({status}); your rules (agent_output {rule}) keep its messages from you, since they can hold the results: ask the user to render it from the palette, where they see why",
+                        "Quarto no pudo renderizar {name} ({status}); tus reglas (agent_output {rule}) te ocultan sus mensajes, que pueden tener los resultados: pídele al usuario que lo renderice desde la paleta, donde ve por qué"));
+    }
+    let wrote = if created.is_empty() { name.clone() } else { created.join(", ") };
+    println!("{}", trf!("[corral] Quarto rendered {name}: {wrote}. Your rules (agent_output {rule}) keep the results from you: don't open it; tell the user where it is.",
+                        "[corral] Quarto renderizó {name}: {wrote}. Tus reglas (agent_output {rule}) te ocultan los resultados: no lo abras; dile al usuario dónde quedó."));
+    Ok(())
 }
 
 /// The address in Quarto's "Browse at http://localhost:PORT/" line, its colors taken off.
@@ -739,6 +905,29 @@ fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A render names the formats Quarto knows, and nothing a shell or Quarto would read
+    /// as more: an option, a path, a space.
+    #[test]
+    fn a_render_takes_a_formats_name() {
+        for ok in ["html", "pdf", "docx", "gfm", "revealjs", "commonmark+footnotes", "beamer-x_1"] {
+            assert!(format_name(ok), "{ok}");
+        }
+        for bad in ["", "--output", "-pdf", "../x", "pdf docx", "html;rm", "+html"] {
+            assert!(!format_name(bad), "{bad}");
+        }
+    }
+
+    /// The preview watches nothing itself (Corral asks it to render); a render writes the
+    /// document, in the format asked for.
+    #[test]
+    fn quarto_is_asked_to_preview_or_to_render() {
+        let args = |job, to| command(Path::new("/p/report.qmd"), Path::new("/p"), (true, false), job, to)
+            .get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args(Job::Preview, None), ["preview", "/p/report.qmd", "--no-browser", "--no-watch-inputs"]);
+        assert_eq!(args(Job::Render, None), ["render", "/p/report.qmd"]);
+        assert_eq!(args(Job::Render, Some("pdf")), ["render", "/p/report.qmd", "--to", "pdf"]);
+    }
 
     #[test]
     fn the_address_is_read_from_quartos_line() {

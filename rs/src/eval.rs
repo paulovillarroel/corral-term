@@ -287,7 +287,8 @@ pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value)
 /// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
 /// for the rest of the session), refuse, share, keep, allow.
 fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<String, NoAnswer> {
-    let notice = waiting_notice(entrypoint, request.get("lang").str(), request.get("preview").str().is_some());
+    let quarto = if request.get("render") == &Value::Bool(true) { Some("render") } else { request.get("preview").str().map(|_| "preview") };
+    let notice = waiting_notice(entrypoint, request.get("lang").str(), quarto);
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
     let decision = edir.join(format!("{rid}.{entrypoint}.decision"));
     request.set("kind", entrypoint.into());
@@ -364,7 +365,8 @@ pub(crate) fn notices_on() -> bool {
 
 /// The notice for a question nobody has answered yet: what kind of question, never its
 /// code or its result, which a notification can show on a locked screen.
-fn waiting_notice(entrypoint: &str, lang: Option<&str>, preview: bool) -> (String, String) {
+/// `quarto`: what Quarto waits to do with a document, preview or render.
+fn waiting_notice(entrypoint: &str, lang: Option<&str>, quarto: Option<&str>) -> (String, String) {
     let lang = match lang {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -375,8 +377,10 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, preview: bool) -> (Strin
                        "Un resultado espera tu revisión antes de llegar al agente. Responde en herdr.").to_string(),
         "setting" => tr("It wants to change one of Corral's rules. Answer in herdr.",
                         "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
-        _ if preview => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
-                           "La vista previa de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
+        _ if quarto == Some("render") => tr("Quarto's render waits for you before it runs a document's code. Answer in herdr.",
+                                            "El render de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
+        _ if quarto.is_some() => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
+                                    "La vista previa de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
         _ if lang == "SQL" => tr("It wants to run SQL in your session. Answer in herdr.", "Quiere ejecutar SQL en tu sesión. Responde en herdr.").to_string(),
         _ => trf!("It wants to run code in your {lang} console. Answer in herdr.", "Quiere ejecutar código en tu consola de {lang}. Responde en herdr."),
     };
@@ -468,16 +472,16 @@ fn not_asked(why: NoAnswer) -> String {
     }
 }
 
-/// Ask before Quarto's preview runs a document's code (crate::quarto): an agent starting
-/// it, or a change to the document while it runs (`changed`; who made it is unknown).
-/// `name` is the document's, `code` its chunks as the popup shows them.
-pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String], changed: bool) -> Result<Approval, String> {
+/// Ask before Quarto runs a document's code (crate::quarto): an agent starting a preview
+/// or a render (`render`), or a change to the document while its preview runs (`changed`;
+/// who made it is unknown). `name` is the document's, `code` its chunks as the popup shows them.
+pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String], changed: bool, render: bool) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
     let _ = std::fs::create_dir_all(&dir);
     env::remove_old(&dir, "json", 86400);
     env::remove_old(&dir, "decision", 86400);
     let rid = format!("{}-{}", now() as u64, env::random_hex(3));
-    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("preview", name.into()), ("changed", changed.into())]);
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("preview", name.into()), ("changed", changed.into()), ("render", render.into())]);
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
@@ -1006,13 +1010,14 @@ mod tests {
 
     #[test]
     fn a_waiting_notice_says_what_kind_of_question_and_never_the_code() {
-        let (title, body) = waiting_notice("approve", Some("python"), false);
+        let (title, body) = waiting_notice("approve", Some("python"), None);
         assert!(title.contains("waiting for you"), "{title}");
         assert!(body.contains("code in your Python console") && body.contains("herdr"), "{body}");
-        assert!(waiting_notice("approve", Some("sql"), false).1.contains("SQL"));
-        assert!(waiting_notice("approve", Some("r"), true).1.contains("Quarto's preview"));
-        assert!(waiting_notice("review", Some("r"), false).1.contains("review"));
-        assert!(waiting_notice("setting", None, false).1.contains("rules"));
+        assert!(waiting_notice("approve", Some("sql"), None).1.contains("SQL"));
+        assert!(waiting_notice("approve", Some("r"), Some("preview")).1.contains("Quarto's preview"));
+        assert!(waiting_notice("approve", Some("r"), Some("render")).1.contains("Quarto's render"));
+        assert!(waiting_notice("review", Some("r"), None).1.contains("review"));
+        assert!(waiting_notice("setting", None, None).1.contains("rules"));
     }
 
     #[test]

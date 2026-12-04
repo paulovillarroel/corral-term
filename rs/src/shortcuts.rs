@@ -196,6 +196,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("quarto-preview", Group::Editor, "Quarto: preview the document in the editor, in the browser (updated each time you save)",
      "Quarto: vista previa del documento del editor, en el navegador (al día cada vez que guardas)"),
     ("quarto-stop", Group::Editor, "Quarto: stop the preview", "Quarto: detener la vista previa"),
+    ("quarto-render", Group::Editor, "Quarto: render the document in the editor (the finished file, in its formats)",
+     "Quarto: renderizar el documento del editor (el archivo terminado, en sus formatos)"),
     ("switch", Group::Console, "Console: R or Python", "Consola: R o Python"),
     ("r-version", Group::Console, "Console: R version (rig)", "Consola: versión de R (rig)"),
     ("python-version", Group::Console, "Console: Python version (uv)", "Consola: versión de Python (uv)"),
