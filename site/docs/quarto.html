@@ -58,13 +58,13 @@
 
     <h2 id="two-ways">Running and rendering</h2>
     <table>
-    <thead><tr><th></th><th>Running the chunks</th><th>Quarto's preview</th></tr></thead>
+    <thead><tr><th></th><th>Running the chunks</th><th>Quarto's preview and render</th></tr></thead>
     <tbody>
     <tr><td>Where the code runs</td><td>Your R and Python consoles, shared with your agent</td><td>Quarto's own R or Python, started for each render</td></tr>
     <tr><td>What it starts from</td><td>The session as it is, with everything already in it</td><td>Nothing: each render runs the document from the top</td></tr>
     <tr><td>Working folder</td><td>The console's, usually the project's</td><td>The document's: a report in a subfolder reads <code>data/sales.csv</code> from there</td></tr>
-    <tr><td>What you get</td><td>Objects in the session, plots in Mirador, results in the console</td><td>The rendered document in the browser</td></tr>
-    <tr><td>When</td><td>Each time you press a key</td><td>Each time you save</td></tr>
+    <tr><td>What you get</td><td>Objects in the session, plots in Mirador, results in the console</td><td>The rendered document in the browser (preview), or the finished file, HTML, PDF or Word, next to the document (render)</td></tr>
+    <tr><td>When</td><td>Each time you press a key</td><td>Each time you save (preview), or when you ask for it (render)</td></tr>
     </tbody>
     </table>
     <p>The two can disagree, and that's useful: a chunk that only works because of something you ran by hand in the console fails in the preview, before anyone else reads the report.</p>
@@ -114,13 +114,24 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <li>The browser is the one Mirador opens in, as an app window when it is Chromium-based (<code>CORRAL_BROWSER</code> picks another, see <a href="config.html#environment-variables">Configuration</a>).</li>
     </ul>
 
-    <h2 id="rules">The preview and your security profile</h2>
+    <h2 id="render">Rendering the finished document</h2>
+    <p>"Quarto: render the document in the editor" in the palette, or "Corral: Quarto render" in the editor's own palette, writes the finished document in the formats its header names (<code>format:</code>), where Quarto writes it: next to the document, or in the project's output folder. A popup shows Quarto's messages as it works; Enter closes it. From a terminal, or for your agent:</p>
+    <pre><code><span class="p">$ </span>corral render analysis/report.qmd
+<span class="p">$ </span>corral render analysis/report.qmd --to pdf</code></pre>
+    <ul>
+    <li><code>--to</code> picks one format by its name: <code>html</code>, <code>pdf</code>, <code>docx</code>, <code>revealjs</code>… A PDF needs a LaTeX Quarto can use (<code>quarto install tinytex</code>).</li>
+    <li>Without a file, it renders the document the script editor shows. Outside herdr, and for agents, it runs in the terminal it was started from, with Quarto's messages and its exit status.</li>
+    <li>A render runs the document's code from the top, as the preview does, by the same rules (<a href="#rules">below</a>). To look at a document while you write it, the preview is the one to use; render when you need the file.</li>
+    </ul>
+
+    <h2 id="rules">Previews, renders and your security profile</h2>
     <p>Rendering runs the document's code, so your security profile (<a href="profiles.html">Security profiles</a>) applies to it as it does to what agents run in the consoles, by the rules of the document's folder.</p>
     <ul>
     <li>An agent that starts a preview with <code>corral preview</code> waits as it would with <code>corral eval</code>: with <code>balanced</code>, only when the document has something high risk (the network, deleting files, a system command, installing packages…); with <code>standard</code> or <code>sensitive</code>, always; with agents <code>off</code>, the preview doesn't start. The popup shows the document's code and why it asks. Refused, the preview doesn't start, and the agent is told why.</li>
     <li>Your own preview, from the palette, the editor or your terminal, starts without asking.</li>
     <li>While a preview runs, Quarto renders again only when Corral asks it to. After each save, Corral reads the document's new code: text, and code with nothing high risk, render right away; new high-risk code waits for your approval in the same popup, which says the document changed, since Corral can't tell whether you or an agent saved it. Code you approved renders again without asking while it and the scripts it runs stay as they are; if either changes while the popup waits, Corral asks again before Quarto renders. Refused, it isn't rendered, the browser keeps the last render, and Corral doesn't ask about it again until that code changes.</li>
-    <li>With <code>open</code>, nothing asks. Each answer goes in the audit log (<code>corral audit</code>), as <code>preview</code>.</li>
+    <li>An agent's <code>corral render</code> asks as its preview would, in the same popup, which says Quarto will write the finished document. Refused, nothing is rendered and the command exits with status 3. When your rules keep results from agents (<code>agent_output</code> <code>structure</code> or <code>review</code>, or the sensitive profile), the agent hears only where the document went, or that the render failed: Quarto's messages can hold results. Your own render, from the palette, the editor or your terminal, runs without asking.</li>
+    <li>With <code>open</code>, nothing asks. Each answer goes in the audit log (<code>corral audit</code>), as <code>preview</code> or <code>render</code>.</li>
     <li>Corral reads the code of <code>.qmd</code> and <code>.Rmd</code> documents, and the scripts they run with <code>source()</code>, as it does for <code>rmarkdown::render()</code> in the console (<a href="profiles.html#scripts">scripts</a>). A document's Python chunks run in one session, so an import in one counts in the chunks after it. A <code>.md</code> runs no code. Inline code counts too (<code>`r x`</code>, <code>`{python} x`</code>). A notebook's code cells, and the inline code in its text cells, are read always: Quarto runs them when the notebook, its folder or its project asks for it (<code>execute: enabled: true</code>), and then writes their outputs back into the notebook, which Corral doesn't take for a save.</li>
     </ul>
 
@@ -130,19 +141,19 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <p>Jupyter runs only the Python chunks: a <code>{sql}</code> chunk shows as code in the rendered document, without its result. In a Python document that renders, run the query in a Python chunk (<code>duckdb.sql("…").df()</code>).</p>
 
     <h2 id="agents">Reports from your agent</h2>
-    <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>. The document loads its own data in its first chunks, since the render starts without the session's objects. If Quarto isn't installed, the agent says so and leaves the <code>.qmd</code>.</p>
-    <p>Both steps follow your security profile: each chunk the agent runs with <code>corral eval</code>, and the preview, which waits for you when the report has something high risk (<a href="#rules">above</a>).</p>
+    <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>, in your browser. When you ask for the file itself (an HTML to send, a PDF, a Word document), it writes it with <code>corral render</code>, never with <code>quarto render</code> in its own shell, which your rules wouldn't see. The document loads its own data in its first chunks, since the render starts without the session's objects. If Quarto isn't installed, the agent says so and leaves the <code>.qmd</code>.</p>
+    <p>Every step follows your security profile: each chunk the agent runs with <code>corral eval</code>, and the preview and the render, which wait for you when the report has something high risk (<a href="#rules">above</a>).</p>
 
     <h2 id="needs">What it needs</h2>
     <ul>
     <li>Running chunks needs the consoles, and for <code>{sql}</code> chunks the duckdb and DBI packages in R, which the installer brings, or the Python console's duckdb (<a href="sql.html#needs">SQL</a>).</li>
-    <li>The preview needs Quarto, which Corral doesn't install: <a href="https://quarto.org/docs/get-started/">quarto.org</a> has it for Linux, macOS and Windows. <code>corral doctor</code> says whether it is there.</li>
+    <li>The preview and the render need Quarto, which Corral doesn't install: <a href="https://quarto.org/docs/get-started/">quarto.org</a> has it for Linux, macOS and Windows. <code>corral doctor</code> says whether it is there.</li>
     <li>Rendering R needs the knitr and rmarkdown packages in the console's R: <code>install.packages(c("knitr", "rmarkdown"))</code>.</li>
     </ul>
 
     <h2 id="limits">What Corral leaves to Quarto</h2>
     <ul>
-    <li>Rendering to a file, other formats (PDF, Word, slides) and projects (websites, books): run <code>quarto render</code> or <code>quarto preview</code> in a terminal, for example the terminal tab next to the layout.</li>
+    <li>Projects (websites, books) as a whole: Corral previews and renders one document at a time. Run <code>quarto render</code> or <code>quarto preview</code> in a terminal for the project, for example the terminal tab next to the layout.</li>
     <li>Notebooks: <code>corral preview</code> renders an <code>.ipynb</code>, but the editor shows it as JSON and doesn't run its cells. A <code>.qmd</code> is the document to work on in Corral; <code>quarto convert</code> turns one into the other.</li>
     </ul>
 
