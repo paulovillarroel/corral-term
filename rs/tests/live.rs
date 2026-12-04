@@ -1078,12 +1078,45 @@ fn quarto_render_runs_what_your_rules_allow() {
     std::fs::remove_file(proj.join("report.html")).unwrap();
     let out = live.corral(&["render", "report.qmd"]);
     assert!(out.status.success() && proj.join("report.html").exists(), "{}", said(&out));
-    assert!(said(&out).contains("Quarto rendered report.qmd: report.html") && said(&out).contains("agent_output structure"), "{}", said(&out));
+    // Where it went, from Quarto's folder: a path that works from anywhere.
+    let html = std::fs::canonicalize(&proj).unwrap().join("report.html");
+    assert!(said(&out).contains(&format!("Quarto rendered report.qmd: {}.", html.display())) && said(&out).contains("agent_output structure"), "{}", said(&out));
     assert!(!said(&out).contains("mean income"), "a result reached the agent: {}", said(&out));
 
     // Each render the agent asked for, in the audit log.
     let audit = live.run("corral", &["audit", "--json", "--last", "10"]);
     assert!(audit.contains("\"lang\":\"render\"") || audit.contains("\"lang\": \"render\""), "{audit}");
+
+    // The document in the editor, with a change not saved yet.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    let out = live.corral(&["script", "--editor", &fresh_under_test()]);
+    assert!(out.status.success(), "corral script: {}", said(&out));
+    let panes = live.run("herdr", &["pane", "list"]);
+    let script = panes.split("\"label\":\"corral:script\"").nth(1).and_then(|p| p.split("\"pane_id\":\"").nth(1))
+        .and_then(|p| p.split('"').next()).unwrap_or_else(|| panic!("no script pane in {panes}")).to_string();
+    live.wait_screen(&script, &["draft"]);
+    live.run("herdr", &["pane", "send-keys", &script, "ctrl+o"]);
+    std::thread::sleep(Duration::from_millis(500));
+    live.run("herdr", &["pane", "send-text", &script, &proj.join("report.qmd").display().to_string()]);
+    live.run("herdr", &["pane", "send-keys", &script, "enter"]);
+    live.wait_screen(&script, &["# Report"]);
+    live.run("herdr", &["pane", "send-text", &script, "Edited. "]);
+    live.wait_screen(&script, &["Edited. # Report"]);
+    let saved = || std::fs::read_to_string(proj.join("report.qmd")).unwrap();
+
+    // An agent's render reads the file as it is on disk, and leaves the editor alone.
+    std::fs::remove_file(proj.join("report.html")).unwrap();
+    let out = live.corral(&["render"]);
+    assert!(out.status.success() && proj.join("report.html").exists(), "{}", said(&out));
+    assert!(saved().starts_with("# Report"), "the agent's render saved the user's change");
+
+    // A person's render (the palette's) saves the document first: Quarto renders the change.
+    let out = live.command("corral").env("HERDR_PLUGIN_ID", "corral").arg("render").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(saved().starts_with("Edited. # Report"), "not saved before the render: {}", saved());
 }
 
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
