@@ -25,7 +25,7 @@ use crate::i18n::tr;
 use crate::json::Value;
 use crate::term::{clip, out, visible, wrap, Screen};
 use crate::vars::Colors;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a new popup ignores keys: one meant for another pane can't answer it.
@@ -119,6 +119,58 @@ fn who(pane: Option<&str>) -> String {
     trf!("{name} · pane {pane}", "{name} · panel {pane}")
 }
 
+/// The agent that asked, shown in herdr as waiting for you while its question is on
+/// screen: herdr's sidebar marks it as needing you. Not with `approval_notice off`, which
+/// leaves only the popup. A file next to the request names the pane and the agent, so
+/// `corral eval` gives the state back if this popup ends without doing so.
+struct Waiting {
+    mark: PathBuf,
+    pane: String,
+    agent: String,
+}
+
+impl Waiting {
+    fn start(req: &Path, pane: Option<&str>) -> Option<Waiting> {
+        let pane = pane?;
+        if !crate::eval::notices_on() {
+            return None;
+        }
+        let agent = crate::herdr::agent_in(pane)?;
+        let mark = waiting_mark(req);
+        // The mark first: if this popup stops right after the report, eval still finds it.
+        std::fs::write(&mark, format!("{pane}\n{agent}\n")).ok()?;
+        if crate::herdr::report_waiting(pane, &agent, tr("waiting for your answer in Corral", "esperando tu respuesta en Corral")).is_err() {
+            let _ = std::fs::remove_file(&mark);
+            return None;
+        }
+        Some(Waiting { mark, pane: pane.to_string(), agent })
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let _ = crate::herdr::stop_waiting(&self.pane, &self.agent);
+        let _ = std::fs::remove_file(&self.mark);
+    }
+}
+
+/// The file that says a request's agent is shown as waiting, next to the request.
+fn waiting_mark(req: &Path) -> PathBuf {
+    req.with_extension("waiting")
+}
+
+/// Give herdr back the state a popup reported for `req`, if its mark is still there: the
+/// popup ended without doing so (closed or stopped). Nothing when there is no mark.
+pub(crate) fn stop_waiting_for(req: &Path) {
+    let mark = waiting_mark(req);
+    let Ok(text) = std::fs::read_to_string(&mark) else { return };
+    let mut lines = text.lines();
+    if let (Some(pane), Some(agent)) = (lines.next(), lines.next()) {
+        let _ = crate::herdr::stop_waiting(pane, agent);
+    }
+    let _ = std::fs::remove_file(&mark);
+}
+
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
 
@@ -192,6 +244,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         let _ = answer(false);
         return Err(tr("no terminal to ask in", "no hay una terminal donde preguntar").into());
     };
+    // While the question is on screen, herdr shows the agent that asked as waiting for you.
+    let _waiting = Waiting::start(&req, r.get("agent_pane").str());
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn: (usize, usize, usize, Option<String>, Option<String>) = (0, 0, usize::MAX, None, None);
