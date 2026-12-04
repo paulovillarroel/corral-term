@@ -859,7 +859,8 @@ fn a_quarto_document_runs_chunk_by_chunk() {
             "```{python}\ndef twice(v):\n    return v * 2\n\ny = twice(21)\n```\n\n",
             "```{sql}\n--| output.var: counts\nSELECT g, count(*) AS k FROM d GROUP BY g ORDER BY g\n```\n\n",
             "```{sql connection=db, output.var=\"from_db\"}\nSELECT v FROM t\n```\n\n",
-            "```{r}\nz <- nrow(counts) + from_db$v\n```\n",
+            "```{r}\nz <- nrow(counts) + from_db$v\n```\n\n",
+            "```{r}\n#| eval: false\nskipped <- TRUE\n```\n",
         )).unwrap();
     });
     // Corral's editor configuration and plugin, as an install leaves them.
@@ -918,15 +919,22 @@ fn a_quarto_document_runs_chunk_by_chunk() {
     until("from_db, from the connection", "cat(exists('from_db') && from_db$v == 1)");
     live.wait_screen(&pane, &["Ln 33, Col 1"]);
     key("ctrl+r");
-    until("z, from the last chunk", "cat(exists('z') && z == 3)");
-    live.wait_screen(&pane, &["Ln 34, Col 1"]);
-    // F7 runs the chunks above the cursor, not the one it is in; F5 runs them all.
+    until("z, from the last chunk that runs", "cat(exists('z') && z == 3)");
+    // On to the next chunk, past its option line.
+    live.wait_screen(&pane, &["Ln 38, Col 1"]);
+    for _ in 0..5 {
+        key("up");
+    }
+    live.wait_screen(&pane, &["Ln 33, Col 1"]);
+    // F7 runs the chunks above the cursor, not the one it is in; F5 runs them all, but
+    // for the one with eval: false, which knitr leaves out too.
     r("rm(z, counts)");
     key("f7");
     until("counts again, from the chunks above", "cat(exists('counts'))");
     assert!(r("cat(exists('z'))").contains("FALSE"), "F7 ran the chunk the cursor is in");
     key("f5");
     until("z again, from every chunk", "cat(exists('z') && z == 3)");
+    assert!(r("cat(exists('skipped'))").contains("FALSE"), "F5 ran the chunk with eval: false");
 }
 
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
