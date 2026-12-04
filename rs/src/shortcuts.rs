@@ -305,7 +305,9 @@ fn editor_desc(action: &str) -> String {
     match action {
         "corral_save" => tr("Save (a draft asks where)", "Guardar (el borrador pregunta dónde)"),
         "corral_run_line" => tr("Run the line or the selection", "Ejecutar la línea o la selección"),
-        "corral_run_file" => tr("Run the whole file", "Ejecutar el archivo completo"),
+        "corral_run_file" => tr("Run the whole file (in a Quarto or R Markdown document, every chunk)", "Ejecutar el archivo completo (en un documento Quarto o R Markdown, todos los chunks)"),
+        "corral_run_chunk" => tr("Run the chunk (Quarto, R Markdown)", "Ejecutar el chunk (Quarto, R Markdown)"),
+        "corral_run_above" => tr("Run the chunks above (Quarto, R Markdown)", "Ejecutar los chunks de arriba (Quarto, R Markdown)"),
         "corral_insert_assign" => tr("Insert <-", "Insertar <-"),
         "corral_insert_pipe" => tr("Insert |>", "Insertar |>"),
         "toggle_comment" => tr("Comment or uncomment", "Comentar o descomentar"),

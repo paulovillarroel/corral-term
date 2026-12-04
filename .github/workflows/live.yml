@@ -57,6 +57,17 @@ jobs:
           sudo chmod +x /usr/local/bin/duckdb
           duckdb --version
 
+      # The editor, for the test that runs a Quarto document from its keys: the version
+      # corral install brings (DOWNLOADS in rs/src/install.rs), checked against its SHA-256.
+      - name: Fresh
+        run: |
+          curl -fsSL https://github.com/sinelaw/fresh/releases/download/v0.5.9/fresh-editor-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/fresh.tar.gz"
+          echo "97717593ded1f66946d9c598bbf9f2cdf9c53ed2b5d528c92d4e51b8137b3203  $RUNNER_TEMP/fresh.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/fresh"
+          tar -xzf "$RUNNER_TEMP/fresh.tar.gz" -C "$RUNNER_TEMP/fresh"
+          install -m 755 "$(find "$RUNNER_TEMP/fresh" -type f -name fresh | head -n 1)" "$HOME/.local/bin/fresh"
+          fresh --version
+
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Build corral

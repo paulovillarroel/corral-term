@@ -51,6 +51,16 @@
         "timeout_ms": 20000
       },
       "format_on_save": true
+    },
+    "quarto": {
+      "extensions": [
+        "qmd",
+        "Rmd",
+        "rmd"
+      ],
+      "grammar": "Markdown",
+      "tab_size": 2,
+      "use_tabs": false
     }
   },
   "lsp": {
@@ -163,6 +173,30 @@
         "shift"
       ],
       "action": "corral_run_file"
+    },
+    {
+      "key": "F6",
+      "action": "corral_run_chunk"
+    },
+    {
+      "key": "c",
+      "modifiers": [
+        "ctrl",
+        "alt"
+      ],
+      "action": "corral_run_chunk"
+    },
+    {
+      "key": "F7",
+      "action": "corral_run_above"
+    },
+    {
+      "key": "p",
+      "modifiers": [
+        "ctrl",
+        "alt"
+      ],
+      "action": "corral_run_above"
     },
     {
       "key": "l",
