@@ -114,6 +114,16 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <li>The browser is the one Mirador opens in, as an app window when it is Chromium-based (<code>CORRAL_BROWSER</code> picks another, see <a href="config.html#environment-variables">Configuration</a>).</li>
     </ul>
 
+    <h2 id="rules">The preview and your security profile</h2>
+    <p>Rendering runs the document's code, so your security profile (<a href="profiles.html">Security profiles</a>) applies to it as it does to what agents run in the consoles, by the rules of the document's folder.</p>
+    <ul>
+    <li>An agent that starts a preview with <code>corral preview</code> waits as it would with <code>corral eval</code>: with <code>balanced</code>, only when the document has something high risk (the network, deleting files, a system command, installing packages…); with <code>standard</code> or <code>sensitive</code>, always; with agents <code>off</code>, the preview doesn't start. The popup shows the document's code and why it asks. Refused, the preview doesn't start, and the agent is told why.</li>
+    <li>Your own preview, from the palette, the editor or your terminal, starts without asking.</li>
+    <li>While a preview runs, Quarto renders again only when Corral asks it to. After each save, Corral reads the document's new code: text, and code with nothing high risk, render right away; new high-risk code waits for your approval in the same popup, which says the document changed, since Corral can't tell whether you or an agent saved it. Code you approved renders again without asking while it stays as it is. Refused, it isn't rendered, the browser keeps the last render, and Corral doesn't ask about it again until that code changes.</li>
+    <li>With <code>open</code>, nothing asks. Each answer goes in the audit log (<code>corral audit</code>), as <code>preview</code>.</li>
+    <li>Corral reads the code of <code>.qmd</code> and <code>.Rmd</code> documents, and the scripts they run with <code>source()</code>, as it does for <code>rmarkdown::render()</code> in the console (<a href="profiles.html#scripts">scripts</a>). A <code>.md</code> runs no code, and a notebook runs its cells only when it asks for it (<code>execute: enabled: true</code>), which Corral reads too.</li>
+    </ul>
+
     <h2 id="engines">The R and Python a render uses</h2>
     <p>A document with R code renders with knitr, in the R the console runs (the version you chose with rig, passed to Quarto as <code>QUARTO_R</code> unless you set it yourself). Its Python chunks, if any, run through reticulate and share objects with R, which Corral's two consoles don't: running such a document chunk by chunk and rendering it can give different results.</p>
     <p>A document whose code is only Python renders with Jupyter, in the console's Python with the console's packages (your project's, through uv), plus what Quarto needs to run Python: nbclient, ipykernel and pyyaml. uv brings them the first time, from PyPI (<a href="security.html#net-document-preview">Security model</a>); with the <a href="profiles.html#sensitive">sensitive profile</a> it doesn't connect, and the <code>quarto</code> tab says what is missing. With <code>python_console</code> set to a command of yours, Quarto uses the Python it finds.</p>
@@ -121,7 +131,7 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
 
     <h2 id="agents">Reports from your agent</h2>
     <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>. The document loads its own data in its first chunks, since the render starts without the session's objects. If Quarto isn't installed, the agent says so and leaves the <code>.qmd</code>.</p>
-    <p>The security profile (<a href="profiles.html">Security profiles</a>) checks the code agents run in the consoles, so each chunk the agent runs with <code>corral eval</code> passes its check. The preview runs the document again in Quarto's own processes, as <code>quarto render</code> in a terminal does, without that check; the skill has the agent preview only code it already ran with <code>corral eval</code>, and your agent's own permissions decide whether it may run <code>corral preview</code>.</p>
+    <p>Both steps follow your security profile: each chunk the agent runs with <code>corral eval</code>, and the preview, which waits for you when the report has something high risk (<a href="#rules">above</a>).</p>
 
     <h2 id="needs">What it needs</h2>
     <ul>
