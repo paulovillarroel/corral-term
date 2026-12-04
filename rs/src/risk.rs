@@ -60,8 +60,29 @@ pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
 /// What the balanced profile finds in a request run at `place`: one reason per kind of
 /// risk and whether it asks, those that ask first. A request asks when one of them does.
 pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
+    merged(judged(code, lang, place, 0))
+}
+
+/// What the balanced profile finds in one chunk of a document, as Quarto runs it when it
+/// renders: R, Python and SQL judged like a request, a chunk that only draws (mermaid,
+/// ojs…) left alone, and one of another engine (bash, Rcpp…) asking as a system
+/// command. For the preview (crate::quarto), where the document runs outside the consoles.
+pub(crate) fn chunk_reasons(engine: &str, code: &str, place: Place) -> Vec<Reason> {
+    merged(chunk_found(engine, code, place, 0))
+}
+
+fn chunk_found(engine: &str, code: &str, place: Place, depth: usize) -> Vec<Found> {
+    match engine {
+        "r" | "python" | "sql" => judged(code, engine, place, depth),
+        e if NOT_CODE.contains(&e) => Vec::new(),
+        _ => vec![Found { kind: Kind::System, what: format!("{{{engine}}} chunk"), asks: true, from_script: false }],
+    }
+}
+
+/// One reason per kind of risk and whether it asks, those that ask first.
+fn merged(found: Vec<Found>) -> Vec<Reason> {
     let mut out: Vec<(Kind, bool, Vec<String>)> = Vec::new();
-    for f in judged(code, lang, place, 0) {
+    for f in found {
         match out.iter_mut().find(|(k, a, _)| *k == f.kind && *a == f.asks) {
             Some((_, _, list)) if !list.contains(&f.what) => list.push(f.what),
             Some(_) => {}
@@ -251,12 +272,7 @@ fn documents_judged(calls: &Calls, read: &Read, place: Place, depth: usize) -> V
         };
         let p = &paths[0];
         for (engine, code) in document_code(&text) {
-            let found = match engine.as_str() {
-                "r" | "python" | "sql" => judged(&code, &engine, place, depth + 1),
-                e if NOT_CODE.contains(&e) => Vec::new(),
-                _ => vec![Found { kind: Kind::System, what: format!("{{{engine}}} chunk"), asks: true, from_script: false }],
-            };
-            for mut f in found {
+            for mut f in chunk_found(&engine, &code, place, depth + 1) {
                 if !f.from_script {
                     f.what = format!("{} ({p})", f.what);
                     f.from_script = true;
