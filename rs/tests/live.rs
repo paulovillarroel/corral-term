@@ -121,6 +121,12 @@ impl Live {
     /// A command with this test's environment: its herdr, its settings and state.
     fn command(&self, program: &str) -> Command {
         let mut c = Command::new(program);
+        // This build reads this tree's files (the plugin's actions, r/corral.R), also when
+        // cargo put it inside another checkout (CARGO_TARGET_DIR), whose files it would
+        // take; another version's binary (CORRAL_BENCH_BIN) keeps its own.
+        if std::env::var_os("CORRAL_BENCH_BIN").is_none() {
+            c.env("CORRAL_REPO", Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap());
+        }
         let path = format!("{}:{}", self.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         c.current_dir(self.dir.join("proj"))
             .env("PATH", path)
@@ -272,10 +278,25 @@ impl Live {
         });
     }
 
-    /// Link Corral's herdr plugin, for the popups that ask the user.
+    /// Link Corral's herdr plugin, for the popups that ask the user. Its actions and popups
+    /// run `../rs/target/release/corral` from its folder; when the corral under test is
+    /// somewhere else (cargo's CARGO_TARGET_DIR, CORRAL_BENCH_BIN), that path holds another
+    /// corral or none, so herdr gets a copy of the manifest, in the test's folder, that
+    /// names the corral under test.
     fn link_plugin(&self) {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        self.run("herdr", &["plugin", "link", repo.join("herdr").to_str().unwrap()]);
+        let bin = corral_under_test();
+        let plugin = if std::fs::canonicalize(repo.join("rs/target/release/corral")).is_ok_and(|p| p == bin) {
+            repo.join("herdr")
+        } else {
+            let manifest = std::fs::read_to_string(repo.join("herdr/herdr-plugin.toml")).unwrap();
+            let copy = self.dir.join("plugin");
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("herdr-plugin.toml"),
+                           manifest.replace(r#""../rs/target/release/corral""#, &format!("{:?}", bin.display().to_string()))).unwrap();
+            copy
+        };
+        self.run("herdr", &["plugin", "link", plugin.to_str().unwrap()]);
     }
 
     /// Wait for a popup's request (approve or review) newer than `seen`, and answer it
