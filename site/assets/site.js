@@ -18,6 +18,7 @@ const NAV = [
     ["consoles.html", "Consoles: R and Python"],
     ["data.html", "Variables and tables"],
     ["sql.html", "SQL"],
+    ["quarto.html", "Quarto and R Markdown"],
     ["plots.html", "Plots and Mirador"],
   ]],
   ["Harness and security", [

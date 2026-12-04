@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<!-- Paint the page's own background from the first frame (no white flash between pages);
+     the saved theme applies before the stylesheets load. -->
+<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<title>Quarto and R Markdown · Corral docs</title>
+<meta name="description" content="Quarto and R Markdown in Corral: run a document's R, Python and SQL chunks in your live session, and preview it rendered by Quarto, apart from that session.">
+<link rel="canonical" href="https://corral-term.dev/docs/quarto.html">
+<!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Corral">
+<meta property="og:title" content="Quarto and R Markdown · Corral docs">
+<meta property="og:description" content="Quarto and R Markdown in Corral: run a document's R, Python and SQL chunks in your live session, and preview it rendered by Quarto, apart from that session.">
+<meta property="og:url" content="https://corral-term.dev/docs/quarto.html">
+<meta property="og:image" content="https://corral-term.dev/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live R, Python or SQL session">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<!-- Vercel Web Analytics: page views, no cookies. -->
+<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<script defer src="/_vercel/insights/script.js"></script>
+<!-- Vercel Speed Insights: real visitors' load times. -->
+<script>window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };</script>
+<script defer src="/_vercel/speed-insights/script.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <a class="logo" href="../">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
+    corral <span class="tag">docs · 0.3.10</span>
+  </a>
+  <nav class="nav">
+    <button class="menu-toggle" type="button">Menu</button>
+    <a class="hide-sm" href="./" aria-current="page">Docs</a>
+    <a class="hide-sm" href="https://github.com/paulovillarroel/corral-term">GitHub</a>
+    <span class="theme-switch"><button type="button" data-theme="ink">Ink</button><button type="button" data-theme="paper">Paper</button></span>
+    <a class="btn" href="install.html">Install</a>
+  </nav>
+</header>
+
+<div class="docs">
+  <aside class="side" aria-label="Documentation"><noscript><a href="./">All pages</a></noscript></aside>
+
+  <main class="content">
+    <h1>Quarto and R Markdown</h1>
+    <p class="intro">A <a href="https://quarto.org">Quarto</a> or R Markdown document works in Corral in two ways. Its chunks run in your live session, the same R and Python consoles you and your agent share, so you build the analysis step by step and see each object and plot as it appears. The document renders apart from that session, with Quarto's preview in the browser, so it comes out the same each time. Corral doesn't install Quarto.</p>
+
+    <h2 id="two-ways">Running and rendering</h2>
+    <table>
+    <thead><tr><th></th><th>Running the chunks</th><th>Quarto's preview</th></tr></thead>
+    <tbody>
+    <tr><td>Where the code runs</td><td>Your R and Python consoles, shared with your agent</td><td>Quarto's own R or Python, started for each render</td></tr>
+    <tr><td>What it starts from</td><td>The session as it is, with everything already in it</td><td>Nothing: each render runs the document from the top</td></tr>
+    <tr><td>What you get</td><td>Objects in the session, plots in Mirador, results in the console</td><td>The rendered document in the browser</td></tr>
+    <tr><td>When</td><td>Each time you press a key</td><td>Each time you save</td></tr>
+    </tbody>
+    </table>
+    <p>The two can disagree, and that's useful: a chunk that only works because of something you ran by hand in the console fails in the preview, before anyone else reads the report.</p>
+
+    <h2 id="documents">Documents and chunks</h2>
+    <p>The editor treats <code>.qmd</code>, <code>.Rmd</code> and <code>.rmd</code> files as documents, highlighted as Markdown. A chunk is what knitr runs: <code>```{r}</code>, <code>```{python}</code> and <code>```{sql}</code>, with any label and options after the engine, up to a line with as many backticks and the same indentation. A chunk indented in a list item runs without that indentation. Other engines (<code>{bash}</code>, <code>{ojs}</code>) don't run in the consoles, and a block that only shows code (<code>```r</code>, <code>```{{r}}</code>) isn't a chunk.</p>
+
+    <h2 id="run">Running chunks</h2>
+    <table>
+    <thead><tr><th>Key</th><th>What it runs</th></tr></thead>
+    <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>The statement under the cursor, in the console of its chunk's language, then the cursor moves to the next one, or to the next chunk at the end of one. On the text between chunks it only moves to the next chunk. With a selection inside a chunk, the selection</td></tr>
+    <tr><td><kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></td><td>The chunk under the cursor, then the cursor moves to the next chunk</td></tr>
+    <tr><td><kbd>F7</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></td><td>The chunks above the cursor, in order: what a chunk needs, after you open a document or restart a console</td></tr>
+    <tr><td><kbd>F5</kbd></td><td>Every chunk in the document, in order</td></tr>
+    </tbody>
+    </table>
+    <p>The palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>) lists them in the «Script editor» group, and the editor's own palette (<kbd>Ctrl</kbd>+<kbd>P</kbd>) has them as "Corral: run chunk" and "Corral: run chunks above".</p>
+    <ul>
+    <li><kbd>F5</kbd> and <kbd>F7</kbd> leave out a chunk with <code>eval: false</code> (<code>#| eval: false</code>, or <code>eval=FALSE</code> in its header), as knitr does when it renders. <kbd>F6</kbd> and <kbd>Ctrl</kbd>+<kbd>R</kbd> run it when you ask for it. A value R would have to work out (<code>eval=!on_ci</code>) runs.</li>
+    <li>Order holds within each console. When a document mixes R and Python, <kbd>F5</kbd> and <kbd>F7</kbd> give each console its chunks without waiting for the other to finish, so a chunk that reads what a chunk in the other language writes (a file, a table in a database) runs with <kbd>F6</kbd> once that one is done.</li>
+    <li>R's inline code in the text (<code>`r nrow(d)`</code>) doesn't run from the editor; it shows in the preview.</li>
+    </ul>
+
+    <h2 id="sql">SQL chunks</h2>
+    <p>A <code>{sql}</code> chunk runs as knitr runs it: in R when the document has R chunks, and in Python when it has only Python ones, with DuckDB over the session's data frames, as a <code>.sql</code> file does (<a href="sql.html">SQL</a>). <code>output.var</code> names the result, in the header or as <code>--| output.var: counts</code> at the top of the chunk.</p>
+    <p>A chunk that names a connection (<code>{sql connection=db}</code>, or <code>--| connection: db</code>) runs on that connection of the R session and queries its tables, never a data frame of the same name. The name is an R object that holds a DBI connection, made in an R chunk before it with <code>DBI::dbConnect()</code>. A connection set for every chunk with <code>knitr::opts_chunk$set(connection = …)</code> isn't read: name it on the chunk.</p>
+    <p>To render, knitr needs a connection on every <code>{sql}</code> chunk: one that queries the session's data frames runs in Corral and stops the render. For a document that renders, make the connection in an R chunk and name it on each SQL chunk:</p>
+    <pre><code>```{r}
+con &lt;- DBI::dbConnect(duckdb::duckdb())
+duckdb::duckdb_register(con, "sales", sales)
+```
+
+```{sql connection=con, output.var="by_region"}
+SELECT region, sum(amount) AS total FROM sales GROUP BY region
+```</code></pre>
+
+    <h2 id="preview">Quarto's preview</h2>
+    <p>"Quarto: preview the document in the editor" in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>), or "Corral: Quarto preview" in the editor's own palette, opens the document rendered in the browser, and Quarto renders it again each time you save. From a terminal, or for your agent:</p>
+    <pre><code><span class="p">$ </span>corral preview analysis/report.qmd
+<span class="p">$ </span>corral preview --stop</code></pre>
+    <ul>
+    <li>Quarto runs in a tab of the workspace named <code>quarto</code>, behind the layout, where its messages and errors show. When a render fails, look there.</li>
+    <li>One preview runs per workspace. Previewing the same document again brings the browser back; another document takes its place.</li>
+    <li>"Quarto: stop the preview", <code>corral preview --stop</code> or closing Corral (<kbd>ctrl+b</kbd> <kbd>shift+q</kbd>) stops it.</li>
+    <li>It previews <code>.qmd</code>, <code>.Rmd</code>, <code>.md</code> and <code>.ipynb</code> files. Outside herdr, <code>corral preview</code> runs in the terminal you are in.</li>
+    <li>The browser is the one Mirador opens in, as an app window when it is Chromium-based (<code>CORRAL_BROWSER</code> picks another, see <a href="config.html#environment-variables">Configuration</a>).</li>
+    </ul>
+
+    <h2 id="engines">The R and Python a render uses</h2>
+    <p>A document with R code renders with knitr, in the R the console runs (the version you chose with rig, passed to Quarto as <code>QUARTO_R</code> unless you set it yourself). Its Python chunks, if any, run through reticulate and share objects with R, which Corral's two consoles don't: running such a document chunk by chunk and rendering it can give different results.</p>
+    <p>A document whose code is only Python renders with Jupyter, in the console's Python with the console's packages (your project's, through uv), plus what Quarto needs to run Python: nbclient, ipykernel and pyyaml. uv brings them the first time, from PyPI (<a href="security.html#net-document-preview">Security model</a>); with the <a href="profiles.html#sensitive">sensitive profile</a> it doesn't connect, and the <code>quarto</code> tab says what is missing. With <code>python_console</code> set to a command of yours, Quarto uses the Python it finds.</p>
+    <p>Jupyter runs only the Python chunks: a <code>{sql}</code> chunk shows as code in the rendered document, without its result. In a Python document that renders, run the query in a Python chunk (<code>duckdb.sql("…").df()</code>).</p>
+
+    <h2 id="agents">Reports from your agent</h2>
+    <p>Ask your agent for a report and Corral's skill has it write a Quarto document in the project, run each chunk's code in the session with <code>corral eval</code> as it writes it, so you see the objects and plots as they appear, and then show the document with <code>corral preview</code>. If Quarto isn't installed, it says so and leaves the <code>.qmd</code>.</p>
+
+    <h2 id="needs">What it needs</h2>
+    <ul>
+    <li>Running chunks needs the consoles, and for <code>{sql}</code> chunks the duckdb and DBI packages in R, which the installer brings, or the Python console's duckdb (<a href="sql.html#needs">SQL</a>).</li>
+    <li>The preview needs Quarto, which Corral doesn't install: <a href="https://quarto.org/docs/get-started/">quarto.org</a> has it for Linux, macOS and Windows. <code>corral doctor</code> says whether it is there.</li>
+    <li>Rendering R needs the knitr and rmarkdown packages in the console's R: <code>install.packages(c("knitr", "rmarkdown"))</code>.</li>
+    </ul>
+
+    <h2 id="limits">What Corral leaves to Quarto</h2>
+    <ul>
+    <li>Rendering to a file, other formats (PDF, Word, slides) and projects (websites, books): run <code>quarto render</code> or <code>quarto preview</code> in a terminal, for example the terminal tab next to the layout.</li>
+    <li>Notebooks: <code>corral preview</code> renders an <code>.ipynb</code>, but the editor shows it as JSON and doesn't run its cells. A <code>.qmd</code> is the document to work on in Corral; <code>quarto convert</code> turns one into the other.</li>
+    </ul>
+
+    <nav class="pager" aria-label="Pages"></nav>
+  </main>
+
+  <aside class="toc" aria-label="On this page"></aside>
+</div>
+
+<footer class="foot">
+  <span>Corral · R, Python and SQL</span>
+  <span><a href="../">Home</a><a href="install.html">Install</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a></span>
+</footer>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>

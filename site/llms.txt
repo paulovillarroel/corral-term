@@ -25,6 +25,7 @@ Start with Concepts: it names every part of Corral, how the parts relate and whi
 - [The script editor](https://corral-term.dev/docs/editor.html)
 - [Consoles: R and Python](https://corral-term.dev/docs/consoles.html)
 - [SQL](https://corral-term.dev/docs/sql.html)
+- [Quarto and R Markdown](https://corral-term.dev/docs/quarto.html)
 - [Variables and tables](https://corral-term.dev/docs/data.html)
 - [Plots and Mirador](https://corral-term.dev/docs/plots.html)
 - [Keyboard shortcuts](https://corral-term.dev/docs/keys.html)
