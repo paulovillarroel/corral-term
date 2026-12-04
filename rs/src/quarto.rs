@@ -234,10 +234,11 @@ fn kernel_language(nb: &Value) -> String {
 }
 
 /// The code Quarto may run when it renders `file`, each chunk with its engine: a .qmd's
-/// or .Rmd's chunks and R's inline code; nothing of a .md, which Quarto only converts
-/// (its markdown engine claims every .md); a notebook's code cells. Quarto runs those
-/// only when the notebook, its folder or its project asks for it (execute: enabled:
-/// true, in YAML that can say it many ways), so Corral judges them always.
+/// or .Rmd's chunks and inline code; nothing of a .md, which Quarto only converts (its
+/// markdown engine claims every .md); a notebook's code cells and the inline code of its
+/// language in its text cells (`{python} x`). Quarto runs those only when the notebook,
+/// its folder or its project asks for it (execute: enabled: true, in YAML that can say
+/// it many ways), so Corral judges them always.
 fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
     match file.extension().and_then(|e| e.to_str()) {
         Some("md") => Vec::new(),
@@ -248,12 +249,41 @@ fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
 
 fn notebook_code(text: &str) -> Vec<(String, String)> {
     let nb = crate::json::parse(text).unwrap_or(Value::Null);
-    let source = |c: &Value| match c.get("source") {
-        Value::Arr(lines) => lines.iter().filter_map(|l| l.str()).collect::<String>(),
-        other => other.str().unwrap_or("").to_string(),
-    };
     let lang = kernel_language(&nb);
-    nb.get("cells").arr().iter().filter(|c| c.get("cell_type").str() == Some("code")).map(|c| (lang.clone(), source(c))).collect()
+    let mut out = Vec::new();
+    for cell in nb.get("cells").arr() {
+        match cell.get("cell_type").str() {
+            Some("code") => out.push((lang.clone(), cell_source(cell))),
+            Some("markdown") => {
+                let mut inline = Vec::new();
+                for line in cell_source(cell).lines() {
+                    crate::risk::inline_code(line, &mut inline);
+                }
+                out.extend(inline.into_iter().filter(|(e, _)| *e == lang));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a save changed that Quarto renders: a notebook's cells as written, without the
+/// outputs Quarto writes back into the notebook each time it runs it; any other
+/// document's text.
+fn written(file: &Path, text: &str) -> String {
+    if file.extension().is_none_or(|e| e != "ipynb") {
+        return text.to_string();
+    }
+    let nb = crate::json::parse(text).unwrap_or(Value::Null);
+    nb.get("cells").arr().iter().map(|c| format!("{}\0{}", c.get("cell_type").str().unwrap_or(""), cell_source(c))).collect::<Vec<_>>().join("\0\0")
+}
+
+/// A notebook cell's text, kept as one string or as a list of lines.
+fn cell_source(cell: &Value) -> String {
+    match cell.get("source") {
+        Value::Arr(lines) => lines.iter().filter_map(|l| l.str()).collect(),
+        other => other.str().unwrap_or("").to_string(),
+    }
 }
 
 /// Each chunk with the imports of the Python chunks before it, which it runs after.
@@ -337,48 +367,59 @@ fn once(reasons: impl Iterator<Item = String>) -> Vec<String> {
 /// An agent starting a preview has Quarto run the document's code, so its rules apply
 /// as to `corral eval`: on runs it, off refuses, balanced asks only about what is high
 /// risk, and ask (or a sensitive project) always asks. When they don't let it run, it
-/// says why and exits as `corral eval` does (3); nothing started.
+/// says why and exits as `corral eval` does (3); nothing started. The popup can wait
+/// minutes: when the document or a script it runs changed meanwhile, it asks again.
 fn agent_may_preview(file: &Path) {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let chunks = runs(file, &text);
-    if chunks.is_empty() {
-        return; // Quarto runs none of it
-    }
     let dir = folder_of(file);
-    let access = access_for(&dir);
-    let code = shown_chunks(chunks.iter());
-    let why = once(with_imports(chunks.clone()).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir)));
-    match access {
-        "on" => return audit("allowed", file, access, &code, &[], false, false, None),
-        "balanced" if why.is_empty() => return audit("allowed", file, access, &code, &[], false, false, None),
-        "off" => {
-            audit("blocked", file, access, &code, &[], false, false, None);
-            println!("{}", tr("[corral] agents can't run code here (corral config agents off), and Quarto's preview runs the document's code: it didn't start. Ask the user to preview it from the palette.",
-                              "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y la vista previa de Quarto ejecuta el código del documento: no partió. Pídele al usuario que la abra desde la paleta."));
-            std::process::exit(3);
+    // Why a document asks, and the scripts it runs as they are.
+    let judge = |text: &str| crate::risk::with_scripts_read(|| once(with_imports(runs(file, text)).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir))));
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let chunks = runs(file, &text);
+        if chunks.is_empty() {
+            return; // Quarto runs none of it
         }
-        _ => {}
-    }
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false) {
-        Ok(crate::eval::Approval::Refused(note)) => {
-            audit("refused", file, access, &code, &why, true, false, note.as_deref());
-            match &note {
-                Some(n) => {
-                    println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. They said why; take it into account:",
-                                      "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. Dijo por qué; tenlo en cuenta:"));
-                    println!("[corral] \"{n}\"");
-                }
-                None => println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. Don't preview it again unless they ask for it.",
-                                          "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. No la vuelvas a pedir salvo que te lo pida.")),
+        let access = access_for(&dir);
+        let code = shown_chunks(chunks.iter());
+        let (why, scripts) = judge(&text);
+        match access {
+            "on" => return audit("allowed", file, access, &code, &[], false, false, None),
+            "balanced" if why.is_empty() => return audit("allowed", file, access, &code, &[], false, false, None),
+            "off" => {
+                audit("blocked", file, access, &code, &[], false, false, None);
+                println!("{}", tr("[corral] agents can't run code here (corral config agents off), and Quarto's preview runs the document's code: it didn't start. Ask the user to preview it from the palette.",
+                                  "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y la vista previa de Quarto ejecuta el código del documento: no partió. Pídele al usuario que la abra desde la paleta."));
+                std::process::exit(3);
             }
-            std::process::exit(3);
+            _ => {}
         }
-        Ok(_) => audit("allowed", file, access, &code, &why, true, false, None),
-        Err(e) => {
-            audit("not approved", file, access, &code, &why, true, false, None);
-            println!("[corral] {e}");
-            std::process::exit(3);
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false) {
+            Ok(crate::eval::Approval::Refused(note)) => {
+                audit("refused", file, access, &code, &why, true, false, note.as_deref());
+                match &note {
+                    Some(n) => {
+                        println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. They said why; take it into account:",
+                                          "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. Dijo por qué; tenlo en cuenta:"));
+                        println!("[corral] \"{n}\"");
+                    }
+                    None => println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. Don't preview it again unless they ask for it.",
+                                              "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. No la vuelvas a pedir salvo que te lo pida.")),
+                }
+                std::process::exit(3);
+            }
+            Ok(_) => {
+                let now = std::fs::read_to_string(file).unwrap_or_default();
+                if now == text && judge(&now).1 == scripts {
+                    return audit("allowed", file, access, &code, &why, true, false, None);
+                }
+                audit("allowed", file, access, &code, &why, true, false, Some("changed while the popup waited: asked again"));
+            }
+            Err(e) => {
+                audit("not approved", file, access, &code, &why, true, false, None);
+                println!("[corral] {e}");
+                std::process::exit(3);
+            }
         }
     }
 }
@@ -481,8 +522,10 @@ fn stamp(file: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
 }
 
 /// Watch the document while Quarto previews it, and after each save the gate allows,
-/// have Quarto render it again. `seen`: the file as it was when the gate read it.
-fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::SystemTime>, u64)>, url: Arc<Mutex<Option<String>>>) {
+/// have Quarto render it again. `seen`: the file as it was when the gate read it;
+/// `rendered`: what of it Quarto rendered last (written).
+fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::SystemTime>, u64)>, mut rendered: String, url: Arc<Mutex<Option<String>>>) {
+    let notebook = file.extension().is_some_and(|e| e == "ipynb");
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let now = stamp(&file);
@@ -496,6 +539,12 @@ fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::Syst
         }
         seen = now;
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        // Quarto writes a notebook it runs back with the outputs: that isn't a save, and
+        // rendering it would write it again.
+        let changed = written(&file, &text);
+        if notebook && changed == rendered {
+            continue;
+        }
         if let Err(said) = gate.allows(&text) {
             println!("\n{said}");
             continue;
@@ -507,12 +556,14 @@ fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::Syst
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        // The popup can wait minutes: render only what the gate read, and judge a newer
-        // save first.
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+        // The popup can wait minutes: render only what the gate read, still allowed with
+        // the scripts it runs as they are now; anything newer is judged first.
+        let same = std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str());
+        if !same || gate.new_code(&text, access_for(&gate.dir)).is_some() {
             seen = None;
             continue;
         }
+        rendered = changed;
         if let Err(e) = render_again(&address) {
             println!("\n{}", trf!("Corral: couldn't ask Quarto to render again ({e}); stop the preview and start it again",
                                   "Corral: no pude pedirle a Quarto que renderice de nuevo ({e}); detén la vista previa y vuelve a iniciarla"));
@@ -594,8 +645,8 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
     // Quarto renders again only when Corral asks, after each save your rules let run.
     let address: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     {
-        let (file, gate, address) = (file.clone(), Gate::new(&file, &text), address.clone());
-        std::thread::spawn(move || watch(file, gate, seen, address));
+        let (file, gate, rendered, address) = (file.clone(), Gate::new(&file, &text), written(&file, &text), address.clone());
+        std::thread::spawn(move || watch(file, gate, seen, rendered, address));
     }
     let mut opened = false;
     if let Some(err) = child.stderr.take() {
@@ -725,11 +776,26 @@ mod tests {
         let nb = |raw: &str| format!(r#"{{"metadata": {{"kernelspec": {{"language": "python"}}}}, "cells": [
             {{"cell_type": "raw", "source": ["---\n", "{raw}\n", "---\n"]}},
             {{"cell_type": "code", "source": ["import os\n", "x = 1\n"]}},
-            {{"cell_type": "markdown", "source": "text"}}]}}"#);
+            {{"cell_type": "markdown", "source": "Next is `{{python}} x + 1`, not `{{r}} y`."}}]}}"#);
+        // Its text cells' inline code in its language runs too.
+        let both = [("python".to_string(), "import os\nx = 1\n".to_string()), ("python".to_string(), "x + 1\n".to_string())];
         for raw in ["title: A", "execute:\n  enabled: true # always", "execute: {enabled: true}"] {
-            let cells = runs(Path::new("a.ipynb"), &nb(raw));
-            assert_eq!(cells, [("python".to_string(), "import os\nx = 1\n".to_string())], "{raw}");
+            assert_eq!(runs(Path::new("a.ipynb"), &nb(raw)), both, "{raw}");
         }
+        // A document's inline code, in each language.
+        assert_eq!(runs(Path::new("a.qmd"), "Rows `r nrow(d)`, status `{python} s`, `{r}\tn`.\n"),
+                   [("r".to_string(), "nrow(d)\nn\n".to_string()), ("python".to_string(), "s\n".to_string())]);
+    }
+
+    #[test]
+    fn quartos_outputs_written_back_into_a_notebook_are_not_a_save() {
+        let nb = |code: &str, outputs: &str| format!(r#"{{"metadata": {{}}, "cells": [
+            {{"cell_type": "code", "execution_count": 3, "metadata": {{}}, "outputs": [{outputs}], "source": ["{code}"]}}]}}"#);
+        let before = written(Path::new("a.ipynb"), &nb("x = 1", ""));
+        assert_eq!(written(Path::new("a.ipynb"), &nb("x = 1", r#"{"output_type": "stream", "text": "1"}"#)), before);
+        assert_ne!(written(Path::new("a.ipynb"), &nb("x = 2", "")), before);
+        // Another document's text is what it is.
+        assert_eq!(written(Path::new("a.qmd"), "x"), "x");
     }
 
     #[test]
