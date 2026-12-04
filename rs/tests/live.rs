@@ -790,6 +790,10 @@ fn a_quarto_document_runs_chunk_by_chunk() {
     live.wait_screen(&pane, &["Text before the chunks."]);
 
     let r = |code: &str| live.eval(&[code]).1;
+    // The document's own DuckDB connection: R's duckdb 2 asks in an interactive R whether
+    // to create ~/.duckdb when it isn't there (a new machine, CI), and the console would
+    // wait for the answer. A folder of the session's, as a person can set.
+    r("options(duckdb.home = file.path(tempdir(), 'duckdb'))");
     let key = |k: &str| live.run("herdr", &["pane", "send-keys", &pane, k]);
     let until = |what: &str, code: &str| {
         let end = Instant::now() + Duration::from_secs(30);
