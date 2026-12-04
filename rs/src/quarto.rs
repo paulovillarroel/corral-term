@@ -9,14 +9,23 @@
 //! A document with Python chunks and no R ones renders with the Python and packages of
 //! Corral's Python console, plus what Quarto needs to run them (nbclient, ipykernel, pyyaml),
 //! through uv as the console does; one with R chunks, with the R the console runs.
+//!
+//! Rendering runs the document's code, so your security profile applies to it as to
+//! `corral eval`: an agent starting a preview waits for your approval when its rules say
+//! so, and Quarto renders again only what they let run. Quarto doesn't watch the file
+//! (--no-watch-inputs); `_preview` does, and after each save whose new code nothing asks
+//! about, or that you approved, asks Quarto to render (its /quarto-render/ address).
 
 use crate::i18n::tr;
 use crate::json::{obj, Value};
 use crate::{env, herdr};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The label of the tab the preview runs in.
 const TAB: &str = "quarto";
@@ -108,10 +117,19 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     if !file.is_file() {
         return Err(trf!("{shown} doesn't exist (save it first)", "{shown} no existe (guárdalo primero)"));
     }
+    // An agent's preview runs the document's code: its rules decide first (it exits when
+    // they don't let it run). Yours, from the palette, the editor or your terminal, runs.
+    let agent = crate::theme::agent_caller();
     // Outside herdr there is no tab to put it in: it runs here.
-    let Some(ws) = ws.filter(|_| in_herdr()) else { return run(&file) };
+    let Some(ws) = ws.filter(|_| in_herdr()) else {
+        if agent {
+            agent_may_preview(&file);
+        }
+        return run(&file);
+    };
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some((tab, entry)) = running(&ws)? {
+    let old = running(&ws)?;
+    if let Some((_, entry)) = &old {
         if entry.get("file").str() == Some(shown.as_str()) {
             // The same document: its preview is there, in the browser again.
             match entry.get("url").str() {
@@ -124,9 +142,14 @@ pub fn preview(args: &[String]) -> Result<(), String> {
             }
             return Ok(());
         }
-        // Another document: one preview per workspace. A tab that doesn't close stays its
-        // workspace's preview, and says why.
-        herdr::cli(&["tab", "close", &tab])?;
+    }
+    if agent {
+        agent_may_preview(&file);
+    }
+    // Another document: one preview per workspace. A tab that doesn't close stays its
+    // workspace's preview, and says why.
+    if let Some((tab, _)) = &old {
+        herdr::cli(&["tab", "close", tab])?;
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(env::home);
     let made = herdr::cli(&["tab", "create", "--workspace", &ws, "--label", TAB, "--cwd", &dir.to_string_lossy(), "--no-focus"])?;
@@ -197,13 +220,316 @@ fn update_mine(change: impl FnOnce(&mut Value, &str)) {
 /// The languages of a document's code: (R, Python). A notebook's is its kernel's.
 pub fn languages(file: &Path, text: &str) -> (bool, bool) {
     if file.extension().is_some_and(|e| e == "ipynb") {
-        let nb = crate::json::parse(text).unwrap_or(Value::Null);
-        let lang = nb.get("metadata").get("kernelspec").get("language").str()
-            .or_else(|| nb.get("metadata").get("language_info").get("name").str()).unwrap_or("python").to_ascii_lowercase();
+        let lang = kernel_language(&crate::json::parse(text).unwrap_or(Value::Null));
         return (lang == "r", lang == "python");
     }
     let chunks = crate::risk::document_code(text);
     (chunks.iter().any(|(e, _)| e == "r"), chunks.iter().any(|(e, _)| e == "python"))
+}
+
+/// A notebook's kernel language, lowercase (python when it doesn't say).
+fn kernel_language(nb: &Value) -> String {
+    nb.get("metadata").get("kernelspec").get("language").str()
+        .or_else(|| nb.get("metadata").get("language_info").get("name").str()).unwrap_or("python").to_ascii_lowercase()
+}
+
+/// The code Quarto runs when it renders `file`, each chunk with its engine: a .qmd's or
+/// .Rmd's chunks and R's inline code; nothing of a .md, which Quarto only converts; a
+/// notebook's code cells only when it asks for them to run (execute: enabled: true),
+/// since Quarto renders a notebook with the outputs it already has.
+fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
+    match file.extension().and_then(|e| e.to_str()) {
+        Some("md") => Vec::new(),
+        Some("ipynb") => notebook_code(text),
+        _ => crate::risk::document_code(text),
+    }
+}
+
+fn notebook_code(text: &str) -> Vec<(String, String)> {
+    let nb = crate::json::parse(text).unwrap_or(Value::Null);
+    let source = |c: &Value| match c.get("source") {
+        Value::Arr(lines) => lines.iter().filter_map(|l| l.str()).collect::<String>(),
+        other => other.str().unwrap_or("").to_string(),
+    };
+    let cells = nb.get("cells").arr();
+    let executes = cells.iter().any(|c| c.get("cell_type").str() == Some("raw")
+        && source(c).lines().any(|l| l.trim().strip_prefix("enabled:").is_some_and(|v| v.trim() == "true")));
+    if !executes {
+        return Vec::new();
+    }
+    let lang = kernel_language(&nb);
+    cells.iter().filter(|c| c.get("cell_type").str() == Some("code")).map(|c| (lang.clone(), source(c))).collect()
+}
+
+/// The folder a document renders in: its own.
+fn folder_of(file: &Path) -> PathBuf {
+    file.parent().map(Path::to_path_buf).unwrap_or_else(env::home)
+}
+
+/// Who approves code run for a document in `dir`, by the settings and that folder's
+/// project profile: on, balanced, ask or off; a sensitive project always asks.
+fn access_for(dir: &Path) -> &'static str {
+    let rules = crate::profile::folder_rules(dir);
+    if rules.sensitive && rules.access != "off" { "ask" } else { rules.access }
+}
+
+/// What in a chunk is high risk, by the balanced profile, run from the document's folder
+/// (where the scripts it runs are found). No file counts as there before: a render
+/// writes its outputs again each time.
+fn asking(engine: &str, code: &str, dir: &Path) -> Vec<String> {
+    let place = crate::risk::Place { folder: Some(dir), since: None };
+    crate::risk::chunk_reasons(engine, code, place).into_iter().filter(|r| r.asks).map(|r| r.text).collect()
+}
+
+/// Chunks as the approval popup and the audit log show them: each in its fence.
+fn shown_chunks<'a>(chunks: impl Iterator<Item = &'a (String, String)>) -> String {
+    chunks.map(|(e, c)| format!("```{{{e}}}\n{}\n```", c.trim_end())).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The language the popup names: Python for a document with Python and no R.
+fn popup_lang(chunks: &[(String, String)]) -> &'static str {
+    let has = |l: &str| chunks.iter().any(|(e, _)| e == l);
+    if has("python") && !has("r") { "python" } else { "r" }
+}
+
+/// One audit line for a preview: what Quarto may run, and how it came to (decision:
+/// allowed, refused, not approved, blocked). `changed`: a change to a running preview,
+/// whose author Corral can't tell, so no agent pane.
+#[allow(clippy::too_many_arguments)]
+fn audit(decision: &str, file: &Path, access: &str, code: &str, why: &[String], asked: bool, changed: bool, note: Option<&str>) {
+    let pane = if changed { Value::Null } else { std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null) };
+    let mut e = obj(vec![
+        ("decision", decision.into()),
+        ("lang", "preview".into()),
+        ("agent_pane", pane),
+        ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
+        ("access", access.into()),
+        ("file", file.display().to_string().into()),
+        ("code", code.into()),
+    ]);
+    if !why.is_empty() {
+        e.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
+    if asked {
+        e.set("asked", true.into());
+    }
+    if changed {
+        e.set("changed", true.into());
+    }
+    if let Some(n) = note {
+        e.set("note", n.into());
+    }
+    crate::audit::record(e);
+}
+
+/// Each reason once, in the order found.
+fn once(reasons: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in reasons {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// An agent starting a preview has Quarto run the document's code, so its rules apply
+/// as to `corral eval`: on runs it, off refuses, balanced asks only about what is high
+/// risk, and ask (or a sensitive project) always asks. When they don't let it run, it
+/// says why and exits as `corral eval` does (3); nothing started.
+fn agent_may_preview(file: &Path) {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let chunks = runs(file, &text);
+    if chunks.is_empty() {
+        return; // Quarto runs none of it
+    }
+    let dir = folder_of(file);
+    let access = access_for(&dir);
+    let code = shown_chunks(chunks.iter());
+    let why = once(chunks.iter().flat_map(|(e, c)| asking(e, c, &dir)));
+    match access {
+        "on" => return audit("allowed", file, access, &code, &[], false, false, None),
+        "balanced" if why.is_empty() => return audit("allowed", file, access, &code, &[], false, false, None),
+        "off" => {
+            audit("blocked", file, access, &code, &[], false, false, None);
+            println!("{}", tr("[corral] agents can't run code here (corral config agents off), and Quarto's preview runs the document's code: it didn't start. Ask the user to preview it from the palette.",
+                              "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y la vista previa de Quarto ejecuta el código del documento: no partió. Pídele al usuario que la abra desde la paleta."));
+            std::process::exit(3);
+        }
+        _ => {}
+    }
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false) {
+        Ok(crate::eval::Approval::Refused(note)) => {
+            audit("refused", file, access, &code, &why, true, false, note.as_deref());
+            match &note {
+                Some(n) => {
+                    println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. They said why; take it into account:",
+                                      "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. Dijo por qué; tenlo en cuenta:"));
+                    println!("[corral] \"{n}\"");
+                }
+                None => println!("{}", tr("[corral] the user refused to let Quarto run this document's code: the preview didn't start. Don't preview it again unless they ask for it.",
+                                          "[corral] el usuario no dejó que Quarto ejecutara el código de este documento: la vista previa no partió. No la vuelvas a pedir salvo que te lo pida.")),
+            }
+            std::process::exit(3);
+        }
+        Ok(_) => audit("allowed", file, access, &code, &why, true, false, None),
+        Err(e) => {
+            audit("not approved", file, access, &code, &why, true, false, None);
+            println!("[corral] {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// What Quarto's preview may render without asking, while it runs: each chunk as it was
+/// when the preview started (you started it, or approved it for the agent that did) or
+/// as you approved it since, keyed with what the profile found in it then, so a script
+/// it runs that changes is judged again.
+struct Gate {
+    file: PathBuf,
+    dir: PathBuf,
+    accepted: HashSet<String>,
+    /// The chunks you refused last, not asked about again while they stay as they are.
+    refused: Option<Vec<String>>,
+}
+
+impl Gate {
+    fn new(file: &Path, text: &str) -> Gate {
+        let mut gate = Gate { file: file.to_path_buf(), dir: folder_of(file), accepted: HashSet::new(), refused: None };
+        for (e, c) in runs(file, text) {
+            let (key, _) = gate.key(&e, &c);
+            gate.accepted.insert(key);
+        }
+        gate
+    }
+
+    fn key(&self, engine: &str, code: &str) -> (String, Vec<String>) {
+        let asks = asking(engine, code, &self.dir);
+        (format!("{engine}\0{code}\0{}", asks.join("\0")), asks)
+    }
+
+    /// Whether Quarto may render the document as `text` has it: yes when none of its new
+    /// code is high risk, or you approved it in the popup; otherwise what to say in the tab.
+    /// With your rules on `on`, nothing asks.
+    fn allows(&mut self, text: &str) -> Result<(), String> {
+        let access = access_for(&self.dir);
+        let Some(New { keys, why, chunks: new }) = self.new_code(text, access) else { return Ok(()) };
+        let name = self.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if self.refused.as_ref() == Some(&keys) {
+            return Err(trf!("Corral: not rendered, {name} still has the code you refused; change it, or stop the preview and start it again",
+                            "Corral: no se renderizó, {name} sigue con el código que rechazaste; cámbialo, o detén la vista previa y vuelve a iniciarla"));
+        }
+        println!("\n{}", trf!("Corral: {name} has new code your security profile asks about ({}); Quarto renders it once you approve it in the popup",
+                              "Corral: {name} tiene código nuevo por el que pregunta tu perfil de seguridad ({}); Quarto lo renderiza cuando lo apruebes en la ventana",
+                              why.join("; ")));
+        let code = shown_chunks(new.iter());
+        match crate::eval::approve_render(&name, &code, popup_lang(&new), &why, true) {
+            Ok(crate::eval::Approval::Refused(note)) => {
+                audit("refused", &self.file, access, &code, &why, true, true, note.as_deref());
+                self.refused = Some(keys);
+                Err(tr("Corral: not rendered, you refused it; the browser keeps the last render",
+                       "Corral: no se renderizó, lo rechazaste; el navegador mantiene el último render").into())
+            }
+            Ok(_) => {
+                audit("allowed", &self.file, access, &code, &why, true, true, None);
+                self.accepted.extend(keys);
+                self.refused = None;
+                Ok(())
+            }
+            Err(e) => {
+                audit("not approved", &self.file, access, &code, &why, true, true, None);
+                Err(trf!("Corral: not rendered: {e}", "Corral: no se renderizó: {e}"))
+            }
+        }
+    }
+}
+
+/// The code in a document that asks before Quarto runs it: its chunks, their keys in the
+/// gate, and why they ask.
+struct New {
+    keys: Vec<String>,
+    why: Vec<String>,
+    chunks: Vec<(String, String)>,
+}
+
+impl Gate {
+    /// What in `text` asks: its high-risk chunks not accepted yet. Those that don't ask
+    /// are accepted on the way. None when nothing asks, as with your rules on `on`.
+    fn new_code(&mut self, text: &str, access: &str) -> Option<New> {
+        let mut new = New { keys: Vec::new(), why: Vec::new(), chunks: Vec::new() };
+        for (e, c) in runs(&self.file, text) {
+            let (key, asks) = self.key(&e, &c);
+            if access == "on" || asks.is_empty() || self.accepted.contains(&key) {
+                self.accepted.insert(key);
+            } else {
+                new.keys.push(key);
+                new.why.extend(asks);
+                new.chunks.push((e, c));
+            }
+        }
+        new.keys.sort();
+        new.why = once(new.why.into_iter());
+        (!new.chunks.is_empty()).then_some(new)
+    }
+}
+
+/// When the file was last written, and its size: what tells a save.
+fn stamp(file: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+    std::fs::metadata(file).ok().map(|m| (m.modified().ok(), m.len()))
+}
+
+/// Watch the document while Quarto previews it, and after each save the gate allows,
+/// have Quarto render it again. `seen`: the file as it was when the gate read it.
+fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::SystemTime>, u64)>, url: Arc<Mutex<Option<String>>>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = stamp(&file);
+        if now.is_none() || now == seen {
+            continue;
+        }
+        // An editor can write a file in steps: wait until it stays as it is.
+        std::thread::sleep(Duration::from_millis(200));
+        if stamp(&file) != now {
+            continue;
+        }
+        seen = now;
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        if let Err(said) = gate.allows(&text) {
+            println!("\n{said}");
+            continue;
+        }
+        // Quarto's address comes with its first render; a save before that waits for it.
+        let address = loop {
+            if let Some(u) = url.lock().ok().and_then(|u| u.clone()) {
+                break u;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        if let Err(e) = render_again(&address) {
+            println!("\n{}", trf!("Corral: couldn't ask Quarto to render again ({e}); stop the preview and start it again",
+                                  "Corral: no pude pedirle a Quarto que renderice de nuevo ({e}); detén la vista previa y vuelve a iniciarla"));
+        }
+    }
+}
+
+/// Ask Quarto's preview server to render the document again, at its /quarto-render/
+/// address (RStudio asks the same way); the browser reloads when it's done.
+fn render_again(url: &str) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let host = url.strip_prefix("http://").and_then(|r| r.split('/').next()).filter(|h| !h.is_empty())
+        .ok_or_else(|| url.to_string())?;
+    let addresses: Vec<_> = host.to_socket_addrs().map_err(|e| e.to_string())?.collect();
+    // net: local: Quarto's own preview server, on this machine
+    let mut s = addresses.iter().find_map(|a| TcpStream::connect_timeout(a, Duration::from_secs(2)).ok())
+        .ok_or_else(|| trf!("nothing answers at {host}", "nada responde en {host}"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    write!(s, "GET /quarto-render/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut head = [0u8; 64];
+    let n = s.read(&mut head).map_err(|e| e.to_string())?;
+    let head = String::from_utf8_lossy(&head[..n]);
+    let status = head.lines().next().unwrap_or("").to_string();
+    if status.split_whitespace().nth(1) == Some("200") { Ok(()) } else { Err(status) }
 }
 
 extern "C" {
@@ -246,8 +572,9 @@ fn run(file: &Path) -> Result<(), String> {
 /// on the address it prints, until it ends.
 fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String> {
     let file = file.to_path_buf();
+    let seen = stamp(&file);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(env::home);
+    let dir = folder_of(&file);
     let mut cmd = command(&file, &dir, languages(&file, &text));
     cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
@@ -256,6 +583,12 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
     // SAFETY: setting a signal disposition to "ignore" for this process only.
     unsafe {
         signal(SIGINT, SIG_IGN);
+    }
+    // Quarto renders again only when Corral asks, after each save your rules let run.
+    let address: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    {
+        let (file, gate, address) = (file.clone(), Gate::new(&file, &text), address.clone());
+        std::thread::spawn(move || watch(file, gate, seen, address));
     }
     let mut opened = false;
     if let Some(err) = child.stderr.take() {
@@ -268,6 +601,9 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
             if !opened {
                 if let Some(url) = browse_url(&String::from_utf8_lossy(&line)) {
                     opened = true;
+                    if let Ok(mut a) = address.lock() {
+                        *a = Some(url.clone());
+                    }
                     update_mine(|all, ws| {
                         let mut entry = all.get(ws).clone();
                         entry.set("url", url.as_str().into());
@@ -303,7 +639,8 @@ fn command(file: &Path, dir: &Path, (r, python): (bool, bool)) -> Command {
     } else {
         Command::new("quarto")
     };
-    c.arg("preview").arg(file).arg("--no-browser");
+    // Corral watches the file, and has Quarto render after a save your rules let run.
+    c.arg("preview").arg(file).arg("--no-browser").arg("--no-watch-inputs");
     // The R the console runs (one chosen with rig), unless you named Quarto's own.
     if std::env::var_os("QUARTO_R").is_none() {
         if let Some(rscript) = crate::versions::rscript() {
@@ -367,6 +704,45 @@ mod tests {
         let nb = Path::new("a.ipynb");
         assert_eq!(languages(nb, r#"{"metadata": {"kernelspec": {"language": "python"}}}"#), (false, true));
         assert_eq!(languages(nb, r#"{"metadata": {"kernelspec": {"language": "R"}}}"#), (true, false));
+    }
+
+    #[test]
+    fn quarto_runs_a_documents_chunks_not_a_markdown_files_or_a_notebooks_by_default() {
+        let doc = "```{r}\nx <- 1\n```\nThe mean is `r mean(x)`.\n```{python}\ny = 2\n```\n";
+        let engines = |f: &str, t: &str| runs(Path::new(f), t).into_iter().map(|(e, _)| e).collect::<Vec<_>>();
+        assert_eq!(engines("a.qmd", doc), ["r", "python", "r"]);
+        assert_eq!(engines("a.Rmd", doc), ["r", "python", "r"]);
+        assert!(engines("notes.md", doc).is_empty());
+        let nb = |raw: &str| format!(r#"{{"metadata": {{"kernelspec": {{"language": "python"}}}}, "cells": [
+            {{"cell_type": "raw", "source": ["---\n", "{raw}\n", "---\n"]}},
+            {{"cell_type": "code", "source": ["import os\n", "x = 1\n"]}},
+            {{"cell_type": "markdown", "source": "text"}}]}}"#);
+        assert!(runs(Path::new("a.ipynb"), &nb("title: A")).is_empty());
+        let cells = runs(Path::new("a.ipynb"), &nb("execute:\n  enabled: true"));
+        assert_eq!(cells, [("python".to_string(), "import os\nx = 1\n".to_string())]);
+    }
+
+    #[test]
+    fn a_running_preview_asks_only_about_new_high_risk_code() {
+        let file = Path::new("/nowhere/report.qmd");
+        let start = "# Report\n\n```{r}\nd <- read.csv('data.csv')\nsummary(d)\n```\n";
+        let mut gate = Gate::new(file, start);
+        // Text, and code that only analyses: Quarto renders them.
+        assert!(gate.new_code(&start.replace("Report", "Sales"), "balanced").is_none());
+        let more = format!("{start}\n```{{r}}\nplot(d)\n```\n");
+        assert!(gate.new_code(&more, "balanced").is_none());
+        // A chunk that reaches the network asks, every time until it is approved.
+        let risky = format!("{more}\n```{{r}}\ndownload.file('https://example.com/x.csv', 'x.csv')\n```\n");
+        let new = gate.new_code(&risky, "balanced").expect("the download should ask");
+        assert!(new.why.iter().any(|w| w.contains("download.file")), "{:?}", new.why);
+        assert_eq!(new.chunks.len(), 1);
+        assert!(gate.new_code(&risky, "balanced").is_some());
+        // Approved, it renders again without asking; changed, it asks again.
+        gate.accepted.extend(new.keys);
+        assert!(gate.new_code(&risky, "balanced").is_none());
+        assert!(gate.new_code(&risky.replace("x.csv'", "y.csv'"), "balanced").is_some());
+        // With your rules on `on`, nothing asks.
+        assert!(gate.new_code(&risky.replace("example.com", "example.org"), "on").is_none());
     }
 
     #[test]
