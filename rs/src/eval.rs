@@ -514,7 +514,7 @@ fn restricted_report(sdir: &Path, since: SystemTime, output: &str, result: &Valu
 /// Requests and their results older than a day go away; the audit log keeps the
 /// record. `last-plots.json` stays: `--replace` reads it.
 fn remove_old_requests(edir: &Path) {
-    for ext in ["R", "py", "out", "deadline", "decision", "shown"] {
+    for ext in ["R", "py", "out", "deadline", "decision", "shown", "waiting"] {
         env::remove_old(edir, ext, 86400);
     }
     let keep = edir.join("last-plots.json");
