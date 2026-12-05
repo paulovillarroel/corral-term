@@ -779,7 +779,7 @@ fn format_name(to: &str) -> bool {
 
 /// `corral render [FILE] [--to FORMAT] [--popup]`: the finished document, written by
 /// Quarto where it says (next to the document, or the project's output folder), in the
-/// formats it names or in FORMAT. It runs here, with Quarto's messages and its exit code;
+/// formats it names or in FORMAT. It runs here, with Quarto's messages, failing when it fails;
 /// with --popup, as the palette and the editor run it, in a popup over herdr. An agent's
 /// render runs the document's code, so its rules decide first, as for a preview.
 pub fn render(args: &[String]) -> Result<(), String> {
@@ -842,7 +842,7 @@ pub fn render_popup(_args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Quarto's render of `file`, here: its messages as they come and its exit status. With
+/// Quarto's render of `file`, here: its messages as they come, and Err when it fails. With
 /// `kept` (the agent's output rule that keeps results from it), only where the finished
 /// document went, or that it failed.
 fn render_here(file: &Path, to: Option<&str>, kept: Option<&str>) -> Result<(), String> {
