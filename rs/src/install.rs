@@ -3410,7 +3410,7 @@ pub fn cmd_update_check() -> Result<(), String> {
             ("title", title.as_str().into()),
             ("body", body.as_str().into()),
         ]));
-        let desktop = crate::plots::desktop_notice(&title, &body);
+        let desktop = crate::plots::desktop_notice_shown(&title, &body, std::time::Duration::from_secs(30));
         if toast.is_ok() || desktop {
             st.set("told", latest.as_str().into());
         }
