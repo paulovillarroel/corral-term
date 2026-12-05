@@ -3410,8 +3410,12 @@ pub fn cmd_update_check() -> Result<(), String> {
             ("title", title.as_str().into()),
             ("body", body.as_str().into()),
         ]));
-        let desktop = crate::plots::desktop_notice_shown(&title, &body, std::time::Duration::from_secs(30));
-        if toast.is_ok() || desktop {
+        // Recorded before the desktop's wait, so a check stopped there doesn't tell it again.
+        if toast.is_ok() {
+            st.set("told", latest.as_str().into());
+            env::write_json(&path, &st);
+        }
+        if crate::plots::desktop_notice_shown(&title, &body, std::time::Duration::from_secs(30)) {
             st.set("told", latest.as_str().into());
         }
     }
