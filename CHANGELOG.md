@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **A new version tells you what it brings, on your desktop.** When the daily check finds a newer Corral, your desktop shows a notification once (Windows' from WSL, macOS's, or `notify-send` on a Linux desktop), titled "Corral 0.3.12 is out · ctrl+b space → Update", with the line of its release notes that sums it up. Before, the only notice besides the foot of the variables pane was a herdr toast, and herdr's toasts are off by default, so most people never saw it; with them on, the toast now says the same. To read that line, the check makes a second request when there is a newer version, for the start of its `CHANGELOG.md` on raw.githubusercontent.com ([New versions](https://corral-term.dev/docs/install.html#new-versions)).
+
 ## 0.3.11
 
 Quarto and R Markdown documents run chunk by chunk in your consoles, preview in your browser and render to the finished file from the palette, under your security profile; Enter in the palette presses a pane's key in that pane; and under balanced, R overwriting a file from before the session asks also when it builds the path with `file.path()` or `here()`.
