@@ -1487,8 +1487,9 @@ fn a_newer_version_is_told_once_with_what_it_brings() {
     assert!(check(false).status.success());
     assert!(state().contains(r#""latest":"9.9.9""#) && !state().contains("told"), "{}", state());
 
+    // The desktop's notice alone counts (herdr's too, on macOS, whose notices aren't shown here).
     notifier(&format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n", told.display()));
-    let out = check(true);
+    let out = check(cfg!(target_os = "macos"));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(state().contains(r#""told":"9.9.9""#) && state().contains(r#""latest":"9.9.9""#), "{}", state());
     if cfg!(target_os = "linux") {
