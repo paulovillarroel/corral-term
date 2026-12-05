@@ -568,10 +568,38 @@ pub fn front_command(title: &str, wait: f64, extra: &str) -> Option<Command> {
 /// (lib/notify.ps1), macOS's, or notify-send on a Linux desktop. Started and left to
 /// finish on its own, so it never holds up the caller; nothing where there is no desktop
 /// (a server over ssh), and nothing with CORRAL_BROWSER=print, which opens no windows.
-/// True when it started one.
-pub fn desktop_notice(title: &str, body: &str) -> bool {
+pub fn desktop_notice(title: &str, body: &str) {
+    let Some(mut cmd) = notice_command(title, body) else { return };
+    if let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// desktop_notice, waited for, for a caller in the background that needs to know: true
+/// once the notifier finished without an error within `wait` (stopped after that).
+pub fn desktop_notice_shown(title: &str, body: &str, wait: Duration) -> bool {
+    let Some(mut cmd) = notice_command(title, body) else { return false };
+    let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let end = Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// The program that shows a desktop notice here, if any (see desktop_notice).
+fn notice_command(title: &str, body: &str) -> Option<Command> {
     if std::env::var("CORRAL_BROWSER").as_deref() == Ok("print") {
-        return false;
+        return None;
     }
     let windows = (std::env::var_os("WSL_DISTRO_NAME").is_some() && env::which("powershell.exe").is_some())
         .then(|| std::fs::read_to_string(env::repo().join("lib/notify.ps1")).ok()).flatten()
@@ -584,7 +612,7 @@ pub fn desktop_notice(title: &str, body: &str) -> bool {
             env::windows_env(&mut cmd);
             cmd
         });
-    let cmd = windows.or_else(|| {
+    windows.or_else(|| {
         if cfg!(target_os = "macos") {
             let mut c = Command::new("osascript");
             c.args(["-l", "JavaScript", "-e", MAC_NOTICE, title, body]);
@@ -596,13 +624,7 @@ pub fn desktop_notice(title: &str, body: &str) -> bool {
         } else {
             None
         }
-    });
-    let Some(mut cmd) = cmd else { return false };
-    let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    true
+    })
 }
 
 /// macOS's notification, with the title and the body as arguments (never in the script).
