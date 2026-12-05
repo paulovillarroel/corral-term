@@ -114,6 +114,19 @@ fn sections(changelog: &str, after: Option<&str>, upto: &str) -> Vec<(String, St
     found
 }
 
+/// The line under `version`'s heading that sums it up, as plain text for a notice: its
+/// first paragraph, without Markdown's ** and backticks. None when the section isn't in
+/// `changelog` or opens with its list.
+pub fn summary(changelog: &str, version: &str) -> Option<String> {
+    let (_, body) = sections(changelog, None, version).into_iter().next()?;
+    let lines: Vec<&str> = body.lines().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| !l.is_empty()).collect();
+    if lines.first().is_none_or(|l| l.starts_with("- ") || l.starts_with("* ") || l.starts_with('#')) {
+        return None;
+    }
+    let text = lines.join(" ").replace("**", "").replace('`', "");
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 fn changelog() -> String {
     std::fs::read_to_string(env::repo().join("CHANGELOG.md")).unwrap_or_default()
 }
@@ -478,6 +491,32 @@ mod tests {
     use super::*;
 
     const LOG: &str = "# Changelog\n\nIntro.\n\n## Unreleased\n\n- **Next.** Not yet.\n\n## 0.3.5\n\nSummary five.\n\n- **Pane.** It follows `corral profile` at once.\n- **Bars.** See [Performance](https://x/p.html).\n\n## 0.3.4\n\nSummary four.\n\n### Fixes\n\n- Faster:\n  - Parquet: 14 ms.\n  - CSV: 348 ms.\n  DuckDB closes after 30 s.\n\n## 0.3.3\n\nSummary three.\n";
+
+    #[test]
+    fn a_version_sums_itself_up_in_its_first_paragraph() {
+        assert_eq!(summary(LOG, "0.3.5").as_deref(), Some("Summary five."));
+        assert_eq!(summary(LOG, "0.3.3").as_deref(), Some("Summary three."));
+        assert_eq!(summary(LOG, "9.9.9"), None);
+        // Plain text: no Markdown, one line.
+        let log = "## 1.0.0\n\nRuns `corral render` and **more**\nover two lines.\n\n- **Item.** Text.\n";
+        assert_eq!(summary(log, "1.0.0").as_deref(), Some("Runs corral render and more over two lines."));
+        // A section that opens with its list has no summary.
+        assert_eq!(summary("## 0.1.0\n\n- MIT license.\n", "0.1.0"), None);
+    }
+
+    /// The daily check reads only the start of a version's CHANGELOG.md (32 KB): enough
+    /// for the newest section's summary, with the file cut anywhere after it.
+    #[test]
+    fn the_start_of_the_changelog_has_the_newest_summary() {
+        let log = include_str!("../../CHANGELOG.md");
+        let newest = log.lines().filter_map(|l| l.strip_prefix("## ")).find(|v| v.starts_with(|c: char| c.is_ascii_digit())).unwrap();
+        let mut cut = 32_768.min(log.len());
+        while !log.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let line = summary(&log[..cut], newest).unwrap_or_else(|| panic!("no summary for {newest}"));
+        assert!(line.len() > 40 && !line.contains('`') && !line.contains("**"), "{line}");
+    }
 
     fn text(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|r| plain(r)).collect()

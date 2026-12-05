@@ -2884,6 +2884,29 @@ fn latest_tag() -> Result<String, String> {
     })
 }
 
+/// What `tag` brings, for the notice of a newer version: the summary line of its release
+/// notes, from the CHANGELOG.md at that tag, read only to 32 KB (the newest section is at
+/// the top). None without a connection or a summary.
+fn release_summary(tag: &str) -> Option<String> {
+    // net: update-check: the start of the newer version's CHANGELOG.md, for its notice
+    let curl = env::which("curl")?;
+    let url = format!("https://raw.githubusercontent.com/{REPO}/{tag}/CHANGELOG.md");
+    let out = Command::new(curl).args(["-fsSL", "-r", "0-32767", "--max-time", "10", &url]).output().ok()?;
+    out.status.success().then_some(())?;
+    crate::news::summary(&String::from_utf8_lossy(&out.stdout), tag.trim_start_matches('v'))
+}
+
+/// `text` in at most `max` characters, cut between words with "…": herdr keeps 240 of a
+/// notice's body, and a desktop notification shows a few lines.
+fn shortened(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max - 1).collect();
+    let cut = head.rfind(' ').filter(|&i| i > max / 2).unwrap_or(head.len());
+    format!("{}…", head[..cut].trim_end_matches([' ', ',', ';', ':']))
+}
+
 /// "https://github.com/…/releases/tag/v0.1.12" → "v0.1.12".
 fn tag_of(url: &str) -> Option<String> {
     let tag = url.trim().rsplit_once("/tag/")?.1;
@@ -3377,12 +3400,18 @@ pub fn cmd_update_check() -> Result<(), String> {
     st.set("latest", latest.as_str().into());
     st.set("looked", (now_secs() as f64).into());
     if worth_telling(VERSION, &latest, st.get("told").str()) {
-        let shown = crate::herdr::call("notification.show", crate::json::obj(vec![
-            ("title", trf!("Corral {latest} is out", "Salió Corral {latest}").into()),
-            ("body", tr("corral update installs it, or Update in the palette (ctrl+b space).",
-                        "corral update la instala, o Actualizar en la paleta (ctrl+b space).").into()),
+        // How to get it, and what it brings, from its release notes when they can be read.
+        let title = trf!("Corral {latest} is out · ctrl+b space → Update", "Salió Corral {latest} · ctrl+b space → Actualizar");
+        let body = release_summary(&tag).map(|s| shortened(&s, 240))
+            .unwrap_or_else(|| tr("corral update installs it, or Update in the palette.", "corral update la instala, o Actualizar en la paleta.").into());
+        // herdr's toast reaches only those who turned its toasts on (they are off by
+        // default); the desktop's notification reaches the rest. Once per version.
+        let toast = crate::herdr::call("notification.show", crate::json::obj(vec![
+            ("title", title.as_str().into()),
+            ("body", body.as_str().into()),
         ]));
-        if shown.is_ok() {
+        let desktop = crate::plots::desktop_notice(&title, &body);
+        if toast.is_ok() || desktop {
             st.set("told", latest.as_str().into());
         }
     }
@@ -3805,6 +3834,10 @@ mod tests {
     #[test]
     fn update_reads_the_latest_tag() {
         assert_eq!(tag_of("https://github.com/paulovillarroel/corral-term/releases/tag/v0.1.12\n").as_deref(), Some("v0.1.12"));
+        // A notice's body: whole when it fits, else cut between words.
+        assert_eq!(shortened("Plots in color.", 240), "Plots in color.");
+        assert_eq!(shortened("Plots in color; a faster console and more", 30), "Plots in color; a faster…");
+        assert_eq!(shortened(&"a".repeat(50), 20), format!("{}…", "a".repeat(19)));
         assert_eq!(tag_of("https://github.com/paulovillarroel/corral-term/releases"), None);
         assert_eq!(tag_of("https://github.com/x/releases/tag/nightly"), None);
         assert_eq!(tag_of(""), None);
