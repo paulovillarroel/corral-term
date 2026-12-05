@@ -1463,32 +1463,43 @@ fn a_newer_version_is_told_once_with_what_it_brings() {
         "  *) exit 22 ;;\n",
         "esac\n")).unwrap();
     let told = live.dir.join("told");
-    std::fs::write(bin.join("notify-send"), format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n", told.display())).unwrap();
-    for f in ["curl", "notify-send"] {
-        std::fs::set_permissions(bin.join(f), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    }
-    let check = || {
+    let notifier = |script: &str| {
+        std::fs::write(bin.join("notify-send"), script).unwrap();
+        std::fs::set_permissions(bin.join("notify-send"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    std::fs::set_permissions(bin.join("curl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let check = |herdr: bool| {
         let mut c = live.command("corral");
         c.env("DISPLAY", ":99").env_remove("WAYLAND_DISPLAY").arg("_update-check");
+        if !herdr {
+            c.env("HERDR_SOCKET_PATH", live.dir.join("no-herdr.sock"));
+        }
         // macOS's notifications have no stand-in: none on the machine running the tests.
         if cfg!(target_os = "macos") {
             c.env("CORRAL_BROWSER", "print");
         }
         c.output().unwrap()
     };
-    let out = check();
+    let state = || std::fs::read_to_string(live.dir.join("state/corral/update-check.json")).unwrap().split_whitespace().collect::<String>();
+
+    // Nothing reached you (no herdr, a notifier that failed): told another day.
+    notifier("#!/bin/sh\nexit 1\n");
+    assert!(check(false).status.success());
+    assert!(state().contains(r#""latest":"9.9.9""#) && !state().contains("told"), "{}", state());
+
+    notifier(&format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n", told.display()));
+    let out = check(true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let state: String = std::fs::read_to_string(live.dir.join("state/corral/update-check.json")).unwrap().split_whitespace().collect();
-    assert!(state.contains(r#""told":"9.9.9""#) && state.contains(r#""latest":"9.9.9""#), "{state}");
+    assert!(state().contains(r#""told":"9.9.9""#) && state().contains(r#""latest":"9.9.9""#), "{}", state());
     if cfg!(target_os = "linux") {
-        wait_for(Duration::from_secs(10), "the desktop's notice", || told.exists());
-        let notice = std::fs::read_to_string(&told).unwrap();
-        assert!(notice.contains("Corral 9.9.9 is out · ctrl+b space → Update"), "{notice}");
-        assert!(notice.contains("Plots in color; and a faster console."), "{notice}");
+        let notice = || std::fs::read_to_string(&told).unwrap_or_default();
+        wait_for(Duration::from_secs(10), "the desktop's notice", || {
+            notice().contains("Corral 9.9.9 is out · ctrl+b space → Update") && notice().contains("Plots in color; and a faster console.")
+        });
         std::fs::remove_file(&told).unwrap();
     }
     // Told once: the next check finds the same version and says nothing.
-    assert!(check().status.success());
+    assert!(check(true).status.success());
     std::thread::sleep(Duration::from_secs(1));
     assert!(!told.exists(), "told twice: {}", std::fs::read_to_string(&told).unwrap_or_default());
 }
