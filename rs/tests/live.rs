@@ -1446,6 +1446,53 @@ fn a_newer_version_shows_in_the_variables_pane() {
     assert!(!live.run("corral", &["keys", "--json"]).contains("9.9.9"));
 }
 
+/// The daily check, with GitHub stood in for: a newer version is told once, to herdr and on
+/// the desktop (notify-send here), with how to get it and what it brings, from the start of
+/// its release notes. The next check tells nothing again.
+#[test]
+#[ignore]
+fn a_newer_version_is_told_once_with_what_it_brings() {
+    let live = Live::start("notice");
+    let bin = live.dir.join("bin");
+    std::fs::write(bin.join("curl"), concat!(
+        "#!/bin/sh\n",
+        "case \"$*\" in\n",
+        "  *releases/latest*) printf 'https://github.com/paulovillarroel/corral-term/releases/tag/v9.9.9' ;;\n",
+        "  *raw.githubusercontent.com/paulovillarroel/corral-term/v9.9.9/CHANGELOG.md*)\n",
+        "    printf '# Changelog\\n\\n## 9.9.9\\n\\nPlots in `color`; and a **faster** console.\\n\\n- **Plots.** In color.\\n' ;;\n",
+        "  *) exit 22 ;;\n",
+        "esac\n")).unwrap();
+    let told = live.dir.join("told");
+    std::fs::write(bin.join("notify-send"), format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n", told.display())).unwrap();
+    for f in ["curl", "notify-send"] {
+        std::fs::set_permissions(bin.join(f), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let check = || {
+        let mut c = live.command("corral");
+        c.env("DISPLAY", ":99").env_remove("WAYLAND_DISPLAY").arg("_update-check");
+        // macOS's notifications have no stand-in: none on the machine running the tests.
+        if cfg!(target_os = "macos") {
+            c.env("CORRAL_BROWSER", "print");
+        }
+        c.output().unwrap()
+    };
+    let out = check();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let state: String = std::fs::read_to_string(live.dir.join("state/corral/update-check.json")).unwrap().split_whitespace().collect();
+    assert!(state.contains(r#""told":"9.9.9""#) && state.contains(r#""latest":"9.9.9""#), "{state}");
+    if cfg!(target_os = "linux") {
+        wait_for(Duration::from_secs(10), "the desktop's notice", || told.exists());
+        let notice = std::fs::read_to_string(&told).unwrap();
+        assert!(notice.contains("Corral 9.9.9 is out · ctrl+b space → Update"), "{notice}");
+        assert!(notice.contains("Plots in color; and a faster console."), "{notice}");
+        std::fs::remove_file(&told).unwrap();
+    }
+    // Told once: the next check finds the same version and says nothing.
+    assert!(check().status.success());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!told.exists(), "told twice: {}", std::fs::read_to_string(&told).unwrap_or_default());
+}
+
 /// A month without a look for a newer Corral (the sensitive profile has no daily check):
 /// the variables pane says so, and a look made since puts it away. Nothing asks GitHub.
 #[test]
