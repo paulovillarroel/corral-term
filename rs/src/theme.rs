@@ -899,11 +899,13 @@ mod harness_tests {
     }
 
     /// Turning the anonymous count on sends more than before (the weekly ping): an agent
-    /// needs your yes for it, and the popup says what it sends. Turning it off doesn't ask.
+    /// needs your yes for it, and the popup says what it sends. On by name is more than
+    /// the default, since it starts the weekly count even where the installer never said
+    /// it. Turning it off doesn't ask.
     #[test]
     fn turning_the_anonymous_count_on_is_loosening() {
         assert_eq!(loosens(&cfg(r#"{"telemetry":"off"}"#), "telemetry", "on"), Some(("off".into(), "on".into())));
-        assert_eq!(loosens(&cfg("{}"), "telemetry", "on"), None);
+        assert_eq!(loosens(&cfg("{}"), "telemetry", "on"), Some(("default".into(), "on".into())));
         assert_eq!(loosens(&cfg("{}"), "telemetry", "off"), None);
         assert_eq!(loosens(&cfg(r#"{"telemetry":"on"}"#), "telemetry", "off"), None);
         assert!(meaning_of("telemetry", "on").is_some_and(|(_, body)| body.contains(tr("once a week", "una vez por semana"))));
