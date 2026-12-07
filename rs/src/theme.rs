@@ -891,7 +891,7 @@ mod harness_tests {
         assert_eq!(loosens(&cfg(r#"{"approval_notice":"on"}"#), "approval_notice", "off"), Some(("on".into(), "off".into())));
         assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "on"), None);
         assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "off"), None);
-        assert!(meaning_of("approval_notice", "off").is_some_and(|(_, body)| body.contains("popup")));
+        assert!(meaning_of("approval_notice", "off").is_some_and(|(_, body)| body.contains(tr("popup", "ventana"))));
     }
 
     #[test]
