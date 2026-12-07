@@ -87,7 +87,9 @@ pub fn tab_id(p: &Value) -> &str {
 }
 
 /// herdr's command line, for what has no socket call here (split, rename, run,
-/// tab create, process info, plugin panes). Returns its JSON `result`.
+/// tab create, process info, the plugin list). Returns its JSON `result`. Its arguments
+/// are on its command line, which any user of the computer reads (`ps`): nothing secret
+/// goes in them, and a popup's text goes over the socket (vars::open_popup).
 pub fn cli(args: &[&str]) -> Result<Value, String> {
     let bin = std::env::var_os("HERDR_BIN_PATH").map(PathBuf::from)
         .or_else(|| crate::env::which("herdr")).ok_or_else(|| tr("herdr isn't on the PATH", "herdr no está en el PATH"))?;

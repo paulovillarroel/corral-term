@@ -556,18 +556,7 @@ fn usage() -> &'static str {
 }
 
 fn open_popup(lang: &str) -> bool {
-    let entry = format!("versions-{lang}");
-    for _ in 0..8 {
-        let ok = Command::new("herdr")
-            .args(["plugin", "pane", "open", "--plugin", "corral", "--entrypoint", &entry, "--placement", "popup", "--focus"])
-            .stdout(Stdio::null()).stderr(Stdio::null())
-            .status().map(|s| s.success()).unwrap_or(false);
-        if ok {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(200)); // another modal still closing
-    }
-    false
+    crate::vars::open_popup(&format!("versions-{lang}"), &[]).is_ok()
 }
 
 /// `corral versions LANG [VERSION | default] [--list | --json] [--restart]`;
