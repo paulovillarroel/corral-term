@@ -47,7 +47,9 @@ export function pingName(body, country, day) {
   return `installs/${day}/${country}-${system}-${kind}-${source}-${version}${extra}.json`;
 }
 
-const AGES = ["week", "month", "quarter", "older"];
+// "unknown": an installation from before the count, on a disk that doesn't keep when a
+// folder was made.
+const AGES = ["week", "month", "quarter", "older", "unknown"];
 
 // The Blob name for a weekly "in use" ping, or null when it isn't shaped like one.
 // `days` may be left out (Corral didn't note the whole week before): "u" then.
