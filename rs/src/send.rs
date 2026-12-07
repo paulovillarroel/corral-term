@@ -73,8 +73,8 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
         origin = tr("the clipboard", "portapapeles");
     }
     if text.trim().is_empty() {
-        env::notify(tr("Nothing to send", "Nada que enviar"),
-                    tr("Select some code (it is copied on its own) and try again", "Selecciona código (se copia solo) y vuelve a intentar"));
+        crate::problem::show(tr("Nothing to send", "Nada que enviar"),
+                             tr("Select some code (it is copied on its own) and try again", "Selecciona código (se copia solo) y vuelve a intentar"));
         return Ok(());
     }
     // Your keys and the palette send code; an agent runs it with `corral eval`, which
@@ -137,7 +137,7 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
         }
         // Otherwise bring it into view, and start it if it isn't there or was quit.
         _ => console::ready(&lang).map_err(|e| {
-            env::notify(tr("No console", "Sin consola"), &e);
+            crate::problem::show(tr("No console", "Sin consola"), &e);
             e
         })?,
     };

@@ -524,7 +524,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
     if !ran {
         let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
         if from_palette {
-            env::notify(tr("Audit", "Auditoría"), msg);
+            crate::problem::show(tr("Audit", "Auditoría"), msg);
             return Ok(());
         }
         return Err(msg.into());

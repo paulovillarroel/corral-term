@@ -841,8 +841,14 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         None => println!("{key} = {value}"),
     }
     if !left.is_empty() {
-        eprintln!("{}", trf!("[corral] Some checkpoints couldn't be deleted; remove them by hand:\n  {}",
-                             "[corral] Algunos respaldos no se pudieron borrar; bórralos a mano:\n  {}", left.join("\n  ")));
+        let said = trf!("Some checkpoints couldn't be deleted; remove them by hand:\n  {}",
+                        "Algunos respaldos no se pudieron borrar; bórralos a mano:\n  {}", left.join("\n  "));
+        // From the palette nobody reads stderr: the popup lists them.
+        if crate::problem::unseen() {
+            crate::problem::show(tr("Checkpoints", "Respaldos"), &said);
+        } else {
+            eprintln!("[corral] {said}");
+        }
     }
     Ok(())
 }

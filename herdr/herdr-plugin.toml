@@ -577,6 +577,16 @@ width = "76%"
 height = "70%"
 command = ["../rs/target/release/corral", "_render"]
 
+# Why an action couldn't do what you asked: from the palette or a key nobody reads what it
+# prints, and herdr's toasts are off unless you turned them on. Enter or Esc closes it.
+[[panes]]
+id = "problem"
+title = "Corral: it couldn't be done"
+placement = "popup"
+width = "64%"
+height = "36%"
+command = ["../rs/target/release/corral", "_problem"]
+
 # What's new: the CHANGELOG's sections since the version you had (corral news).
 [[panes]]
 id = "news"

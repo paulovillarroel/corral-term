@@ -602,7 +602,7 @@ pub fn run(args: &[String], popup_pane: bool) -> Result<(), String> {
             Ok(true) => env::notify(&trf!("{} console", "Consola de {}", name(lang)), tr("restarted", "reiniciada")),
             Ok(false) => {}
             Err(e) => {
-                env::notify(&trf!("{} console", "Consola de {}", name(lang)), &e);
+                crate::problem::show(&trf!("{} console", "Consola de {}", name(lang)), &e);
                 return Err(e);
             }
         }
