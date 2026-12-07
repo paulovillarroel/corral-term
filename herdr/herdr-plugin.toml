@@ -3,7 +3,7 @@
 
 id = "corral"
 name = "Corral"
-version = "0.3.11"
+version = "0.3.12"
 min_herdr_version = "0.9.5"
 description = "R and Python consoles, tables and plots next to your agents"
 platforms = ["linux", "macos"]
@@ -68,6 +68,13 @@ id = "quarto-render"
 title = "Corral: Quarto render of the document in the editor"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "render", "--popup"]
+
+# The HTML in the script editor, or the one rendered from its document, in the browser (corral open --html).
+[[actions]]
+id = "open-html"
+title = "Corral: open the HTML in the editor in the browser"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "open", "--html"]
 
 [[actions]]
 id = "send"

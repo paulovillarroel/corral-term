@@ -1048,8 +1048,27 @@ fn quarto_render_runs_what_your_rules_allow() {
         // Quarto's render, as far as Corral uses it: the document next to its source, in
         // the format asked for, and Quarto's messages on stderr (one with a result).
         std::fs::write(bin.join("quarto.py"), concat!(
-            "import os, sys\n",
+            "import json, os, sys\n",
             "args = sys.argv[1:]\n",
+            // Its inspect, as Quarto 1.10 answers it: the format (revealjs writes HTML too),
+            // the file's name (output-file) and a website's output folder.
+            "if args[0] == 'inspect':\n",
+            "    doc = os.path.abspath(args[1])\n",
+            "    text = open(doc).read()\n",
+            "    if 'inspect fails' in text:\n",
+            "        sys.exit(1)\n",
+            "    root = os.path.dirname(doc)\n",
+            "    while root != '/' and not os.path.exists(os.path.join(root, '_quarto.yml')):\n",
+            "        root = os.path.dirname(root)\n",
+            "    config = {'project': {'output-dir': '_site'}} if root != '/' else {}\n",
+            "    name = os.path.splitext(os.path.basename(doc))[0] + '.html'\n",
+            "    for line in text.splitlines():\n",
+            "        if line.startswith('output-file:'):\n",
+            "            name = line.split(':', 1)[1].strip()\n",
+            "    kind = 'revealjs' if 'format: revealjs' in text else 'html'\n",
+            "    print(json.dumps({'formats': {kind: {'pandoc': {'output-file': name}, 'render': {'output-ext': 'html'}}},\n",
+            "                      'project': {'dir': root if config else os.path.dirname(doc), 'config': config}}))\n",
+            "    sys.exit(0)\n",
             "if args[0] != 'render':\n",
             "    sys.exit(2)\n",
             "to = args[args.index('--to') + 1] if '--to' in args else 'html'\n",
@@ -1061,6 +1080,25 @@ fn quarto_render_runs_what_your_rules_allow() {
         std::fs::set_permissions(bin.join("quarto"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::write(proj.join("report.qmd"), "# Report\n\n```{r}\nd <- data.frame(x = 1:3)\nsummary(d)\n```\n").unwrap();
         std::fs::write(proj.join("risky.qmd"), "```{r}\ndownload.file('https://example.com/a.csv', 'a.csv')\n```\n").unwrap();
+        std::fs::write(proj.join("page.html"), "<p>A page</p>\n").unwrap();
+        // A website: Quarto renders its pages into _site; an older HTML next to one stays behind.
+        for d in ["site/posts", "site/_site/posts", "doc"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+        }
+        std::fs::write(proj.join("site/_quarto.yml"), "project:\n  type: website\n").unwrap();
+        std::fs::write(proj.join("site/posts/a.qmd"), "# A\n").unwrap();
+        std::fs::write(proj.join("site/posts/slides.qmd"), "---\nformat: revealjs\n---\n## A\n").unwrap();
+        std::fs::write(proj.join("site/posts/broken.qmd"), "inspect fails\n").unwrap();
+        for f in ["site/posts/a.html", "site/posts/broken.html", "site/_site/posts/a.html", "site/_site/posts/slides.html"] {
+            std::fs::write(proj.join(f), "html\n").unwrap();
+        }
+        // A document of its own that names its HTML.
+        std::fs::write(proj.join("doc/pub.qmd"), "---\noutput-file: published.html\n---\n").unwrap();
+        std::fs::write(proj.join("doc/pub.html"), "old\n").unwrap();
+        std::fs::write(proj.join("doc/published.html"), "rendered\n").unwrap();
+        // Notes that only mention output-file in their text (inspect fails on them): no question to Quarto.
+        std::fs::write(proj.join("doc/notes.md"), "# Notes\n\nUse output-file: to rename it; inspect fails on this text.\n").unwrap();
+        std::fs::write(proj.join("doc/notes.html"), "rendered\n").unwrap();
     });
     live.link_plugin();
     live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
@@ -1136,6 +1174,43 @@ fn quarto_render_runs_what_your_rules_allow() {
     let out = live.command("corral").env("HERDR_PLUGIN_ID", "corral").arg("render").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     assert!(saved().starts_with("Edited. # Report"), "not saved before the render: {}", saved());
+
+    // Its HTML in the browser (here printed): from the editor's document, as the palette's
+    // "HTML: open…" does, or named.
+    let opened = |args: &[&str]| {
+        let out = live.command("corral").env("CORRAL_BROWSER", "print").arg("open").args(args).output().unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let url = format!("file://{}", proj.join("report.html").display());
+    assert_eq!(opened(&["--html"]), url);
+    assert_eq!(opened(&["report.qmd"]), url);
+    assert_eq!(opened(&["report.html"]), url);
+    let out = live.command("corral").env("CORRAL_BROWSER", "print").args(["open", "risky.qmd"]).output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("render it first"), "{}", said(&out));
+    // A page of a website: the one Quarto rendered in the project's output folder.
+    let site = std::fs::canonicalize(proj.join("site")).unwrap();
+    assert_eq!(opened(&["site/posts/a.qmd"]), format!("file://{}", site.join("_site/posts/a.html").display()));
+    assert_eq!(opened(&["site/posts/slides.qmd"]), format!("file://{}", site.join("_site/posts/slides.html").display()));
+    assert_eq!(opened(&["doc/pub.qmd"]), format!("file://{}", proj.join("doc/published.html").display()));
+    assert_eq!(opened(&["doc/notes.md"]), format!("file://{}", proj.join("doc/notes.html").display()));
+    // When Quarto can't say, an error: never the older HTML next to the document.
+    let out = live.command("corral").env("CORRAL_BROWSER", "print").args(["open", "site/posts/broken.qmd"]).output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("quarto inspect broken.qmd"), "{}", said(&out));
+    assert_eq!(opened(&["HTTP://localhost:8080/?q=A"]), "HTTP://localhost:8080/?q=A");
+
+    // Or the file selected in the editor's file explorer, which the arrows preview: up
+    // from the document in the editor, where the explorer starts.
+    live.run("herdr", &["pane", "send-keys", &script, "ctrl+e"]);
+    let page = format!("file://{}", proj.join("page.html").display());
+    let selected = (0..6).any(|_| {
+        live.run("herdr", &["pane", "send-keys", &script, "up"]);
+        std::thread::sleep(Duration::from_millis(400));
+        // On the way, a document not rendered yet (risky.qmd) is an error: only the page counts.
+        let out = live.command("corral").env("CORRAL_BROWSER", "print").args(["open", "--html"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim() == page
+    });
+    assert!(selected, "page.html, selected in the explorer, didn't open:\n{}", live.screen(&script));
 }
 
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under

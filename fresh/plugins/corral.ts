@@ -740,6 +740,21 @@ registerHandler("corral_render", async function () {
   }
 });
 
+// The HTML in view, or the one Quarto rendered from the document in view, in the browser
+// (corral open).
+registerHandler("corral_open_html", async function () {
+  try {
+    const path = editor.getBufferPath(editor.getActiveBufferId()) || "";
+    if (!path) {
+      editor.setStatus(tr("Corral: open an HTML file, or a document rendered to HTML", "Corral: abre un archivo HTML, o un documento renderizado a HTML"));
+      return;
+    }
+    await runCorral(["open", path]);
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
 // Scratch files: Fresh does not let outside programs read unsaved buffers, so
 // mirror each Corral scratch buffer to ".live.R" next to it (".live.py" for a
 // Python draft, so the two drafts of a session don't overwrite each other). `corral script
@@ -1081,6 +1096,8 @@ editor.registerCommand(tr("Corral: Quarto preview", "Corral: vista previa de Qua
   tr("Quarto's preview of the document in the browser, updated each time you save", "La vista previa de Quarto del documento en el navegador, al día cada vez que guardas"), "corral_preview", null);
 editor.registerCommand(tr("Corral: Quarto render", "Corral: renderizar con Quarto"),
   tr("The finished document, in the formats it names, written by Quarto", "El documento terminado, en los formatos que indica, escrito por Quarto"), "corral_render", null);
+editor.registerCommand(tr("Corral: open the HTML in the browser", "Corral: abrir el HTML en el navegador"),
+  tr("This HTML file, or the one rendered from this document", "Este archivo HTML, o el renderizado de este documento"), "corral_open_html", null);
 editor.registerCommand(tr("Corral: save", "Corral: guardar"),
   tr("Saves; for a temporary draft, asks where", "Guarda; en un borrador temporal, pregunta dónde"), "corral_save", null);
 editor.registerCommand(tr("Corral: insert <-", "Corral: insertar <-"),

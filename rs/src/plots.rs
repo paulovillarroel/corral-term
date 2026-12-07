@@ -1046,13 +1046,31 @@ pub fn table_to_mirador(path: &str, title: &str, session: Option<&str>) -> Resul
 /// the browser; without one, Mirador.
 pub fn cmd_open(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
-        println!("{}", tr("usage: corral open [URL]", "uso: corral open [URL]"));
+        println!("{}", tr("usage: corral open [URL | FILE.html | --html]", "uso: corral open [URL | ARCHIVO.html | --html]"));
         return Ok(());
     }
     let url = args.first().cloned().or_else(|| std::env::var("HERDR_PLUGIN_CLICKED_URL").ok().filter(|u| !u.is_empty()));
-    match url {
-        Some(u) => {
-            open_app_window(&u);
+    match url.as_deref() {
+        // The palette's "HTML: open…": the HTML of the document in the script editor.
+        Some("--html") => {
+            let shown = crate::workspace::editor_file(false)?;
+            let file = shown.ok_or_else(|| String::from(tr("no HTML to open: open it in the script editor, or name it (corral open report.html)",
+                                                          "no hay un HTML que abrir: ábrelo en el editor de scripts, o nómbralo (corral open informe.html)")))
+                .and_then(|f| html_of(&f));
+            match file {
+                Ok(f) => open_app_window(&file_url(&f)),
+                // From the palette nothing else would show why.
+                Err(e) if std::env::var_os("HERDR_PLUGIN_ID").is_some() => env::notify("HTML", &e),
+                Err(e) => return Err(e),
+            }
+            Ok(())
+        }
+        Some(u) if is_url(u) => {
+            open_app_window(u);
+            Ok(())
+        }
+        Some(path) => {
+            open_app_window(&file_url(&html_of(Path::new(path))?));
             Ok(())
         }
         None => {
@@ -1060,6 +1078,66 @@ pub fn cmd_open(args: &[String]) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// An address for the browser: http(s) or file, its scheme in any case (HTTP://… too).
+fn is_url(arg: &str) -> bool {
+    ["http://", "https://", "file://"].iter().any(|p| arg.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+}
+
+/// The HTML to open for `file`: the file itself, or for a Quarto or R Markdown document
+/// the HTML Quarto rendered (next to it, or in its project's output folder).
+fn html_of(file: &Path) -> Result<PathBuf, String> {
+    let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let shown = file.display().to_string();
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext == "html" || ext == "htm" {
+        return if file.is_file() { Ok(file) } else { Err(trf!("{shown} doesn't exist", "{shown} no existe")) };
+    }
+    if crate::quarto::previews(&file) {
+        let html = crate::quarto::rendered_html(&file)?;
+        return if html.is_file() {
+            Ok(html)
+        } else {
+            let wanted = html.display();
+            Err(trf!("{shown} has no HTML rendered ({wanted}): render it first (Quarto: render the document in the editor)",
+                     "{shown} no tiene un HTML renderizado ({wanted}): renderízalo primero (Quarto: renderizar el documento del editor)"))
+        };
+    }
+    Err(trf!("{shown} isn't an HTML file", "{shown} no es un archivo HTML"))
+}
+
+/// `file`'s address for the browser. From WSL, the browser is Windows': a file in Linux
+/// is on Windows' network path to WSL (\\wsl.localhost\…), which every browser opens as
+/// file://///wsl.localhost/… (Firefox needs the five slashes); one under /mnt/c is C:\….
+fn file_url(file: &Path) -> String {
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+        let windows = Command::new("wslpath").arg("-w").arg(file).stderr(Stdio::null()).output().ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|w| !w.is_empty())
+            .or_else(|| std::env::var("WSL_DISTRO_NAME").ok().map(|d| format!("\\\\wsl.localhost\\{d}{}", file.display().to_string().replace('/', "\\"))));
+        if let Some(w) = windows {
+            return windows_file_url(&w);
+        }
+    }
+    format!("file://{}", url_path(&file.to_string_lossy()))
+}
+
+/// A Windows path as a file URL: \\host\share\x → file://///host/share/x, C:\x → file:///C:/x.
+fn windows_file_url(path: &str) -> String {
+    match path.strip_prefix("\\\\") {
+        Some(unc) => format!("file://///{}", url_path(&unc.replace('\\', "/"))),
+        None => format!("file:///{}", url_path(&path.replace('\\', "/"))),
+    }
+}
+
+/// A path for a URL: each byte but letters, digits, -._~ and the separators / and : as %XX.
+fn url_path(path: &str) -> String {
+    path.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
 }
 
 // ----------------------------------------------------------------------- the in-terminal viewer
@@ -1265,6 +1343,45 @@ mod tests {
     }
 
     /// Windows' default browser comes from its open command in the registry, as reg.exe prints it.
+    #[test]
+    fn a_file_opens_by_its_address() {
+        assert_eq!(url_path("/home/ana/informe final ñ.html"), "/home/ana/informe%20final%20%C3%B1.html");
+        // From WSL: Windows' network path to WSL, with Firefox's five slashes, or a drive.
+        assert_eq!(windows_file_url(r"\\wsl.localhost\Ubuntu-24.04\home\ana\a b.html"), "file://///wsl.localhost/Ubuntu-24.04/home/ana/a%20b.html");
+        assert_eq!(windows_file_url(r"C:\Users\ana\r#1.html"), "file:///C:/Users/ana/r%231.html");
+    }
+
+    #[test]
+    fn the_html_of_a_file_or_of_its_document() {
+        let dir = std::env::temp_dir().join(format!("corral-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["report.qmd", "report.html", "draft.qmd", "page.HTM", "analysis.R"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        assert_eq!(html_of(&dir.join("report.html")), Ok(dir.join("report.html")));
+        assert_eq!(html_of(&dir.join("page.HTM")), Ok(dir.join("page.HTM")));
+        // A document: the HTML Quarto rendered next to it, once there is one.
+        assert_eq!(html_of(&dir.join("report.qmd")), Ok(dir.join("report.html")));
+        // Not yet rendered: the message names the HTML it looked for. Checked by the names,
+        // which read the same in English and Spanish.
+        let draft = html_of(&dir.join("draft.qmd")).unwrap_err();
+        assert!(draft.contains(&dir.join("draft.html").display().to_string()), "{draft}");
+        let script = html_of(&dir.join("analysis.R")).unwrap_err();
+        assert!(script.contains("analysis.R") && !script.contains("analysis.html"), "{script}");
+        assert!(html_of(&dir.join("gone.html")).unwrap_err().contains("gone.html"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_address_opens_as_given_in_any_case() {
+        for url in ["http://localhost:8080/", "HTTP://localhost:8080/?q=A", "https://example.org", "File:///tmp/a.html"] {
+            assert!(is_url(url), "{url}");
+        }
+        for file in ["report.html", "C:\\Users\\ana\\a.html", "http", "httpx://a", "ñ"] {
+            assert!(!is_url(file), "{file}");
+        }
+    }
+
     #[test]
     fn windows_default_browser_from_the_registry() {
         let line = r#"    (Predeterminado)    REG_SZ    "C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#;

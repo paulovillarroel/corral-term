@@ -38,7 +38,7 @@
 <header class="top">
   <a class="logo" href="../">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
-    corral <span class="tag">docs · 0.3.11</span>
+    corral <span class="tag">docs · 0.3.12</span>
   </a>
   <nav class="nav">
     <button class="menu-toggle" type="button">Menu</button>
@@ -152,7 +152,7 @@
     <h2>Local URLs</h2>
     <p><kbd>Ctrl</kbd>+click on a local address in herdr (<code>http://localhost:…</code> or <code>http://127.0.0.1:…</code>) opens it in the browser: a <code>quarto preview</code> you started yourself (Corral's own opens the browser by itself, see <a href="quarto.html#preview">Quarto's preview</a>), httpgd's own page, a Shiny app. From the command line:</p>
     <pre><code><span class="p">$ </span>corral open http://localhost:4200</code></pre>
-    <p>Without a URL, <code>corral open</code> opens Mirador.</p>
+    <p>Without a URL, <code>corral open</code> opens Mirador. Given an HTML file (a report, a widget saved with <code>htmlwidgets::saveWidget()</code>), it opens that file: <code>corral open results/map.html</code>, or "HTML: open the file in the editor in the browser" in the palette for the one the script editor shows or its file explorer selects.</p>
 
     <nav class="pager" aria-label="Pages"></nav>
   </main>
