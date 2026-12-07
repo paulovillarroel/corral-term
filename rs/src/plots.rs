@@ -492,15 +492,7 @@ fn choose(url: &str) -> Option<(Option<Kind>, Vec<String>)> {
         return Some((Some(kind), open_with(kind, Some(&exe), None, url)));
     }
     if cfg!(target_os = "macos") {
-        let id = mac_default();
-        return Some(match kind_of(&id) {
-            Kind::Chromium => (Some(Kind::Chromium), vec!["open".into(), "-nb".into(), id, "--args".into(), format!("--app={url}")]),
-            Kind::Firefox if mac_app("Firefox.app").is_some() => {
-                let app = mac_app("Firefox.app").map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
-                (Some(Kind::Firefox), open_with(Kind::Firefox, None, Some(&app), url))
-            }
-            _ => (Some(Kind::Other), open_with(Kind::Other, None, None, url)),
-        });
+        return Some(mac_launch(mac_default(), mac_app("Firefox.app"), url));
     }
     if let Some((kind, cmd)) = linux_default().and_then(|d| linux_launch(&d)) {
         return Some((Some(kind), open_with(kind, Some(&cmd.to_string_lossy()), None, url)));
@@ -526,12 +518,17 @@ pub fn open_app_window(url: &str) {
         match redirect_page(url, &argv[0]) {
             Ok(page) => argv.iter().map(|a| a.replace(url, &page)).collect(),
             Err(e) => {
+                let title = tr("Couldn't open the browser", "No pude abrir el navegador");
                 let why = trf!("Couldn't write the page that opens it in the browser: {e}",
                                "No pude escribir la página que lo abre en el navegador: {e}");
                 if crate::problem::unseen() {
-                    crate::problem::show(tr("Couldn't open the browser", "No pude abrir el navegador"), &why);
+                    crate::problem::show(title, &why);
                 } else {
                     eprintln!("{why}");
+                    // R starts it for a plot with its output thrown away: on the desktop too.
+                    if stderr_discarded() {
+                        desktop_notice(title, &why);
+                    }
                 }
                 return;
             }
@@ -546,6 +543,29 @@ pub fn open_app_window(url: &str) {
     }
     env::windows_env(&mut cmd);
     let _ = env::spawn_detached(&mut cmd, None);
+}
+
+/// How macOS's default browser, `id` (the https handler's bundle id), opens `url`; `firefox`
+/// is Firefox.app, when installed. Any other browser by its id, never a bare `open`: the
+/// page that carries a token is an .html file, which `open` would give to the app for
+/// .html files, perhaps an editor.
+fn mac_launch(id: String, firefox: Option<PathBuf>, url: &str) -> (Option<Kind>, Vec<String>) {
+    match (kind_of(&id), firefox) {
+        (Kind::Chromium, _) => (Some(Kind::Chromium), vec!["open".into(), "-nb".into(), id, "--args".into(), format!("--app={url}")]),
+        (Kind::Firefox, Some(app)) => (Some(Kind::Firefox), open_with(Kind::Firefox, None, Some(&app.to_string_lossy()), url)),
+        _ => (Some(Kind::Other), vec!["open".into(), "-b".into(), id, url.into()]),
+    }
+}
+
+/// Whether what this process writes to stderr goes nowhere (/dev/null), as when R starts it.
+fn stderr_discarded() -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() else { return false };
+    match (std::fs::File::from(fd).metadata(), std::fs::metadata("/dev/null")) {
+        (Ok(err), Ok(null)) => err.dev() == null.dev() && err.ino() == null.ino(),
+        _ => false,
+    }
 }
 
 /// Whether `url` carries a token in its query: Mirador's, httpgd's, Python's plot server's.
