@@ -312,6 +312,25 @@ impl Live {
             .count()
     }
 
+    /// The popups saying why an action couldn't be done (`corral _problem`) open in this
+    /// test: each one's pid, title and text, as herdr gave them to it.
+    fn problems(&self) -> Vec<(i64, String, String)> {
+        let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+        procs.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
+            .filter(|&pid| self.ours(pid))
+            .filter(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+                let mut args = c.split(|b| *b == 0);
+                args.next().is_some_and(|a| a.ends_with(b"corral")) && args.next() == Some(b"_problem".as_slice())
+            }))
+            .map(|pid| {
+                let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+                let var = |name: &str| env.split(|b| *b == 0).find_map(|v| v.strip_prefix(format!("{name}=").as_bytes()))
+                    .map(|v| String::from_utf8_lossy(v).into_owned()).unwrap_or_default();
+                (pid, var("CORRAL_PROBLEM_TITLE"), var("CORRAL_PROBLEM_TEXT"))
+            })
+            .collect()
+    }
+
     /// Wait for a popup's request (approve or review) newer than `seen`, and answer it
     /// as the popup would: the decision file next to it.
     fn answer_popup(&self, seen: &[PathBuf], word: &str) -> String {
@@ -1595,6 +1614,52 @@ fn context_tells_an_agent_where_it_is_and_its_rules() {
         .any(|c| String::from_utf8_lossy(&c).replace('\0', " ").ends_with("corral _context "));
     live.run("herdr", &["plugin", "action", "invoke", "context", "--plugin", "corral"]);
     wait_for(Duration::from_secs(20), "the context popup", running);
+}
+
+/// An action run from the palette (or a ctrl+b key) that can't do what you asked says why
+/// where you see it. herdr keeps what an action prints in its log, and its
+/// toasts are off unless you turn them on (this test's herdr has the default), so Corral
+/// opens a popup with the reason, named as the palette names the action: here Quarto's
+/// render with no document in the editor (an error, which only reached stderr) and the
+/// plots with none drawn (a notice, which only reached herdr's toast). One popup each.
+#[test]
+#[ignore]
+fn an_action_that_fails_says_why_in_a_popup() {
+    // The plots go to Mirador, not to the viewer of a terminal that draws images.
+    let live = Live::start_with("problem", &[("CORRAL_IMAGES", "symbols")]);
+    live.link_plugin();
+    // Quarto installed or not (CI has none), the render gets as far as the editor's document.
+    let quarto = live.dir.join("bin/quarto");
+    std::fs::write(&quarto, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&quarto, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let invoke = |action: &str| live.run("herdr", &["plugin", "action", "invoke", action, "--plugin", "corral"]);
+    // The popup that opens next, once it has been up a second: it waits for Enter or Esc.
+    let next = |what: &str| {
+        let mut shown = Vec::new();
+        wait_for(Duration::from_secs(30), what, || {
+            shown = live.problems();
+            !shown.is_empty()
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let still = live.problems();
+        assert_eq!(still, shown, "the popup should stay until Enter or Esc, and be the only one");
+        let (pid, title, text) = shown.remove(0);
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        wait_for(Duration::from_secs(10), "the popup to close", || live.problems().is_empty());
+        (title, text)
+    };
+
+    invoke("quarto-render");
+    let (title, text) = next("the popup of Quarto's render");
+    assert_eq!(title, "Quarto: render the document in the editor (the finished file, in its formats)");
+    assert!(text.starts_with("no document to render: open it in the script editor"), "{text}");
+    // herdr's log keeps it too: the action failed, and why.
+    let log = live.run("herdr", &["plugin", "log", "list", "--plugin", "corral"]);
+    assert!(log.contains(r#""action_id":"quarto-render""#) && log.contains(r#""status":"failed""#) && log.contains("no document to render"), "{log}");
+
+    invoke("plots");
+    let (title, text) = next("the popup of the plots");
+    assert_eq!((title.as_str(), text.as_str()), ("No plots", "No plots in this R session yet"));
 }
 
 /// A crash while a command runs: the console says why, in words, and which command it
