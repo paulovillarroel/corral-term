@@ -2658,6 +2658,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
                                      "Corral habla inglés por defecto; corral config language es lo deja en español."), s.off);
     }
     count_install(before.get("version").str(), in_place, &r_failed);
+    tell_weekly_count();
     Ok(())
 }
 
@@ -2777,9 +2778,12 @@ fn major_minor(v: &str) -> String {
 
 /// What every ping starts with: the version, the system, its kind and the source.
 fn ping_base(kind: &str, wsl: bool, in_place: bool) -> Value {
-    let system = if wsl { "wsl" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    json::obj(vec![("version", VERSION.into()), ("system", system.into()),
+    json::obj(vec![("version", VERSION.into()), ("system", system_name(wsl).into()),
                    ("kind", kind.into()), ("source", (if in_place { "clone" } else { "release" }).into())])
+}
+
+fn system_name(wsl: bool) -> &'static str {
+    if wsl { "wsl" } else if cfg!(target_os = "macos") { "macos" } else { "linux" }
 }
 
 fn with_env(mut v: Value, envs: &[(&str, String)]) -> Value {
@@ -3283,6 +3287,169 @@ fn remove_empty(dirs: &[PathBuf]) {
     for d in dirs {
         let _ = std::fs::remove_dir(d);
     }
+}
+
+// --------------------------------------------------------- weekly use count
+
+// Once a week at most, opening the workspace sends one anonymous ping that says this
+// installation is in use (api/installed.js, kind "active"): the version, the system,
+// how long ago Corral was first installed here, in four spans, and on how many days of
+// the week before the workspace was opened. It carries no identifier: each
+// installation sends one a week, so a week's pings count the installations in use. The
+// install count's switches turn it off, and nothing goes before this machine has been
+// told about it. Days are counted from 1970-01-01 in UTC, as the site counts them.
+
+/// The count's record on this machine: `first`, the day Corral was first installed
+/// here; `days`, the days of the last two weeks the workspace was opened, noted since
+/// `counting`; `told`, whether Corral said the count exists; `tried`, the day of the
+/// last attempt; `sent`, the week of the last ping that went.
+fn usage_state() -> PathBuf {
+    env::state_dir().join("usage.json")
+}
+
+/// Today, in days since 1970-01-01 (UTC).
+fn today() -> i64 {
+    (now_secs() / 86_400) as i64
+}
+
+/// The week a day falls in, weeks starting on Monday (1970-01-01 was a Thursday).
+fn week_of(day: i64) -> i64 {
+    (day + 3).div_euclid(7)
+}
+
+/// How long ago Corral was first installed here, in four spans.
+fn age_span(first: i64, today: i64) -> &'static str {
+    match today - first {
+        d if d < 7 => "week",
+        d if d < 30 => "month",
+        d if d < 91 => "quarter",
+        _ => "older",
+    }
+}
+
+/// On how many days of the week before `today`'s the workspace was opened, when the
+/// days were noted for that whole week (the first week after an update, they weren't).
+fn days_in_week_before(st: &Value, today: i64) -> Option<usize> {
+    let before = week_of(today) - 1;
+    let monday = before * 7 - 3;
+    if st.get("counting").num().is_none_or(|c| c as i64 > monday) {
+        return None;
+    }
+    let mut days: Vec<i64> = st.get("days").arr().iter().filter_map(|d| d.num()).map(|d| d as i64)
+        .filter(|d| week_of(*d) == before).collect();
+    days.sort_unstable();
+    days.dedup();
+    Some(days.len())
+}
+
+/// Told by Corral (the installer's line), or the count turned on by name: `corral config
+/// telemetry on` says what it sends.
+fn usage_told(st: &Value) -> bool {
+    matches!(st.get("told"), Value::Bool(true)) || env::config().get("telemetry").str() == Some("on")
+}
+
+/// The installer keeps the day Corral was first installed here (later installs and
+/// updates leave it), and says once that the weekly count exists, when it is on.
+fn tell_weekly_count() {
+    let path = usage_state();
+    let mut st = env::read_json(&path);
+    let mut changed = false;
+    if st.get("first").num().is_none() {
+        st.set("first", (today() as f64).into());
+        changed = true;
+    }
+    if !telemetry_off() && !matches!(st.get("told"), Value::Bool(true)) {
+        let s = style();
+        println!("{}{}{}", s.dim, tr("Once a week, opening the workspace also counts anonymously that Corral is in use (version, system, country, how long it has been installed and on how many days you opened it the week before). corral config telemetry off turns both counts off.",
+                                     "Una vez por semana, al abrir el espacio de trabajo, Corral también cuenta de forma anónima que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días lo abriste la semana anterior). corral config telemetry off apaga ambos conteos."), s.off);
+        st.set("told", true.into());
+        changed = true;
+    }
+    if changed {
+        env::write_json(&path, &st);
+    }
+}
+
+/// The record after opening the workspace on `today`: (changed, the ping is due). The
+/// attempt is noted before it starts, so two layouts opened at once send one.
+fn used_on(st: &mut Value, today: i64, told: bool) -> (bool, bool) {
+    let noted: Vec<i64> = st.get("days").arr().iter().filter_map(|d| d.num()).map(|d| d as i64).collect();
+    let mut days: Vec<i64> = noted.iter().copied().filter(|d| (0..14).contains(&(today - d))).collect();
+    if !days.contains(&today) {
+        days.push(today);
+    }
+    let mut changed = days != noted;
+    if changed {
+        st.set("days", Value::Arr(days.iter().map(|d| Value::from(*d as f64)).collect()));
+    }
+    for key in ["first", "counting"] {
+        if st.get(key).num().is_none() {
+            st.set(key, (today as f64).into());
+            changed = true;
+        }
+    }
+    let due = told && st.get("sent").num().map(|w| w as i64) != Some(week_of(today))
+        && st.get("tried").num().map(|d| d as i64) != Some(today);
+    if due {
+        st.set("tried", (today as f64).into());
+        changed = true;
+    }
+    (changed, due)
+}
+
+/// Opening the workspace in `folder` calls this. It notes the day, and once a week at
+/// most starts `corral _usage-count` on its own, which sends the ping, so the layout
+/// never waits for the network. The install count's switches stop it, and so does the
+/// sensitive profile, for all your work or for the folder's project.
+pub fn note_use(folder: &Path) {
+    if telemetry_off() || crate::profile::local_only(Some(folder)) {
+        return;
+    }
+    let path = usage_state();
+    let mut st = env::read_json(&path);
+    let told = usage_told(&st);
+    let (changed, due) = used_on(&mut st, today(), told);
+    if changed {
+        env::write_json(&path, &st);
+    }
+    if !due {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).arg("_usage-count")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn();
+    }
+}
+
+/// The weekly ping's JSON: no identifier, nothing about the person, the machine or the work.
+fn usage_body(system: &str, age: &str, days: Option<usize>) -> String {
+    let mut v = json::obj(vec![("kind", "active".into()), ("version", VERSION.into()), ("system", system.into()), ("age", age.into())]);
+    if let Some(d) = days {
+        v.set("days", (d as f64).into());
+    }
+    v.to_json()
+}
+
+/// `corral _usage-count`: sends the weekly ping and notes the week when it went. It
+/// looks at the switches again, which may have changed since the layout started it.
+pub fn cmd_usage_count() -> Result<(), String> {
+    let path = usage_state();
+    let st = env::read_json(&path);
+    if telemetry_off() || !usage_told(&st) {
+        return Ok(());
+    }
+    let today = today();
+    let first = st.get("first").num().map(|d| d as i64).unwrap_or(today);
+    if send_ping(&usage_body(system_name(is_wsl()), age_span(first, today), days_in_week_before(&st, today))) {
+        let mut st = env::read_json(&path);
+        st.set("sent", (week_of(today) as f64).into());
+        env::write_json(&path, &st);
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------- new versions
@@ -4083,4 +4250,5 @@ mod tests {
         assert_eq!(and_list(&["herdr"]), "herdr");
         assert!(and_list(&["a", "b", "c"]).starts_with("a, b"));
     }
+
 }
