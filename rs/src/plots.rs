@@ -1059,7 +1059,7 @@ pub fn cmd_open(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(u) if ["http://", "https://", "file://"].iter().any(|p| u.starts_with(p)) => {
+        Some(u) if is_url(u) => {
             open_app_window(u);
             Ok(())
         }
@@ -1074,8 +1074,13 @@ pub fn cmd_open(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// An address for the browser: http(s) or file, its scheme in any case (HTTP://… too).
+fn is_url(arg: &str) -> bool {
+    ["http://", "https://", "file://"].iter().any(|p| arg.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+}
+
 /// The HTML to open for `file`: the file itself, or for a Quarto or R Markdown document
-/// the HTML rendered next to it.
+/// the HTML Quarto rendered (next to it, or in its project's output folder).
 fn html_of(file: &Path) -> Result<PathBuf, String> {
     let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let shown = file.display().to_string();
@@ -1084,12 +1089,13 @@ fn html_of(file: &Path) -> Result<PathBuf, String> {
         return if file.is_file() { Ok(file) } else { Err(trf!("{shown} doesn't exist", "{shown} no existe")) };
     }
     if crate::quarto::previews(&file) {
-        let html = file.with_extension("html");
+        let html = crate::quarto::rendered_html(&file);
         return if html.is_file() {
             Ok(html)
         } else {
-            Err(trf!("{shown} has no HTML rendered next to it: render it first (Quarto: render the document in the editor)",
-                     "{shown} no tiene un HTML renderizado al lado: renderízalo primero (Quarto: renderizar el documento del editor)"))
+            let wanted = html.display();
+            Err(trf!("{shown} has no HTML rendered ({wanted}): render it first (Quarto: render the document in the editor)",
+                     "{shown} no tiene un HTML renderizado ({wanted}): renderízalo primero (Quarto: renderizar el documento del editor)"))
         };
     }
     Err(trf!("{shown} isn't an HTML file", "{shown} no es un archivo HTML"))
@@ -1350,10 +1356,24 @@ mod tests {
         assert_eq!(html_of(&dir.join("page.HTM")), Ok(dir.join("page.HTM")));
         // A document: the HTML Quarto rendered next to it, once there is one.
         assert_eq!(html_of(&dir.join("report.qmd")), Ok(dir.join("report.html")));
-        assert!(html_of(&dir.join("draft.qmd")).unwrap_err().contains("render it first"));
-        assert!(html_of(&dir.join("analysis.R")).unwrap_err().contains("isn't an HTML file"));
-        assert!(html_of(&dir.join("gone.html")).unwrap_err().contains("doesn't exist"));
+        // Not yet rendered: the message names the HTML it looked for. Checked by the names,
+        // which read the same in English and Spanish.
+        let draft = html_of(&dir.join("draft.qmd")).unwrap_err();
+        assert!(draft.contains(&dir.join("draft.html").display().to_string()), "{draft}");
+        let script = html_of(&dir.join("analysis.R")).unwrap_err();
+        assert!(script.contains("analysis.R") && !script.contains("analysis.html"), "{script}");
+        assert!(html_of(&dir.join("gone.html")).unwrap_err().contains("gone.html"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_address_opens_as_given_in_any_case() {
+        for url in ["http://localhost:8080/", "HTTP://localhost:8080/?q=A", "https://example.org", "File:///tmp/a.html"] {
+            assert!(is_url(url), "{url}");
+        }
+        for file in ["report.html", "C:\\Users\\ana\\a.html", "http", "httpx://a", "ñ"] {
+            assert!(!is_url(file), "{file}");
+        }
     }
 
     #[test]

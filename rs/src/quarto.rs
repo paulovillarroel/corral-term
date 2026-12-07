@@ -213,6 +213,29 @@ pub(crate) fn previews(file: &Path) -> bool {
     file.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e))
 }
 
+/// Where Quarto writes `file`'s HTML: next to it, or for a document in a project (a
+/// _quarto.yml above it) where `quarto inspect` says, which can be the project's output
+/// folder (a website's _site) or a name of its own (output-file).
+pub(crate) fn rendered_html(file: &Path) -> PathBuf {
+    let in_project = file.ancestors().skip(1).any(|d| ["_quarto.yml", "_quarto.yaml"].iter().any(|n| d.join(n).is_file()));
+    in_project.then(|| project_html(file)).flatten().unwrap_or_else(|| file.with_extension("html"))
+}
+
+fn project_html(file: &Path) -> Option<PathBuf> {
+    env::which("quarto")?;
+    let dir = folder_of(file);
+    let out = Command::new("quarto").arg("inspect").arg(file).current_dir(&dir).stdin(Stdio::null()).stderr(Stdio::null())
+        .output().ok().filter(|o| o.status.success())?;
+    let info = crate::json::parse(&String::from_utf8_lossy(&out.stdout)).ok()?;
+    let name = info.get("formats").get("html").get("pandoc").get("output-file").str()?;
+    let project = info.get("project");
+    let Some(output_dir) = project.get("config").get("project").get("output-dir").str() else { return Some(dir.join(name)) };
+    // Quarto names the project's folder without symlinks: the document's folder too, to find where it sits in it.
+    let root = std::fs::canonicalize(project.get("dir").str()?).ok()?;
+    let inside = std::fs::canonicalize(&dir).ok()?.strip_prefix(&root).ok()?.to_path_buf();
+    Some(root.join(output_dir).join(inside).join(name))
+}
+
 /// The preview of `ws` whose tab is still open: its tab and what previews.json holds.
 /// None when there is none; an error when herdr can't say which tabs are open.
 fn running(ws: &str) -> Result<Option<(String, Value)>, String> {
