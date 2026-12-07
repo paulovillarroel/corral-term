@@ -385,31 +385,45 @@ fn its_address_file_is_private() {
     assert_eq!(mode & 0o077, 0, "mirador.json holds the token: {mode:o}");
 }
 
-/// From the palette with no browser, a popup gives Mirador's address, token and all. When
-/// herdr can't open it, a toast takes its place: that toast and herdr's log (what the
-/// action prints) have the address without the token. herdr here is a socket of the
-/// test's that writes down what it is sent, and with no herdr on the PATH no popup opens.
+/// From the palette with no browser, a popup gives Mirador's address, token and all. It
+/// opens over herdr's socket, which only you can reach: herdr's CLI would have the address
+/// on its command line, where any user of the computer reads it (`ps`). When herdr can't
+/// open the popup, a toast takes its place: that toast and herdr's log (what the action
+/// prints) have the address without the token. herdr here is a socket of the test's that
+/// writes down what it is sent, and a stand-in for its CLI, alone on the PATH, that writes
+/// down its arguments.
 #[cfg(target_os = "linux")]
 #[test]
-fn with_no_browser_the_token_stays_out_of_herdrs_log_and_toasts() {
+fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
     use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-nobrowser-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&home.0);
-    // A PATH with nothing on it: no browser, no xdg-open, no herdr.
+    // A PATH with herdr's stand-in alone: no browser, no xdg-open. It answers as herdr does
+    // when what it is asked works, so a popup asked of it would open.
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let herdr = bin.join("herdr");
+    std::fs::write(&herdr, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/herdr-argv\"\nprintf '{\"result\":{}}\\n'\n").unwrap();
+    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
     let sock = home.0.join("herdr.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let sent = Arc::new(Mutex::new(Vec::<String>::new()));
-    let kept = sent.clone();
+    // Whether herdr opens the popup: it doesn't for a plugin from before it.
+    let popups = Arc::new(AtomicBool::new(true));
+    let (kept, opens) = (sent.clone(), popups.clone());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut line = String::new();
             let _ = BufReader::new(&stream).read_line(&mut line);
+            let refused = line.contains("\"plugin.pane.open\"") && !opens.load(Ordering::SeqCst);
             kept.lock().unwrap().push(line);
-            let _ = stream.write_all(b"{\"id\":\"corral\",\"result\":{}}\n");
+            let reply: &[u8] = if refused { b"{\"id\":\"corral\",\"error\":{\"code\":\"plugin_pane_open_failed\",\"message\":\"no entrypoint problem\"}}\n" }
+                               else { b"{\"id\":\"corral\",\"result\":{}}\n" };
+            let _ = stream.write_all(reply);
         }
     });
     let corral = |args: &[&str]| {
@@ -423,17 +437,33 @@ fn with_no_browser_the_token_stays_out_of_herdrs_log_and_toasts() {
     let token = url.split_once("token=").map(|(_, t)| t.to_string()).unwrap_or_default();
     assert!(token.len() >= 16, "Mirador's address has no token: {url}");
     // The palette's "Mirador: open it in the browser": herdr runs it for the plugin, its
-    // output going to herdr's log.
-    let out = corral(&["mirador", "--open"]).env("HERDR_ENV", "1").env("HERDR_PLUGIN_ID", "corral")
-        .env("HERDR_SOCKET_PATH", &sock).output().unwrap();
-    let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "{printed}");
-    assert!(!printed.contains(&token), "the token went to herdr's log: {printed}");
-    assert!(printed.contains("No browser found: Open this address in yours: http://127.0.0.1:") && printed.contains("token=…"), "{printed}");
-    let sent = sent.lock().unwrap().clone();
-    let toast: Vec<&String> = sent.iter().filter(|r| r.contains("notification.show")).collect();
-    assert_eq!(toast.len(), 1, "herdr was sent: {sent:?}");
+    // output going to herdr's log. What herdr was sent over its socket, to check.
+    let open = || {
+        let out = corral(&["mirador", "--open"]).env("HERDR_ENV", "1").env("HERDR_PLUGIN_ID", "corral")
+            .env("HERDR_SOCKET_PATH", &sock).output().unwrap();
+        let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{printed}");
+        assert!(!printed.contains(&token), "the token went to herdr's log: {printed}");
+        assert!(printed.contains("No browser found: Open this address in yours: http://127.0.0.1:") && printed.contains("token=…"), "{printed}");
+        // herdr's CLI, whose arguments any user of the computer reads, never has it.
+        let argv = std::fs::read_to_string(home.0.join("herdr-argv")).unwrap_or_default();
+        assert!(!argv.contains(&token), "the token was on herdr's command line: {argv}");
+        assert!(!argv.contains("plugin pane open"), "a popup opened with herdr's CLI: {argv}");
+        std::mem::take(&mut *sent.lock().unwrap())
+    };
+    // herdr opens the popup: its text, the address whole, goes over the socket, and no toast.
+    let asked = open();
+    let popup: Vec<&String> = asked.iter().filter(|r| r.contains("\"plugin.pane.open\"")).collect();
+    assert_eq!(popup.len(), 1, "herdr was sent: {asked:?}");
+    assert!(popup[0].contains("\"entrypoint\":\"problem\"") && popup[0].contains("Open this address in yours: http://127.0.0.1:")
+            && popup[0].contains(&format!("token={token}")), "{}", popup[0]);
+    assert!(!asked.iter().any(|r| r.contains("notification.show")), "{asked:?}");
+    // herdr can't open it: a toast in its place, without the token.
+    popups.store(false, Ordering::SeqCst);
+    let asked = open();
+    let toast: Vec<&String> = asked.iter().filter(|r| r.contains("notification.show")).collect();
+    assert_eq!(toast.len(), 1, "herdr was sent: {asked:?}");
     assert!(toast[0].contains("token=…") && toast[0].contains("corral mirador --url"), "{}", toast[0]);
-    assert!(sent.iter().all(|r| !r.contains(&token)), "the token went to herdr: {sent:?}");
+    assert!(asked.iter().all(|r| r.contains("\"plugin.pane.open\"") || !r.contains(&token)), "the token went to herdr: {asked:?}");
     assert!(corral(&["mirador", "--stop"]).output().unwrap().status.success());
 }
