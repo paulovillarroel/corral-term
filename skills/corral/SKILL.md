@@ -122,6 +122,7 @@ When the user asks you to render a document, or to show it, preview it: `corral 
 ```bash
 corral render analysis/report.qmd            # the formats the document names, where Quarto writes them
 corral render analysis/report.qmd --to pdf   # one format
+corral open analysis/report.qmd              # its rendered HTML, in the user's browser
 ```
 
 Never run `quarto render` or `quarto preview` in your own shell: Corral's rules wouldn't see them. `corral render` follows the rules as the preview does (exit 3: refused, don't render it again unless they ask). When the user's rules keep results from you, it tells you only where the file went: don't open it; tell the user where it is.
