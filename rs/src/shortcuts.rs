@@ -198,6 +198,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("quarto-stop", Group::Editor, "Quarto: stop the preview", "Quarto: detener la vista previa"),
     ("quarto-render", Group::Editor, "Quarto: render the document in the editor (the finished file, in its formats)",
      "Quarto: renderizar el documento del editor (el archivo terminado, en sus formatos)"),
+    ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
+     "HTML: abrir en el navegador el archivo del editor (de un .qmd o .Rmd, su HTML renderizado)"),
     ("switch", Group::Console, "Console: R or Python", "Consola: R o Python"),
     ("r-version", Group::Console, "Console: R version (rig)", "Consola: versión de R (rig)"),
     ("python-version", Group::Console, "Console: Python version (uv)", "Consola: versión de Python (uv)"),

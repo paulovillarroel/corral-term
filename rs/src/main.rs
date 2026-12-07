@@ -65,7 +65,7 @@ Code and data
   view         opens a table (parquet, csv…), --mirador for the browser
   plots        the plots (ctrl+b f)
   mirador      Mirador, the view in your browser (--open, --url, --stop)
-  open         opens a local link in the browser
+  open         opens a local link or an HTML file in the browser (--html: the editor's)
   preview      Quarto's preview of a document in the browser, updated when you save (--stop)
   render       the finished document, as Quarto writes it (--to pdf, docx…)
 
@@ -105,7 +105,7 @@ Código y datos
   view         abre una tabla (parquet, csv…), --mirador para el navegador
   plots        los gráficos (ctrl+b f)
   mirador      Mirador, la vista en el navegador (--open, --url, --stop)
-  open         abre un enlace local en el navegador
+  open         abre un enlace local o un archivo HTML en el navegador (--html: el del editor)
   preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
   render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
 

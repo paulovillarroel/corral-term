@@ -209,7 +209,7 @@ fn in_herdr() -> bool {
 }
 
 /// A file Quarto previews, by its extension.
-fn previews(file: &Path) -> bool {
+pub(crate) fn previews(file: &Path) -> bool {
     file.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e))
 }
 
