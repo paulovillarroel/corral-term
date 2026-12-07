@@ -1057,12 +1057,8 @@ pub fn cmd_open(args: &[String]) -> Result<(), String> {
             let file = shown.ok_or_else(|| String::from(tr("no HTML to open: open it in the script editor, or name it (corral open report.html)",
                                                           "no hay un HTML que abrir: ábrelo en el editor de scripts, o nómbralo (corral open informe.html)")))
                 .and_then(|f| html_of(&f));
-            match file {
-                Ok(f) => open_app_window(&file_url(&f)),
-                // From the palette nothing else would show why.
-                Err(e) if std::env::var_os("HERDR_PLUGIN_ID").is_some() => env::notify("HTML", &e),
-                Err(e) => return Err(e),
-            }
+            // From the palette, why it can't opens in a popup (problem::failed).
+            open_app_window(&file_url(&file?));
             Ok(())
         }
         Some(u) if is_url(u) => {
