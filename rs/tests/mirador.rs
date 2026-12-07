@@ -335,6 +335,48 @@ fn the_browser_gets_no_token_on_its_command_line() {
     assert!(corral(&["mirador", "--stop"], "chrome").output().unwrap().status.success());
 }
 
+/// When the page can't be written, no browser opens and Corral says why: on stderr, and
+/// when that goes nowhere (R starts it so, for a plot), in a desktop notice too. The token
+/// is in neither. Checked with a stand-in browser and notify-send, alone on the PATH.
+#[cfg(target_os = "linux")]
+#[test]
+fn without_its_page_no_browser_opens_and_corral_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-nopage-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home.0);
+    let (bin, state) = (home.0.join("bin"), home.0.join(".local/state/corral"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("open"), "a file where the pages' folder goes").unwrap();
+    for name in ["google-chrome", "notify-send"] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n", home.0.join(name).with_extension("log").display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let open = |stderr: Stdio| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
+        c.args(["open", "http://127.0.0.1:9/live?token=0123456789abcdefNOPAGE"]).env_clear().env("HOME", &home.0)
+            .env("PATH", &bin).env("DISPLAY", ":0").env("CORRAL_LANG", "en").env("CORRAL_NO_TELEMETRY", "1")
+            .env("CORRAL_BROWSER", "chrome").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
+        c.output().unwrap()
+    };
+    let log = |name: &str| {
+        std::thread::sleep(Duration::from_millis(300)); // the notifier runs detached
+        std::fs::read_to_string(home.0.join(name).with_extension("log")).unwrap_or_default()
+    };
+    // Read: stderr says why, and nothing else.
+    let printed = String::from_utf8_lossy(&open(Stdio::piped()).stderr).to_string();
+    assert!(printed.contains("Couldn't write the page that opens it in the browser"), "{printed}");
+    assert!(!printed.contains("NOPAGE"), "{printed}");
+    assert_eq!((log("google-chrome"), log("notify-send")), (String::new(), String::new()));
+    // Thrown away: a desktop notice says it.
+    open(Stdio::null());
+    let notice = log("notify-send");
+    assert!(notice.contains("Couldn't open the browser") && notice.contains("Couldn't write the page"), "{notice}");
+    assert!(!notice.contains("NOPAGE"), "{notice}");
+    assert_eq!(log("google-chrome"), "", "a browser opened");
+}
+
 #[test]
 fn its_address_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
