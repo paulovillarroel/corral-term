@@ -2888,7 +2888,13 @@ fn a_plot_object_opens_mirador_while_r_draws() {
     let opened = || std::fs::read_to_string(&log).unwrap_or_default();
     wait_for(Duration::from_secs(15), "Mirador's window, while R hasn't drawn", || !opened().is_empty());
     assert!(!dir.join("plots-url").exists(), "R had drawn already");
-    assert!(opened().contains(&format!("#plot:{sid}::fit=")), "{}", opened());
+    // The browser gets a private page that sends it on to the address (from WSL, by
+    // Windows' path to it), so the address, with the token, is read from the page.
+    assert!(opened().contains("--app=file://") && !opened().contains("token="), "{}", opened());
+    let page = std::fs::read_dir(live.dir.join("state/corral/open")).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "html")).expect("no page in state/corral/open");
+    let page = std::fs::read_to_string(page).unwrap();
+    assert!(page.contains(&format!("#plot:{sid}::fit=")), "{page}");
     std::fs::write(&go, "").unwrap();
     let out = show.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("drawn and opened in Mirador"), "{}{}",

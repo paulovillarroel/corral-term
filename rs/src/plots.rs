@@ -1573,6 +1573,21 @@ mod tests {
         assert_eq!(mac_default_in(&Value::Null), "com.apple.safari");
     }
 
+    /// macOS's default browser opens the address by its bundle id: Safari (and any but
+    /// Chromium's and Firefox) with `open -b`, never a bare `open`, which would give the
+    /// page that carries a token, an .html file, to the app for .html files.
+    #[test]
+    fn macos_default_browser_opens_by_its_id() {
+        let page = "file:///Users/ana/.local/state/corral/open/127.0.0.1-7317.html";
+        assert_eq!(mac_launch("com.apple.safari".into(), None, page), (Some(Kind::Other), vec!["open".into(), "-b".into(), "com.apple.safari".into(), page.into()]));
+        assert_eq!(mac_launch("com.google.chrome".into(), None, page),
+                   (Some(Kind::Chromium), vec!["open".into(), "-nb".into(), "com.google.chrome".into(), "--args".into(), format!("--app={page}")]));
+        let firefox = PathBuf::from("/Applications/Firefox.app");
+        assert_eq!(mac_launch("org.mozilla.firefox".into(), Some(firefox), page).1,
+                   ["/Applications/Firefox.app/Contents/MacOS/firefox", "--new-window", page]);
+        assert_eq!(mac_launch("org.mozilla.firefox".into(), None, page).1, ["open", "-b", "org.mozilla.firefox", page]);
+    }
+
     /// Chromium-based browsers open Mirador as an app window, Firefox in a new window, and
     /// the rest as the system opens a link.
     #[test]
