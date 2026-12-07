@@ -2853,14 +2853,28 @@ fn an_agent_cannot_loosen_the_harness_by_itself() {
     assert_eq!(code, 0, "{text}");
     assert!(settings().contains(r#""agent_output":"full""#));
 
+    // Without the approval notice a request waits unseen: turning it off asks too.
+    let (code, text, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| agent(&["config", "approval_notice", "off"]));
+        let request = live.answer_popup(&[], "refuse");
+        let (code, text) = asking.join().unwrap();
+        (code, text, request)
+    });
+    assert!(request.contains(r#""key":"approval_notice""#) && request.contains(r#""from":"on""#) && request.contains(r#""to":"off""#), "{request}");
+    assert_ne!(code, 0, "{text}");
+    assert!(!settings().contains(r#""approval_notice":"off""#));
+
     let started = Instant::now();
     let (code, text) = agent(&["config", "agents", "off"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = agent(&["config", "approval_notice", "on"]);
     assert_eq!(code, 0, "{text}");
     assert!(started.elapsed() < Duration::from_secs(3), "tightening asked");
 
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     assert!(audit.contains(r#""decision":"refused""#) && audit.contains("corral config agents on"), "{audit}");
     assert!(audit.contains(r#""decision":"allowed""#) && audit.contains("corral config agent_output full"), "{audit}");
+    assert!(audit.contains("corral config approval_notice off"), "{audit}");
 }
 
 /// Enter on a plot object in the variables pane with no Mirador page open: the window opens
