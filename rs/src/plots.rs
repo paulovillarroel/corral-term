@@ -1089,7 +1089,7 @@ fn html_of(file: &Path) -> Result<PathBuf, String> {
         return if file.is_file() { Ok(file) } else { Err(trf!("{shown} doesn't exist", "{shown} no existe")) };
     }
     if crate::quarto::previews(&file) {
-        let html = crate::quarto::rendered_html(&file);
+        let html = crate::quarto::rendered_html(&file)?;
         return if html.is_file() {
             Ok(html)
         } else {

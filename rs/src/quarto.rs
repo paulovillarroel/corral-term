@@ -213,21 +213,34 @@ pub(crate) fn previews(file: &Path) -> bool {
     file.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e))
 }
 
-/// Where Quarto writes `file`'s HTML: next to it, or for a document in a project (a
-/// _quarto.yml above it) where `quarto inspect` says, which can be the project's output
-/// folder (a website's _site) or a name of its own (output-file).
-pub(crate) fn rendered_html(file: &Path) -> PathBuf {
+/// Where Quarto writes `file`'s HTML: next to it, with its name, unless it is in a project
+/// (a _quarto.yml above it) or names its output (output-file). Then where `quarto inspect`
+/// says, which can be the project's output folder (a website's _site) or another name;
+/// when Quarto can't say, an error, so no older HTML opens in its place.
+pub(crate) fn rendered_html(file: &Path) -> Result<PathBuf, String> {
     let in_project = file.ancestors().skip(1).any(|d| ["_quarto.yml", "_quarto.yaml"].iter().any(|n| d.join(n).is_file()));
-    in_project.then(|| project_html(file)).flatten().unwrap_or_else(|| file.with_extension("html"))
+    let named = std::fs::read_to_string(file).is_ok_and(|t| t.contains("output-file:"));
+    if !in_project && !named {
+        return Ok(file.with_extension("html"));
+    }
+    inspected_html(file).ok_or_else(|| {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        trf!("Quarto couldn't say where {name} puts its HTML (quarto inspect {name}): open the HTML by its own name",
+             "Quarto no pudo decir dónde deja {name} su HTML (quarto inspect {name}): abre el HTML por su nombre")
+    })
 }
 
-fn project_html(file: &Path) -> Option<PathBuf> {
+fn inspected_html(file: &Path) -> Option<PathBuf> {
     env::which("quarto")?;
     let dir = folder_of(file);
     let out = Command::new("quarto").arg("inspect").arg(file).current_dir(&dir).stdin(Stdio::null()).stderr(Stdio::null())
         .output().ok().filter(|o| o.status.success())?;
     let info = crate::json::parse(&String::from_utf8_lossy(&out.stdout)).ok()?;
-    let name = info.get("formats").get("html").get("pandoc").get("output-file").str()?;
+    // Its HTML format: html, or another that writes HTML (revealjs, dashboard).
+    let Value::Obj(formats) = info.get("formats") else { return None };
+    let html = formats.iter().find(|(k, _)| k == "html")
+        .or_else(|| formats.iter().find(|(_, f)| f.get("render").get("output-ext").str() == Some("html")))?;
+    let name = html.1.get("pandoc").get("output-file").str()?;
     let project = info.get("project");
     let Some(output_dir) = project.get("config").get("project").get("output-dir").str() else { return Some(dir.join(name)) };
     // Quarto names the project's folder without symlinks: the document's folder too, to find where it sits in it.
