@@ -511,6 +511,12 @@ fn choose(url: &str) -> Option<(Option<Kind>, Vec<String>)> {
 pub fn open_app_window(url: &str) {
     let Some(argv) = browser_argv(url) else {
         println!("{url}");
+        // No browser found: from the palette nobody reads the address, so the popup gives
+        // it. CORRAL_BROWSER=print asks for the address alone.
+        if crate::problem::unseen() && std::env::var("CORRAL_BROWSER").map_or(true, |b| b.trim() != "print") {
+            crate::problem::show(tr("No browser found", "No encontré un navegador"),
+                                 &trf!("Open this address in yours: {url}", "Abre esta dirección en el tuyo: {url}"));
+        }
         return;
     };
     let mut cmd = Command::new(&argv[0]);
@@ -770,7 +776,7 @@ fn show_latest_plot(dir: &Path, wait: f64) -> Result<(), String> {
             }
         }
         if Instant::now() >= end {
-            env::notify(tr("No plots", "Sin gráficos"), tr("No plots in this R session yet", "Todavía no hay gráficos en esta sesión de R"));
+            crate::problem::show(tr("No plots", "Sin gráficos"), tr("No plots in this R session yet", "Todavía no hay gráficos en esta sesión de R"));
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(250));

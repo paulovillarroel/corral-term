@@ -747,7 +747,7 @@ pub fn close(args: &[String]) -> Result<(), String> {
             println!("{note}");
             return Ok(());
         }
-        env::notify("Corral", tr("no Corral panes in this tab", "no hay paneles de Corral en esta pestaña"));
+        crate::problem::show("Corral", tr("no Corral panes in this tab", "no hay paneles de Corral en esta pestaña"));
         return Ok(());
     }
     // Closed on purpose: their checkpoints must not come back in the next console.
