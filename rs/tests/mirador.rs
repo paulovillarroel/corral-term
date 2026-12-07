@@ -384,3 +384,56 @@ fn its_address_file_is_private() {
     let mode = std::fs::metadata(m.home.join(".local/state/corral/mirador.json")).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "mirador.json holds the token: {mode:o}");
 }
+
+/// From the palette with no browser, a popup gives Mirador's address, token and all. When
+/// herdr can't open it, a toast takes its place: that toast and herdr's log (what the
+/// action prints) have the address without the token. herdr here is a socket of the
+/// test's that writes down what it is sent, and with no herdr on the PATH no popup opens.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_browser_the_token_stays_out_of_herdrs_log_and_toasts() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-nobrowser-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home.0);
+    // A PATH with nothing on it: no browser, no xdg-open, no herdr.
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let sock = home.0.join("herdr.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let kept = sent.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            kept.lock().unwrap().push(line);
+            let _ = stream.write_all(b"{\"id\":\"corral\",\"result\":{}}\n");
+        }
+    });
+    let corral = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
+        c.args(args).env_clear().env("HOME", &home.0).env("PATH", &bin).env("CORRAL_LANG", "en")
+            .env("CORRAL_MIRADOR_PORT", "0").env("CORRAL_NO_TELEMETRY", "1").stdin(Stdio::null());
+        c
+    };
+    // The server first, from a terminal, so only the palette's action meets herdr.
+    let url = String::from_utf8(corral(&["mirador", "--url"]).output().unwrap().stdout).unwrap().trim().to_string();
+    let token = url.split_once("token=").map(|(_, t)| t.to_string()).unwrap_or_default();
+    assert!(token.len() >= 16, "Mirador's address has no token: {url}");
+    // The palette's "Mirador: open it in the browser": herdr runs it for the plugin, its
+    // output going to herdr's log.
+    let out = corral(&["mirador", "--open"]).env("HERDR_ENV", "1").env("HERDR_PLUGIN_ID", "corral")
+        .env("HERDR_SOCKET_PATH", &sock).output().unwrap();
+    let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{printed}");
+    assert!(!printed.contains(&token), "the token went to herdr's log: {printed}");
+    assert!(printed.contains("No browser found: Open this address in yours: http://127.0.0.1:") && printed.contains("token=…"), "{printed}");
+    let sent = sent.lock().unwrap().clone();
+    let toast: Vec<&String> = sent.iter().filter(|r| r.contains("notification.show")).collect();
+    assert_eq!(toast.len(), 1, "herdr was sent: {sent:?}");
+    assert!(toast[0].contains("token=…") && toast[0].contains("corral mirador --url"), "{}", toast[0]);
+    assert!(sent.iter().all(|r| !r.contains(&token)), "the token went to herdr: {sent:?}");
+    assert!(corral(&["mirador", "--stop"]).output().unwrap().status.success());
+}
