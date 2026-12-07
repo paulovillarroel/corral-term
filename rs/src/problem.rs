@@ -9,7 +9,7 @@
 
 use crate::env;
 use crate::i18n::tr;
-use crate::term::{clip, out, visible, width, Screen};
+use crate::term::{cells, char_cells, clip, out, visible, Screen};
 use crate::vars::Colors;
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,33 +167,36 @@ fn layout(title: &str, text: &str, width: usize) -> Vec<(bool, String)> {
     rows
 }
 
-/// One line wrapped at word boundaries to `width`, keeping its indentation on each row;
-/// a word longer than a row is cut.
+/// One line wrapped at word boundaries to `cols` columns, keeping its indentation on each
+/// row; a word longer than a row is cut. Columns as the terminal draws them (term::cells):
+/// a CJK character takes two, and a row counted in characters would pass the popup's edge,
+/// where the terminal wraps it onto the next row, which then draws over it.
 fn fold(line: &str, cols: usize) -> Vec<String> {
     let indent = &line[..line.len() - line.trim_start().len()];
     // An indentation wider than half a row keeps half of it: the rest of the row is the words'.
-    let indent = if width(indent) * 2 <= cols { indent.to_string() } else { " ".repeat(cols / 2) };
-    let room = cols.saturating_sub(width(&indent)).max(1);
+    let indent = if cells(indent) * 2 <= cols { indent.to_string() } else { " ".repeat(cols / 2) };
+    let room = cols.saturating_sub(cells(&indent)).max(1);
     let mut rows: Vec<String> = Vec::new();
-    let mut row: Vec<char> = Vec::new();
-    for word in line.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
+    let (mut row, mut used) = (String::new(), 0);
+    for mut word in line.split_whitespace() {
         loop {
-            let need = word.len() + usize::from(!row.is_empty());
-            if row.len() + need <= room {
+            let need = cells(word) + usize::from(!row.is_empty());
+            if used + need <= room {
                 if !row.is_empty() {
                     row.push(' ');
                 }
-                row.append(&mut word);
+                row.push_str(word);
+                used += need;
                 break;
             }
             if !row.is_empty() {
-                rows.push(std::mem::take(&mut row).into_iter().collect());
+                rows.push(std::mem::take(&mut row));
+                used = 0;
                 continue;
             }
             // Longer than a whole row: as much as fits, the rest on the next.
-            let rest = word.split_off(room.min(word.len()));
-            rows.push(word.into_iter().collect());
+            let (head, rest) = split_at_cells(word, room);
+            rows.push(head.to_string());
             word = rest;
             if word.is_empty() {
                 break;
@@ -201,9 +204,22 @@ fn fold(line: &str, cols: usize) -> Vec<String> {
         }
     }
     if !row.is_empty() || rows.is_empty() {
-        rows.push(row.into_iter().collect());
+        rows.push(row);
     }
     rows.into_iter().map(|r| format!("{indent}{r}")).collect()
+}
+
+/// `word` cut after the characters that fit in `room` columns, and at least one, so a row
+/// one column wide still takes a wide character and the wrap goes on.
+fn split_at_cells(word: &str, room: usize) -> (&str, &str) {
+    let mut used = 0;
+    let at = word.char_indices()
+        .find(|&(i, c)| {
+            used += char_cells(c);
+            i > 0 && used > room
+        })
+        .map_or(word.len(), |(i, _)| i);
+    word.split_at(at)
 }
 
 #[cfg(test)]
@@ -214,14 +230,46 @@ mod tests {
     fn lines_wrap_at_words_and_keep_their_indent() {
         let rows = fold("no document to render: open it in the script editor", 20);
         assert_eq!(rows, ["no document to", "render: open it in", "the script editor"]);
-        assert!(rows.iter().all(|r| width(r) <= 20));
+        assert!(rows.iter().all(|r| cells(r) <= 20));
         // A path longer than a row is cut; the indentation of a listed file stays.
         assert_eq!(fold("  /home/ana/checkpoints/abcdef", 12), ["  /home/ana/", "  checkpoint", "  s/abcdef"]);
         assert_eq!(fold("", 10), [""]);
         assert_eq!(fold("año ñandú", 5), ["año", "ñandú"]);
         // An indentation wider than the row leaves room for the words, within the row.
         let deep = fold(&format!("{}first second", " ".repeat(30)), 12);
-        assert!(deep.iter().all(|r| width(r) <= 12) && deep.concat().contains("first"), "{deep:?}");
+        assert!(deep.iter().all(|r| cells(r) <= 12) && deep.concat().contains("first"), "{deep:?}");
+    }
+
+    #[test]
+    fn wide_characters_wrap_by_the_columns_they_take() {
+        // Japanese without spaces: two columns a character, so five to a row of ten.
+        assert_eq!(fold("ファイルが見つかりません", 10), ["ファイルが", "見つかりま", "せん"]);
+        // Chinese words and a path: every row within the width, nothing lost.
+        let line = "无法打开 文件 /home/ana/报告.qmd 请在脚本编辑器中打开";
+        let rows = fold(line, 12);
+        assert!(rows.iter().all(|r| cells(r) <= 12), "{rows:?}");
+        assert_eq!(rows.concat().replace(' ', ""), line.replace(' ', ""));
+        // A wide character that would take the last column and one past it goes on the next row.
+        assert_eq!(fold("漢字漢字", 5), ["漢字", "漢字"]);
+        // A row of one column still takes one, and the wrap ends.
+        assert_eq!(fold("漢字", 1), ["漢", "字"]);
+        // The indentation counts in columns too: an ideographic space takes two.
+        assert_eq!(fold("\u{3000}文書", 6), ["\u{3000}文書"]);
+    }
+
+    #[test]
+    fn a_wide_reason_scrolls_to_its_last_row() {
+        // Counted in characters, the title would be one row and the reason two, and the
+        // terminal would draw eight: the scroll would stop before the reason's end.
+        let lines = layout("クアルト: 文書をレンダリング", "文書がありません。スクリプトエディタで開いてください。", 16);
+        let rows: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(rows, ["クアルト:", "文書をレンダリン", "グ", "",
+                          "文書がありません", "。スクリプトエデ", "ィタで開いてくだ", "さい。"]);
+        let area = text_rows(6);
+        let last = scrolled("end", 0, area).min(lines.len() - area);
+        let shown: Vec<&str> = lines.iter().skip(last).take(area).map(|(_, l)| l.as_str()).collect();
+        assert_eq!(shown, ["。スクリプトエデ", "ィタで開いてくだ", "さい。"]);
+        assert_eq!(lines.len().saturating_sub(last + area), 0, "the foot would say rows are still below");
     }
 
     #[test]
