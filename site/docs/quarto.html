@@ -123,6 +123,7 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <li>Without a file, it renders the document the script editor shows. Outside herdr, and for agents, it runs in the terminal it was started from, with Quarto's messages, and fails when Quarto fails.</li>
     <li>Quarto renders the file on disk. A render from the palette or the editor, or your <code>corral render</code> without a file, saves the document in the editor first when it has unsaved changes. With a file named, as with <code>quarto render</code>, it renders the file as it is on disk; an agent's render does the same and leaves your unsaved changes alone.</li>
     <li>A render runs the document's code from the top, as the preview does, by the same rules (<a href="#rules">below</a>). To look at a document while you write it, the preview is the one to use; render when you need the file.</li>
+    <li>To look at the HTML afterwards, "HTML: open the file in the editor in the browser" in the palette opens the one rendered next to the document in the editor (also <code>corral open report.qmd</code>, or <code>corral open report.html</code>).</li>
     </ul>
 
     <h2 id="rules">Previews, renders and your security profile</h2>
