@@ -896,6 +896,17 @@ mod harness_tests {
         assert!(meaning_of("approval_notice", "off").is_some_and(|(_, body)| body.contains(tr("popup", "ventana"))));
     }
 
+    /// Turning the anonymous count on sends more than before (the weekly ping): an agent
+    /// needs your yes for it, and the popup says what it sends. Turning it off doesn't ask.
+    #[test]
+    fn turning_the_anonymous_count_on_is_loosening() {
+        assert_eq!(loosens(&cfg(r#"{"telemetry":"off"}"#), "telemetry", "on"), Some(("off".into(), "on".into())));
+        assert_eq!(loosens(&cfg("{}"), "telemetry", "on"), None);
+        assert_eq!(loosens(&cfg("{}"), "telemetry", "off"), None);
+        assert_eq!(loosens(&cfg(r#"{"telemetry":"on"}"#), "telemetry", "off"), None);
+        assert!(meaning_of("telemetry", "on").is_some_and(|(_, body)| body.contains(tr("once a week", "una vez por semana"))));
+    }
+
     #[test]
     fn unreadable_settings_count_as_ask_for_loosening() {
         // config() marks settings it couldn't read; eval asks for everything then, so an

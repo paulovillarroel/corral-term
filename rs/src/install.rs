@@ -4251,4 +4251,80 @@ mod tests {
         assert!(and_list(&["a", "b", "c"]).starts_with("a, b"));
     }
 
+    /// Weeks start on Monday, in UTC days since 1970-01-01, as api/installed.js counts them.
+    #[test]
+    fn weeks_start_on_monday() {
+        // 2026-12-07 is a Monday (day 20794); the Sunday before is in the week before.
+        assert_eq!(week_of(20794), week_of(20800));
+        assert_eq!(week_of(20793) + 1, week_of(20794));
+        assert_eq!(week_of(4), 1);
+        assert_eq!(week_of(3), 0);
+        assert_eq!(week_of(20794) * 7 - 3, 20794);
+    }
+
+    #[test]
+    fn the_age_comes_in_four_spans() {
+        assert_eq!(age_span(100, 100), "week");
+        assert_eq!(age_span(100, 106), "week");
+        assert_eq!(age_span(100, 107), "month");
+        assert_eq!(age_span(100, 129), "month");
+        assert_eq!(age_span(100, 130), "quarter");
+        assert_eq!(age_span(100, 190), "quarter");
+        assert_eq!(age_span(100, 191), "older");
+        // A clock that went back is still the first week.
+        assert_eq!(age_span(100, 90), "week");
+    }
+
+    /// Opening the workspace notes the day; the ping is due once a week, and again the
+    /// next day when an attempt didn't go out; nothing is due before the machine is told.
+    #[test]
+    fn the_weekly_ping_is_due_once_a_week() {
+        let monday = 20794;
+        let mut st = Value::obj();
+        assert_eq!(used_on(&mut st, monday, false), (true, false));
+        assert_eq!(st.get("first").num(), Some(monday as f64));
+        assert_eq!(st.get("counting").num(), Some(monday as f64));
+        assert_eq!(st.get("days").arr().len(), 1);
+        // Told: due, and noted as tried before it starts.
+        assert_eq!(used_on(&mut st, monday, true), (true, true));
+        assert_eq!(used_on(&mut st, monday, true), (false, false));
+        // It went: nothing more that week.
+        st.set("sent", (week_of(monday) as f64).into());
+        assert_eq!(used_on(&mut st, monday + 1, true), (true, false));
+        assert_eq!(used_on(&mut st, monday + 6, true), (true, false));
+        // The next Monday it is due again.
+        assert_eq!(used_on(&mut st, monday + 7, true), (true, true));
+        // It didn't go (no network): the next day it tries again.
+        assert_eq!(used_on(&mut st, monday + 8, true), (true, true));
+        // Days older than two weeks are dropped; the first day stays.
+        used_on(&mut st, monday + 20, true);
+        assert!(st.get("days").arr().iter().all(|d| d.num().is_some_and(|d| d as i64 > monday + 6)));
+        assert_eq!(st.get("first").num(), Some(monday as f64));
+    }
+
+    /// The days of the week before, counted only when they were noted for all of it.
+    #[test]
+    fn the_days_of_the_week_before() {
+        let monday = 20794;
+        let mut st = Value::obj();
+        let days = |ds: &[i64]| Value::Arr(ds.iter().map(|d| Value::from(*d as f64)).collect());
+        st.set("days", days(&[monday - 7, monday - 7, monday - 5, monday - 1, monday, monday - 8]));
+        // Noted since Wednesday of the week before: not all of it.
+        st.set("counting", ((monday - 5) as f64).into());
+        assert_eq!(days_in_week_before(&st, monday + 2), None);
+        // Noted since that week's Monday: three days in it (the repeat counts once; the
+        // Sunday before it and this Monday are other weeks).
+        st.set("counting", ((monday - 7) as f64).into());
+        assert_eq!(days_in_week_before(&st, monday + 2), Some(3));
+        st.set("days", days(&[]));
+        assert_eq!(days_in_week_before(&st, monday), Some(0));
+    }
+
+    /// The ping api/installed.js takes as kind "active" (api/_names.test.js reads this same JSON).
+    #[test]
+    fn the_weekly_ping_says_only_this() {
+        let body = usage_body("wsl", "month", Some(3));
+        assert_eq!(body, format!(r#"{{"kind":"active","version":"{VERSION}","system":"wsl","age":"month","days":3}}"#));
+        assert_eq!(usage_body("macos", "week", None), format!(r#"{{"kind":"active","version":"{VERSION}","system":"macos","age":"week"}}"#));
+    }
 }
