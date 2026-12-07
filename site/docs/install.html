@@ -246,7 +246,7 @@ Optional
     <p>The line in <code>~/.Rprofile</code> looks like this, with the full path to your copy of Corral:</p>
     <pre><code>if (interactive()) try(source("~/.local/share/corral-term/r/corral.R"))  # Corral</code></pre>
 
-    <h2 id="install-count">Anonymous install count</h2>
+    <h2 id="install-count">Anonymous install and use count</h2>
     <p>When an installation finishes or stops, and when Corral is uninstalled, the installer sends one anonymous ping to <code>corral-term.dev</code>, so the project knows how many people install Corral, from which countries, on what, and what keeps people out. The ping says only:</p>
     <ul>
       <li>the version of Corral (<code>0.3.13</code>);</li>
@@ -259,9 +259,17 @@ Optional
       <li>whether it came from the published package or a clone.</li>
     </ul>
     <p>The country comes from the request itself, through Vercel's geolocation; the IP address is never stored. No names, paths, hostnames, no identifier of the machine, nothing about your data or code. The site checks each field against a fixed list or pattern and turns away a ping with anything else, so nothing else gets stored, and it limits how many pings one address can send in a few minutes. The code that receives it is <a href="https://github.com/paulovillarroel/corral-term/blob/main/api/installed.js"><code>api/installed.js</code></a>. Checking (<code>--check</code>) sends nothing.</p>
-    <p>To install without it, set <code>CORRAL_NO_TELEMETRY=1</code> (<code>DO_NOT_TRACK=1</code> works too):</p>
+    <h3 id="use-count">Weekly use count</h3>
+    <p>Since 0.3.14, Corral also counts how many installations are in use. The first time you open the workspace in a week, it sends one anonymous ping to <code>corral-term.dev</code> in the background, so the layout never waits for it. The ping says only:</p>
+    <ul>
+      <li>the version of Corral and the system: Linux, WSL or macOS;</li>
+      <li>how long ago Corral was first installed on this machine, in four spans: under a week, under a month, under three months, or longer;</li>
+      <li>on how many days of the week before you opened the workspace, from 0 to 7, left out until Corral has noted a whole week.</li>
+    </ul>
+    <p>It carries no identifier: each installation sends one ping a week, so a week's pings count the installations in use, and nothing links one week's ping to the next. The country comes from the request, as above, and the IP address is never stored. To count the days, Corral notes the days of the last two weeks you opened the workspace in <code>~/.local/state/corral/usage.json</code>; only their number for the week before leaves your machine. Weeks start on Monday, in UTC. The installer says once that this count exists, and Corral sends nothing until it has, or until you turn the count on by name with <code>corral config telemetry on</code>, which says it too; an installation from before 0.3.14 hears it from the update that brings it. The switches below turn off both counts.</p>
+    <p>To install without them, set <code>CORRAL_NO_TELEMETRY=1</code> (<code>DO_NOT_TRACK=1</code> works too):</p>
     <pre><code><span class="p">$ </span>curl -LsSf https://corral-term.dev/install.sh | CORRAL_NO_TELEMETRY=1 sh</code></pre>
-    <p>Once Corral is installed, <code>corral config telemetry off</code> (in the palette, Install count: don't count my installs) turns it off for good, in every shell. The environment variable only holds where it is set, and an agent's shell doesn't read your <code>.bashrc</code>. The <a href="profiles.html#local-only">sensitive profile</a> turns it off too.</p>
+    <p>Once Corral is installed, <code>corral config telemetry off</code> (in the palette, Anonymous count: send nothing) turns both off for good, in every shell, and an agent that turns them back on with <code>corral config telemetry on</code> gets a popup that asks you. The environment variable only holds where it is set, and an agent's shell doesn't read your <code>.bashrc</code>. The <a href="profiles.html#local-only">sensitive profile</a> turns them off too, and a project of the sensitive profile keeps the workspaces opened in its folder out of the use count.</p>
 
     <h2 id="new-versions">New versions</h2>
     <p>When you open the workspace, Corral asks GitHub which version is the latest, at most once a day and in the background, so the layout never waits. When there is a newer one, the foot of the variables pane says so, in the accent colour, until you install it ("Corral 0.3.14 is out: ctrl+b space → Update"), and the palette's entry names it ("Update: Corral 0.3.14 is out, install it"). <code>corral update</code> installs it, and so does that entry. Your desktop says so once too, with what the version brings: a notification (Windows' from WSL, macOS's, or <code>notify-send</code> on a Linux desktop) titled "Corral 0.3.14 is out · ctrl+b space → Update", with the line of its release notes that sums it up. If you turned on herdr's toasts (<code>[ui.toast] delivery = "herdr"</code> in herdr's <code>config.toml</code>; they are off by default), a toast says the same. The request is the one the installer makes too (GitHub's link to the latest release) and carries nothing about you; when there is a newer version, a second one reads the start of its release notes (the <code>CHANGELOG.md</code> of that version, on raw.githubusercontent.com).</p>
