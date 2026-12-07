@@ -144,6 +144,7 @@
     <tr><td>Python's plots</td><td data-label="What goes through it">Corral's plot server inside the Python session</td><td data-label="How it is closed">127.0.0.1 and a 96-bit random token, compared in constant time</td></tr>
     <tr><td>Mirador</td><td data-label="What goes through it">Plots, tables and variables, to your browser</td><td data-label="How it is closed">127.0.0.1, a 96-bit token compared in constant time, and the <code>Host</code> check. The token is in <code>mirador.json</code>, in Corral's folder. Your browser gets the address, with the token, from a page only you can read that sends it on, never on its command line, which any user of the computer reads while the browser runs; httpgd's page opens the same way.</td></tr>
     <tr><td>Approvals</td><td data-label="What goes through it">Your answer in a popup</td><td data-label="How it is closed">A file in Corral's folder</td></tr>
+    <tr><td>Popups</td><td data-label="What goes through it">What a popup shows: an agent's request, why an action couldn't be done (with no browser, Mirador's address and its token), the variables, a table or a plot</td><td data-label="How it is closed">herdr's socket, which only you can open (0600): Corral opens every popup through it, so its text goes on no command line, and Mirador's address stays out of herdr's log and its notices</td></tr>
     </tbody>
     </table>
 

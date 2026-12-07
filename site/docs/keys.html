@@ -163,6 +163,9 @@
     <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td></td><td>Find in the file</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td></td><td>Undo</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Q</kbd></td><td></td><td>Close the editor (the drafts are discarded)</td></tr>
+    <tr><td>palette</td><td></td><td>Quarto: preview the document in the editor, in the browser, updated each time you save; and Quarto: stop the preview (<a href="quarto.html#preview">Quarto's preview</a>)</td></tr>
+    <tr><td>palette</td><td></td><td>Quarto: render the document in the editor, the finished file in its formats (<a href="quarto.html#render">Rendering</a>)</td></tr>
+    <tr><td>palette</td><td></td><td>HTML: open the file in the editor in the browser; for a <code>.qmd</code> or <code>.Rmd</code>, its rendered HTML (<a href="commands.html#corral-open">corral open</a>)</td></tr>
     </tbody>
     </table>
     <p><kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd> do nothing in a <code>.py</code> or <code>.sql</code> file.</p>
@@ -317,7 +320,7 @@
     <thead><tr><th>In the palette</th><th>What it does</th></tr></thead>
     <tbody>
     <tr><td>Update: install the latest version of Corral</td><td><code>corral update</code>, in a popup</td></tr>
-    <tr><td>Update: back to the previous version</td><td><code>corral update --previous</code>, in a popup; listed only after an update, with the version you had (<a href="install.html#previous">going back</a>)</td></tr>
+    <tr><td>Update: back to Corral X.Y.Z, the version you had before</td><td><code>corral update --previous</code>, in a popup; listed only after an update, with the version you had (<a href="install.html#previous">going back</a>)</td></tr>
     <tr><td>Update: look for a newer version, without installing</td><td><code>corral update --check</code>, in a popup; after 30 days without a look it says how long it has been</td></tr>
     <tr><td>Update: tell me when there is a new version</td><td><code>corral config update_check on</code>, the default (<a href="install.html#new-versions">New versions</a>)</td></tr>
     <tr><td>Update: don't check for new versions</td><td><code>corral config update_check off</code></td></tr>

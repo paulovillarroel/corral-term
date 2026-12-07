@@ -74,7 +74,7 @@
     </table>
 
     <h2 id="network">Every connection Corral makes</h2>
-    <p>These are all the connections Corral itself opens beyond your machine. None carries your data, your code or anything from your sessions. Like any download, each request shows your address to the server and names its program in a User-Agent; three say more about your system: the install count, R's package downloads (R's version and platform) and uv's (its version, Python's, your Linux distribution and kernel, and the processor, as pip's do). Most happen only when you install or update; while you work, Corral makes one at most: the daily question about new versions, or a download the Python console or its editor needs the first time.</p>
+    <p>These are all the connections Corral itself opens beyond your machine. None carries your data, your code or anything from your sessions. Like any download, each request shows your address to the server and names its program in a User-Agent; three say more about your system: the install count, R's package downloads (R's version and platform) and uv's (its version, Python's, your Linux distribution and kernel, and the processor, as pip's do). Most happen only when you install or update; while you work, Corral makes only the daily question about new versions (and, when there is a newer one, a second request for the start of its release notes, for the notice) and the downloads the Python console or its editor needs the first time.</p>
     <table>
     <thead><tr><th>Connection</th><th>When</th><th>To</th><th>What it carries</th><th>To go without it</th></tr></thead>
     <tbody>
@@ -187,7 +187,7 @@ manifest_check = false</code></pre>
     <p>From then on every request from an agent to that session needs your approval, and its result goes through review if you chose <code>review</code>, or comes back restricted otherwise; full output never applies. It lasts until that console ends, and if it ends in a crash, its objects come back into a session marked sensitive too. Until then a checkpoint keeps a copy of them on your disk (<a href="#on-disk">below</a>); <code>corral config checkpoints off</code> deletes it at the console's next command and keeps no more. <code>corral_sensitive(FALSE)</code> lifts it, and since that is a request too, you see it before it runs.</p>
 
     <h3>From the palette</h3>
-    <p>All of these are in the palette's Security group (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>requests</code> or <code>results</code>): ask before each request, run code without asking, can't run code; see full results, review results before they see them, see only the structure of results. A notification says what is on.</p>
+    <p>All of these are in the palette's Security group (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>requests</code> or <code>results</code>): ask before each request, run code without asking, can't run code; see full results, review results before they see them, see only the structure of results. The palette marks the one in effect with ● (<a href="profiles.html">Profiles</a>).</p>
 
     <h3 id="audit-log">Audit log</h3>
     <pre><code><span class="p">$ </span>corral audit
@@ -218,6 +218,7 @@ manifest_check = false</code></pre>
     <tr><td><code>sessions/&lt;id&gt;/</code></td><td>One folder per R or Python session: previews of your variables, plots</td><td>Until the session ends; the next console that starts deletes it</td></tr>
     <tr><td><code>sessions/&lt;id&gt;/eval/</code></td><td>Each agent request's code and full output, for when it was clipped or timed out</td><td>A day</td></tr>
     <tr><td><code>run/</code></td><td>Copies of scripts you sent whole to the console</td><td>A day</td></tr>
+    <tr><td><code>open/</code></td><td>The pages that pass Mirador's or httpgd's address, with its token, to your browser, so it is on no command line; for a snap browser (Ubuntu's Firefox or Chromium), in <code>~/snap/&lt;browser&gt;/common/corral/</code>, a folder Corral makes 700</td><td>Until a page is written for a server ten minutes or more after it</td></tr>
     <tr><td><code>ark/</code></td><td>The keys and the sockets Corral talks to Ark through, which only you can open</td><td>Two days</td></tr>
     <tr><td><code>checkpoints/</code></td><td>A copy of the objects of each R and Python console and its newest 30 plots, to bring them back after a crash, and whether the session was marked sensitive</td><td>Until the console closes or they come back. One a week old is deleted when a console starts; with checkpoints off, every one whose console has ended</td></tr>
     <tr><td><code>ark.log</code>, <code>mirador.log</code></td><td>Ark's and Mirador's messages</td><td>Until they pass 5 MB; then they start over</td></tr>
