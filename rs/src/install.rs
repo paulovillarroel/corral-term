@@ -2658,7 +2658,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
                                      "Corral habla inglés por defecto; corral config language es lo deja en español."), s.off);
     }
     count_install(before.get("version").str(), in_place, &r_failed);
-    tell_weekly_count();
+    tell_weekly_count(before.get("version").str().is_some());
     Ok(())
 }
 
@@ -3300,9 +3300,10 @@ fn remove_empty(dirs: &[PathBuf]) {
 // told about it. Days are counted from 1970-01-01 in UTC, as the site counts them.
 
 /// The count's record on this machine: `first`, the day Corral was first installed
-/// here; `days`, the days of the last two weeks the workspace was opened, noted since
-/// `counting`; `told`, whether Corral said the count exists; `tried`, the day of the
-/// last attempt; `sent`, the week of the last ping that went.
+/// here (none when that can't be known); `days`, the days of the last two weeks the
+/// workspace was opened, noted since `counting`; `told`, whether Corral said the count
+/// exists. Beside it, two marks that only one process can make: today's try
+/// (`usage-try-DAY`) and this week's ping that went (`usage-sent-WEEK`).
 fn usage_state() -> PathBuf {
     env::state_dir().join("usage.json")
 }
@@ -3317,13 +3318,14 @@ fn week_of(day: i64) -> i64 {
     (day + 3).div_euclid(7)
 }
 
-/// How long ago Corral was first installed here, in four spans.
-fn age_span(first: i64, today: i64) -> &'static str {
-    match today - first {
-        d if d < 7 => "week",
-        d if d < 30 => "month",
-        d if d < 91 => "quarter",
-        _ => "older",
+/// How long ago Corral was first installed here, in four spans, or unknown.
+fn age_span(first: Option<i64>, today: i64) -> &'static str {
+    match first.map(|f| today - f) {
+        None => "unknown",
+        Some(d) if d < 7 => "week",
+        Some(d) if d < 30 => "month",
+        Some(d) if d < 91 => "quarter",
+        Some(_) => "older",
     }
 }
 
@@ -3343,19 +3345,36 @@ fn days_in_week_before(st: &Value, today: i64) -> Option<usize> {
 }
 
 /// Told by Corral (the installer's line), or the count turned on by name: `corral config
-/// telemetry on` says what it sends.
+/// telemetry on` says what it sends, and from an agent it asks you first.
 fn usage_told(st: &Value) -> bool {
     matches!(st.get("told"), Value::Bool(true)) || env::config().get("telemetry").str() == Some("on")
 }
 
-/// The installer keeps the day Corral was first installed here (later installs and
-/// updates leave it), and says once that the weekly count exists, when it is on.
-fn tell_weekly_count() {
+/// When Corral was first installed here, for an installation from before the count:
+/// when its state folder was made, where the disk keeps that. Nothing otherwise.
+fn first_day_on_disk(dir: &Path) -> Option<i64> {
+    let made = std::fs::metadata(dir).and_then(|m| m.created()).ok()?;
+    Some((made.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() / 86_400) as i64)
+}
+
+/// The day an install keeps as the first: today on a new installation; on an update,
+/// the day the state folder was made, or none when the disk doesn't say. Later installs
+/// and updates leave it.
+fn first_day(st: &Value, updated: bool, today: i64, on_disk: Option<i64>) -> Option<i64> {
+    if st.get("first").num().is_some() {
+        return None;
+    }
+    if updated { on_disk.filter(|d| *d <= today) } else { Some(today) }
+}
+
+/// The installer keeps the day Corral was first installed here, and says once that the
+/// weekly count exists, when it is on.
+fn tell_weekly_count(updated: bool) {
     let path = usage_state();
     let mut st = env::read_json(&path);
     let mut changed = false;
-    if st.get("first").num().is_none() {
-        st.set("first", (today() as f64).into());
+    if let Some(first) = first_day(&st, updated, today(), first_day_on_disk(&env::state_dir())) {
+        st.set("first", (first as f64).into());
         changed = true;
     }
     if !telemetry_off() && !matches!(st.get("told"), Value::Bool(true)) {
@@ -3370,9 +3389,8 @@ fn tell_weekly_count() {
     }
 }
 
-/// The record after opening the workspace on `today`: (changed, the ping is due). The
-/// attempt is noted before it starts, so two layouts opened at once send one.
-fn used_on(st: &mut Value, today: i64, told: bool) -> (bool, bool) {
+/// The record after opening the workspace on `today`: whether it changed.
+fn used_on(st: &mut Value, today: i64) -> bool {
     let noted: Vec<i64> = st.get("days").arr().iter().filter_map(|d| d.num()).map(|d| d as i64).collect();
     let mut days: Vec<i64> = noted.iter().copied().filter(|d| (0..14).contains(&(today - d))).collect();
     if !days.contains(&today) {
@@ -3382,19 +3400,40 @@ fn used_on(st: &mut Value, today: i64, told: bool) -> (bool, bool) {
     if changed {
         st.set("days", Value::Arr(days.iter().map(|d| Value::from(*d as f64)).collect()));
     }
-    for key in ["first", "counting"] {
-        if st.get(key).num().is_none() {
-            st.set(key, (today as f64).into());
-            changed = true;
-        }
-    }
-    let due = told && st.get("sent").num().map(|w| w as i64) != Some(week_of(today))
-        && st.get("tried").num().map(|d| d as i64) != Some(today);
-    if due {
-        st.set("tried", (today as f64).into());
+    if st.get("counting").num().is_none() {
+        st.set("counting", (today as f64).into());
         changed = true;
     }
-    (changed, due)
+    changed
+}
+
+fn sent_mark(dir: &Path, today: i64) -> PathBuf {
+    dir.join(format!("usage-sent-{}", week_of(today)))
+}
+
+/// Whether this week's ping hasn't gone yet.
+fn usage_due(dir: &Path, today: i64) -> bool {
+    !sent_mark(dir, today).exists()
+}
+
+/// Makes a mark only one process can make (the file is created or it isn't), and
+/// removes the older ones of its kind. False when the mark was already there.
+fn make_mark(dir: &Path, kind: &str, mark: &Path) -> bool {
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(mark).is_err() {
+        return false;
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(kind) && e.path() != mark {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    true
+}
+
+/// This process's turn to try today: two layouts opened at once try once, and a try
+/// that didn't go out waits for the next day.
+fn usage_try(dir: &Path, today: i64) -> bool {
+    make_mark(dir, "usage-try-", &dir.join(format!("usage-try-{today}")))
 }
 
 /// Opening the workspace in `folder` calls this. It notes the day, and once a week at
@@ -3407,12 +3446,12 @@ pub fn note_use(folder: &Path) {
     }
     let path = usage_state();
     let mut st = env::read_json(&path);
-    let told = usage_told(&st);
-    let (changed, due) = used_on(&mut st, today(), told);
-    if changed {
+    let today = today();
+    if used_on(&mut st, today) {
         env::write_json(&path, &st);
     }
-    if !due {
+    let dir = env::state_dir();
+    if !usage_told(&st) || !usage_due(&dir, today) || !usage_try(&dir, today) {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -3434,20 +3473,18 @@ fn usage_body(system: &str, age: &str, days: Option<usize>) -> String {
     v.to_json()
 }
 
-/// `corral _usage-count`: sends the weekly ping and notes the week when it went. It
-/// looks at the switches again, which may have changed since the layout started it.
+/// `corral _usage-count`: sends the weekly ping and marks the week when it went. It
+/// looks at the switches again, which may have changed since the layout started it,
+/// and at the week's mark, which another process may have made.
 pub fn cmd_usage_count() -> Result<(), String> {
-    let path = usage_state();
-    let st = env::read_json(&path);
-    if telemetry_off() || !usage_told(&st) {
+    let st = env::read_json(&usage_state());
+    let (dir, today) = (env::state_dir(), today());
+    if telemetry_off() || !usage_told(&st) || !usage_due(&dir, today) {
         return Ok(());
     }
-    let today = today();
-    let first = st.get("first").num().map(|d| d as i64).unwrap_or(today);
+    let first = st.get("first").num().map(|d| d as i64);
     if send_ping(&usage_body(system_name(is_wsl()), age_span(first, today), days_in_week_before(&st, today))) {
-        let mut st = env::read_json(&path);
-        st.set("sent", (week_of(today) as f64).into());
-        env::write_json(&path, &st);
+        make_mark(&dir, "usage-sent-", &sent_mark(&dir, today));
     }
     Ok(())
 }
