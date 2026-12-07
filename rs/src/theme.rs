@@ -546,9 +546,11 @@ fn config_usage() -> &'static str {
 }
 
 /// How much room each value of a harness setting gives agents; for the audit log,
-/// how much of the record it keeps (fewer days, less record).
+/// how much of the record it keeps (fewer days, less record); for the approval notice,
+/// whether you hear of a request that waits (off, it waits unseen until you look).
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
+        "approval_notice" => Some(match value { Some("off") => 1, _ => 0 }),
         "agents" => Some(match value { Some("off") => 0, Some("on") => 3, Some("balanced") | None => 2, _ => 1 }),
         "agent_output" => Some(match value { Some("structure") => 0, Some("review") => 1, _ => 2 }),
         "audit_days" => Some(match value {
@@ -577,7 +579,7 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" => "on".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
@@ -645,6 +647,8 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("agent_output", "structure") => m(tr("Agent output: structure", "Salida para agentes: estructura"), tr("They see whether it worked and the shape of objects, without values. Keep agents on ask: they write the code.", "Ven si funcionó y la forma de los objetos, sin valores. Deja los agentes en ask: ellos escriben el código.")),
         ("audit_days", "forever") => m(tr("Audit log: kept for good", "Registro de auditoría: se guarda siempre"), tr("Corral never deletes what agents ran.", "Corral nunca borra lo que ejecutaron los agentes.")),
         ("audit_days", d) => Some((trf!("Audit log: {d} days", "Registro de auditoría: {d} días"), trf!("Entries older than {d} days are deleted.", "Se borran las entradas de más de {d} días."))),
+        ("approval_notice", "on") => m(tr("Approvals: with a notice", "Aprobaciones: con aviso"), tr("When a request waits 10 seconds for your answer, your desktop shows a notice, and herdr too if its notices are on, without the code.", "Cuando una petición espera tu respuesta 10 segundos, tu escritorio muestra un aviso, y herdr también si tiene sus avisos activados, sin el código.")),
+        ("approval_notice", "off") => m(tr("Approvals: no notice", "Aprobaciones: sin aviso"), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.")),
         _ => None,
     }
 }
@@ -826,8 +830,6 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         ("checkpoints", "off") => Some((tr("Checkpoints: off", "Respaldos: desactivados").to_string(), tr("A crash loses the session's objects. Copies of consoles that have ended are deleted now; each running console deletes its own at its next command.", "Una caída pierde los objetos de la sesión. Los respaldos de consolas que terminaron se borran ahora; cada consola abierta borra el suyo en su próximo comando.").to_string())),
         ("start", "r") => Some((tr("Corral starts with R", "Corral parte con R").to_string(), tr("New layouts open the R console and an R draft.", "Los layouts nuevos abren la consola de R y un borrador de R.").to_string())),
         ("start", "python") => Some((tr("Corral starts with Python", "Corral parte con Python").to_string(), tr("New layouts open the Python console and a Python draft.", "Los layouts nuevos abren la consola de Python y un borrador de Python.").to_string())),
-        ("approval_notice", "on") => Some((tr("Approvals: with a notice", "Aprobaciones: con aviso").to_string(), tr("When a request waits 10 seconds for your answer, herdr shows a notice with a sound, and so does your desktop, without the code.", "Cuando una petición espera tu respuesta 10 segundos, herdr muestra un aviso con sonido, y también tu escritorio, sin el código.").to_string())),
-        ("approval_notice", "off") => Some((tr("Approvals: no notice", "Aprobaciones: sin aviso").to_string(), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.").to_string())),
         ("terminal_tab", "on") => Some((tr("Terminal tab: on", "Pestaña terminal: activada").to_string(), tr("A new layout opens a tab named terminal next to it, with a shell in the project folder.", "Un layout nuevo abre junto a él una pestaña llamada terminal, con una shell en la carpeta del proyecto.").to_string())),
         ("terminal_tab", "off") => Some((tr("Terminal tab: off", "Pestaña terminal: desactivada").to_string(), tr("New layouts open without the terminal tab; corral layout --shell adds a shell next to the variables.", "Los layouts nuevos abren sin la pestaña terminal; corral layout --shell agrega una shell junto a las variables.").to_string())),
         ("telemetry", "on") => Some((tr("Install count: on", "Conteo de instalaciones: activado").to_string(), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país).").to_string())),
@@ -879,6 +881,17 @@ mod harness_tests {
         assert_eq!(loosens(&c, "audit_days", "365"), None);
         assert_eq!(loosens(&c, "audit_days", "forever"), None);
         assert_eq!(loosens(&c, "theme", "herdr"), None, "not a harness setting");
+    }
+
+    /// Without the notice, a request that waits goes unseen until you look: turning it off
+    /// is a loosening, on by default; turning it back on never asks.
+    #[test]
+    fn turning_the_approval_notice_off_is_loosening() {
+        assert_eq!(loosens(&cfg("{}"), "approval_notice", "off"), Some(("on".into(), "off".into())));
+        assert_eq!(loosens(&cfg(r#"{"approval_notice":"on"}"#), "approval_notice", "off"), Some(("on".into(), "off".into())));
+        assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "on"), None);
+        assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "off"), None);
+        assert!(meaning_of("approval_notice", "off").is_some_and(|(_, body)| body.contains("popup")));
     }
 
     #[test]
