@@ -39,58 +39,24 @@
 // project's settings, not in this repository) limits how many POSTs one address can
 // send here in a few minutes; one install sends one.
 //
+// Since Corral 0.3.14, opening the workspace also sends, once a week at most, a ping
+// with kind "active" that says an installation is in use: the version, the system, how
+// long ago Corral was first installed there (week, month, quarter or older) and on how
+// many days of the week before the workspace was opened (0 to 7, left out when Corral
+// didn't note them all). It carries no identifier: each installation sends one a week,
+// so a week's pings count the installations in use. It is stored apart, under active/,
+// and the same switches stop it. The names and their checks are in api/_names.js.
+//
 // GET /api/installed?token=STATS_TOKEN returns the totals; `updates` counts each
 // "<from> -> <version>" ("unknown" when the ping didn't say), `missing` how many
 // stops each check caused, agent, distro, herdr, r and python the pings that said
-// where Corral runs, and r_failed how many installs each R package failed in.
+// where Corral runs, and r_failed how many installs each R package failed in; active,
+// by week (its Monday, in UTC), how many installations were in use, and on what.
 import { put, list } from "@vercel/blob";
 import { timingSafeEqual } from "node:crypto";
+import { VERSION, ENV, pingName, activeName, tallyActive } from "./_names.js";
 
-const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
-// The checks a stop can name: corral install's required ones, then install.sh's.
-const CHECKS = ["herdr", "herdr_old", "r", "r_packages", "folder", "other", "system", "arch", "basics",
-  "sha256", "sha256_missing", "attestation"];
-const AGENTS = ["claude", "codex", "gemini", "opencode", "none", "other"];
-const ENV = ["agent", "distro", "herdr", "r", "python"];
-// The R packages an install puts in by itself and can report as failed.
-const R_PACKAGES = ["httpgd", "nanoparquet", "duckdb"];
 const MAX_BODY = 2048;
-const one = (value, allowed) => typeof value === "string" && allowed.includes(value);
-const like = (value, pattern) => typeof value === "string" && pattern.test(value);
-
-// The Blob name for a ping, or null when it isn't shaped like one a Corral client sends.
-export function pingName(body, country, day) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const { kind, system, source, version } = body;
-  if (!one(kind, ["new", "update", "stopped", "uninstall"])) return null;
-  if (!one(system, ["linux", "wsl", "macos", "other"])) return null;
-  if (!one(source, ["release", "clone"])) return null;
-  // install.sh doesn't know the version when it stops before downloading Corral.
-  if (!(like(version, VERSION) || (version === "unknown" && kind === "stopped"))) return null;
-  let extra = "";
-  if (kind === "update" && like(body.from, VERSION)) extra = `-${body.from}`;
-  // Optional, like `from`: left out unless it is a short list of known names.
-  if ((kind === "new" || kind === "update") && Array.isArray(body.r_failed)) {
-    const failed = [...new Set(body.r_failed)];
-    if (failed.length > 0 && failed.length <= R_PACKAGES.length && failed.every((p) => one(p, R_PACKAGES))) extra += `-f_${failed.join("+")}`;
-  }
-  if (kind === "stopped") {
-    const missing = Array.isArray(body.missing) ? [...new Set(body.missing)] : [];
-    if (missing.length === 0 || missing.length > CHECKS.length || !missing.every((m) => one(m, CHECKS))) return null;
-    extra = `-${missing.join("+")}`;
-  }
-  if (kind !== "uninstall" && ENV.some((k) => body[k] !== undefined)) {
-    const e = [body.agent, body.distro, body.herdr, body.r, body.python];
-    const fine = one(e[0], AGENTS)
-      && like(e[1], /^[a-z]{1,16}$/)
-      && (one(e[2], ["none", "unknown"]) || like(e[2], /^\d{1,4}(\.\d{1,4}){1,2}$/))
-      && (one(e[3], ["none", "unknown"]) || like(e[3], /^\d{1,2}\.\d{1,2}$/))
-      && one(e[4], ["uv", "none"]);
-    if (!fine) return null;
-    extra += `-e_${e.join("_")}`;
-  }
-  return `installs/${day}/${country}-${system}-${kind}-${source}-${version}${extra}.json`;
-}
 
 const sameToken = (given, token) => {
   const a = Buffer.from(String(given || "")), b = Buffer.from(token);
@@ -111,7 +77,8 @@ export default async function handler(req, res) {
       body = null;
     }
     const country = String(req.headers["x-vercel-ip-country"] || "XX").slice(0, 2).toUpperCase().replace(/[^A-Z]/g, "X");
-    const name = pingName(body, country, new Date().toISOString().slice(0, 10));
+    const day = new Date().toISOString().slice(0, 10);
+    const name = body && body.kind === "active" ? activeName(body, country, day) : pingName(body, country, day);
     if (!name) {
       res.status(400).end();
       return;
@@ -157,6 +124,13 @@ export default async function handler(req, res) {
       }
       cursor = page.hasMore ? page.cursor : undefined;
     } while (cursor);
+    const active = [];
+    do {
+      const page = await list({ prefix: "active/", cursor, limit: 1000 });
+      active.push(...page.blobs.map((b) => b.pathname));
+      cursor = page.hasMore ? page.cursor : undefined;
+    } while (cursor);
+    counts.active = tallyActive(active);
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json(counts);
     return;
