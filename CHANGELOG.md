@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **An agent can't turn off the approval notice by itself.** `corral config approval_notice off` from an agent's pane now waits for your yes in a popup, as `agents`, `agent_output` and `audit_days` do: without the notice, a request that waits for you goes unseen until you look. From the palette or your own terminal it changes at once, as before ([The agent harness](https://corral-term.dev/docs/harness.html)).
+
 ## 0.3.13
 
 When an action from the palette can't be done, a popup says why; and Mirador's token goes on no command line, the browser's or herdr's, nor into herdr's log, where other users of the computer could read it.
