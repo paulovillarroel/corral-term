@@ -1077,6 +1077,9 @@ fn quarto_render_runs_what_your_rules_allow() {
         std::fs::write(proj.join("doc/pub.qmd"), "---\noutput-file: published.html\n---\n").unwrap();
         std::fs::write(proj.join("doc/pub.html"), "old\n").unwrap();
         std::fs::write(proj.join("doc/published.html"), "rendered\n").unwrap();
+        // Notes that only mention output-file in their text (inspect fails on them): no question to Quarto.
+        std::fs::write(proj.join("doc/notes.md"), "# Notes\n\nUse output-file: to rename it; inspect fails on this text.\n").unwrap();
+        std::fs::write(proj.join("doc/notes.html"), "rendered\n").unwrap();
     });
     live.link_plugin();
     live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
@@ -1171,6 +1174,7 @@ fn quarto_render_runs_what_your_rules_allow() {
     assert_eq!(opened(&["site/posts/a.qmd"]), format!("file://{}", site.join("_site/posts/a.html").display()));
     assert_eq!(opened(&["site/posts/slides.qmd"]), format!("file://{}", site.join("_site/posts/slides.html").display()));
     assert_eq!(opened(&["doc/pub.qmd"]), format!("file://{}", proj.join("doc/published.html").display()));
+    assert_eq!(opened(&["doc/notes.md"]), format!("file://{}", proj.join("doc/notes.html").display()));
     // When Quarto can't say, an error: never the older HTML next to the document.
     let out = live.command("corral").env("CORRAL_BROWSER", "print").args(["open", "site/posts/broken.qmd"]).output().unwrap();
     assert!(!out.status.success() && said(&out).contains("quarto inspect broken.qmd"), "{}", said(&out));
