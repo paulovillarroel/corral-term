@@ -22,6 +22,10 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// or for the pane you were typing in doesn't close it unread.
 const GUARD: Duration = Duration::from_millis(600);
 
+/// How long the popup stays without a key: herdr shows one popup at a time, and a request
+/// waiting for your approval opens only once this one is gone (it waits five minutes).
+const LINGER: Duration = Duration::from_secs(60);
+
 /// Whether nobody reads what this command prints: herdr runs it for Corral's plugin, and
 /// its stderr goes to herdr's log, or nowhere. A popup of the plugin has a terminal.
 pub fn unseen() -> bool {
@@ -69,15 +73,18 @@ fn open(title: &str, body: &str) -> bool {
 }
 
 /// `corral _problem`, the popup: CORRAL_PROBLEM_TITLE, then CORRAL_PROBLEM_TEXT, wrapped to
-/// its width, until Enter or Esc. What doesn't fit scrolls with the arrows and the page
-/// keys, and the foot says how much is below.
+/// its width, until Enter or Esc, or a minute without a key (LINGER). What doesn't fit
+/// scrolls with the arrows and the page keys, and the foot says how much is below.
 pub fn popup() -> Result<(), String> {
     let title = std::env::var("CORRAL_PROBLEM_TITLE").unwrap_or_default();
     let text = std::env::var("CORRAL_PROBLEM_TEXT").unwrap_or_default();
     let Some(scr) = Screen::enter(false) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let opened = Instant::now();
-    let (mut top, mut drawn) = (0, None);
+    let (mut top, mut drawn, mut touched) = (0, None, Instant::now());
     loop {
+        if touched.elapsed() >= LINGER {
+            return Ok(());
+        }
         let (cols, rows) = scr.size();
         let lines = layout(&title, &text, text_width(cols));
         let area = text_rows(rows);
@@ -90,6 +97,7 @@ pub fn popup() -> Result<(), String> {
         if closes(&key, opened.elapsed()) {
             return Ok(());
         }
+        touched = Instant::now();
         top = scrolled(&key, top, area);
     }
 }
@@ -163,7 +171,9 @@ fn layout(title: &str, text: &str, width: usize) -> Vec<(bool, String)> {
 /// a word longer than a row is cut.
 fn fold(line: &str, cols: usize) -> Vec<String> {
     let indent = &line[..line.len() - line.trim_start().len()];
-    let room = cols.saturating_sub(width(indent)).max(1);
+    // An indentation wider than half a row keeps half of it: the rest of the row is the words'.
+    let indent = if width(indent) * 2 <= cols { indent.to_string() } else { " ".repeat(cols / 2) };
+    let room = cols.saturating_sub(width(&indent)).max(1);
     let mut rows: Vec<String> = Vec::new();
     let mut row: Vec<char> = Vec::new();
     for word in line.split_whitespace() {
@@ -209,6 +219,9 @@ mod tests {
         assert_eq!(fold("  /home/ana/checkpoints/abcdef", 12), ["  /home/ana/", "  checkpoint", "  s/abcdef"]);
         assert_eq!(fold("", 10), [""]);
         assert_eq!(fold("año ñandú", 5), ["año", "ñandú"]);
+        // An indentation wider than the row leaves room for the words, within the row.
+        let deep = fold(&format!("{}first second", " ".repeat(30)), 12);
+        assert!(deep.iter().all(|r| width(r) <= 12) && deep.concat().contains("first"), "{deep:?}");
     }
 
     #[test]
