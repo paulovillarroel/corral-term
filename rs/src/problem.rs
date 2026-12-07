@@ -35,13 +35,26 @@ pub fn unseen() -> bool {
 /// Something you asked for can't be done: why, where you see it. From the plugin, in the
 /// popup (and on stderr, which herdr's log keeps); elsewhere as env::notify says it.
 pub fn show(title: &str, body: &str) {
+    show_private(title, body, body);
+}
+
+/// show for a `body` with a secret in it (Mirador's address carries its token): the popup
+/// or your terminal give it whole, and herdr's log and its toast, which take it out of
+/// Corral, get `public`, the same without the secret.
+pub fn show_private(title: &str, body: &str, public: &str) {
     if !unseen() {
-        env::notify(title, body);
+        // As env::notify, with the secret only on the terminal.
+        if body.is_empty() {
+            eprintln!("corral: {title}");
+        } else {
+            eprintln!("corral: {title}: {body}");
+        }
+        env::toast(title, public);
         return;
     }
-    eprintln!("corral: {title}: {body}");
+    eprintln!("corral: {title}: {public}");
     if !open(title, body) {
-        env::toast(title, body);
+        env::toast(title, public);
     }
 }
 

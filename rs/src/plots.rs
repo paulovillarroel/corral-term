@@ -502,12 +502,18 @@ fn choose(url: &str) -> Option<(Option<Kind>, Vec<String>)> {
 
 pub fn open_app_window(url: &str) {
     let Some(argv) = browser_argv(url) else {
-        println!("{url}");
-        // No browser found: from the palette nobody reads the address, so the popup gives
-        // it. CORRAL_BROWSER=print asks for the address alone.
-        if crate::problem::unseen() && std::env::var("CORRAL_BROWSER").map_or(true, |b| b.trim() != "print") {
-            crate::problem::show(tr("No browser found", "No encontré un navegador"),
-                                 &trf!("Open this address in yours: {url}", "Abre esta dirección en el tuyo: {url}"));
+        // No browser found: in a terminal the address is printed. From the palette nobody
+        // reads it, so the popup gives it, and what is printed goes to herdr's log, without
+        // its token (Mirador's, httpgd's), as the toast that takes the popup's place when
+        // herdr can't open it. CORRAL_BROWSER=print asks for the address alone.
+        if !crate::problem::unseen() {
+            println!("{url}");
+            return;
+        }
+        println!("{}", without_token(url));
+        if std::env::var("CORRAL_BROWSER").map_or(true, |b| b.trim() != "print") {
+            let (whole, public) = no_browser(url);
+            crate::problem::show_private(tr("No browser found", "No encontré un navegador"), &whole, &public);
         }
         return;
     };
@@ -646,6 +652,33 @@ fn snap_command(program: &Path) -> Option<String> {
 fn snap_desktop(desktop: &str, snaps: &Path) -> Option<String> {
     let (snap, _) = desktop.split_once('_')?;
     (!snap.is_empty() && snaps.join(desktop).is_file()).then(|| snap.to_string())
+}
+
+/// What the popup says with no browser to open `url`: the address whole, and for herdr's
+/// log and toast, which take it out of Corral, the same without its token.
+fn no_browser(url: &str) -> (String, String) {
+    let say = |u: &str| trf!("Open this address in yours: {u}", "Abre esta dirección en el tuyo: {u}");
+    let public = without_token(url);
+    if public == url {
+        return (say(url), say(url));
+    }
+    (say(url), format!("{} {}", say(&public), tr("(without its token, which stays private: `corral mirador --url` in a terminal gives Mirador's whole)",
+                                                  "(sin su token, que es privado: `corral mirador --url` en una terminal da la de Mirador completa)")))
+}
+
+/// `url` with its token (the `token` parameter of Mirador's, httpgd's or Python's plot
+/// server's address) as `…`, for where the token mustn't go.
+fn without_token(url: &str) -> String {
+    let Some((base, rest)) = url.split_once('?') else { return url.to_string() };
+    let (query, fragment) = match rest.split_once('#') {
+        Some((q, f)) => (q, format!("#{f}")),
+        None => (rest, String::new()),
+    };
+    let query: Vec<String> = query.split('&').map(|p| match p.split_once('=') {
+        Some((k, _)) if k.eq_ignore_ascii_case("token") => format!("{k}=…"),
+        _ => p.to_string(),
+    }).collect();
+    format!("{base}?{}{fragment}", query.join("&"))
 }
 
 /// Where a new Mirador window goes: corral config mirador_window right|free, mirador_size 0.5x0.85.
@@ -1586,6 +1619,27 @@ mod tests {
         assert_eq!(mac_launch("org.mozilla.firefox".into(), Some(firefox), page).1,
                    ["/Applications/Firefox.app/Contents/MacOS/firefox", "--new-window", page]);
         assert_eq!(mac_launch("org.mozilla.firefox".into(), None, page).1, ["open", "-b", "org.mozilla.firefox", page]);
+    }
+
+    /// With no browser, the popup gives Mirador's address whole; what goes to herdr's log,
+    /// and the toast in the popup's place, have it without the token.
+    #[test]
+    fn the_address_leaves_corral_without_its_token() {
+        let token = "abcabcabcabcabcabcabcabc"; // a made-up one
+        let url = format!("http://127.0.0.1:7317/?token={token}#fit=0.5x0.85:win=a1b2c3");
+        assert_eq!(without_token(&url), "http://127.0.0.1:7317/?token=…#fit=0.5x0.85:win=a1b2c3");
+        let (whole, public) = no_browser(&url);
+        assert!(whole.contains(&url), "{whole}");
+        assert!(!public.contains(token) && public.contains("corral mirador --url"), "{public}");
+        // httpgd's, among other parameters; a TOKEN in capitals too.
+        assert_eq!(without_token("http://127.0.0.1:41234/live?width=600&token=abc&x=1"), "http://127.0.0.1:41234/live?width=600&token=…&x=1");
+        assert_eq!(without_token("http://127.0.0.1:9/?TOKEN=abc"), "http://127.0.0.1:9/?TOKEN=…");
+        // An address without a token goes whole, in the popup and out of it.
+        for plain in ["http://localhost:4200/", "file:///home/ana/report.html", "http://127.0.0.1:4200/?page=2#top"] {
+            assert_eq!(without_token(plain), plain);
+            let (whole, public) = no_browser(plain);
+            assert_eq!(whole, public);
+        }
     }
 
     /// Chromium-based browsers open Mirador as an app window, Firefox in a new window, and
