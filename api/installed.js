@@ -41,7 +41,7 @@
 //
 // Since Corral 0.3.14, opening the workspace also sends, once a week at most, a ping
 // with kind "active" that says an installation is in use: the version, the system, how
-// long ago Corral was first installed there (week, month, quarter or older) and on how
+// long ago Corral was first installed there (week, month, quarter, older, or unknown) and on how
 // many days of the week before the workspace was opened (0 to 7, left out when Corral
 // didn't note them all). It carries no identifier: each installation sends one a week,
 // so a week's pings count the installations in use. It is stored apart, under active/,
