@@ -100,7 +100,7 @@
     <p>Plots are shown as SVG, except the ones that would weigh more than 2 MB (a scatter plot with tens of thousands of points), which are shown as PNG, so the browser doesn't have to build every point. A download in SVG is still SVG.</p>
 
     <h3>Only on your machine</h3>
-    <p>Mirador listens only on <code>127.0.0.1</code>, on port 7317 (or another free one if that is taken), and asks for a token on every request. The token is in <code>~/.local/state/corral/mirador.json</code>.</p>
+    <p>Mirador listens only on <code>127.0.0.1</code>, on port 7317 (or another free one if that is taken), and asks for a token on every request. The token is in <code>~/.local/state/corral/mirador.json</code>. Your browser gets the address, with the token, from a page only you can read (in <code>~/.local/state/corral/open/</code>) that sends it on, so the token is on no command line, where other users of the computer could read it while the browser runs. Ubuntu's snap Firefox and Chromium can't read that folder: for them the page goes in the snap's own (<code>~/snap/firefox/common/corral/</code>), also only yours. httpgd's page opens the same way.</p>
 
     <h2 id="after-a-crash">After a crash</h2>
     <p>Your plots outlive a crash. In R, one small process per session (<code>corral _keep-plots</code>) copies each new plot into the session's checkpoint, the newest 30, as PNG, and as SVG too when the SVG is up to 2 MB; a plot whose SVG is over 20 MB is left out. Python's checkpoint writes its figures. The next console in the project shows them first, in Mirador and in the terminal's viewer (<a href="consoles.html#survives">what survives what</a>). Mirador's Delete removes a plot from the history and from that copy, so a deleted plot doesn't come back.</p>
