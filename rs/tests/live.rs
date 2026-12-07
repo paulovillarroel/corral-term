@@ -1117,6 +1117,20 @@ fn quarto_render_runs_what_your_rules_allow() {
     let out = live.command("corral").env("HERDR_PLUGIN_ID", "corral").arg("render").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     assert!(saved().starts_with("Edited. # Report"), "not saved before the render: {}", saved());
+
+    // Its HTML in the browser (here printed): from the editor's document, as the palette's
+    // "HTML: open…" does, or named.
+    let opened = |args: &[&str]| {
+        let out = live.command("corral").env("CORRAL_BROWSER", "print").arg("open").args(args).output().unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let url = format!("file://{}", proj.join("report.html").display());
+    assert_eq!(opened(&["--html"]), url);
+    assert_eq!(opened(&["report.qmd"]), url);
+    assert_eq!(opened(&["report.html"]), url);
+    let out = live.command("corral").env("CORRAL_BROWSER", "print").args(["open", "risky.qmd"]).output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("render it first"), "{}", said(&out));
 }
 
 /// A Quarto document in the editor, with Corral's keys: Ctrl+R runs the statement under
