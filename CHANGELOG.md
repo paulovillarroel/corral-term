@@ -2,10 +2,12 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.3.12
+
+An HTML file opens in your browser from the palette: the one the script editor shows or its explorer selects, or the one Quarto rendered from a document; and a new version tells you on your desktop what it brings.
 
 - **Open an HTML file in the browser from Corral.** "HTML: open the file in the editor in the browser" in the palette (also "Corral: open the HTML in the browser" in the editor's own palette) opens the HTML the script editor shows or its file explorer selects, or for a Quarto or R Markdown document, the HTML Quarto rendered from it, next to it or in its project's output folder (a website's `_site`): render a report, then open it without leaving the terminal. From a terminal or for your agent, `corral open report.html` (or `corral open report.qmd`). From WSL it opens in your Windows browser through Windows' path to WSL, with the images and scripts next to the file ([corral open](https://corral-term.dev/docs/commands.html)).
-- **A new version tells you what it brings, on your desktop.** When the daily check finds a newer Corral, your desktop shows a notification once (Windows' from WSL, macOS's, or `notify-send` on a Linux desktop), titled "Corral 0.3.12 is out · ctrl+b space → Update", with the line of its release notes that sums it up. Before, the only notice besides the foot of the variables pane was a herdr toast, and herdr's toasts are off by default, so most people never saw it; with them on, the toast now says the same. To read that line, the check makes a second request when there is a newer version, for the start of its `CHANGELOG.md` on raw.githubusercontent.com ([New versions](https://corral-term.dev/docs/install.html#new-versions)).
+- **A new version tells you what it brings, on your desktop.** When the daily check finds a newer Corral, your desktop shows a notification once (Windows' from WSL, macOS's, or `notify-send` on a Linux desktop), titled "Corral 0.3.13 is out · ctrl+b space → Update", with the line of its release notes that sums it up. Before, the only notice besides the foot of the variables pane was a herdr toast, and herdr's toasts are off by default, so most people never saw it; with them on, the toast now says the same. To read that line, the check makes a second request when there is a newer version, for the start of its `CHANGELOG.md` on raw.githubusercontent.com ([New versions](https://corral-term.dev/docs/install.html#new-versions)).
 
 ## 0.3.11
 
