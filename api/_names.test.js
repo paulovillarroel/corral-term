@@ -13,6 +13,7 @@ test("a weekly ping is stored under active/, apart from the installs", () => {
   assert.equal(activeName(unknown, "BR", "2026-12-08"), "active/2026-12-08/BR-wsl-0.3.14-month-u.json");
   assert.equal(activeName({ ...weekly, days: 0, age: "older", system: "macos" }, "CL", "2026-12-08"),
     "active/2026-12-08/CL-macos-0.3.14-older-0.json");
+  assert.equal(activeName({ ...weekly, age: "unknown" }, "CL", "2026-12-08"), "active/2026-12-08/CL-wsl-0.3.14-unknown-3.json");
 });
 
 test("a weekly ping with anything off its lists is turned away", () => {
