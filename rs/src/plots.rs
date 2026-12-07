@@ -519,6 +519,26 @@ pub fn open_app_window(url: &str) {
         }
         return;
     };
+    // An address with a token (Mirador's, httpgd's) goes to the browser in a page only you
+    // can read, which sends it on: on the command line any user of the computer would read
+    // it (ps, /proc), for as long as the browser runs.
+    let argv: Vec<String> = if has_token(url) {
+        match redirect_page(url, &argv[0]) {
+            Ok(page) => argv.iter().map(|a| a.replace(url, &page)).collect(),
+            Err(e) => {
+                let why = trf!("Couldn't write the page that opens it in the browser: {e}",
+                               "No pude escribir la página que lo abre en el navegador: {e}");
+                if crate::problem::unseen() {
+                    crate::problem::show(tr("Couldn't open the browser", "No pude abrir el navegador"), &why);
+                } else {
+                    eprintln!("{why}");
+                }
+                return;
+            }
+        }
+    } else {
+        argv
+    };
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     if argv[0].starts_with("/mnt/") {
@@ -526,6 +546,86 @@ pub fn open_app_window(url: &str) {
     }
     env::windows_env(&mut cmd);
     let _ = env::spawn_detached(&mut cmd, None);
+}
+
+/// Whether `url` carries a token in its query: Mirador's, httpgd's, Python's plot server's.
+fn has_token(url: &str) -> bool {
+    let address = url.split('#').next().unwrap_or("");
+    let query = address.split_once('?').map_or("", |(_, q)| q);
+    query.split('&').any(|p| p.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("token")))
+}
+
+/// A page only you can read (0600, in a 0700 folder) that sends the browser to `url`, and
+/// its address, for `program` to open instead of `url`: in Corral's folder, or for a snap
+/// (Ubuntu's Firefox and Chromium), which reads no hidden folder of your HOME, in the
+/// snap's own (~/snap/firefox/common/corral). One page per server (127.0.0.1-7317.html),
+/// so a browser that keeps an app window's place by its address keeps Mirador's; pages
+/// left from servers of more than ten minutes ago go.
+fn redirect_page(url: &str, program: &str) -> Result<String, String> {
+    let dir = match snap_of(program) {
+        Some(snap) => env::home().join("snap").join(snap).join("common").join("corral"),
+        None => env::state_dir().join("open"),
+    };
+    env::make_private(&dir);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for page in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "html")) {
+            if std::fs::metadata(&page).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(600)) {
+                let _ = std::fs::remove_file(&page);
+            }
+        }
+    }
+    let host = url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    let name: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
+    let file = dir.join(format!("{name}.html"));
+    env::write_private(&file, redirect_html(url).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file_url(&file))
+}
+
+/// The page that sends the browser on to `url` (its fragment, fit=… and win=…, included),
+/// replacing itself, so Back doesn't land on it. No Referer goes with it.
+fn redirect_html(url: &str) -> String {
+    // A JSON string is a JavaScript one; with < escaped, </script> can't end the script.
+    let target = Value::from(url).to_json().replace('<', "\\u003c");
+    format!("<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"referrer\" content=\"no-referrer\">\n\
+             <title>Corral</title>\n<script>location.replace({target})</script>\n")
+}
+
+/// The snap a browser runs from (Ubuntu's Firefox and Chromium are snaps): `program` in
+/// /snap/bin, one of Ubuntu's scripts that runs one (/usr/bin/firefox,
+/// /usr/bin/chromium-browser), or xdg-open when the default browser is a snap's
+/// (firefox_firefox.desktop). None on macOS and WSL, whose browsers are no snaps.
+fn snap_of(program: &str) -> Option<String> {
+    if cfg!(target_os = "macos") || wsl() {
+        return None;
+    }
+    let path = if program.contains('/') { PathBuf::from(program) } else { env::which(program)? };
+    if path.file_name().is_some_and(|n| n == "xdg-open") {
+        return snap_desktop(&linux_default()?, Path::new("/var/lib/snapd/desktop/applications"));
+    }
+    snap_command(&path)
+}
+
+/// The snap that `program` runs: its name in /snap/bin (firefox, chromium.chromedriver
+/// is chromium's), or the first one a short script runs (Ubuntu's wrappers).
+fn snap_command(program: &Path) -> Option<String> {
+    let snap = |command: &str| command.split('.').next().filter(|n| !n.is_empty()).map(String::from);
+    if let Ok(command) = program.strip_prefix("/snap/bin") {
+        return snap(command.to_str()?);
+    }
+    if std::fs::metadata(program).ok()?.len() > 64 * 1024 {
+        return None;
+    }
+    let text = String::from_utf8(std::fs::read(program).ok()?).ok()?;
+    let (_, rest) = text.strip_prefix("#!")?.split_once("/snap/bin/")?;
+    snap(rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).next()?)
+}
+
+/// The snap whose desktop file `desktop` is, when it is a snap's (in `snaps`, as snapd
+/// installs them: firefox_firefox.desktop).
+fn snap_desktop(desktop: &str, snaps: &Path) -> Option<String> {
+    let (snap, _) = desktop.split_once('_')?;
+    (!snap.is_empty() && snaps.join(desktop).is_file()).then(|| snap.to_string())
 }
 
 /// Where a new Mirador window goes: corral config mirador_window right|free, mirador_size 0.5x0.85.
@@ -1046,11 +1146,20 @@ pub fn table_to_mirador(path: &str, title: &str, session: Option<&str>) -> Resul
 /// the browser; without one, Mirador.
 pub fn cmd_open(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
-        println!("{}", tr("usage: corral open [URL | FILE.html | --html]", "uso: corral open [URL | ARCHIVO.html | --html]"));
+        println!("{}", tr("usage: corral open [URL | FILE.html | --html | --plots SESSION]",
+                          "uso: corral open [URL | ARCHIVO.html | --html | --plots SESIÓN]"));
         return Ok(());
     }
     let url = args.first().cloned().or_else(|| std::env::var("HERDR_PLUGIN_CLICKED_URL").ok().filter(|u| !u.is_empty()));
     match url.as_deref() {
+        // httpgd's page, for R with httpgd as its viewer: the address, with its token, comes
+        // from the session's folder, so it is on no command line, R's or this one's.
+        Some("--plots") => {
+            let sid = args.get(1).map(String::as_str).unwrap_or("");
+            let url = crate::mirador::plots_page(sid).ok_or_else(|| trf!("session {sid} has no plot server", "la sesión {sid} no tiene un servidor de gráficos"))?;
+            open_app_window(&url);
+            Ok(())
+        }
         // The palette's "HTML: open…": the HTML of the document in the script editor.
         Some("--html") => {
             let shown = crate::workspace::editor_file(false)?;
