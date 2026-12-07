@@ -204,8 +204,6 @@ pub fn layout(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|| ".".into());
     // Whether there is a newer Corral: in the background, once a day at most.
     crate::install::check_for_update_later(Path::new(&cwd));
-    // That this installation is in use: in the background, once a week at most.
-    crate::install::note_use(Path::new(&cwd));
     // After an update, its release notes, in a popup once the layout is ready.
     crate::news::show_when_due();
     let lang = match a.value("--lang") {
@@ -228,6 +226,8 @@ pub fn layout(args: &[String]) -> Result<(), String> {
             layout::switch(&[l.to_string()])?;
         }
         println!("{}", kept.to_json());
+        // That this installation is in use: in the background, once a week at most.
+        crate::install::note_use(Path::new(&cwd));
         return Ok(());
     }
     // The agent pane runs any agent: --agent, then CORRAL_AGENT, then `corral config
@@ -325,6 +325,7 @@ pub fn layout(args: &[String]) -> Result<(), String> {
         ("vars", vars_pane.as_str().into()), ("focus", focus.into()),
         ("lang", lang.into()),
     ]).to_json());
+    crate::install::note_use(Path::new(&cwd));
     Ok(())
 }
 
