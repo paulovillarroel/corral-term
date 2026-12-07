@@ -69,6 +69,13 @@ title = "Corral: Quarto render of the document in the editor"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "render", "--popup"]
 
+# The HTML in the script editor, or the one rendered from its document, in the browser (corral open --html).
+[[actions]]
+id = "open-html"
+title = "Corral: open the HTML in the editor in the browser"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "open", "--html"]
+
 [[actions]]
 id = "send"
 title = "Corral: send the selection to the console (R or Python)"
