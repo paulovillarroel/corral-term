@@ -267,6 +267,74 @@ fn callers_at_the_same_time_open_one_window() {
     assert!(corral(&["mirador", "--stop"]).output().unwrap().status.success());
 }
 
+/// Mirador's token, and httpgd's, reach the browser in a page only you can read, never on
+/// a command line, where any user of the computer reads it (ps, /proc) for as long as the
+/// browser runs. The browsers here are stand-ins, alone on the PATH, that write down their
+/// arguments and stay up a moment, as a browser that has just started; meanwhile every
+/// command line on the computer is searched for the token. Ubuntu's Firefox is a snap,
+/// which reads no hidden folder of your HOME: its page goes in the snap's own folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_browser_gets_no_token_on_its_command_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-argv-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home.0);
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let argv_log = home.0.join("argv");
+    let standin = |name: &str, extra: &str| {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{extra}printf '%s\\n' \"$@\" > '{}'\n/bin/sleep 1\n", argv_log.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    standin("google-chrome", "");
+    // Ubuntu's /usr/bin/firefox is a script that runs the snap's: this one only names it,
+    // so no Firefox of the computer's runs.
+    standin("firefox", "# as Ubuntu's: exec /snap/bin/firefox \"$@\"\n");
+    let corral = |args: &[&str], browser: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
+        c.args(args).env_clear().env("HOME", &home.0).env("PATH", &bin).env("CORRAL_LANG", "en")
+            .env("CORRAL_MIRADOR_PORT", "0").env("CORRAL_NO_TELEMETRY", "1").env("CORRAL_BROWSER", browser).stdin(Stdio::null());
+        c
+    };
+    let url = String::from_utf8(corral(&["mirador", "--url"], "chrome").output().unwrap().stdout).unwrap().trim().to_string();
+    let token = url.split_once("token=").map(|(_, t)| t.to_string()).unwrap_or_default();
+    assert!(token.len() >= 16, "Mirador's address has no token: {url}");
+    let state = home.0.join(".local/state/corral");
+    let session = state.join("sessions/pane-1-42");
+    std::fs::create_dir_all(&session).unwrap();
+    let httpgd = "http://127.0.0.1:41234/live?token=0123456789abcdefHGD";
+    std::fs::write(session.join("plots-url"), format!("{httpgd}\n")).unwrap();
+    // Opens with `args`; what the browser was given, and the page it was given, checked.
+    let opens = |args: &[&str], browser: &str, secret: &str, page: &Path, target: &str| {
+        let _ = std::fs::remove_file(&argv_log);
+        let out = corral(args, browser).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let end = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < end {
+            for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+                let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+                let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+                assert!(!cmdline.contains(secret), "the token is on a command line: {}", cmdline.replace(secret, "<TOKEN>"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let argv = std::fs::read_to_string(&argv_log).unwrap_or_default();
+        assert!(argv.contains(&format!("file://{}", page.display())), "the browser got {argv}");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(page), mode(page.parent().unwrap())), (0o600, 0o700), "{}", page.display());
+        let html = std::fs::read_to_string(page).unwrap();
+        assert!(html.contains(&format!("location.replace(\"{target}")), "{html}");
+    };
+    let port = url.split(':').nth(2).and_then(|p| p.split('/').next()).unwrap();
+    let mirador_page = state.join(format!("open/127.0.0.1-{port}.html"));
+    opens(&["mirador", "--open"], "chrome", &token, &mirador_page, &url);
+    // R with httpgd as its viewer asks for its session's page by the session's name.
+    opens(&["open", "--plots", "pane-1-42"], "chrome", "0123456789abcdefHGD", &state.join("open/127.0.0.1-41234.html"), httpgd);
+    opens(&["mirador", "--open"], "firefox", &token, &home.0.join(format!("snap/firefox/common/corral/127.0.0.1-{port}.html")), &url);
+    assert!(corral(&["mirador", "--stop"], "chrome").output().unwrap().status.success());
+}
+
 #[test]
 fn its_address_file_is_private() {
     use std::os::unix::fs::PermissionsExt;

@@ -1456,6 +1456,52 @@ mod tests {
         assert_eq!(windows_file_url(r"C:\Users\ana\r#1.html"), "file:///C:/Users/ana/r%231.html");
     }
 
+    /// An address with a token goes to the browser in a private page; one without, as it is.
+    /// The page sends the browser on with the address whole, its fragment included, in a
+    /// script nothing in the address can end.
+    #[test]
+    fn an_address_with_a_token_opens_through_a_page() {
+        assert!(has_token("http://127.0.0.1:7317/?token=ab12#fit=0.5x0.85:win=c3"));
+        assert!(has_token("http://127.0.0.1:41234/live?TOKEN=ab12"));
+        assert!(has_token("http://127.0.0.1:9/x?a=1&token=ab12"));
+        assert!(!has_token("http://localhost:4200/"));
+        assert!(!has_token("http://127.0.0.1:9/x?tokens=1&mytoken=2"));
+        assert!(!has_token("http://127.0.0.1:9/#token=ab12"));
+        assert!(!has_token("file:///home/ana/report.html"));
+        let html = redirect_html("http://127.0.0.1:7317/?token=ab12#fit=0.5x0.85:win=c3");
+        assert!(html.contains(r#"<script>location.replace("http://127.0.0.1:7317/?token=ab12#fit=0.5x0.85:win=c3")</script>"#), "{html}");
+        assert!(html.contains(r#"<meta name="referrer" content="no-referrer">"#), "{html}");
+        let html = redirect_html("http://127.0.0.1:9/?token=a\"</script><script>alert(1)//");
+        assert!(html.contains(r#"location.replace("http://127.0.0.1:9/?token=a\"\u003c/script>\u003cscript>alert(1)//")"#), "{html}");
+        assert_eq!(html.matches("</script>").count(), 1, "{html}");
+    }
+
+    /// Ubuntu's Firefox and Chromium are snaps: run from /snap/bin, from Ubuntu's scripts
+    /// that run those, or through xdg-open with a snap's desktop file the default.
+    #[test]
+    fn a_snap_browser_is_known() {
+        assert_eq!(snap_command(Path::new("/snap/bin/firefox")).as_deref(), Some("firefox"));
+        assert_eq!(snap_command(Path::new("/snap/bin/chromium.chromedriver")).as_deref(), Some("chromium"));
+        let root = std::env::temp_dir().join(format!("corral-test-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("applications")).unwrap();
+        let script = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let ubuntu = script("chromium-browser", "#!/bin/sh\nif ! [ -x /snap/bin/chromium ]; then\n  exit 1\nfi\nexec /snap/bin/chromium \"$@\"\n");
+        assert_eq!(snap_command(&ubuntu).as_deref(), Some("chromium"));
+        assert_eq!(snap_command(&script("firefox", "#!/bin/sh\nexec /usr/lib/firefox/firefox \"$@\"\n")), None);
+        assert_eq!(snap_command(&script("notes", "see /snap/bin/firefox\n")), None);
+        assert_eq!(snap_command(&root.join("missing")), None);
+        std::fs::write(root.join("applications/firefox_firefox.desktop"), "[Desktop Entry]\n").unwrap();
+        assert_eq!(snap_desktop("firefox_firefox.desktop", &root.join("applications")).as_deref(), Some("firefox"));
+        assert_eq!(snap_desktop("chromium_chromium.desktop", &root.join("applications")), None);
+        assert_eq!(snap_desktop("firefox.desktop", &root.join("applications")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_html_of_a_file_or_of_its_document() {
         let dir = std::env::temp_dir().join(format!("corral-html-{}", std::process::id()));
