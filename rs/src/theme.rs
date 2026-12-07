@@ -552,7 +552,9 @@ fn config_usage() -> &'static str {
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
         "approval_notice" => Some(match value { Some("off") => 1, _ => 0 }),
-        "telemetry" => Some(match value { Some("off") => 0, _ => 1 }),
+        // On by name is consent to the weekly count even where the installer never
+        // said it: more than the default.
+        "telemetry" => Some(match value { Some("off") => 0, None => 1, _ => 2 }),
         "agents" => Some(match value { Some("off") => 0, Some("on") => 3, Some("balanced") | None => 2, _ => 1 }),
         "agent_output" => Some(match value { Some("structure") => 0, Some("review") => 1, _ => 2 }),
         "audit_days" => Some(match value {
@@ -581,7 +583,7 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "telemetry" => "on".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" => "on".into(), "telemetry" => "default".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
