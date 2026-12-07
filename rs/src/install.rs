@@ -3385,8 +3385,19 @@ fn tell_weekly_count(updated: bool) {
         changed = true;
     }
     if changed {
+        env::make_private(&env::state_dir());
         env::write_json(&path, &st);
     }
+}
+
+/// With the count off, the days noted so far stop covering the weeks ahead: they go,
+/// with the day the noting started, so a week the count was off never reads as one
+/// without use. Whether anything went.
+fn forget_days(st: &mut Value) -> bool {
+    let noted = !st.get("days").is_null() || !st.get("counting").is_null();
+    st.remove("days");
+    st.remove("counting");
+    noted
 }
 
 /// The record after opening the workspace on `today`: whether it changed.
@@ -3436,21 +3447,30 @@ fn usage_try(dir: &Path, today: i64) -> bool {
     make_mark(dir, "usage-try-", &dir.join(format!("usage-try-{today}")))
 }
 
-/// Opening the workspace in `folder` calls this. It notes the day, and once a week at
+/// A layout that opened in `folder` calls this. It notes the day, and once a week at
 /// most starts `corral _usage-count` on its own, which sends the ping, so the layout
 /// never waits for the network. The install count's switches stop it, and so does the
 /// sensitive profile, for all your work or for the folder's project.
 pub fn note_use(folder: &Path) {
-    if telemetry_off() || crate::profile::local_only(Some(folder)) {
+    let path = usage_state();
+    if telemetry_off() {
+        let mut st = env::read_json(&path);
+        if forget_days(&mut st) {
+            env::write_json(&path, &st);
+        }
         return;
     }
-    let path = usage_state();
+    if crate::profile::local_only(Some(folder)) {
+        return;
+    }
     let mut st = env::read_json(&path);
     let today = today();
+    let dir = env::state_dir();
     if used_on(&mut st, today) {
+        // The days you work are yours: a state folder made here is yours only too.
+        env::make_private(&dir);
         env::write_json(&path, &st);
     }
-    let dir = env::state_dir();
     if !usage_told(&st) || !usage_due(&dir, today) || !usage_try(&dir, today) {
         return;
     }
