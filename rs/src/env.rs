@@ -375,12 +375,20 @@ pub fn wants_help(args: &[String]) -> bool {
     args.iter().any(|a| a == "-h" || a == "--help")
 }
 
+/// A notice: on stderr, and inside herdr as its notification too. herdr 0.9.5 ships its
+/// toasts off (ui.toast.delivery = "off"), so a notice that says something went wrong
+/// goes through problem::show, which a plugin action shows in a popup.
 pub fn notify(title: &str, body: &str) {
     if body.is_empty() {
         eprintln!("corral: {title}");
     } else {
         eprintln!("corral: {title}: {body}");
     }
+    toast(title, body);
+}
+
+/// herdr's notification only (a toast, when the user turned them on), inside herdr.
+pub fn toast(title: &str, body: &str) {
     if std::env::var("HERDR_ENV").as_deref() == Ok("1") {
         let body = if body.is_empty() { " " } else { body };
         let _ = herdr::call("notification.show", json::obj(vec![("title", title.into()), ("body", body.into())]));

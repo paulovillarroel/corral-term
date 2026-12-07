@@ -380,8 +380,8 @@ pub(crate) fn sync_herdr(cfg: &Value) {
         return;
     }
     if let Err(e) = crate::theme::write_herdr(&new) {
-        env::notify(tr("herdr's checks of herdr.dev", "Las consultas de herdr a herdr.dev"),
-                    &trf!("couldn't change them in {}: {e}", "no pude cambiarlas en {}: {e}", path.display()));
+        crate::problem::show(tr("herdr's checks of herdr.dev", "Las consultas de herdr a herdr.dev"),
+                             &trf!("couldn't change them in {}: {e}", "no pude cambiarlas en {}: {e}", path.display()));
     }
 }
 

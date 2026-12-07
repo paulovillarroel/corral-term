@@ -21,6 +21,7 @@ mod mirador;
 mod news;
 mod os;
 mod plots;
+mod problem;
 mod profile;
 mod quarto;
 mod risk;
@@ -194,6 +195,7 @@ fn main() {
         Some("news") => news::run(rest),
         Some("_news") => news::popup(),
         Some("_news-due") => news::run_due(rest),
+        Some("_problem") => problem::popup(),
         Some("config") => theme::cmd_config(rest),
         Some("--version" | "-V") => {
             println!("corral {} ({})", env!("CARGO_PKG_VERSION"), env::repo().display());
@@ -209,6 +211,8 @@ fn main() {
     env::keep_state_private(); // also when this command created it
     if let Err(e) = result {
         eprintln!("corral: {e}");
+        // Run by herdr for the plugin (the palette, a key), nobody reads that: a popup says it.
+        problem::failed(&args, &e);
         std::process::exit(1);
     }
 }

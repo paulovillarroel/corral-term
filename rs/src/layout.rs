@@ -435,11 +435,11 @@ pub fn toggle(args: &[String]) -> Result<(), String> {
     };
     let (Some(script), Some(console)) = (upper, herdr::labeled(&panes, &format!("corral:{lang}"))) else {
         if code {
-            env::notify(tr("No agent", "Sin agente"), tr("The agent's pane was not found; open the workspace again from the palette (ctrl+b space)",
-                                                       "No encontré el panel del agente; abre el espacio de nuevo desde la paleta (ctrl+b space)"));
+            crate::problem::show(tr("No agent", "Sin agente"), tr("The agent's pane was not found; open the workspace again from the palette (ctrl+b space)",
+                                                                "No encontré el panel del agente; abre el espacio de nuevo desde la paleta (ctrl+b space)"));
         } else {
-            env::notify(tr("No script", "Sin script"), tr("This workspace has no script pane; use ctrl+b a or 'corral script'",
-                                                         "Este workspace no tiene panel de script; usa ctrl+b a o 'corral script'"));
+            crate::problem::show(tr("No script", "Sin script"), tr("This workspace has no script pane; use ctrl+b a or 'corral script'",
+                                                                  "Este workspace no tiene panel de script; usa ctrl+b a o 'corral script'"));
         }
         return Ok(());
     };

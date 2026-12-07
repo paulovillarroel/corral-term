@@ -281,6 +281,13 @@ fn action_label(id: &str, title: &str) -> (Group, String, usize) {
     }
 }
 
+/// A plugin action's text as the palette shows it ("Quarto: render the document in the
+/// editor…"), for the popup that says why it failed. None for one the palette doesn't list.
+pub fn action_text(id: &str) -> Option<String> {
+    let title = plugin_actions().into_iter().find(|a| a.0 == id)?.1;
+    Some(action_label(id, &title).1)
+}
+
 fn tidy(title: &str) -> String {
     let t = title.strip_prefix("Corral: ").unwrap_or(title);
     let mut c = t.chars();
@@ -1383,6 +1390,14 @@ mod tests {
         assert!(works_in("editor-fixed:2").is_some() && works_in("console:1").is_some());
         assert!(works_in("editor:corral_run_line").is_some(), "one you can change says where too");
         assert_eq!(works_in("herdr:mirador"), None, "an action: Enter runs it");
+    }
+
+    /// The popup that says why an action failed names it as the palette does.
+    #[test]
+    fn a_failed_action_is_named_as_the_palette_shows_it() {
+        let render = ACTIONS.iter().find(|a| a.0 == "quarto-render").unwrap();
+        assert_eq!(action_text("quarto-render").as_deref(), Some(tr(render.2, render.3)));
+        assert_eq!(action_text("no-such-action"), None);
     }
 
     /// Enter on a key the palette describes presses it in its pane, as herdr names keys,
