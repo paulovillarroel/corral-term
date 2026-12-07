@@ -1086,15 +1086,14 @@ pub fn split_under(pane: &str, ratio: f64) -> Result<String, String> {
 }
 
 /// Open one of the plugin's popups. Retries while another modal is still closing.
+/// Over herdr's socket, which only you can reach: what `env_vars` carry (a popup's text,
+/// Mirador's address with its token) would be on the command line of herdr's CLI
+/// (`--env KEY=VALUE`), where any user of the computer reads it (`ps`).
 pub fn open_popup(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), String> {
-    let pairs: Vec<String> = env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let mut args = vec!["plugin", "pane", "open", "--plugin", "corral", "--entrypoint", entrypoint, "--placement", "popup", "--focus"];
-    for p in &pairs {
-        args.extend(["--env", p.as_str()]);
-    }
+    let params = popup_params(entrypoint, env_vars);
     let mut last = String::new();
     for _ in 0..8 {
-        match herdr::cli(&args) {
+        match herdr::call("plugin.pane.open", params.clone()) {
             Ok(_) => return Ok(()),
             Err(e) if e.to_lowercase().contains("busy") => {
                 last = e;
@@ -1106,10 +1105,30 @@ pub fn open_popup(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), Str
     Err(last)
 }
 
+/// plugin.pane.open's parameters for one of the plugin's popups, as herdr's CLI sends
+/// them for `herdr plugin pane open --plugin corral --entrypoint ENTRYPOINT --placement
+/// popup --focus --env KEY=VALUE…`.
+fn popup_params(entrypoint: &str, env_vars: &[(&str, &str)]) -> Value {
+    let env = obj(env_vars.iter().map(|(k, v)| (*k, Value::from(*v))).collect());
+    obj(vec![("plugin_id", "corral".into()), ("entrypoint", entrypoint.into()), ("placement", "popup".into()),
+             ("focus", true.into()), ("env", env)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::json;
+
+    /// A popup opens over herdr's socket with what herdr 0.9.5's CLI sends for `herdr
+    /// plugin pane open --plugin corral --entrypoint problem --placement popup --focus
+    /// --env …` (taken from its socket), the values as they are: an `=`, spaces, lines.
+    #[test]
+    fn a_popup_opens_over_the_socket_as_herdrs_cli_asks() {
+        let params = popup_params("problem", &[("CORRAL_PROBLEM_TITLE", "No browser found"),
+                                               ("CORRAL_PROBLEM_TEXT", "Open this address: http://127.0.0.1:7317/?token=a1b2&x=1\nthen Enter")]);
+        assert_eq!(params.to_json(), r#"{"plugin_id":"corral","entrypoint":"problem","placement":"popup","focus":true,"env":{"CORRAL_PROBLEM_TITLE":"No browser found","CORRAL_PROBLEM_TEXT":"Open this address: http://127.0.0.1:7317/?token=a1b2&x=1\nthen Enter"}}"#);
+        assert_eq!(popup_params("news", &[]).get("env"), &Value::obj());
+    }
 
     /// The agent pane's border: the agent first (herdr shows the title in its place), then
     /// the profile, the console's language once its session is known, and the folder,

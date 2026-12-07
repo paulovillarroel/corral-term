@@ -1322,17 +1322,7 @@ fn pressed(key: &str, herdr: bool) -> Result<String, String> {
 }
 
 fn open_popup() -> bool {
-    for _ in 0..8 {
-        let ok = Command::new("herdr")
-            .args(["plugin", "pane", "open", "--plugin", "corral", "--entrypoint", "keys", "--placement", "popup", "--focus"])
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().map(|s| s.success()).unwrap_or(false);
-        if ok {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200)); // another modal still closing
-    }
-    false
+    crate::vars::open_popup("keys", &[]).is_ok()
 }
 
 fn usage() -> &'static str {
