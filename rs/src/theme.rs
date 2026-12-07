@@ -547,10 +547,12 @@ fn config_usage() -> &'static str {
 
 /// How much room each value of a harness setting gives agents; for the audit log,
 /// how much of the record it keeps (fewer days, less record); for the approval notice,
-/// whether you hear of a request that waits (off, it waits unseen until you look).
+/// whether you hear of a request that waits (off, it waits unseen until you look); for
+/// the anonymous count, whether Corral sends it (on, it does).
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
         "approval_notice" => Some(match value { Some("off") => 1, _ => 0 }),
+        "telemetry" => Some(match value { Some("off") => 0, _ => 1 }),
         "agents" => Some(match value { Some("off") => 0, Some("on") => 3, Some("balanced") | None => 2, _ => 1 }),
         "agent_output" => Some(match value { Some("structure") => 0, Some("review") => 1, _ => 2 }),
         "audit_days" => Some(match value {
@@ -579,7 +581,7 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" => "on".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "telemetry" => "on".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
@@ -649,6 +651,8 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("audit_days", d) => Some((trf!("Audit log: {d} days", "Registro de auditoría: {d} días"), trf!("Entries older than {d} days are deleted.", "Se borran las entradas de más de {d} días."))),
         ("approval_notice", "on") => m(tr("Approvals: with a notice", "Aprobaciones: con aviso"), tr("When a request waits 10 seconds for your answer, your desktop shows a notice, and herdr too if its notices are on, without the code.", "Cuando una petición espera tu respuesta 10 segundos, tu escritorio muestra un aviso, y herdr también si tiene sus avisos activados, sin el código.")),
         ("approval_notice", "off") => m(tr("Approvals: no notice", "Aprobaciones: sin aviso"), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.")),
+        ("telemetry", "on") => m(tr("Anonymous count: on", "Conteo anónimo: activado"), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country), and once a week opening the workspace counts that Corral is in use (version, system, country, how long it has been installed and on how many days it was opened).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país), y una vez por semana, al abrir el espacio de trabajo, Corral cuenta que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días se abrió).")),
+        ("telemetry", "off") => m(tr("Anonymous count: off", "Conteo anónimo: desactivado"), tr("Corral sends nothing when it installs, updates or stops, nor when you open the workspace, in any shell.", "Corral no envía nada al instalar, actualizar o detenerse, ni al abrir el espacio de trabajo, en ninguna shell.")),
         _ => None,
     }
 }
@@ -832,8 +836,6 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         ("start", "python") => Some((tr("Corral starts with Python", "Corral parte con Python").to_string(), tr("New layouts open the Python console and a Python draft.", "Los layouts nuevos abren la consola de Python y un borrador de Python.").to_string())),
         ("terminal_tab", "on") => Some((tr("Terminal tab: on", "Pestaña terminal: activada").to_string(), tr("A new layout opens a tab named terminal next to it, with a shell in the project folder.", "Un layout nuevo abre junto a él una pestaña llamada terminal, con una shell en la carpeta del proyecto.").to_string())),
         ("terminal_tab", "off") => Some((tr("Terminal tab: off", "Pestaña terminal: desactivada").to_string(), tr("New layouts open without the terminal tab; corral layout --shell adds a shell next to the variables.", "Los layouts nuevos abren sin la pestaña terminal; corral layout --shell agrega una shell junto a las variables.").to_string())),
-        ("telemetry", "on") => Some((tr("Install count: on", "Conteo de instalaciones: activado").to_string(), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país).").to_string())),
-        ("telemetry", "off") => Some((tr("Install count: off", "Conteo de instalaciones: desactivado").to_string(), tr("The installer sends nothing when it installs, updates or stops, in any shell.", "El instalador no envía nada al instalar, actualizar o detenerse, en ninguna shell.").to_string())),
         ("update_check", "on") => Some((tr("New versions: Corral tells you", "Versiones nuevas: Corral te avisa").to_string(), tr("Once a day at most, opening the workspace asks GitHub for the latest version, and says so when there is a newer one.", "Como mucho una vez al día, al abrir el espacio de trabajo Corral le pregunta a GitHub cuál es la última versión, y avisa si hay una más nueva.").to_string())),
         ("update_check", "off") => Some((tr("New versions: no check", "Versiones nuevas: sin revisar").to_string(), tr("Corral doesn't ask GitHub for new versions; corral update still checks when you run it.", "Corral no le pregunta a GitHub por versiones nuevas; corral update sigue revisando cuando lo corres.").to_string())),
         _ => None,
