@@ -4363,6 +4363,22 @@ mod tests {
         assert_eq!(st.get("counting").num(), Some(monday as f64));
     }
 
+    /// With the count off, the days go with the day the noting started: turned on again,
+    /// the week before reads as unknown until a whole week is noted, never as no use.
+    #[test]
+    fn a_week_with_the_count_off_is_unknown() {
+        let monday = 20794;
+        let mut st = Value::obj();
+        used_on(&mut st, monday - 14);
+        used_on(&mut st, monday - 7);
+        assert_eq!(days_in_week_before(&st, monday), Some(1));
+        assert!(forget_days(&mut st));
+        assert!(!forget_days(&mut st), "nothing more to forget");
+        used_on(&mut st, monday);
+        assert_eq!(days_in_week_before(&st, monday), None);
+        assert_eq!(days_in_week_before(&st, monday + 7), Some(1));
+    }
+
     /// The ping goes once a week: the first process to make today's mark tries, a try that
     /// didn't go out waits for the next day, and the week's mark ends it until Monday.
     #[test]
