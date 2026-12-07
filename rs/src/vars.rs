@@ -1089,20 +1089,27 @@ pub fn split_under(pane: &str, ratio: f64) -> Result<String, String> {
 /// Over herdr's socket, which only you can reach: what `env_vars` carry (a popup's text,
 /// Mirador's address with its token) would be on the command line of herdr's CLI
 /// (`--env KEY=VALUE`), where any user of the computer reads it (`ps`).
+/// herdr says another popup is up by its code, ui_busy, which the error keeps after the
+/// retries: a caller that waits its turn (eval's questions) looks for "busy" in it.
 pub fn open_popup(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), String> {
     let params = popup_params(entrypoint, env_vars);
     let mut last = String::new();
     for _ in 0..8 {
-        match herdr::call("plugin.pane.open", params.clone()) {
+        match herdr::call_coded("plugin.pane.open", params.clone()) {
             Ok(_) => return Ok(()),
-            Err(e) if e.to_lowercase().contains("busy") => {
-                last = e;
+            Err((code, msg)) if busy(&code, &msg) => {
+                last = if code.is_empty() { msg } else { format!("{msg} ({code})") };
                 std::thread::sleep(Duration::from_millis(200));
             }
-            Err(e) => return Err(e),
+            Err((_, msg)) => return Err(msg),
         }
     }
     Err(last)
+}
+
+/// herdr didn't open a popup because another one is up (or still closing).
+fn busy(code: &str, msg: &str) -> bool {
+    code.to_lowercase().contains("busy") || msg.to_lowercase().contains("busy")
 }
 
 /// plugin.pane.open's parameters for one of the plugin's popups, as herdr's CLI sends

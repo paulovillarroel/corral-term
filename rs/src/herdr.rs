@@ -17,17 +17,31 @@ fn socket_path() -> PathBuf {
 }
 
 pub fn call(method: &str, params: Value) -> Result<Value, String> {
-    let mut sock = UnixStream::connect(socket_path()).map_err(|e| trf!("couldn't talk to herdr: {e}", "no pude hablar con herdr: {e}"))?;
+    call_coded(method, params).map_err(|(_, msg)| msg)
+}
+
+/// call, with herdr's code for what it refused apart from the message: Err((code,
+/// message)), as ("ui_busy", "a popup pane is already open") while another popup is up.
+/// The code is empty when herdr gave none, or wasn't reached.
+pub fn call_coded(method: &str, params: Value) -> Result<Value, (String, String)> {
+    let plain = |e: String| (String::new(), e);
+    let mut sock = UnixStream::connect(socket_path()).map_err(|e| plain(trf!("couldn't talk to herdr: {e}", "no pude hablar con herdr: {e}")))?;
     sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
     sock.set_write_timeout(Some(Duration::from_secs(5))).ok();
     let request = obj(vec![("id", "corral".into()), ("method", method.into()), ("params", params)]);
-    sock.write_all(format!("{}\n", request.to_json()).as_bytes()).map_err(|e| e.to_string())?;
+    sock.write_all(format!("{}\n", request.to_json()).as_bytes()).map_err(|e| plain(e.to_string()))?;
     let mut line = String::new();
-    BufReader::new(&sock).read_line(&mut line).map_err(|e| e.to_string())?;
-    let reply = json::parse(line.trim())?;
-    if !reply.get("error").is_null() {
-        let msg = reply.get("error").get("message").str().unwrap_or_else(|| tr("herdr failed", "herdr falló"));
-        return Err(msg.to_string());
+    BufReader::new(&sock).read_line(&mut line).map_err(|e| plain(e.to_string()))?;
+    reply(&line)
+}
+
+/// herdr's reply line: its result, or the code and message of its error.
+fn reply(line: &str) -> Result<Value, (String, String)> {
+    let reply = json::parse(line.trim()).map_err(|e| (String::new(), e))?;
+    let error = reply.get("error");
+    if !error.is_null() {
+        let msg = error.get("message").str().unwrap_or_else(|| tr("herdr failed", "herdr falló"));
+        return Err((error.get("code").str().unwrap_or("").to_string(), msg.to_string()));
     }
     Ok(reply.get("result").clone())
 }
@@ -134,4 +148,20 @@ pub fn split(pane: &str, direction: &str, ratio: Option<f64>, cwd: Option<&str>)
     }
     let res = cli(&args)?;
     res.get("pane").get("pane_id").str().map(String::from).ok_or_else(|| tr("herdr didn't say which pane it created", "herdr no dijo qué panel creó").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// herdr's replies over the socket, as herdr 0.9.5 gives them: a refusal keeps its code
+    /// (here another popup up, which open_popup waits out) apart from its message.
+    #[test]
+    fn a_refusal_keeps_herdrs_code() {
+        let busy = r#"{"id":"corral","error":{"code":"ui_busy","message":"a popup pane is already open"}}"#;
+        assert_eq!(reply(busy).unwrap_err(), ("ui_busy".to_string(), "a popup pane is already open".to_string()));
+        assert_eq!(reply(r#"{"id":"corral","error":{"message":"no such pane"}}"#).unwrap_err(), (String::new(), "no such pane".to_string()));
+        assert_eq!(reply("{\"id\":\"corral\",\"result\":{\"ok\":true}}\n").unwrap().to_json(), r#"{"ok":true}"#);
+        assert!(reply("not json").unwrap_err().0.is_empty());
+    }
 }
