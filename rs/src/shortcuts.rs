@@ -255,8 +255,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("update-look", Group::Settings, "Update: look for a newer version, without installing", "Actualizar: buscar una versión nueva, sin instalar"),
     ("update-check-on", Group::Settings, "Update: tell me when there is a new version", "Actualizar: avisarme cuando haya una versión nueva"),
     ("update-check-off", Group::Settings, "Update: don't check for new versions", "Actualizar: no revisar si hay versiones nuevas"),
-    ("telemetry-on", Group::Settings, "Install count: count my installs anonymously", "Conteo de instalaciones: contar las mías de forma anónima"),
-    ("telemetry-off", Group::Settings, "Install count: don't count my installs", "Conteo de instalaciones: no contar las mías"),
+    ("telemetry-on", Group::Settings, "Anonymous count: count my installs and weekly use", "Conteo anónimo: contar mis instalaciones y el uso semanal"),
+    ("telemetry-off", Group::Settings, "Anonymous count: send nothing", "Conteo anónimo: no enviar nada"),
     ("keys", Group::Help, "Help: shortcuts and actions (this palette)", "Ayuda: atajos y acciones (esta paleta)"),
     ("news", Group::Help, "Help: what's new in this version of Corral", "Ayuda: novedades de esta versión de Corral"),
 ];

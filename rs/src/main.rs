@@ -192,6 +192,7 @@ fn main() {
         Some("update") => install::cmd_update(rest, false),
         Some("_update") => install::cmd_update(rest, true),
         Some("_update-check") => install::cmd_update_check(),
+        Some("_usage-count") => install::cmd_usage_count(),
         Some("news") => news::run(rest),
         Some("_news") => news::popup(),
         Some("_news-due") => news::run_due(rest),
