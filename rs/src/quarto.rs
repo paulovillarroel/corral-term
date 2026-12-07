@@ -219,7 +219,7 @@ pub(crate) fn previews(file: &Path) -> bool {
 /// when Quarto can't say, an error, so no older HTML opens in its place.
 pub(crate) fn rendered_html(file: &Path) -> Result<PathBuf, String> {
     let in_project = file.ancestors().skip(1).any(|d| ["_quarto.yml", "_quarto.yaml"].iter().any(|n| d.join(n).is_file()));
-    let named = std::fs::read_to_string(file).is_ok_and(|t| t.contains("output-file:"));
+    let named = std::fs::read_to_string(file).is_ok_and(|t| names_output(file, &t));
     if !in_project && !named {
         return Ok(file.with_extension("html"));
     }
@@ -228,6 +228,31 @@ pub(crate) fn rendered_html(file: &Path) -> Result<PathBuf, String> {
         trf!("Quarto couldn't say where {name} puts its HTML (quarto inspect {name}): open the HTML by its own name",
              "Quarto no pudo decir dónde deja {name} su HTML (quarto inspect {name}): abre el HTML por su nombre")
     })
+}
+
+/// Does the document's header name its output (output-file, also under format: html:)?
+/// Only the header: a text that mentions output-file is no reason to ask Quarto.
+fn names_output(file: &Path, text: &str) -> bool {
+    header(file, text).lines().any(|l| l.trim_start().starts_with("output-file:"))
+}
+
+/// The document's YAML header: the lines between a first `---` and the next `---` or
+/// `...`; a notebook's is in its first cell, when raw. Empty without one.
+fn header(file: &Path, text: &str) -> String {
+    let text = if file.extension().is_some_and(|e| e == "ipynb") {
+        let nb = crate::json::parse(text).unwrap_or(Value::Null);
+        match nb.get("cells").arr().first() {
+            Some(cell) if cell.get("cell_type").str() == Some("raw") => cell_source(cell),
+            _ => return String::new(),
+        }
+    } else {
+        text.to_string()
+    };
+    let mut lines = text.trim_start_matches('\u{feff}').lines().skip_while(|l| l.trim().is_empty());
+    if lines.next().map(str::trim_end) != Some("---") {
+        return String::new();
+    }
+    lines.take_while(|l| !matches!(l.trim_end(), "---" | "...")).collect::<Vec<_>>().join("\n")
 }
 
 fn inspected_html(file: &Path) -> Option<PathBuf> {
@@ -1013,6 +1038,21 @@ mod tests {
         // A document's inline code, in each language.
         assert_eq!(runs(Path::new("a.qmd"), "Rows `r nrow(d)`, status `{python} s`, `{r}\tn`.\n"),
                    [("r".to_string(), "nrow(d)\nn\n".to_string()), ("python".to_string(), "s\n".to_string())]);
+    }
+
+    #[test]
+    fn only_the_header_names_the_output() {
+        let named = |f: &str, t: &str| names_output(Path::new(f), t);
+        assert!(named("a.qmd", "---\ntitle: A\noutput-file: published.html\n---\nText\n"));
+        assert!(named("a.qmd", "\n---\nformat:\n  html:\n    output-file: p.html\n...\n"));
+        // Text that mentions it, a header that doesn't, or a commented line: no.
+        assert!(!named("notes.md", "# Notes\n\nUse output-file: to rename a document.\n"));
+        assert!(!named("a.qmd", "---\ntitle: A\n---\noutput-file: in the text\n"));
+        assert!(!named("a.qmd", "---\n# output-file: x.html\n---\n"));
+        // A notebook: its first cell, when raw.
+        let nb = |first: &str| format!(r#"{{"cells": [{first}, {{"cell_type": "markdown", "source": "output-file: in the text"}}]}}"#);
+        assert!(named("a.ipynb", &nb(r#"{"cell_type": "raw", "source": ["---\n", "output-file: p.html\n", "---\n"]}"#)));
+        assert!(!named("a.ipynb", &nb(r##"{"cell_type": "markdown", "source": "# A"}"##)));
     }
 
     #[test]
