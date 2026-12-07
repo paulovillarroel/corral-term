@@ -1735,6 +1735,12 @@ fn an_action_that_fails_says_why_in_a_popup() {
     invoke("plots");
     let (title, text) = next("the popup of the plots");
     assert_eq!((title.as_str(), text.as_str()), ("No plots", "No plots in this R session yet"));
+
+    // The HTML of the editor's document, with no editor open.
+    invoke("open-html");
+    let (title, text) = next("the popup of the HTML in the browser");
+    assert_eq!(title, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)");
+    assert!(text.starts_with("no HTML to open: open it in the script editor"), "{text}");
 }
 
 /// A crash while a command runs: the console says why, in words, and which command it
