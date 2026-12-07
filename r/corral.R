@@ -1011,9 +1011,15 @@ local({
   # corral.viewer: "herdr" (popup with ctrl+b f), "mirador" (browser) or "httpgd" (its own page).
   # httpgd's page goes by the session, not by its address: Corral reads that, with its
   # token, from plots-url, so the token is on no command line, which other users can read.
+  # The address is written there first: a device you started yourself (httpgd::hgd())
+  # has none there yet, or an older one's.
   open_viewer <- function(url, force = FALSE) {
     if (!force && !isTRUE(getOption("corral.open_plots", TRUE))) return(invisible())
     viewer <- getOption("corral.viewer", if (in_herdr()) "herdr" else "mirador")
+    if (viewer == "httpgd") {
+      dir.create(session_dir, recursive = TRUE, showWarnings = FALSE)
+      writeLines(url, file.path(session_dir, "plots-url"))
+    }
     args <- switch(viewer,
       httpgd = c("open", "--plots", session_id),
       mirador = c("mirador", if (force) "--open"),
