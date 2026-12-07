@@ -122,4 +122,4 @@ For transparency: the installer sends one anonymous ping when an installation fi
 
 ---
 
-Version 0.3.12 · Linux, macOS and WSL · [MIT license](LICENSE).
+Version 0.3.13 · Linux, macOS and WSL · [MIT license](LICENSE).
