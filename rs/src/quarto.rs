@@ -231,13 +231,12 @@ pub(crate) fn rendered_html(file: &Path) -> Result<PathBuf, String> {
 }
 
 /// Does the document's header name its output (output-file, also under format: html:,
-/// or inline, format: {html: {output-file: …}})? Only the header, without its comments:
-/// a text that mentions output-file is no reason to ask Quarto.
+/// or inline, format: {html: {output-file: …}})? Only the header, without its comment
+/// lines: a text that mentions output-file is no reason to ask Quarto. A mention after a
+/// # on a line counts (that # can be in a quoted title): asking Quarto then costs a
+/// moment, and it answers right.
 fn names_output(file: &Path, text: &str) -> bool {
-    header(file, text).lines().any(|l| {
-        let line = l.trim_start();
-        !line.starts_with('#') && line.split(" #").next().unwrap_or("").contains("output-file:")
-    })
+    header(file, text).lines().any(|l| !l.trim_start().starts_with('#') && l.contains("output-file:"))
 }
 
 /// The document's YAML header: the lines between a first `---` and the next `---` or
@@ -1050,11 +1049,11 @@ mod tests {
         assert!(named("a.qmd", "---\ntitle: A\noutput-file: published.html\n---\nText\n"));
         assert!(named("a.qmd", "\n---\nformat:\n  html:\n    output-file: p.html\n...\n"));
         assert!(named("a.qmd", "---\nformat: {html: {output-file: p.html}}\n---\n"));
+        assert!(named("a.qmd", "---\nformat: {html: {title: \"Report #1\", output-file: p.html}}\n---\n"));
         // Text that mentions it, a header that doesn't, or a commented line: no.
         assert!(!named("notes.md", "# Notes\n\nUse output-file: to rename a document.\n"));
         assert!(!named("a.qmd", "---\ntitle: A\n---\noutput-file: in the text\n"));
         assert!(!named("a.qmd", "---\n# output-file: x.html\n---\n"));
-        assert!(!named("a.qmd", "---\ntitle: A # output-file: x.html\n---\n"));
         // A notebook: its first cell, when raw.
         let nb = |first: &str| format!(r#"{{"cells": [{first}, {{"cell_type": "markdown", "source": "output-file: in the text"}}]}}"#);
         assert!(named("a.ipynb", &nb(r#"{"cell_type": "raw", "source": ["---\n", "output-file: p.html\n", "---\n"]}"#)));
