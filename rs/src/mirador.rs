@@ -207,6 +207,13 @@ fn unchunk(mut data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The address of a session's plot server, with its token, as the session wrote it (httpgd's
+/// page, for the browser).
+pub(crate) fn plots_page(sid: &str) -> Option<String> {
+    let url = std::fs::read_to_string(session_dir(sid).ok()?.join("plots-url")).ok()?;
+    Some(url.trim().to_string()).filter(|u| u.starts_with("http://"))
+}
+
 /// host:port and token of a session's plot server (httpgd, or the Python one).
 fn plots_base(sid: &str) -> Option<(String, String)> {
     let url = std::fs::read_to_string(session_dir(sid).ok()?.join("plots-url")).ok()?;

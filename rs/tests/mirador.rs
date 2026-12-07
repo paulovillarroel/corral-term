@@ -260,7 +260,10 @@ fn callers_at_the_same_time_open_one_window() {
     let opened = std::fs::read_to_string(&log).unwrap_or_default();
     let lines: Vec<&str> = opened.lines().collect();
     assert_eq!(lines.len(), 1, "windows opened: {lines:?}");
-    assert!(lines[0].contains("#fit=0.5x0.85"), "{}", lines[0]);
+    // The browser gets a private page that sends it on to the address.
+    let page = lines[0].strip_prefix("--app=file://").unwrap_or_else(|| panic!("{}", lines[0]));
+    let page = std::fs::read_to_string(page).unwrap();
+    assert!(page.contains("#fit=0.5x0.85"), "{page}");
     assert!(corral(&["mirador", "--stop"]).output().unwrap().status.success());
 }
 
