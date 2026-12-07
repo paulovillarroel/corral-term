@@ -191,7 +191,7 @@
 
     <h3>What it asks before doing</h3>
     <ul>
-    <li>Anything destructive or global: <code>rm(list = ls())</code>, <code>q()</code>, <code>setwd()</code> or <code>os.chdir()</code>, resetting <code>options()</code>, installing or removing packages (<code>uv add</code> changes your project), overwriting an object you created, writing files outside the project.</li>
+    <li>Anything high risk or that can't be undone: <code>rm(list = ls())</code>, <code>q()</code>, installing or removing packages (<code>uv add</code> changes your project), deleting files, overwriting a file or an object you made, writing files outside the project. Global state it didn't set up (<code>setwd()</code> or <code>os.chdir()</code>, <code>options()</code>) it leaves alone, and it puts back what it changes.</li>
     <li>Changes to what you see: adding the editor (<code>corral script</code>), opening the variables window, opening a new layout and, always, closing Corral (<code>corral close</code>).</li>
     <li>Replacing your draft, or saving it. It never saves the draft on its own initiative.</li>
     <li>Taking a key from another shortcut (<code>--force</code>).</li>

@@ -74,7 +74,7 @@
     </ul>
     <pre><code><span class="p">$ </span>corral mirador --url
 <span class="p">$ </span>corral mirador --stop</code></pre>
-    <p><code>--url</code> prints its address, to open it by hand. <code>--stop</code> stops its server. Mirador stays open after you close Corral, until you close its window.</p>
+    <p><code>--url</code> prints its address, to open it by hand. <code>--stop</code> stops its server. Its server keeps running after you close Corral, until <code>--stop</code>; closing its window doesn't stop it.</p>
 
     <h3 id="plot-size">Plot size</h3>
     <p>By default R draws each plot to fit Mirador's window, so a maximized window gives a big, stretched plot. The menu next to <strong>SVG</strong> keeps them at a size instead: 800 × 500, 1000 × 650, 1200 × 800, or any size you type in <strong>Other size…</strong>. R then draws them at that size whatever the window; a smaller window shows them whole and scaled down, and SVG, PNG and Copy use that size. <strong>Window</strong> goes back to fitting them.</p>
@@ -126,7 +126,7 @@
       </svg>
     </figure>
 <h2>Plot objects</h2>
-    <p>Plots saved in variables (<code>ggplot</code>, <code>lattice</code>, <code>patchwork</code>) appear in the Plots tab of the variables pane. <kbd>Enter</kbd> on one draws it and opens it in Mirador. With no Mirador window open, the window opens while R draws, so neither waits for the other. A plot object that is already drawn opens without being drawn again.</p>
+    <p>Plots saved in variables (<code>ggplot</code>, <code>lattice</code>, <code>patchwork</code>) appear in the Plots tab of the variables pane. <kbd>Enter</kbd> on one draws it and opens it in Mirador, or inside herdr in a terminal that draws images (below). With no Mirador window open, the window opens while R draws, so neither waits for the other. A plot object that is already drawn opens without being drawn again.</p>
 
     <h2 id="python-figures">Python figures</h2>
     <p>matplotlib figures, and those of seaborn or plotnine, which draw with matplotlib, go to Mirador at the end of each run, as in Jupyter. <code>plt.show()</code> sends them at that moment. A figure saved in a variable appears in the Plots tab of the variables pane, and <kbd>Enter</kbd> shows it.</p>
@@ -134,9 +134,9 @@
 
     <h2>Plots inside the terminal</h2>
     <p>On Windows, plots can't be shown sharply inside herdr. herdr only passes images with the Kitty protocol, and Windows' own terminals (Warp, WezTerm, Windows Terminal) reach WSL through ConPTY, which drops those sequences. We tested it: WezTerm on Windows drew neither Kitty nor Sixel. That is why plots go to Mirador on Windows.</p>
-    <p>On Linux and macOS, with a terminal that draws Kitty images (kitty, WezTerm, Ghostty), <kbd>ctrl+b</kbd> <kbd>f</kbd> shows the plots inside herdr. Corral detects which terminal each herdr window runs in (<code>corral doctor</code> shows it). With images on, the first plot doesn't open Mirador: a notice tells you to press <kbd>ctrl+b</kbd> <kbd>f</kbd>.</p>
+    <p>On Linux and macOS, with a terminal that draws Kitty images (kitty, WezTerm, Ghostty), <kbd>ctrl+b</kbd> <kbd>f</kbd> shows the plots inside herdr. Corral detects which terminal each herdr window runs in (<code>corral doctor</code> shows it). With images on, the first plot doesn't open Mirador: <kbd>ctrl+b</kbd> <kbd>f</kbd> shows it (herdr's notice says so too, <a href="keys.html#when-an-action-fails">if you turned its notices on</a>).</p>
     <pre><code><span class="p">$ </span>corral config images kitty</code></pre>
-    <p><code>images</code> takes <code>auto</code> (detect, the default), <code>kitty</code> or <code>symbols</code> (block characters). The <code>CORRAL_IMAGES</code> environment variable takes the same values and wins over the setting.</p>
+    <p><code>images</code> takes <code>auto</code> (detect, the default), <code>kitty</code> (plots inside herdr, as images) or <code>symbols</code> (plots in Mirador; <code>corral plots --inline</code> draws them in the terminal in block characters). The <code>CORRAL_IMAGES</code> environment variable takes the same values and wins over the setting.</p>
     <p>The in-terminal viewer draws with <code>chafa</code>, sharp or with characters: <code>sudo apt install chafa</code> on Ubuntu and Debian, <code>brew install chafa</code> on macOS (the installer's checklist shows the command for your system). Without it, <kbd>ctrl+b</kbd> <kbd>f</kbd> says how to install it, and the plots are still in Mirador (<code>corral mirador --open</code>). Its keys: <kbd>←</kbd> <kbd>→</kbd> go through the history, <kbd>o</kbd> opens Mirador in the browser, <kbd>q</kbd> closes it. The repository keeps <a href="https://github.com/paulovillarroel/corral-term/blob/main/wezterm/wezterm.lua"><code>wezterm/wezterm.lua</code></a> as a reference configuration for WezTerm with WSL.</p>
 
     <h2>Where the window goes</h2>

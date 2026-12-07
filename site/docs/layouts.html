@@ -156,7 +156,7 @@
     <p>Corral changes nothing until you ask:</p>
     <ul>
     <li><strong>In R</strong>, it only switches on in the console a layout opens (which starts R with <code>CORRAL=1</code>), or in an R where you turn it on: <kbd>ctrl+b</kbd> <kbd>m</kbd> in that pane, or <code>corral_activate()</code> in the console. Any other R works as always, with its own <code>View()</code> and graphics device, and Corral never switches on inside RStudio or Positron. To switch it on in every R, add <code>options(corral.always = TRUE)</code> to your <code>.Rprofile</code>, before Corral's line.</li>
-    <li><strong>The layout</strong> (script, console and variables) only appears with <kbd>ctrl+b</kbd> <kbd>a</kbd> or <kbd>ctrl+b</kbd> <kbd>shift+s</kbd>.</li>
+    <li><strong>The layout</strong> (script, console and variables) only appears when you open it: <kbd>ctrl+b</kbd> <kbd>a</kbd>, <kbd>ctrl+b</kbd> <kbd>shift+s</kbd>, a Layout entry in the palette, or <code>corral layout</code> (<code>corral</code> alone, in a herdr pane).</li>
     <li><strong>The <kbd>ctrl+b</kbd> shortcuts</strong> only do something when you use them.</li>
     <li><strong>Agents</strong> use your console only if the workspace has an active Corral console. Otherwise, they work as usual.</li>
     </ul>
