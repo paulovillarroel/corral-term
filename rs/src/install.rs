@@ -4301,42 +4301,73 @@ mod tests {
 
     #[test]
     fn the_age_comes_in_four_spans() {
-        assert_eq!(age_span(100, 100), "week");
-        assert_eq!(age_span(100, 106), "week");
-        assert_eq!(age_span(100, 107), "month");
-        assert_eq!(age_span(100, 129), "month");
-        assert_eq!(age_span(100, 130), "quarter");
-        assert_eq!(age_span(100, 190), "quarter");
-        assert_eq!(age_span(100, 191), "older");
+        assert_eq!(age_span(Some(100), 100), "week");
+        assert_eq!(age_span(Some(100), 106), "week");
+        assert_eq!(age_span(Some(100), 107), "month");
+        assert_eq!(age_span(Some(100), 129), "month");
+        assert_eq!(age_span(Some(100), 130), "quarter");
+        assert_eq!(age_span(Some(100), 190), "quarter");
+        assert_eq!(age_span(Some(100), 191), "older");
         // A clock that went back is still the first week.
-        assert_eq!(age_span(100, 90), "week");
+        assert_eq!(age_span(Some(100), 90), "week");
+        assert_eq!(age_span(None, 90), "unknown");
     }
 
-    /// Opening the workspace notes the day; the ping is due once a week, and again the
-    /// next day when an attempt didn't go out; nothing is due before the machine is told.
+    /// A new installation starts its age today; an update from before the count takes
+    /// the day the state folder was made, or none: never the update's day. A day already
+    /// kept stays.
     #[test]
-    fn the_weekly_ping_is_due_once_a_week() {
+    fn the_first_day_is_never_an_updates_day() {
+        let none = Value::obj();
+        assert_eq!(first_day(&none, false, 500, Some(200)), Some(500));
+        assert_eq!(first_day(&none, true, 500, Some(200)), Some(200));
+        assert_eq!(first_day(&none, true, 500, None), None);
+        assert_eq!(first_day(&none, true, 500, Some(600)), None);
+        let kept = json::parse(r#"{"first":300}"#).unwrap();
+        assert_eq!(first_day(&kept, false, 500, Some(200)), None);
+        assert_eq!(first_day(&kept, true, 500, Some(200)), None);
+    }
+
+    /// Opening the workspace notes the day and keeps two weeks of them.
+    #[test]
+    fn opening_the_workspace_notes_the_day() {
         let monday = 20794;
         let mut st = Value::obj();
-        assert_eq!(used_on(&mut st, monday, false), (true, false));
-        assert_eq!(st.get("first").num(), Some(monday as f64));
+        assert!(used_on(&mut st, monday));
+        assert!(!used_on(&mut st, monday));
         assert_eq!(st.get("counting").num(), Some(monday as f64));
-        assert_eq!(st.get("days").arr().len(), 1);
-        // Told: due, and noted as tried before it starts.
-        assert_eq!(used_on(&mut st, monday, true), (true, true));
-        assert_eq!(used_on(&mut st, monday, true), (false, false));
+        assert!(st.get("first").is_null(), "the installer keeps the first day, not the workspace");
+        assert!(used_on(&mut st, monday + 1));
+        used_on(&mut st, monday + 20);
+        assert_eq!(st.get("days").arr().len(), 1, "days older than two weeks go");
+        assert_eq!(st.get("counting").num(), Some(monday as f64));
+    }
+
+    /// The ping goes once a week: the first process to make today's mark tries, a try that
+    /// didn't go out waits for the next day, and the week's mark ends it until Monday.
+    #[test]
+    fn the_weekly_ping_is_due_once_a_week() {
+        let dir = std::env::temp_dir().join(format!("corral-test-usage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let monday = 20794;
+        assert!(usage_due(&dir, monday));
+        assert!(usage_try(&dir, monday));
+        // Another layout opened at the same time, or later that day: no second try.
+        assert!(!usage_try(&dir, monday));
+        // It didn't go out: the next day tries again, and yesterday's mark goes.
+        assert!(usage_due(&dir, monday + 1));
+        assert!(usage_try(&dir, monday + 1));
+        assert!(!dir.join(format!("usage-try-{monday}")).exists());
         // It went: nothing more that week.
-        st.set("sent", (week_of(monday) as f64).into());
-        assert_eq!(used_on(&mut st, monday + 1, true), (true, false));
-        assert_eq!(used_on(&mut st, monday + 6, true), (true, false));
-        // The next Monday it is due again.
-        assert_eq!(used_on(&mut st, monday + 7, true), (true, true));
-        // It didn't go (no network): the next day it tries again.
-        assert_eq!(used_on(&mut st, monday + 8, true), (true, true));
-        // Days older than two weeks are dropped; the first day stays.
-        used_on(&mut st, monday + 20, true);
-        assert!(st.get("days").arr().iter().all(|d| d.num().is_some_and(|d| d as i64 > monday + 6)));
-        assert_eq!(st.get("first").num(), Some(monday as f64));
+        assert!(make_mark(&dir, "usage-sent-", &sent_mark(&dir, monday + 1)));
+        assert!(!usage_due(&dir, monday + 2));
+        assert!(!usage_due(&dir, monday + 6));
+        // The next Monday it is due again, and the old week's mark goes when this one is made.
+        assert!(usage_due(&dir, monday + 7));
+        assert!(make_mark(&dir, "usage-sent-", &sent_mark(&dir, monday + 7)));
+        assert!(!sent_mark(&dir, monday).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The days of the week before, counted only when they were noted for all of it.
