@@ -69,23 +69,53 @@ fn open(title: &str, body: &str) -> bool {
 }
 
 /// `corral _problem`, the popup: CORRAL_PROBLEM_TITLE, then CORRAL_PROBLEM_TEXT, wrapped to
-/// its width, until Enter or Esc.
+/// its width, until Enter or Esc. What doesn't fit scrolls with the arrows and the page
+/// keys, and the foot says how much is below.
 pub fn popup() -> Result<(), String> {
     let title = std::env::var("CORRAL_PROBLEM_TITLE").unwrap_or_default();
     let text = std::env::var("CORRAL_PROBLEM_TEXT").unwrap_or_default();
     let Some(scr) = Screen::enter(false) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let opened = Instant::now();
-    let mut drawn = (0, 0);
+    let (mut top, mut drawn) = (0, None);
     loop {
-        let size = scr.size();
-        if size != drawn {
-            drawn = size;
-            draw(&Colors::load(), size, &title, &text);
+        let (cols, rows) = scr.size();
+        let lines = layout(&title, &text, text_width(cols));
+        let area = text_rows(rows);
+        top = top.min(lines.len().saturating_sub(area));
+        if drawn != Some((cols, rows, top)) {
+            drawn = Some((cols, rows, top));
+            draw(&Colors::load(), (cols, rows), &lines, top);
         }
         let Some(key) = scr.key(500) else { continue };
         if closes(&key, opened.elapsed()) {
             return Ok(());
         }
+        top = scrolled(&key, top, area);
+    }
+}
+
+/// The columns the text takes, inside the popup's margins.
+fn text_width(cols: usize) -> usize {
+    cols.saturating_sub(4).max(10)
+}
+
+/// The rows the text takes: from the second row to the one above the blank row over the foot.
+fn text_rows(rows: usize) -> usize {
+    rows.saturating_sub(3).max(1)
+}
+
+/// The first row shown after `key`, with `area` rows in view: the arrows (or j and k) move
+/// a row, Page Up and Page Down (or space) a page, Home and End to either end. The caller
+/// keeps it from passing the last page.
+fn scrolled(key: &str, top: usize, area: usize) -> usize {
+    match key {
+        "down" | "j" => top + 1,
+        "up" | "k" => top.saturating_sub(1),
+        "pgdn" | " " => top + area,
+        "pgup" => top.saturating_sub(area),
+        "home" => 0,
+        "end" => usize::MAX,
+        _ => top,
     }
 }
 
@@ -95,20 +125,27 @@ fn closes(key: &str, open_for: Duration) -> bool {
     key == "quit" || (matches!(key, "enter" | "esc") && open_for >= GUARD)
 }
 
-fn draw(c: &Colors, (cols, rows): (usize, usize), title: &str, text: &str) {
-    let w = cols.saturating_sub(4).max(10);
-    let lines = layout(title, text, w);
-    // From the second row to the one above the blank row over the footer.
-    let area = rows.saturating_sub(3).max(1);
+/// The popup's rows from `top`, as many as fit, and its foot.
+fn draw(c: &Colors, (cols, rows): (usize, usize), lines: &[(bool, String)], top: usize) {
+    let area = text_rows(rows);
     let mut f = String::from("\x1b[2J");
-    for (i, (heading, line)) in lines.iter().take(area).enumerate() {
-        let line = if i + 1 == area && lines.len() > area { "…" } else { line.as_str() };
+    for (i, (heading, line)) in lines.iter().skip(top).take(area).enumerate() {
         let style = if *heading { format!("\x1b[1m{}", c.accent) } else { c.text.clone() };
         f += &format!("\x1b[{};3H{style}{line}\x1b[0m", 2 + i);
     }
-    let foot = tr("Enter or Esc close this window", "Enter o Esc cierran esta ventana");
-    f += &format!("\x1b[{rows};3H{}{}\x1b[0m", c.muted, clip(foot, w));
+    let below = lines.len().saturating_sub(top + area);
+    f += &format!("\x1b[{rows};3H{}{}\x1b[0m", c.muted, clip(&foot(top > 0, below), text_width(cols)));
     out(&f);
+}
+
+/// The foot: how to read what doesn't fit, first, so a narrow popup keeps it; then how to close.
+fn foot(above: bool, below: usize) -> String {
+    let close = tr("Enter or Esc close this window", "Enter o Esc cierran esta ventana");
+    match (above, below) {
+        (_, 0) if !above => close.to_string(),
+        (_, 0) => format!("{} · {close}", tr("↑ more above", "↑ hay más arriba")),
+        (_, n) => format!("{} · {close}", trf!("↓ {n} more below", "↓ {n} más abajo")),
+    }
 }
 
 /// The popup's rows at `width`: the title (true: drawn as a heading), a blank row, and the
@@ -183,6 +220,35 @@ mod tests {
         // What the terminal would act on shows instead (a file name with an escape in it).
         let rows = layout("t", "x\x1b[2Jy.qmd", 40);
         assert_eq!(rows[2].1, "x␛[2Jy.qmd");
+    }
+
+    #[test]
+    fn a_long_reason_scrolls_into_view() {
+        // A narrow, short popup: the title takes two rows, and the reason is below.
+        let lines = layout("Quarto: render the document in the editor", "first line of why\nsecond line\nthird line\nlast line", 30);
+        let area = text_rows(6);
+        assert_eq!(area, 3);
+        assert!(lines.len() > area, "{lines:?}");
+        let shown = |top: usize| lines.iter().skip(top).take(area).map(|(_, l)| l.as_str()).collect::<Vec<_>>();
+        // End goes to the last page, and the reason's last line shows.
+        let last = scrolled("end", 0, area).min(lines.len() - area);
+        assert_eq!(shown(last).last(), Some(&"last line"));
+        // Row by row and page by page, never above the first row.
+        assert_eq!(scrolled("down", 0, area), 1);
+        assert_eq!(scrolled("up", 0, area), 0);
+        assert_eq!(scrolled("pgdn", 1, area), 1 + area);
+        assert_eq!(scrolled("pgup", 2, area), 0);
+        assert_eq!(scrolled("home", 5, area), 0);
+        assert_eq!(scrolled("x", 2, area), 2);
+    }
+
+    #[test]
+    fn the_foot_says_what_is_left_to_read() {
+        let foot = |above, below| foot(above, below).replace("hay más arriba", "more above").replace("más abajo", "more below");
+        assert!(!foot(false, 0).contains('↑') && !foot(false, 0).contains('↓'));
+        assert!(foot(false, 4).starts_with("↓ 4 more below · "));
+        assert!(foot(true, 0).starts_with("↑ more above · "));
+        assert!(foot(true, 2).starts_with("↓ 2 more below · "));
     }
 
     #[test]
