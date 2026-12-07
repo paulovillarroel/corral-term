@@ -187,7 +187,7 @@ manifest_check = false</code></pre>
     <p>From then on every request from an agent to that session needs your approval, and its result goes through review if you chose <code>review</code>, or comes back restricted otherwise; full output never applies. It lasts until that console ends, and if it ends in a crash, its objects come back into a session marked sensitive too. Until then a checkpoint keeps a copy of them on your disk (<a href="#on-disk">below</a>); <code>corral config checkpoints off</code> deletes it at the console's next command and keeps no more. <code>corral_sensitive(FALSE)</code> lifts it, and since that is a request too, you see it before it runs.</p>
 
     <h3>From the palette</h3>
-    <p>All of these are in the palette's Security group (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>requests</code> or <code>results</code>): ask before each request, run code without asking, can't run code; see full results, review results before they see them, see only the structure of results. The palette marks the one in effect with ● (<a href="profiles.html">Profiles</a>).</p>
+    <p>All of these are in the palette's Security group (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>requests</code> or <code>results</code>): ask before each request, run code without asking, can't run code; see full results, review results before they see them, see only the structure of results. The palette marks the one in effect with ●; when the console in view follows a stricter project or session, "● active" marks its setting and "● global" the one for the rest of your work (<a href="profiles.html">Profiles</a>).</p>
 
     <h3 id="audit-log">Audit log</h3>
     <pre><code><span class="p">$ </span>corral audit
@@ -217,7 +217,7 @@ manifest_check = false</code></pre>
     <tr><td><code>history-r.jsonl</code></td><td>What you typed in the R console</td><td>The last 2,000 entries</td></tr>
     <tr><td><code>sessions/&lt;id&gt;/</code></td><td>One folder per R or Python session: previews of your variables, plots</td><td>Until the session ends; the next console that starts deletes it</td></tr>
     <tr><td><code>sessions/&lt;id&gt;/eval/</code></td><td>Each agent request's code and full output, for when it was clipped or timed out</td><td>A day</td></tr>
-    <tr><td><code>run/</code></td><td>Copies of scripts you sent whole to the console</td><td>A day</td></tr>
+    <tr><td><code>run/</code></td><td>Copies of scripts you sent whole to the console</td><td>Until the next script you send whole, once they are a day old</td></tr>
     <tr><td><code>open/</code></td><td>The pages that pass Mirador's or httpgd's address, with its token, to your browser, so it is on no command line; for a snap browser (Ubuntu's Firefox or Chromium), in <code>~/snap/&lt;browser&gt;/common/corral/</code>, a folder Corral makes 700</td><td>Until a page is written for a server ten minutes or more after it</td></tr>
     <tr><td><code>ark/</code></td><td>The keys and the sockets Corral talks to Ark through, which only you can open</td><td>Two days</td></tr>
     <tr><td><code>checkpoints/</code></td><td>A copy of the objects of each R and Python console and its newest 30 plots, to bring them back after a crash, and whether the session was marked sensitive</td><td>Until the console closes or they come back. One a week old is deleted when a console starts; with checkpoints off, every one whose console has ended</td></tr>
