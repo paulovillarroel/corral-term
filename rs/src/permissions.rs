@@ -1259,6 +1259,24 @@ mod tests {
     /// Gemini CLI: it asks by default, in auto_edit and in plan; --yolo, or a rule that
     /// allows every shell command, lets them through. A project's settings count only in a
     /// folder it trusts, and there the mode goes back to default.
+    /// Gemini CLI's variables in settings, as its envVarResolver puts them in.
+    #[test]
+    fn gemini_clis_variables() {
+        let env: Vec<String> = ["A=1", "B_2=two", "E="].iter().map(|s| s.to_string()).collect();
+        let (home, root) = (PathBuf::from("/h"), PathBuf::from("/"));
+        let place = Place { home: &home, cwd: None, env: &env, root: &root };
+        let put = |s: &str| gemini_env(s, &place);
+        assert_eq!(put("$A/${B_2}.toml").as_deref(), Some("1/two.toml"));
+        assert_eq!(put("$A$B_2-x").as_deref(), Some("1two-x"));
+        assert_eq!(put("${MISSING:-d}|${A:-d}|${A:-x:-y}").as_deref(), Some("d|1|1"));
+        assert_eq!(put("${E}").as_deref(), Some(""));
+        // Not a variable: left as written.
+        assert_eq!(put("cost $ 5, ${}, ${open, end $").as_deref(), Some("cost $ 5, ${}, ${open, end $"));
+        // One the environment doesn't have, or empty where a default is given.
+        assert_eq!(put("$MISSING/x"), None);
+        assert_eq!(put("${E:-d}"), None);
+    }
+
     #[test]
     fn gemini_clis_mode() {
         let dir = folder("gemini");
@@ -1316,6 +1334,28 @@ mod tests {
         // Each --policy takes a comma-separated list.
         assert_eq!(state(&dir, "gemini --approval-mode auto_edit --policy other.toml,~/.gemini/policies/mine.toml", &[]),
                    st(Shell::Skips, "run_shell_command", "~/.gemini/policies/mine.toml"));
+        // policyPaths from every settings file count, joined.
+        let allow = dir.join("home/allow.toml");
+        write(&allow, "[[rule]]\ntoolName = \"run_shell_command\"\ndecision = \"allow\"\n");
+        write(&user, r#"{"policyPaths": ["~/allow.toml"]}"#);
+        write(&project, r#"{"policyPaths": ["other.toml"]}"#);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Skips, "run_shell_command", "~/allow.toml"));
+        std::fs::remove_file(&project).unwrap();
+        // A setting's variables come from the agent's environment; one it can't see: unknown.
+        let home = dir.join("home").display().to_string();
+        write(&user, r#"{"policyPaths": ["${ALLOW_DIR}/allow.toml"]}"#);
+        assert_eq!(state(&dir, "gemini", &[&format!("ALLOW_DIR={home}")]).unwrap().0, Shell::Skips);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        write(&user, r#"{"policyPaths": ["${ALLOW_DIR:-~}/allow.toml"]}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
+        assert_eq!(state(&dir, "gemini", &["ALLOW_DIR="]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        std::fs::remove_file(&allow).unwrap();
+        write(&user, r#"{"general": {"defaultApprovalMode": "$MODE"}, "tools": {"allowed": ["$SHELL_TOOL"]}}"#);
+        assert_eq!(state(&dir, "gemini", &["MODE=plan"]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        assert_eq!(state(&dir, "gemini", &["MODE=plan", "SHELL_TOOL=read_file"]), st(Shell::Asks, "plan", "~/.gemini/settings.json"));
+        assert_eq!(state(&dir, "gemini", &["MODE=plan", "SHELL_TOOL=run_shell_command"]).unwrap().0, Shell::Skips);
+        assert_eq!(state(&dir, "gemini", &["SHELL_TOOL=read_file"]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        write(&user, "{}");
         std::fs::remove_file(&policy).unwrap();
         // The system's, where each system keeps them (/etc/gemini-cli; on macOS, /Library/Application Support).
         let system = gemini_system(&dir.join("root"));
