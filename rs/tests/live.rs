@@ -3073,6 +3073,42 @@ fn the_palette_says_where_a_pane_key_works() {
     live.wait_screen(&pane, &["Enter presses ctrl+r in the script"]);
 }
 
+/// lazygit, when you installed it (here a stand-in that writes where it ran), opens from the
+/// palette's action in a popup, in the folder of the pane you are in: after a `cd` there,
+/// that folder, not where the pane started. Without it, the palette doesn't list it.
+#[test]
+#[ignore]
+fn lazygit_opens_in_the_folder_of_the_pane_you_are_in() {
+    let live = Live::start("lazygit");
+    let ran = live.dir.join("lazygit-ran");
+    let lazygit = live.dir.join("bin/lazygit");
+    std::fs::write(&lazygit, format!("#!/bin/sh\npwd > {}\n", ran.display())).unwrap();
+    std::fs::set_permissions(&lazygit, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sub = live.dir.join("proj/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    // A shell of yours, with the focus, that went into sub after it started.
+    let split = live.run("herdr", &["pane", "split", &live.agent, "--direction", "down", "--focus"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, "cd sub"]);
+    wait_for(Duration::from_secs(10), "herdr to see the cd", || live.run("herdr", &["pane", "get", &pane]).contains("/proj/sub\""));
+    live.link_plugin();
+    let palette = live.run("corral", &["keys", "--list"]);
+    assert!(palette.contains("Git: lazygit, in the folder of the pane you are in"), "{palette}");
+    live.run("herdr", &["plugin", "action", "invoke", "lazygit", "--plugin", "corral"]);
+    wait_for(Duration::from_secs(20), "lazygit's popup", || ran.exists());
+    let folder = std::fs::read_to_string(&ran).unwrap();
+    assert_eq!(folder.trim(), sub.display().to_string(), "{}", live.run("herdr", &["pane", "get", &pane]));
+    assert!(live.problems().is_empty(), "{:?}", live.problems());
+    // Not installed (not where this test looks, nor in /usr/bin): not in the palette.
+    std::fs::remove_file(&lazygit).unwrap();
+    if !Path::new("/usr/bin/lazygit").exists() {
+        let out = live.command("corral").env("PATH", format!("{}:/usr/bin:/bin", live.dir.join("bin").display()))
+            .args(["keys", "--list"]).output().unwrap();
+        let palette = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && !palette.contains("lazygit"), "{palette}");
+    }
+}
+
 /// Enter on a key the palette describes presses it in its pane, with the focus there:
 /// "Editor: run the whole file" presses F5 in the script editor, which sends the file to
 /// the console, as if you had pressed F5 yourself.
