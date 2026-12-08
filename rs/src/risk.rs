@@ -7,7 +7,8 @@
 //! SQL that changes or deletes existing data, writes a file, attaches a database or
 //! installs or loads an extension. Everyday steps it only notes, for the audit log:
 //! writing new files, do.call and get, removing an object, dropping, imputing or
-//! sampling data, changing the working folder, creating tables. A script run with
+//! sampling data, fitting a model or running a statistical test, changing the working
+//! folder, creating tables. A script run with
 //! source() (or %run in Python) is read and judged by what it does. Choices that only
 //! context can judge (a filter that changes the population, recoding, a threshold
 //! picked after seeing results) are the agent's to propose, by the skill's rules.
@@ -38,6 +39,8 @@ pub struct Reason {
     pub kind: &'static str,
     pub text: String,
     pub asks: bool,
+    /// What was found, each named as in `text` ("lm", "lm (analysis.R)").
+    pub what: Vec<String>,
 }
 
 /// Where a request runs: the console's working folder (where a script run with source()
@@ -90,7 +93,7 @@ fn merged(found: Vec<Found>) -> Vec<Reason> {
         }
     }
     out.sort_by_key(|(k, a, _)| (!*a, *k as u8));
-    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")), asks }).collect()
+    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")), asks, what }).collect()
 }
 
 /// The kinds you can allow for the rest of a session from the popup, and what the popup
@@ -121,6 +124,7 @@ enum Kind {
     Dynamic,
     Destroys,
     Bias,
+    Model,
 }
 
 impl Kind {
@@ -140,6 +144,7 @@ impl Kind {
             Kind::Dynamic => tr("runs code it builds or hides", "ejecuta código que arma u oculta"),
             Kind::Destroys => tr("removes objects or ends the session", "borra objetos o termina la sesión"),
             Kind::Bias => tr("drops, invents or samples data, which can bias the analysis", "descarta, inventa o muestrea datos, lo que puede sesgar el análisis"),
+            Kind::Model => tr("fits a model or runs a statistical test", "ajusta un modelo o hace una prueba estadística"),
         }
     }
 
@@ -157,6 +162,7 @@ impl Kind {
             Kind::Dynamic => "dynamic",
             Kind::Destroys => "destroys",
             Kind::Bias => "bias",
+            Kind::Model => "models",
         }
     }
 }
@@ -203,7 +209,7 @@ const SCRIPT_BYTES: u64 = 1 << 20;
 /// Whether something found asks for approval, by its kind and what it is.
 fn asks(kind: Kind, what: &str) -> bool {
     match kind {
-        Kind::Files | Kind::Environment | Kind::Bias => false,
+        Kind::Files | Kind::Environment | Kind::Bias | Kind::Model => false,
         Kind::Database => !DATABASE_NOTED.contains(&what),
         Kind::Dynamic => !BY_NAME.contains(&what),
         // Removing an object is everyday (rm(tmp), del tmp); ending the session or
@@ -238,11 +244,106 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
         .map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false })
         .collect();
     out.extend(beyond_names(&calls, &read, python, place).into_iter().map(|(kind, what)| Found { kind, what, asks: true, from_script: false }));
+    out.extend(models_and_tests(&calls, python).into_iter().map(|what| Found { kind: Kind::Model, what, asks: false, from_script: false }));
     out.extend(scripts.unwrap_or_default());
     if !python {
         out.extend(documents_judged(&calls, &read, place, depth));
     }
     out
+}
+
+// ------------------------------------------------------------- models and tests
+
+/// R calls that fit a model with no formula to tell them by: learners, clustering,
+/// dimension reduction, time series, Bayesian samplers.
+const R_MODELS: &[&str] = &["randomForest", "ranger", "xgboost", "xgb.train", "lgb.train", "lightgbm", "glmnet", "cv.glmnet", "svm",
+                            "naiveBayes", "knn", "kmeans", "hclust", "pam", "clara", "dbscan", "hdbscan", "prcomp", "princomp",
+                            "factanal", "umap", "Rtsne", "arima", "Arima", "auto.arima", "ets", "HoltWinters", "prophet", "fit",
+                            "fit_resamples", "tune_grid", "last_fit", "stan", "ulam", "quap", "rdrobust", "rma"];
+/// R calls that test a hypothesis or compare models, besides those named *.test,
+/// *_test or *Test.
+const R_TESTS: &[&str] = &["anova", "Anova", "aov", "TukeyHSD", "coeftest", "lrtest", "waldtest", "glht"];
+/// R calls that take a two-sided formula without fitting a model: they draw, tabulate,
+/// reshape, describe a model's terms, or hold formulas for later.
+const R_FORMULA_NOT_MODELS: &[&str] = &["aggregate", "boxplot", "plot", "stripchart", "dotchart", "xtabs", "ftable", "split", "unsplit",
+                                        "model.frame", "model.matrix", "terms", "formula", "as.formula", "all.vars", "reformulate",
+                                        "dcast", "acast", "recast", "summaryBy", "xyplot", "bwplot", "dotplot", "barchart",
+                                        "stripplot", "densityplot", "histogram", "levelplot", "coplot", "interaction.plot",
+                                        "spineplot", "cdplot", "mosaicplot", "assocplot", "sunflowerplot", "pairs", "lines",
+                                        "points", "text", "geom_smooth", "stat_smooth", "recipe", "list", "alist", "c"];
+/// Tests of a model's or a sample's assumptions: evidence for one, not one more test of
+/// the question (R and Python).
+const DIAGNOSTIC_TESTS: &[&str] = &["shapiro.test", "shapiro_test", "bartlett.test", "fligner.test", "var.test", "leveneTest",
+                                    "levene_test", "ncvTest", "durbinWatsonTest", "outlierTest", "bptest", "dwtest", "bgtest",
+                                    "gqtest", "resettest", "Box.test", "adf.test", "kpss.test", "pp.test", "jarque.bera.test",
+                                    "ad.test", "lillie.test", "cvm.test", "sf.test", "shapiro", "levene", "bartlett", "fligner",
+                                    "normaltest", "anderson", "jarque_bera", "het_breuschpagan", "het_white", "het_goldfeldquandt",
+                                    "acorr_ljungbox", "acorr_breusch_godfrey", "adfuller", "kpss", "durbin_watson", "linear_rainbow",
+                                    "linear_reset", "omni_normtest"];
+/// Python functions that run a test or fit a model, by their last name.
+const PY_TESTS: &[&str] = &["mannwhitneyu", "wilcoxon", "kruskal", "friedmanchisquare", "f_oneway", "alexandergovern",
+                            "brunnermunzel", "chi2_contingency", "chisquare", "fisher_exact", "barnard_exact", "boschloo_exact",
+                            "pearsonr", "spearmanr", "kendalltau", "pointbiserialr", "linregress", "mcnemar", "cochrans_q",
+                            "anova_lm", "pairwise_tukeyhsd", "curve_fit", "welch_anova", "rm_anova", "mixed_anova", "ancova",
+                            "pairwise_tests", "pairwise_ttests", "chi2_independence", "mwu", "kstest", "ks_2samp", "binomtest",
+                            "ztest", "proportions_ztest", "proportions_chisquare", "cramervonmises_2samp", "cross_val_score",
+                            "cross_validate", "cross_val_predict"];
+/// Python functions whose last name is too common to count alone, by their full name.
+const PY_TESTS_FULL: &[&str] = &["pingouin.anova", "pingouin.corr", "pingouin.friedman", "pymc.sample", "pymc3.sample", "xgboost.train",
+                                 "lightgbm.train"];
+
+/// The models a request fits and the statistical tests it runs, each named by its call
+/// (lm, t.test, .fit), so the audit log can list them and count them: how many were run
+/// for one question is part of judging the result. Only noted, never asked about: only
+/// the person can judge whether a model suits the data. In R, a call counts when its name
+/// is a known model or test (or ends in .test, _test or Test) or when one of its arguments
+/// is a two-sided formula (y ~ x), which most model functions take; in Python, a .fit or
+/// .fit_predict method, or a known test. Tests of assumptions (shapiro.test, levene) are
+/// evidence for a model and don't count.
+fn models_and_tests(calls: &Calls, python: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for call in &calls.list {
+        let found = if python {
+            let last = call.name.rsplit('.').next().unwrap_or(&call.name);
+            if DIAGNOSTIC_TESTS.contains(&last) {
+                None
+            } else if call.name.contains('.') && matches!(last, "fit" | "fit_predict") {
+                Some(format!(".{last}"))
+            } else if PY_TESTS.contains(&last) || last.starts_with("ttest") || last.ends_with("_test") || PY_TESTS_FULL.contains(&call.name.as_str()) {
+                Some(last.to_string())
+            } else {
+                None
+            }
+        } else {
+            let short = call.name.rsplit(':').next().unwrap_or(&call.name);
+            let test = short.ends_with(".test") || short.ends_with("_test") || short.ends_with("Test") || R_TESTS.contains(&short);
+            let skip = DIAGNOSTIC_TESTS.contains(&short) || R_FORMULA_NOT_MODELS.contains(&short) || short.starts_with("power.");
+            let formula = || call.args.iter().any(|a| two_sided(&calls.c, a));
+            (!skip && (test || R_MODELS.contains(&short) || formula())).then(|| short.to_string())
+        };
+        if let Some(name) = found.filter(|n| !out.contains(n)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Whether an argument is a two-sided formula (y ~ x, log(y) ~ ., Surv(t, d) ~ g): a ~ at
+/// its own level with something before it. One-sided ones (~ x, facet_wrap(~ g)) aren't.
+fn two_sided(c: &[char], a: &Arg) -> bool {
+    let (mut depth, mut before) = (0i32, false);
+    for &ch in &c[a.start..a.end] {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '~' if depth == 0 => return before,
+            _ => {}
+        }
+        if !ch.is_whitespace() {
+            before = true;
+        }
+    }
+    false
 }
 
 /// R calls that run a document's code as they render it.
@@ -2062,6 +2163,44 @@ mod tests {
         // Not these: an environment variable that isn't a secret, a filter, a column named sample.
         assert!(r_findings("home <- Sys.getenv(\"HOME\")\nd <- filter(d, age > 18)\nd$sample_id").is_empty());
         assert!(python_findings("lang = os.environ.get('LANG')\nd = d[d.age > 18]").is_empty());
+    }
+
+    /// Fitting a model or running a statistical test is noted, never asked about: by the
+    /// call's name or a two-sided formula among its arguments. Tests of assumptions, and
+    /// formulas in plots and tables, aren't.
+    #[test]
+    fn models_and_tests_are_noted() {
+        let models = |code: &str, lang: &str| -> Vec<String> {
+            reasons(code, lang).into_iter().filter(|r| r.kind == "models").flat_map(|r| {
+                assert!(!r.asks, "{code}");
+                r.what
+            }).collect()
+        };
+        assert_eq!(models("fit <- lm(amount ~ region, sales)\nsummary(fit)", "r"), ["lm"]);
+        assert_eq!(models("m <- lme4::glmer(y ~ x + (1 | g), d, family = binomial)", "r"), ["glmer"]);
+        assert_eq!(models("survival::coxph(Surv(time, status) ~ age, lung)", "r"), ["coxph"]);
+        assert_eq!(models("glmmTMB(count ~ spp + (1|site), family = nbinom2, data = Salamanders)", "r"), ["glmmTMB"]);
+        assert_eq!(models("t.test(amount ~ group, d)\nchisq.test(tab)\nrstatix::t_test(d, y ~ g)", "r"), ["t.test", "chisq.test", "t_test"]);
+        assert_eq!(models("km <- kmeans(scale(x), 3)\nrf <- ranger::ranger(y ~ ., d)", "r"), ["kmeans", "ranger"]);
+        assert_eq!(models("anova(m1, m2)\nTukeyHSD(aov(y ~ g, d))", "r"), ["anova", "TukeyHSD", "aov"]);
+        // A formula given by name counts; a one-sided one, or one in a plot or a table, doesn't.
+        assert_eq!(models("nls(formula = y ~ a * exp(b * x), data = d, start = list(a = 1, b = 0.1))", "r"), ["nls"]);
+        assert!(models("ggplot(d, aes(x, y)) + facet_wrap(~ g) + geom_smooth(formula = y ~ x)\nxtabs(~ a + b, d)\n\
+                        aggregate(y ~ g, d, mean)\nboxplot(y ~ g, d)", "r").is_empty());
+        // Tests of assumptions are evidence for a model, not one more test; nor is a power calculation.
+        assert!(models("shapiro.test(resid(fit))\ncar::leveneTest(y ~ g, d)\nsurvival::cox.zph(fit)\npower.t.test(n = 20, delta = 1)", "r").is_empty());
+        // In a string or a comment: nothing.
+        assert!(models("cat(\"lm(y ~ x)\")\n# t.test(x)", "r").is_empty());
+        // Python: .fit, and the tests by name.
+        assert_eq!(models("import statsmodels.formula.api as smf\nres = smf.ols('y ~ x', data=df).fit()", "python"), [".fit"]);
+        assert_eq!(models("from sklearn.ensemble import RandomForestClassifier\nclf = RandomForestClassifier()\nclf.fit(X, y)", "python"), [".fit"]);
+        assert_eq!(models("from scipy import stats\nstats.ttest_ind(a, b, equal_var=False)\nstats.mannwhitneyu(a, b)", "python"), ["ttest_ind", "mannwhitneyu"]);
+        assert_eq!(models("import pingouin as pg\npg.anova(data=df, dv='y', between='g')", "python"), ["anova"]);
+        assert!(models("from scipy import stats\nstats.shapiro(resid)\nstats.levene(a, b)\ndf.corr()\nm = df.groupby('g').y.mean()", "python").is_empty());
+        // Noted next to what else the request does, and it asks for nothing more.
+        let (asks, noted) = judge("fit <- lm(y ~ x, d)\nwrite.csv(coef(fit), 'coef.csv')", "r", Place::default());
+        assert!(asks.is_empty(), "{asks:?}");
+        assert!(noted.iter().any(|n| n.ends_with(": lm")), "{noted:?}");
     }
 
     /// Whether `code` asks, and the reasons it only notes, in a place.
