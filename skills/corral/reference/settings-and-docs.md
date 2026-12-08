@@ -30,7 +30,7 @@ Read them whenever it helps to answer. Change one only when the user asks, and t
 | `mirador_size` | `0.5x0.85` | A new Mirador window's size, as fractions of the screen from 0.2 to 1 (where it can be placed). |
 | `table_viewer` | unset, `visidata` | Corral's own table viewer, or VisiData when `vd` is installed. |
 | `theme` | `herdr`, `dark-2026` | Follow herdr's theme, or Corral's own for Corral and herdr. At once. |
-| `editor_buttons` | `on`, `off` | Buttons in the script editor's status bar (run the line, the file, the chunk; open the palette). At once. |
+| `editor_buttons` | `on`, `off` | The script editor's buttons: ▷ and ▷▷ in its status bar (the line, the file), ≡ Corral (the palette), and "▷ Run Cell │ Run Above" on each chunk of a document. At once. |
 | `terminal_tab` | `on`, `off` | A new layout opens a tab named terminal with a shell in the project folder. |
 | `update_check` | `on`, `off` | Once a day at most, opening the workspace asks GitHub for the latest version; when there is a newer one, the user's desktop says so once, and the variables pane's foot until they install it. |
 | `telemetry` | `on`, `off` | The anonymous pings: the installer's when it installs, updates or stops, and one a week at most when the workspace opens; `off` holds in every shell. The user's choice: don't change it. Turning it on from your shell asks the user in a popup. |
