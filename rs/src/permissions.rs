@@ -230,9 +230,11 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
         let (name, text) = place.read(path);
         files.push((name, false, text));
     }
-    if let Some((settings, written)) = value(opts, "--settings", None) {
+    if let Some((settings, _)) = value(opts, "--settings", None) {
         if settings.trim_start().starts_with('{') {
-            files.push((written, false, Some(settings)));
+            // Named, not quoted: settings given inline may hold keys (`env`), and the name
+            // goes into `corral context`, which any agent in the workspace reads.
+            files.push(("--settings {…}".into(), false, Some(settings)));
         } else {
             let path = place.cwd.map(|c| c.join(&settings)).unwrap_or_else(|| PathBuf::from(&settings));
             let (name, text) = place.read(&path);
@@ -493,6 +495,11 @@ mod tests {
         assert_eq!(state(&dir, "claude", &[&format!("CLAUDE_CONFIG_DIR={}", dir.join("home/alt").display())]),
                    st(Shell::Skips, "bypassPermissions", "~/alt/settings.json"));
         assert_eq!(state(&dir, r#"claude --settings {"permissions":{"defaultMode":"auto"}}"#, &[]).unwrap().0, Shell::Reviews);
+        // Settings given inline are named, never quoted: they may hold a key, and what
+        // set the mode goes into `corral context`.
+        let key = r#"claude --settings {"env":{"ANTHROPIC_API_KEY":"sk-ant-secret"},"permissions":{"defaultMode":"plan"}}"#;
+        assert_eq!(state(&dir, key, &[]), st(Shell::Asks, "plan", "--settings {…}"));
+        assert_eq!(state(&dir, r#"claude --settings {"env":{"ANTHROPIC_API_KEY":"sk-ant-secret"},"#, &[]), st(Shell::Unknown, "", "--settings {…}"));
         write(&dir.join("home/proj/s.json"), r#"{"permissions": {"defaultMode": "plan"}}"#);
         assert_eq!(state(&dir, "claude --settings s.json", &[]), st(Shell::Asks, "plan", "~/proj/s.json"));
         // An allow rule for every Bash command lets them all through, whatever the mode.
