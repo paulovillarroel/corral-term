@@ -252,6 +252,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
      "HTML: abrir en el navegador el archivo del editor (de un .qmd o .Rmd, su HTML renderizado)"),
     ("lazygit", Group::Editor, "Git: lazygit, in the folder of the pane you are in", "Git: lazygit, en la carpeta del panel donde estás"),
+    ("editor-buttons-on", Group::Editor, "Editor: buttons to run the code in the status bar", "Editor: botones para ejecutar el código en la barra de estado"),
+    ("editor-buttons-off", Group::Editor, "Editor: no buttons in the status bar (the keys only)", "Editor: sin botones en la barra de estado (solo las teclas)"),
     ("switch", Group::Console, "Console: R or Python", "Consola: R o Python"),
     ("r-version", Group::Console, "Console: R version (rig)", "Consola: versión de R (rig)"),
     ("python-version", Group::Console, "Console: Python version (uv)", "Consola: versión de Python (uv)"),
@@ -537,6 +539,16 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
         .unwrap_or_default();
     let previous = crate::install::previous_version();
     mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows, previous.as_deref());
+    mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
+}
+
+/// Whether the script editor shows its buttons (`corral config editor_buttons`, on by default).
+fn mark_buttons(list: &mut [Entry], on: bool) {
+    for e in list.iter_mut() {
+        if let Some(v) = e.id.strip_prefix("herdr:editor-buttons-") {
+            e.current = if (v == "on") == on { "●" } else { "" };
+        }
+    }
 }
 
 /// mark_in_effect, given what is in effect: the profile and project, the audit log's
@@ -1519,6 +1531,19 @@ mod tests {
         let list = updates(Some("0.3.9"));
         let back = list.iter().find(|(id, _)| id == "update-previous").expect("the entry shows");
         assert!(back.1.contains("0.3.9"), "{back:?}");
+    }
+
+    #[test]
+    fn the_palette_marks_whether_the_editor_shows_its_buttons() {
+        let buttons = |on: bool| -> Vec<(String, &'static str)> {
+            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("editor-buttons-")).map(|a| Entry {
+                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
+            }).collect();
+            mark_buttons(&mut list, on);
+            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+        };
+        assert_eq!(buttons(true), pairs(&[("editor-buttons-on", "●"), ("editor-buttons-off", "")]));
+        assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
     }
 
     /// The marked entries: (id, mark).
