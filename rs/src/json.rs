@@ -216,6 +216,80 @@ pub fn parse(text: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// JSON with comments (`//` and `/* */`) and trailing commas, as some programs write
+/// their settings (JSONC, opencode's): both are taken out, outside strings, and the rest
+/// is parsed as JSON.
+pub fn parse_jsonc(text: &str) -> Result<Value, String> {
+    parse(&without_trailing_commas(&without_comments(text)))
+}
+
+/// The bytes of a string literal starting at `b[i]` (a `"`), escapes included: where it ends.
+fn string_end(b: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < b.len() && b[i] != b'"' {
+        if b[i] == b'\\' {
+            i += 1;
+        }
+        i += 1;
+    }
+    (i + 1).min(b.len())
+}
+
+fn without_comments(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (b'"', _) => {
+                let end = string_end(b, i);
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            (b'/', Some(b'/')) => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            (b'/', Some(b'*')) => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+                // What it separated stays apart: `1/* */2` isn't `12`.
+                out.push(b' ');
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn without_trailing_commas(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let end = string_end(b, i);
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b',' if b[i + 1..].iter().find(|c| !c.is_ascii_whitespace()).is_some_and(|c| *c == b'}' || *c == b']') => i += 1,
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// How deep arrays and objects may nest. Parsing recurses, so without a limit
 /// a long run of `[` would overflow the stack and abort the process.
 const MAX_DEPTH: usize = 512;
@@ -496,5 +570,20 @@ mod tests {
         assert!(arr.get("0").is_null());
         assert!(Value::Str("s".into()).arr().is_empty());
         assert_eq!(obj(vec![("k", Value::Null)]).to_json(), r#"{"k":null}"#);
+    }
+
+    /// JSONC: comments and trailing commas go, what is inside strings stays.
+    #[test]
+    fn jsonc_drops_comments_and_trailing_commas() {
+        let text = "{\n  // a line comment\n  \"url\": \"https://x.org/a\", /* a block */\n  \"p\": {\"bash\": \"ask\",},\n  \"l\": [1, 2,],\n  \"s\": \"a // b, ]\",\n}";
+        let v = parse_jsonc(text).unwrap();
+        assert_eq!(v.get("url").str(), Some("https://x.org/a"));
+        assert_eq!(v.get("p").get("bash").str(), Some("ask"));
+        assert_eq!(v.get("l").arr().len(), 2);
+        assert_eq!(v.get("s").str(), Some("a // b, ]"));
+        assert_eq!(parse_jsonc(r#"{"q": "say \"hi\" // not a comment"}"#).unwrap().get("q").str(), Some("say \"hi\" // not a comment"));
+        assert!(parse_jsonc("[1/* */2]").is_err(), "a comment joined two numbers");
+        assert!(parse_jsonc("{\"a\": 1 /* never closed").is_err());
+        assert_eq!(parse_jsonc("{\"a\": \"é\" // ñ\n}").unwrap().get("a").str(), Some("é"));
     }
 }

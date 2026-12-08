@@ -3,6 +3,7 @@
 use crate::console;
 use crate::env;
 use crate::herdr;
+use crate::permissions::Shell;
 use crate::i18n::tr;
 use crate::plots;
 use crate::theme;
@@ -375,26 +376,43 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         trf!("{} is open to others: chmod 700 {}", "{} está abierta a otros: chmod 700 {}", state.display(), state.display())
     });
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
-    // the first one installed. One set to start without its own permission checks runs
-    // what it likes in its shell without asking you: only corral eval keeps to your rules.
+    // the first one installed, and how it treats its own shell commands, read here, in this
+    // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval
+    // keeps to your rules.
     let agent = tr("agent", "agente");
     let (chosen, from) = match std::env::var("CORRAL_AGENT") {
         Ok(a) => (Some(a), "CORRAL_AGENT"),
         Err(_) => (cfg.get("agent").str().map(String::from), "corral config agent"),
     };
-    match chosen.as_deref().map(str::trim) {
-        Some("" | "none") => report.check(true, agent, trf!("none: the agent pane is a shell ({from})", "ninguno: el panel del agente es una shell ({from})")),
-        Some(cmd) => match env::skips_permissions(&cmd.split_whitespace().map(String::from).collect::<Vec<_>>()) {
-            Some((_, flag)) => report.warn(agent, trf!("{}, started with {flag} ({from}): it runs its shell commands without asking you; only corral eval keeps to your rules",
-                                                       "{}, se inicia con {flag} ({from}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas",
-                                                       env::agent_name(cmd))),
-            None => report.check(true, agent, trf!("{} ({from})", "{} ({from})", env::agent_name(cmd))),
-        },
+    let (args, which) = match chosen.as_deref().map(str::trim) {
+        Some("" | "none") => (None, trf!("none: the agent pane is a shell ({from})", "ninguno: el panel del agente es una shell ({from})")),
+        Some(cmd) => (Some(cmd.split_whitespace().map(String::from).collect::<Vec<_>>()), trf!("{} ({from})", "{} ({from})", env::agent_name(cmd))),
         None => match env::first_agent(|c| env::which(c).is_some()) {
-            Some(c) => report.check(true, agent, trf!("{}, the first one installed", "{}, el primero que está instalado", env::agent_name(c))),
-            None => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
-                                                  "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
+            Some(c) => (Some(vec![c.to_string()]), trf!("{}, the first one installed", "{}, el primero que está instalado", env::agent_name(c))),
+            None => (None, String::new()),
         },
+    };
+    let home = env::home();
+    let here = std::env::current_dir().ok();
+    let vars: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+    let place = crate::permissions::Place { home: &home, cwd: here.as_deref(), env: &vars, root: std::path::Path::new("/") };
+    match (args.and_then(|a| crate::permissions::of(&a, &place)), which.is_empty()) {
+        (_, true) => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
+                                                   "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
+        (Some(p), _) => {
+            let (mode, shown) = (&p.mode, p.where_from());
+            match p.shell {
+                Shell::Skips => report.warn(agent, trf!("{which}: doesn't ask permission ({shown}): it runs its shell commands without asking you; only corral eval keeps to your rules",
+                                                        "{which}: no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas")),
+                Shell::Reviews => report.check(true, agent, trf!("{which}: {mode} mode ({shown}): it runs its shell commands without asking you, and a classifier of its own reviews them",
+                                                                 "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte, y los revisa un clasificador propio")),
+                Shell::Asks => report.check(true, agent, trf!("{which}: asks you before its shell commands ({mode}, {shown})",
+                                                              "{which}: te pregunta antes de sus comandos de shell ({mode}, {shown})")),
+                Shell::Unknown => report.check(true, agent, trf!("{which}: Corral can't tell whether it asks before its shell commands",
+                                                                 "{which}: Corral no sabe si pregunta antes de sus comandos de shell")),
+            }
+        }
+        (None, _) => report.check(true, agent, which),
     }
     let (mode, why) = plots::image_mode();
     let how = if mode == "kitty" { tr("sharp (Kitty)", "nítidos (Kitty)") } else { tr("with characters", "con caracteres") };

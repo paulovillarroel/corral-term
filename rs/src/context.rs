@@ -88,13 +88,16 @@ fn gather() -> Value {
     }).collect::<Vec<_>>();
     // The rules for a console that starts here now (the project's profile included).
     let here = crate::profile::folder_rules(&std::env::current_dir().unwrap_or_else(|_| env::home()));
-    // Agents in this workspace started without their own permission checks: they run their
-    // shell commands without asking anyone, and only `corral eval` keeps to these rules. Corral's own
-    // panes run consoles and its tools, never an agent.
-    let skipping: Vec<Value> = panes.iter().filter(|p| !p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
+    // The agents in this workspace and how each treats its own shell commands, which these
+    // rules don't cover (crate::permissions). Corral's own panes run consoles and its
+    // tools, never an agent.
+    let agent_panes: Vec<Value> = panes.iter().filter(|p| !p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
         .filter_map(|p| {
             let pane = herdr::pane_id(p);
-            herdr::skipping_permissions(pane).map(|(agent, flag)| obj(vec![("pane", pane.into()), ("agent", agent.into()), ("flag", flag.into())]))
+            herdr::agent_permissions(pane).map(|a| obj(vec![
+                ("pane", pane.into()), ("agent", a.agent.into()), ("shell", a.shell.name().into()),
+                ("mode", a.mode.into()), ("from", a.from.into()),
+            ]))
         })
         .collect();
     obj(vec![
@@ -104,7 +107,7 @@ fn gather() -> Value {
         ("showing", showing.map(Value::from).unwrap_or(Value::Null)),
         ("consoles", obj(consoles)),
         ("agents", obj(vec![("access", here.access.into()), ("output", here.output.into()), ("profile", here.profile.into()),
-                            ("skipping_permissions", Value::Arr(skipping))])),
+                            ("panes", Value::Arr(agent_panes))])),
     ])
 }
 
@@ -173,13 +176,36 @@ fn words(ctx: &Value) -> String {
     let a = ctx.get("agents");
     out += &format!("  {:<8} {} · {}\n", tr("Agents", "Agentes"),
                     access_words(a.get("access").str().unwrap_or("ask")), output_words(a.get("output").str().unwrap_or("full")));
-    for s in a.get("skipping_permissions").arr() {
-        let (pane, flag) = (s.get("pane").str().unwrap_or(""), s.get("flag").str().unwrap_or(""));
-        out += &format!("  {:<8} {}\n", "!", trf!("{} in {pane} doesn't ask permission ({flag}): it runs its shell commands without asking anyone; only corral eval keeps to these rules",
-                                                    "{} en {pane} no pide permiso ({flag}): ejecuta sus comandos de shell sin preguntarle a nadie; solo corral eval sigue estas reglas",
-                                                    env::agent_name(s.get("agent").str().unwrap_or(""))));
+    // Where these rules end, always: silence about an agent's shell would read as covered.
+    out += &format!("  {:<8} {}\n", "Shell", tr("these rules cover what an agent sends with corral eval; what it runs in its own shell is up to its own permissions, as it started (a change made while it runs doesn't show here)",
+                                                "estas reglas cubren lo que un agente manda con corral eval; lo que ejecuta en su propia shell lo deciden sus permisos, tal como arrancó (un cambio hecho mientras corre no se ve aquí)"));
+    for p in a.get("panes").arr() {
+        let (mark, line) = pane_words(p);
+        out += &format!("  {mark:<8} {line}\n");
     }
     out
+}
+
+/// An agent pane's line: how the agent treats its own shell commands, marked `!` when
+/// nothing checks them and `?` when Corral can't tell.
+fn pane_words(p: &Value) -> (&'static str, String) {
+    let name = env::agent_name(p.get("agent").str().unwrap_or(""));
+    let pane = p.get("pane").str().unwrap_or("");
+    let mode = p.get("mode").str().unwrap_or("");
+    let from = p.get("from").str().unwrap_or("");
+    let shown = crate::permissions::from_words(from);
+    match p.get("shell").str() {
+        Some("skips") => ("!", trf!("{name} in {pane} doesn't ask permission ({shown}): it runs its shell commands without asking anyone; only corral eval keeps to these rules",
+                                    "{name} en {pane} no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarle a nadie; solo corral eval sigue estas reglas")),
+        Some("reviews") => ("", trf!("{name} in {pane} runs its shell commands without asking you; a classifier of its own reviews them ({mode} mode, {shown})",
+                                     "{name} en {pane} ejecuta sus comandos de shell sin preguntarte; los revisa un clasificador propio (modo {mode}, {shown})")),
+        Some("asks") => ("", trf!("{name} in {pane} asks you before its shell commands ({mode}, {shown})",
+                                  "{name} en {pane} te pregunta antes de sus comandos de shell ({mode}, {shown})")),
+        _ if from.is_empty() => ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; of this agent it reads only the flags",
+                                           "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; de este agente solo lee los flags")),
+        _ => ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; it couldn't read {from}",
+                        "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; no pudo leer {from}")),
+    }
 }
 
 #[cfg(test)]
@@ -212,24 +238,46 @@ mod tests {
         for part in ["w1:p3", "R 4.6.1", "/proj", "SQL", "duckdb", "Python"] {
             assert!(text.contains(part), "{part} missing in:\n{text}");
         }
-        assert_eq!(text.lines().count(), 5, "{text}");
+        // Where the rules end is said with no agent pane to name too.
+        let last = text.lines().last().unwrap_or("");
+        assert!(last.contains("corral eval") && last.contains("Shell"), "{text}");
+        assert_eq!(text.lines().count(), 6, "{text}");
     }
 
-    /// An agent started without its permission checks gets a line of its own, naming it,
-    /// its pane and the flag, after the rules it goes around.
+    /// Each agent pane gets a line, after where the rules end: how its agent treats its
+    /// own shell commands, what set that, and a mark when nothing checks them or Corral
+    /// can't tell.
     #[test]
-    fn an_agent_that_skips_its_permissions_is_named() {
-        let skipping = obj(vec![("pane", "w1:p1".into()), ("agent", "claude".into()), ("flag", "--dangerously-skip-permissions".into())]);
+    fn each_agent_pane_says_how_its_shell_runs() {
+        let pane = |id: &str, agent: &str, shell: &str, mode: &str, from: &str| obj(vec![
+            ("pane", id.into()), ("agent", agent.into()), ("shell", shell.into()), ("mode", mode.into()), ("from", from.into()),
+        ]);
         let ctx = obj(vec![
             ("herdr", true.into()),
             ("consoles", obj(vec![("r", obj(vec![("running", false.into())])), ("python", obj(vec![("running", false.into())]))])),
-            ("agents", obj(vec![("access", "balanced".into()), ("output", "full".into()), ("skipping_permissions", Value::Arr(vec![skipping]))])),
+            ("agents", obj(vec![("access", "balanced".into()), ("output", "full".into()), ("panes", Value::Arr(vec![
+                pane("w1:p1", "claude", "skips", "bypassPermissions", "--dangerously-skip-permissions"),
+                pane("w1:p2", "claude", "reviews", "auto", "default"),
+                pane("w1:p3", "opencode", "asks", "ask", "~/.config/opencode/opencode.json"),
+                pane("w1:p4", "codex", "unknown", "", ""),
+                pane("w1:p5", "opencode", "unknown", "", "~/opencode.jsonc"),
+            ]))])),
         ]);
         let text = words(&ctx);
-        let last = text.lines().last().unwrap_or("");
-        for part in ["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"] {
-            assert!(last.contains(part), "{part} missing in:\n{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 11, "{text}");
+        let want: [(&str, &[&str]); 5] = [
+            ("!", &["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"]),
+            ("", &["Claude Code", "w1:p2", "auto", tr("its default", "su valor por defecto")]),
+            ("", &["opencode", "w1:p3", "ask", "~/.config/opencode/opencode.json"]),
+            ("?", &["Codex", "w1:p4", "flags"]),
+            ("?", &["opencode", "w1:p5", "~/opencode.jsonc"]),
+        ];
+        for (line, (mark, parts)) in lines[6..].iter().zip(want) {
+            assert_eq!(line.split_whitespace().next() == Some(mark), !mark.is_empty(), "{line}");
+            for part in parts {
+                assert!(line.contains(part), "{part} missing in: {line}");
+            }
         }
-        assert_eq!(text.lines().count(), 6, "{text}");
     }
 }
