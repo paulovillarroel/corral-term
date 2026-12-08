@@ -219,13 +219,19 @@ fn newer_than_tested(name: &str, found: &str) -> Option<String> {
 }
 
 /// doctor's lines: ✓ fine, ✗ missing or wrong, ! works but newer than what Corral was
-/// tested with.
+/// tested with, or set up in a way to look at (an agent that doesn't ask permission).
 #[derive(Default)]
 struct Report {
     rows: Vec<(char, String, String)>,
+    /// A ! for a version: the legend under the lines explains those.
+    newer: bool,
 }
 
 impl Report {
+    fn warn(&mut self, name: &str, detail: String) {
+        self.rows.push(('!', name.to_string(), detail));
+    }
+
     fn check(&mut self, ok: bool, name: &str, detail: String) {
         self.rows.push((if ok { '✓' } else { '✗' }, name.to_string(), detail));
     }
@@ -242,6 +248,7 @@ impl Report {
         }
         let note = trf!("newer than tested: {}; if something fails, start here", "más nuevo que lo probado: {}; si algo falla, empieza por aquí", newer.join(", "));
         self.rows.push(('!', name.to_string(), format!("{detail} · {note}")));
+        self.newer = true;
     }
 
     fn print(&self) {
@@ -250,7 +257,7 @@ impl Report {
             let pad = width - name.chars().count();
             println!("{mark} {name}{}  {detail}", " ".repeat(pad));
         }
-        if self.rows.iter().any(|r| r.0 == '!') {
+        if self.newer {
             println!("{}", tr("! works, but is newer than the version this Corral was tested with: a likely place to look if something fails after an update.",
                              "! funciona, pero es más nuevo que la versión que probó Corral: un buen lugar para mirar si algo falla después de una actualización."));
         }
@@ -367,6 +374,28 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     } else {
         trf!("{} is open to others: chmod 700 {}", "{} está abierta a otros: chmod 700 {}", state.display(), state.display())
     });
+    // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
+    // the first one installed. One set to start without its own permission checks runs
+    // what it likes in its shell without asking you: only corral eval keeps to your rules.
+    let agent = tr("agent", "agente");
+    let (chosen, from) = match std::env::var("CORRAL_AGENT") {
+        Ok(a) => (Some(a), "CORRAL_AGENT"),
+        Err(_) => (cfg.get("agent").str().map(String::from), "corral config agent"),
+    };
+    match chosen.as_deref().map(str::trim) {
+        Some("" | "none") => report.check(true, agent, trf!("none: the agent pane is a shell ({from})", "ninguno: el panel del agente es una shell ({from})")),
+        Some(cmd) => match env::skips_permissions(&cmd.split_whitespace().map(String::from).collect::<Vec<_>>()) {
+            Some((_, flag)) => report.warn(agent, trf!("{}, started with {flag} ({from}): it runs its shell commands without asking you; only corral eval keeps to your rules",
+                                                       "{}, se inicia con {flag} ({from}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas",
+                                                       env::agent_name(cmd))),
+            None => report.check(true, agent, trf!("{} ({from})", "{} ({from})", env::agent_name(cmd))),
+        },
+        None => match env::first_agent(|c| env::which(c).is_some()) {
+            Some(c) => report.check(true, agent, trf!("{}, the first one installed", "{}, el primero que está instalado", env::agent_name(c))),
+            None => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
+                                                  "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
+        },
+    }
     let (mode, why) = plots::image_mode();
     let how = if mode == "kitty" { tr("sharp (Kitty)", "nítidos (Kitty)") } else { tr("with characters", "con caracteres") };
     report.check(mode == "kitty", tr("plots in herdr", "gráficos en herdr"), format!("{how}; {why}"));
