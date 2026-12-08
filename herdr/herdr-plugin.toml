@@ -83,6 +83,19 @@ title = "Corral: lazygit, in the folder of the pane you are in"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "lazygit"]
 
+# Buttons to run the code in the script editor's status bar (corral config editor_buttons).
+[[actions]]
+id = "editor-buttons-on"
+title = "Corral: buttons to run the code in the editor"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "editor_buttons", "on"]
+
+[[actions]]
+id = "editor-buttons-off"
+title = "Corral: no buttons in the editor, the keys only"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "editor_buttons", "off"]
+
 [[actions]]
 id = "send"
 title = "Corral: send the selection to the console (R or Python)"
