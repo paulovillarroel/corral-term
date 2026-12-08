@@ -169,8 +169,9 @@
 
     <h3 id="corral-context">corral context</h3>
     <pre><code><span class="p">$ </span>corral context
-<span class="p">$ </span>corral context --json</code></pre>
-    <p>What your agent sees before it runs anything: the R and Python consoles (running, version, folder, in view, whether SQL works) and the rules for agents as they apply to each session. <code>--json</code> is for agents; without it, in words. It starts no console. In the palette: "What your agent sees" (<a href="agents.html#context">details</a>).</p>
+<span class="p">$ </span>corral context --json
+<span class="p">$ </span>corral context --agent-start</code></pre>
+    <p>What your agent sees before it runs anything: whether Corral's panes are in its workspace, the R and Python consoles (running, version, folder, in view, whether SQL works) and the rules for agents as they apply to each session. <code>--json</code> is for agents; without it, in words. <code>--agent-start</code> is what the agents' start hook runs: in a herdr workspace with Corral's panes, the paragraph that tells an agent so, as the JSON their hooks read; elsewhere, or with <code>agent_hint off</code>, nothing (<a href="agents.html#start-hook">how the agent knows</a>). It starts no console. In the palette: "What your agent sees" (<a href="agents.html#context">details</a>).</p>
 
     <h3 id="corral-profile">corral profile</h3>
     <pre><code><span class="p">$ </span>corral profile
