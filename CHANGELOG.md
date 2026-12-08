@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Corral says when an agent doesn't ask permission.** Corral's rules cover what an agent runs with `corral eval`; what it runs in its own shell goes through the agent's own permissions. An agent started with those off (`--dangerously-skip-permissions` or `--permission-mode bypassPermissions` in Claude Code, `--yolo` in Codex and Gemini CLI, `--auto` in opencode, among others) now shows "doesn't ask permission" next to its name in its pane's border, within 10 seconds. `corral context` names it with its pane and the flag, in the palette's "What your agent sees" and for the agent, whose skill then runs R, Python and SQL only through `corral eval` and asks you in the chat before a risky shell command. `corral doctor` marks with `!` an agent you set to start that way. Corral reads the agent's command line, so a mode set in the agent's own settings, or changed while it runs, doesn't show ([Security model](https://corral-term.dev/docs/security.html#skipping-permissions)).
+
 ## 0.3.14
 
 The script editor has buttons to run the code where VS Code has them, in its status bar and on each chunk; lazygit opens from the palette once you install it; a weekly anonymous count says how many installations are in use; and an agent can no longer turn that count on, or the approval notice off, by itself.
