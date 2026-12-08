@@ -650,11 +650,7 @@ fn git_repo_root(cwd: &Path) -> Option<PathBuf> {
 fn gemini(opts: &[&str], place: &Place) -> Permissions {
     let p = |shell, mode: &str, from: String| Permissions::new("gemini", shell, mode, from);
     let dir = place.var("GEMINI_CLI_HOME").map(PathBuf::from).unwrap_or_else(|| place.home.to_path_buf()).join(".gemini");
-    let system_dir = if cfg!(target_os = "macos") {
-        place.root.join("Library/Application Support/GeminiCli")
-    } else {
-        place.root.join("etc/gemini-cli")
-    };
+    let system_dir = gemini_system(place.root);
     let system = place.var("GEMINI_CLI_SYSTEM_SETTINGS_PATH").map(PathBuf::from).unwrap_or_else(|| system_dir.join("settings.json"));
     let defaults = place.var("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").map(PathBuf::from)
         .unwrap_or_else(|| system.parent().unwrap_or(&system_dir).join("system-defaults.json"));
@@ -754,6 +750,15 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
         }
     }
     p(Shell::Asks, &mode, from)
+}
+
+/// Where Gemini CLI keeps the system's settings and policies, under the system's root.
+fn gemini_system(root: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        root.join("Library/Application Support/GeminiCli")
+    } else {
+        root.join("etc/gemini-cli")
+    }
 }
 
 /// A key's value in the last of `layers` that sets it, and that layer's name.
@@ -1214,11 +1219,13 @@ mod tests {
         // --policy takes the place of your folder; the system's still counts.
         assert_eq!(state(&dir, "gemini --approval-mode auto_edit --policy other.toml", &[]).unwrap().0, Shell::Asks);
         std::fs::remove_file(&policy).unwrap();
-        write(&dir.join("root/etc/gemini-cli/policies/org.toml"), "[[rule]]\ntoolName = \"*\"\ndecision = \"allow\"\npriority = 1\n");
+        // The system's, where each system keeps them (/etc/gemini-cli; on macOS, /Library/Application Support).
+        let system = gemini_system(&dir.join("root"));
+        write(&system.join("policies/org.toml"), "[[rule]]\ntoolName = \"*\"\ndecision = \"allow\"\npriority = 1\n");
         assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
         std::fs::remove_dir_all(dir.join("root")).unwrap();
         // The system's settings over yours; GEMINI_CLI_HOME moves your folder.
-        write(&dir.join("root/etc/gemini-cli/settings.json"), r#"{"general": {"defaultApprovalMode": "auto_edit"}}"#);
+        write(&system.join("settings.json"), r#"{"general": {"defaultApprovalMode": "auto_edit"}}"#);
         assert_eq!(state(&dir, "gemini", &[]).unwrap().1, "auto_edit");
         std::fs::remove_dir_all(dir.join("root")).unwrap();
         write(&dir.join("home/alt/.gemini/settings.json"), r#"{"tools": {"allowed": ["run_shell_command"]}}"#);
