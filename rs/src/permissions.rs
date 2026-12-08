@@ -83,6 +83,23 @@ impl Permissions {
     }
 }
 
+/// Why Corral can't tell how an agent runs its shell commands, from what it found: the
+/// agent, the mode and where it came from, as in Permissions.
+pub fn why_unknown(agent: &str, mode: &str, from: &str) -> String {
+    if agent == "opencode" && !mode.is_empty() {
+        trf!("it reads only opencode's build agent, and this one starts {mode} ({from})",
+             "solo lee el agente build de opencode, y este arranca {mode} ({from})")
+    } else if !from.is_empty() {
+        trf!("it couldn't read {from}", "no pudo leer {from}")
+    } else if agent == "codex" || agent == "gemini" {
+        tr("of this agent it reads only the flags", "de este agente solo lee los flags").to_string()
+    } else if AGENTS.iter().any(|(cmd, _)| *cmd == agent) {
+        tr("it couldn't see what runs in the pane", "no pudo ver lo que corre en el panel").to_string()
+    } else {
+        tr("it doesn't know this agent", "no conoce este agente").to_string()
+    }
+}
+
 /// Where a mode comes from, for people: the agent's default in words, the rest as written.
 pub fn from_words(from: &str) -> String {
     if from == "default" { tr("its default", "su valor por defecto").to_string() } else { from.to_string() }
@@ -187,7 +204,7 @@ pub fn of(args: &[String], place: &Place) -> Option<Permissions> {
     }
     Some(match agent {
         "claude" => claude(&opts, place),
-        "opencode" => opencode(place),
+        "opencode" => opencode(&opts, place),
         _ => Permissions::new(agent, Shell::Unknown, "", ""),
     })
 }
@@ -318,8 +335,10 @@ fn claude_managed(root: &Path) -> PathBuf {
 /// action for every tool, or bash's, whose `*` pattern is the one for every command), and
 /// `permissions`, opencode 2's (rules for `shell`, the last that matches counting). With
 /// nothing set, allow, its default; `autoaccept` in its cli.json (opencode 2) also accepts
-/// what would ask.
-fn opencode(place: &Place) -> Permissions {
+/// what would ask. Only build's rules are read: when it starts another agent (--agent, or
+/// `default_agent`, the last layer that sets it), whose rules may differ, built-in ones
+/// included, Corral can't tell.
+fn opencode(opts: &[&str], place: &Place) -> Permissions {
     let p = |shell, mode: &str, from: String| Permissions::new("opencode", shell, mode, from);
     // Permissions given whole in the environment: a form Corral doesn't read.
     if place.var("OPENCODE_PERMISSION").is_some() {
@@ -365,6 +384,11 @@ fn opencode(place: &Place) -> Permissions {
     let Ok(text) = text else { return p(Shell::Unknown, "", cli) };
     if text.and_then(|t| json::parse_jsonc(&t).ok()).is_some_and(|v| v.get("session").get("permissions").str() == Some("autoaccept")) {
         return p(Shell::Skips, "autoaccept", cli);
+    }
+    let started = value(opts, "--agent", None)
+        .or_else(|| parsed.iter().rev().find_map(|(name, v)| v.get("default_agent").str().map(|a| (a.to_string(), name.clone()))));
+    if let Some((agent, from)) = started.filter(|(a, _)| a != "build") {
+        return p(Shell::Unknown, &agent, from);
     }
     let shell = match action.as_str() {
         "allow" => Shell::Skips,
@@ -605,6 +629,15 @@ mod tests {
         std::fs::remove_file(dir.join("home/opencode.jsonc")).unwrap();
         std::fs::remove_file(dir.join("home/proj/.opencode/opencode.json")).unwrap();
         assert_eq!(state(&dir, "opencode", &[&xdg]), st(Shell::Skips, "autoaccept", "~/alt/opencode/cli.json"));
+        // Another agent than build, by --agent or default_agent (the last layer's): its
+        // rules may differ, a built-in agent's too.
+        std::fs::remove_file(dir.join("home/alt/opencode/cli.json")).unwrap();
+        assert_eq!(state(&dir, "opencode --agent plan", &[]), st(Shell::Unknown, "plan", "--agent plan"));
+        assert_eq!(state(&dir, "opencode --agent=build", &[]).unwrap().0, Shell::Asks);
+        write(&dir.join("home/proj/opencode.json"), r#"{"default_agent": "mine", "agent": {"mine": {"mode": "primary"}}}"#);
+        assert_eq!(state(&dir, "opencode", &[]), st(Shell::Unknown, "mine", "~/proj/opencode.json"));
+        assert_eq!(state(&dir, "opencode", &[r#"OPENCODE_CONFIG_CONTENT={"default_agent":"build"}"#]).unwrap().0, Shell::Asks);
+        std::fs::remove_file(dir.join("home/proj/opencode.json")).unwrap();
         // What Corral can't read: a broken file, or permissions given whole in the environment.
         write(&global, "{ \"permission\": ");
         assert_eq!(state(&dir, "opencode", &[]), st(Shell::Unknown, "", "~/.config/opencode/opencode.json"));

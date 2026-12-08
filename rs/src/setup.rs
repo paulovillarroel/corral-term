@@ -418,8 +418,11 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
                                                                  "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte, y los revisa un clasificador propio")),
                 Shell::Asks => report.check(true, agent, trf!("{which}: asks you before its shell commands ({mode}, {shown})",
                                                               "{which}: te pregunta antes de sus comandos de shell ({mode}, {shown})")),
-                Shell::Unknown => report.check(true, agent, trf!("{which}: Corral can't tell whether it asks before its shell commands",
-                                                                 "{which}: Corral no sabe si pregunta antes de sus comandos de shell")),
+                Shell::Unknown => {
+                    let why = crate::permissions::why_unknown(p.agent, mode, &p.from);
+                    report.check(true, agent, trf!("{which}: Corral can't tell whether it asks before its shell commands; {why}",
+                                                   "{which}: Corral no sabe si pregunta antes de sus comandos de shell; {why}"))
+                }
             }
         }
         (None, _) => report.check(true, agent, which),
