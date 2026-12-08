@@ -733,37 +733,39 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
     // The policies: the system's folder and the admin's own, then yours, which --policy or
     // policyPaths take the place of. Paths as Gemini CLI takes them: ~ for your home,
     // relative to the folder it runs in.
-    let paths = |flag: &str, key: &str, unsure: &mut Option<String>| -> Vec<PathBuf> {
-        let given: Vec<String> = match values(opts, flag, None) {
+    // Each with whether one was given: one with a variable Corral can't put in still is.
+    let paths = |flag: &str, key: &str, unsure: &mut Option<String>| -> (Vec<PathBuf>, bool) {
+        let (given, named): (Vec<String>, bool) = match values(opts, flag, None) {
             // In settings, every file's list counts: Gemini CLI joins them (UNION).
             v if v.is_empty() => {
-                let mut all: Vec<String> = Vec::new();
+                let (mut all, mut seen, mut named) = (Vec::new(), std::collections::HashSet::new(), false);
                 for (name, v) in &layers {
                     let (found, missing) = gemini_strings(v.get(key), place);
                     if missing {
                         unsure.get_or_insert_with(|| name.clone());
                     }
-                    for s in found {
-                        if !all.contains(&s) {
-                            all.push(s);
-                        }
-                    }
+                    named |= missing || !found.is_empty();
+                    all.extend(found.into_iter().filter(|s| seen.insert(s.clone())));
                 }
-                all
+                (all, named)
             }
             // Each flag takes a comma-separated list too (Gemini CLI's coerceCommaSeparated).
-            v => v.iter().flat_map(|(v, _)| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+            v => {
+                let all: Vec<String> = v.iter().flat_map(|(v, _)| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+                let named = !all.is_empty();
+                (all, named)
+            }
         };
-        given.iter().map(|s| match s.strip_prefix("~/") {
+        (given.iter().map(|s| match s.strip_prefix("~/") {
             Some(rest) => place.home.join(rest),
             None => place.cwd.map(|c| c.join(s)).unwrap_or_else(|| PathBuf::from(s)),
-        }).collect()
+        }).collect(), named)
     };
     let mut dirs = vec![system_dir.join("policies")];
-    dirs.extend(paths("--admin-policy", "adminPolicyPaths", &mut unsure));
+    dirs.extend(paths("--admin-policy", "adminPolicyPaths", &mut unsure).0);
     match paths("--policy", "policyPaths", &mut unsure) {
-        yours if yours.is_empty() => dirs.push(dir.join("policies")),
-        yours => dirs.extend(yours),
+        (_, false) => dirs.push(dir.join("policies")),
+        (yours, true) => dirs.extend(yours),
     }
     for path in dirs {
         let mut files: Vec<PathBuf> = match std::fs::read_dir(&path) {
@@ -797,11 +799,14 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
 fn gemini_env(s: &str, place: &Place) -> Option<String> {
     let mut out = String::new();
     let mut rest = s;
+    // Once no brace closes, none further on does: not looked for again, so a long string
+    // of "${" takes one pass.
+    let mut closes = true;
     while let Some(at) = rest.find('$') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
         let (name, default, len) = match after.strip_prefix('{') {
-            Some(inner) => match inner.find('}') {
+            Some(inner) => match closes.then(|| inner.find('}')).flatten() {
                 // The name ends at the first ":-" past its first character, else at the brace.
                 Some(end) if end > 0 => {
                     let body = &inner[..end];
@@ -810,7 +815,11 @@ fn gemini_env(s: &str, place: &Place) -> Option<String> {
                         None => (body, None, end + 2),
                     }
                 }
-                _ => (after, None, 0),
+                Some(_) => (after, None, 0),
+                None => {
+                    closes = false;
+                    (after, None, 0)
+                }
             },
             None => {
                 let n = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
