@@ -143,7 +143,16 @@ fn herdr_bindings(text: &str) -> (String, Vec<Binding>) {
     let mut prefix = "ctrl+b".to_string();
     let mut binds: Vec<Binding> = Vec::new();
     let mut section = String::new();
+    // A multiline string ("""…""" or '''…''') being read: its lines are text, not keys or tables.
+    let mut multiline: Option<&str> = None;
     for (i, line) in text.lines().enumerate() {
+        if let Some(end) = multiline {
+            if line.matches(end).count() % 2 == 1 {
+                multiline = None;
+            }
+            continue;
+        }
+        multiline = ["\"\"\"", "'''"].into_iter().find(|q| line.matches(q).count() % 2 == 1);
         let t = line.trim();
         if t.starts_with('[') {
             section = t.to_string();
@@ -1648,6 +1657,19 @@ mod tests {
         assert!(!runs("echo lazygit-is-nice", "lazygit") && !runs("open https://github.com/jesseduffield/lazygit/releases", "lazygit"));
         assert_eq!(toml_str(r#"title = "a \\ b\tc""#, "title").as_deref(), Some("a \\ b\tc"));
         assert_eq!(toml_str("key = \"unclosed", "key"), None);
+    }
+
+    /// The lines of a multiline string are text: a `command = …` or a `[table]` written in a
+    /// description is no binding's, so changing or removing a Corral key never takes yours.
+    #[test]
+    fn a_multiline_string_is_text() {
+        let text = "[[keys.command]]\nkey = \"prefix+n\"\ntype = \"popup\"\ncommand = \"printf hello\"\n\
+                    description = '''\nExample binding:\ncommand = 'corral.news'\n[[keys.command]]\n'''\n\n\
+                    [[keys.command]]\nkey = \"prefix+t\"\ntype = \"plugin_action\"\ndescription = \"\"\"one line\"\"\"\n\
+                    command = \"corral.toggle\"\n";
+        let (_, binds) = herdr_bindings(text);
+        let got: Vec<(&str, &str, Option<usize>)> = binds.iter().map(|b| (b.key.as_str(), b.command.as_str(), b.command_line)).collect();
+        assert_eq!(got, [("prefix+n", "printf hello", Some(3)), ("prefix+t", "corral.toggle", Some(14))]);
     }
 
     #[test]
