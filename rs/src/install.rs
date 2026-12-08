@@ -1892,32 +1892,64 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
     let _ = link(&dest.join("fresh/plugins/corral.ts"), &fresh_dir().join("plugins/corral.ts"));
 }
 
+/// One of Corral's buttons in Fresh's status bar ({corral:run}, …).
+fn corral_button(v: &Value) -> bool {
+    v.str().is_some_and(|s| s.starts_with("{corral:"))
+}
+
 /// The editor's status bar, when you set its lists yourself: yours stay, with Corral's
 /// buttons ({corral:run}, …) added, each before the element it comes before in Corral's
-/// list (the end, without it), and those Corral no longer has taken out. Without lists of
-/// your own, Corral's apply.
+/// list (the end, without it), and those Corral no longer has taken out. A button you
+/// moved to the other side stays there. Without lists of your own, Corral's apply.
 fn keep_status_bar(user: &Value, ours: &mut Value) {
     let mut bar = ours.get("editor").get("status_bar").clone();
     if !matches!(bar, Value::Obj(_)) {
         return;
     }
-    for side in ["left", "right"] {
-        let Value::Arr(theirs) = user.get("editor").get("status_bar").get(side) else { continue };
+    let sides = ["left", "right"];
+    let theirs = user.get("editor").get("status_bar");
+    let buttons: Vec<Value> = sides.iter().flat_map(|s| bar.get(s).arr().to_vec()).filter(corral_button).collect();
+    let placed: Vec<Value> = sides.iter().flat_map(|s| theirs.get(s).arr().to_vec()).filter(|v| buttons.contains(v)).collect();
+    for side in sides {
         let corral = bar.get(side).arr().to_vec();
-        let ours_only = |v: &Value| v.str().is_some_and(|s| s.starts_with("{corral:"));
-        let mut list: Vec<Value> = theirs.iter().filter(|v| !ours_only(v) || corral.contains(v)).cloned().collect();
-        for (i, item) in corral.iter().enumerate() {
-            if !ours_only(item) || list.contains(item) {
-                continue;
+        let list: Vec<Value> = match theirs.get(side) {
+            Value::Arr(yours) => {
+                let mut list: Vec<Value> = yours.iter().filter(|v| !corral_button(v) || buttons.contains(v)).cloned().collect();
+                for (i, item) in corral.iter().enumerate() {
+                    if !corral_button(item) || placed.contains(item) || list.contains(item) {
+                        continue;
+                    }
+                    let at = corral[i + 1..].iter().find_map(|next| list.iter().position(|x| x == next)).unwrap_or(list.len());
+                    list.insert(at, item.clone());
+                }
+                list
             }
-            let at = corral[i + 1..].iter().find_map(|next| list.iter().position(|x| x == next)).unwrap_or(list.len());
-            list.insert(at, item.clone());
-        }
+            // Corral's list, without the buttons you put on the other side.
+            _ if corral.iter().any(|v| placed.contains(v)) => corral.iter().filter(|v| !placed.contains(v)).cloned().collect(),
+            _ => continue,
+        };
         bar.set(side, Value::Arr(list));
     }
     let mut editor = ours.get("editor").clone();
     editor.set("status_bar", bar);
     ours.set("editor", editor);
+}
+
+/// Corral's buttons out of the editor's status bar, on uninstalling: the rest of your lists stays.
+fn drop_status_bar_buttons(cfg: &mut Value) {
+    let mut bar = cfg.get("editor").get("status_bar").clone();
+    if !matches!(bar, Value::Obj(_)) {
+        return;
+    }
+    for side in ["left", "right"] {
+        if let Value::Arr(list) = bar.get(side) {
+            let kept: Vec<Value> = list.iter().filter(|v| !corral_button(v)).cloned().collect();
+            bar.set(side, Value::Arr(kept));
+        }
+    }
+    let mut editor = cfg.get("editor").clone();
+    editor.set("status_bar", bar);
+    cfg.set("editor", editor);
 }
 
 /// R's formatter command in a Fresh configuration (languages.r.formatter.command).
@@ -3220,6 +3252,7 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         if clean.get("theme").str() == Some("corral") {
             clean.remove("theme");
         }
+        drop_status_bar_buttons(&mut clean);
         // Corral's own Air goes with it: R's formatter goes back to the air on your PATH.
         if clean.get("languages").get("r").get("formatter").get("command").str() == Some(env::corral_tool("air").to_string_lossy().as_ref()) {
             set_formatter(&mut clean, "air");
@@ -3227,7 +3260,8 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         if clean != user {
             backup(&cfg, &mut saved);
             let _ = std::fs::write(&cfg, clean.to_json_pretty(2));
-            step(tr("Corral's shortcuts, theme and language servers in the editor", "atajos, tema y servidores de lenguaje de Corral en el editor"), State::Ok);
+            step(tr("Corral's shortcuts, buttons, theme and language servers in the editor",
+                    "atajos, botones, tema y servidores de lenguaje de Corral en el editor"), State::Ok);
             fresh_note = true;
         }
     }
@@ -3702,6 +3736,33 @@ mod tests {
         let mut mine = ours.clone();
         keep_status_bar(&json::parse("{}").unwrap(), &mut mine);
         assert_eq!(bar(&mine, "right"), bar(&ours, "right"));
+        // A button you moved to the other side stays where you put it, once.
+        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["{cursor}"], "right": ["{lsp}", "{corral:run}", "{palette}"]}}}"#).unwrap();
+        let mut mine = ours.clone();
+        keep_status_bar(&user, &mut mine);
+        let merged = merge(&user, &mine);
+        assert_eq!(bar(&merged, "left"), ["{corral:file}", "{cursor}"]);
+        assert_eq!(bar(&merged, "right"), ["{lsp}", "{corral:run}", "{corral:keys}", "{palette}"]);
+        // With only one list of yours, Corral's other one leaves out the button you placed.
+        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["{corral:keys}", "{cursor}"]}}}"#).unwrap();
+        let mut mine = ours.clone();
+        keep_status_bar(&user, &mut mine);
+        let merged = merge(&user, &mine);
+        assert_eq!(bar(&merged, "left"), ["{corral:keys}", "{corral:run}", "{corral:file}", "{cursor}"]);
+        assert!(!bar(&merged, "right").contains(&"{corral:keys}".to_string()), "{:?}", bar(&merged, "right"));
+        assert!(bar(&merged, "right").contains(&"{palette}".to_string()));
+    }
+
+    /// Uninstalling takes Corral's buttons out of the status bar and leaves the rest of your lists.
+    #[test]
+    fn uninstalling_takes_the_buttons_out_of_the_status_bar() {
+        let mut cfg = json::parse(r#"{"theme": "x", "editor": {"line_wrap": true, "status_bar": {"left": ["{corral:run}", "{cursor}"], "right": ["{lsp}", "{corral:keys}"]}}}"#).unwrap();
+        drop_status_bar_buttons(&mut cfg);
+        assert_eq!(cfg.to_json(), r#"{"theme":"x","editor":{"line_wrap":true,"status_bar":{"left":["{cursor}"],"right":["{lsp}"]}}}"#);
+        let mut plain = json::parse(r#"{"editor": {"line_wrap": true}}"#).unwrap();
+        let before = plain.clone();
+        drop_status_bar_buttons(&mut plain);
+        assert_eq!(plain, before);
     }
 
     /// Fresh comes as a .tar.xz on macOS: the program comes out of its folder in the package.
