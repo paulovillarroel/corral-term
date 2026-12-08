@@ -1243,9 +1243,25 @@ registerHandler("corral_lens_clicked", async function (a: {
 });
 editor.on("mouse_click", "corral_lens_clicked");
 
+// Shown or hidden from the editor's own command palette too, as Corral's palette does it.
+registerHandler("corral_buttons_toggle", async function () {
+  try {
+    const on = setting("editor_buttons") !== "off";
+    if (!(await runCorral(["config", "editor_buttons", on ? "off" : "on"]))) return;
+    editor.setTimeout(150, "corral_buttons");
+    editor.setStatus(on ? tr("Corral: no buttons; the keys still run the code", "Corral: sin botones; las teclas siguen ejecutando el código")
+      : tr("Corral: buttons to run the code, in the status bar and on each chunk", "Corral: botones para ejecutar el código, en la barra de estado y en cada chunk"));
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+
 // The palette's names, in the language the editor started with.
 editor.registerCommand(tr("Corral: keyboard shortcuts", "Corral: atajos de teclado"),
   tr("All of Corral's shortcuts, searchable (ctrl+b space)", "Todos los atajos de Corral, con búsqueda (ctrl+b space)"), "corral_shortcuts", null);
+editor.registerCommand(tr("Corral: show or hide the buttons", "Corral: mostrar u ocultar los botones"),
+  tr("▷ and ▷▷ in the status bar, Run Cell and Run Above on each chunk (corral config editor_buttons)",
+    "▷ y ▷▷ en la barra de estado, Ejecutar chunk y Ejecutar arriba en cada chunk (corral config editor_buttons)"), "corral_buttons_toggle", null);
 editor.registerCommand(tr("Corral: run line or selection", "Corral: ejecutar línea o selección"),
   tr("Sends the code to the console (R or Python, depending on the file)", "Envía el código a la consola (R o Python, según el archivo)"), "corral_run_line", null);
 editor.registerCommand(tr("Corral: run file", "Corral: ejecutar archivo"),
