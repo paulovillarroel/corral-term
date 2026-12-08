@@ -114,17 +114,34 @@ impl Place<'_> {
     }
 }
 
+/// An interpreter's options that take their value as the next argument, so that argument
+/// isn't the script: node's and bun's that a launcher may put first (`--require x.cjs`).
+const SEPARATE_VALUE: &[&str] = &["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+                                  "--title", "--inspect-port", "--env-file", "--preload", "--cwd"];
+
 /// The agent Corral knows on a command line, and where its own arguments start: the
 /// agent's program, or an interpreter (node, bun, deno) running its script, as npm installs
-/// Gemini CLI and Codex.
+/// Gemini CLI and Codex. The interpreter's own options and their values come before the
+/// script, and bun's and deno's `run`; code given with -e or -p is no script.
 pub fn agent_of(args: &[String]) -> Option<(&'static str, usize)> {
     let stem = |a: &str| Path::new(a).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let first = stem(args.first()?);
-    let at = if ["node", "nodejs", "bun", "deno"].contains(&first.as_str()) {
-        args.iter().skip(1).position(|a| !a.starts_with('-'))? + 1
-    } else {
-        0
-    };
+    let mut at = 0;
+    if ["node", "nodejs", "bun", "deno"].contains(&first.as_str()) {
+        at = 1;
+        loop {
+            let a = args.get(at)?.as_str();
+            if ["-e", "--eval", "-p", "--print"].contains(&a) {
+                return None;
+            }
+            at += match a {
+                "run" if first == "bun" || first == "deno" => 1,
+                _ if SEPARATE_VALUE.contains(&a) => 2,
+                _ if a.starts_with('-') => 1,
+                _ => break,
+            };
+        }
+    }
     let agent = AGENTS.iter().map(|(cmd, _)| *cmd).find(|cmd| *cmd == stem(&args[at]))?;
     Some((agent, at + 1))
 }
@@ -398,6 +415,12 @@ mod tests {
         // Gemini CLI and Codex as npm installs them: node running their script.
         assert_eq!(flag("node /home/u/.nvm/versions/node/v24.13.1/bin/gemini --yolo"), Some("gemini: --yolo".into()));
         assert_eq!(flag("node --max-old-space-size=8192 /usr/bin/gemini -y"), Some("gemini: -y".into()));
+        // The interpreter's options with their values, and bun's or deno's `run`, come first.
+        assert_eq!(flag("node --require /tmp/hook.cjs /usr/bin/gemini --yolo"), Some("gemini: --yolo".into()));
+        assert_eq!(flag("node -r hook.cjs --import ./x.mjs --no-warnings /usr/lib/node_modules/@openai/codex/bin/codex.js --yolo"),
+                   Some("codex: --yolo".into()));
+        assert_eq!(flag("bun run --preload ./p.ts /home/u/.bun/bin/gemini --yolo"), Some("gemini: --yolo".into()));
+        assert_eq!(flag("deno run -A /x/gemini --yolo"), Some("gemini: --yolo".into()));
         assert_eq!(flag("gemini --approval-mode yolo"), Some("gemini: --approval-mode yolo".into()));
         assert_eq!(flag("codex --yolo"), Some("codex: --yolo".into()));
         assert_eq!(flag("node /usr/lib/node_modules/@openai/codex/bin/codex.js --dangerously-bypass-approvals-and-sandbox"),
@@ -423,7 +446,8 @@ mod tests {
     #[test]
     fn only_agents_corral_knows() {
         let dir = folder("known");
-        for line in ["aider --yes-always", "vim --yolo", "node script.js --yolo", "node", "", "bash -c claude --dangerously-skip-permissions"] {
+        for line in ["aider --yes-always", "vim --yolo", "node script.js --yolo", "node", "node --require", "", "bash -c claude --dangerously-skip-permissions",
+                     "node -e require('x') gemini --yolo", "node --require gemini.cjs script.js --yolo", "node run gemini --yolo"] {
             assert_eq!(state(&dir, line, &[]), None, "{line}");
         }
         // Codex and Gemini CLI are read by their flags only: without one, Corral can't tell.
