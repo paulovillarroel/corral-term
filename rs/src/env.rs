@@ -323,56 +323,6 @@ pub fn agent_name(command: &str) -> String {
     AGENTS.iter().find(|(c, _)| *c == cmd).map(|(_, n)| n.to_string()).unwrap_or_else(|| cmd.to_string())
 }
 
-/// An agent Corral knows, started without its own permission checks: its command (as
-/// in AGENTS) and the flags that turned them off, as written. Then it runs every command
-/// in its shell without asking you, and only what it sends with `corral eval` keeps to
-/// your rules. `args` is a process's command line: the agent's program, or an interpreter
-/// (node, bun) running its script, as npm installs Gemini CLI and Codex. Only the
-/// command line shows here: a mode set in the agent's own settings, or changed while
-/// it runs, doesn't.
-pub fn skips_permissions(args: &[String]) -> Option<(&'static str, String)> {
-    let stem = |a: &str| Path::new(a).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-    let first = stem(args.first()?);
-    let at = if ["node", "nodejs", "bun", "deno"].contains(&first.as_str()) {
-        args.iter().skip(1).position(|a| !a.starts_with('-'))? + 1
-    } else {
-        0
-    };
-    let agent = AGENTS.iter().map(|(cmd, _)| *cmd).find(|cmd| *cmd == stem(&args[at]))?;
-    // Its options, up to `--`, after which everything is text (a prompt, say).
-    let opts: Vec<&str> = args[at + 1..].iter().map(String::as_str).take_while(|a| *a != "--").collect();
-    let has = |flag: &str| opts.contains(&flag).then(|| flag.to_string());
-    // An option's value, `--name value`, `-n value` or `--name=value`, with the option as
-    // written; the last one counts, as for the agents' own parsers.
-    let value = |long: &str, short: Option<&str>| {
-        let mut found = None;
-        for (i, a) in opts.iter().enumerate() {
-            if *a == long || Some(*a) == short {
-                if let Some(v) = opts.get(i + 1) {
-                    found = Some((v.to_string(), format!("{a} {v}")));
-                }
-            } else if let Some(v) = a.strip_prefix(long).and_then(|r| r.strip_prefix('=')) {
-                found = Some((v.to_string(), a.to_string()));
-            }
-        }
-        found
-    };
-    let set_to = |long: &str, short: Option<&str>, wanted: &str| value(long, short).filter(|(v, _)| v == wanted).map(|(_, w)| w);
-    let flag = match agent {
-        "claude" => has("--dangerously-skip-permissions").or_else(|| set_to("--permission-mode", None, "bypassPermissions")),
-        // Codex: both off at once, or its sandbox off with no approvals (either alone
-        // still leaves the other).
-        "codex" => has("--dangerously-bypass-approvals-and-sandbox").or_else(|| has("--yolo")).or_else(|| {
-            let sandbox = set_to("--sandbox", Some("-s"), "danger-full-access")?;
-            Some(format!("{sandbox} {}", set_to("--ask-for-approval", Some("-a"), "never")?))
-        }),
-        "gemini" => has("--yolo").or_else(|| has("-y")).or_else(|| set_to("--approval-mode", None, "yolo")),
-        "opencode" => has("--auto"),
-        _ => None,
-    }?;
-    Some((agent, flag))
-}
-
 /// Corral's own tested copy of a program it downloads (Fresh, DuckDB, Air), by a path
 /// that stays the same across versions: the installer points tools/bin/NAME at the version
 /// this Corral was tested with. Corral runs that one, as it runs its own Ark, so a version
@@ -779,46 +729,5 @@ mod tests {
         assert_eq!(agent_name("opencode"), "opencode");
         assert_eq!(agent_name("gemini --yolo"), "Gemini CLI");
         assert_eq!(agent_name("aider --model x"), "aider");
-    }
-
-    /// Each agent's flags that turn its permission checks off, as the agents' own --help
-    /// gives them (Claude Code 2.1.339, Gemini CLI 0.42.0, opencode 1.18.32) and Codex's
-    /// docs: and nothing else, so the warning is never cried for an agent that still asks.
-    #[test]
-    fn an_agent_that_skips_its_permissions() {
-        let skips = |line: &str| skips_permissions(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
-        let said = |line: &str| skips(line).map(|(agent, flag)| format!("{agent}: {flag}"));
-        assert_eq!(said("claude --dangerously-skip-permissions"), Some("claude: --dangerously-skip-permissions".into()));
-        assert_eq!(said("/home/u/.local/bin/claude --resume abc --permission-mode bypassPermissions"),
-                   Some("claude: --permission-mode bypassPermissions".into()));
-        assert_eq!(said("claude --permission-mode=bypassPermissions"), Some("claude: --permission-mode=bypassPermissions".into()));
-        // Gemini CLI and Codex as npm installs them: node running their script.
-        assert_eq!(said("node /home/u/.nvm/versions/node/v24.13.1/bin/gemini --yolo"), Some("gemini: --yolo".into()));
-        assert_eq!(said("node --max-old-space-size=8192 /usr/bin/gemini -y"), Some("gemini: -y".into()));
-        assert_eq!(said("gemini --approval-mode yolo"), Some("gemini: --approval-mode yolo".into()));
-        assert_eq!(said("codex --yolo"), Some("codex: --yolo".into()));
-        assert_eq!(said("node /usr/lib/node_modules/@openai/codex/bin/codex.js --dangerously-bypass-approvals-and-sandbox"),
-                   Some("codex: --dangerously-bypass-approvals-and-sandbox".into()));
-        assert_eq!(said("codex -s danger-full-access -a never"), Some("codex: -s danger-full-access -a never".into()));
-        assert_eq!(said("codex --sandbox=danger-full-access --ask-for-approval=never"),
-                   Some("codex: --sandbox=danger-full-access --ask-for-approval=never".into()));
-        assert_eq!(said("opencode --auto"), Some("opencode: --auto".into()));
-        // Agents that still ask.
-        for asks in ["claude", "claude --resume 2be16374-a9be-4e10-b324-f6a42b984c03", "claude --allow-dangerously-skip-permissions",
-                     "claude --permission-mode acceptEdits", "claude --permission-mode auto", "claude -p --dangerously-skip-permissions-x",
-                     "gemini", "gemini --approval-mode auto_edit", "gemini --sandbox",
-                     "codex", "codex -a never", "codex --sandbox danger-full-access", "codex --sandbox workspace-write -a never",
-                     "opencode", "opencode run hello"] {
-            assert_eq!(skips(asks), None, "{asks}");
-        }
-        // After `--` it is text, such as a prompt; and only the agents Corral knows.
-        assert_eq!(skips("claude -- --dangerously-skip-permissions"), None);
-        assert_eq!(skips("aider --yes-always"), None);
-        assert_eq!(skips("vim --yolo"), None);
-        assert_eq!(skips("node script.js --yolo"), None);
-        assert_eq!(skips("node"), None);
-        assert_eq!(skips(""), None);
-        // The flag must be the agent's own, not the interpreter's or another program's.
-        assert_eq!(skips("bash -c claude --dangerously-skip-permissions"), None);
     }
 }

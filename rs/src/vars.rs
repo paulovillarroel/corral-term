@@ -169,12 +169,12 @@ struct Viewer {
     bordered: bool,
     /// The script pane's border, with the git branch, as herdr took it from this pane.
     script_border: Border,
-    /// The agent in the agent pane, when it was started without its own permission
-    /// checks (herdr::skipping_permissions); what that was looked up for (the pane, the
-    /// agent and its session there) and when.
-    skipping: Option<&'static str>,
-    skipping_for: String,
-    skipping_at: Instant,
+    /// The agent in the agent pane and what its border says about its own shell
+    /// commands, when it runs them without asking you (herdr::agent_permissions); what that
+    /// was looked up for (the pane, the agent and its session there) and when.
+    own: Option<(&'static str, String)>,
+    own_for: String,
+    own_at: Instant,
 }
 
 /// What came of asking herdr to set or clear a title.
@@ -356,14 +356,14 @@ fn shorten(folder: &str, room: usize) -> String {
 }
 
 /// What the agent pane's border says: the agent (herdr shows this title in place of the
-/// agent's name), that it doesn't ask permission when it was started without its own
-/// checks (`skipping`, the agent found so), the profile in effect, the console's language
-/// and the project's folder, shortened from its start so the title fits in what herdr keeps.
-fn border_title(agent: Option<&str>, skipping: Option<&str>, profile: &str, meta: &Value, folder: &str) -> String {
+/// agent's name), how it runs its own shell commands when it doesn't ask you first (`own`:
+/// the agent found and the word, "doesn't ask permission" or its mode), the profile in
+/// effect, the console's language and the project's folder, shortened from its start so
+/// the title fits in what herdr keeps.
+fn border_title(agent: Option<&str>, own: Option<(&str, &str)>, profile: &str, meta: &Value, folder: &str) -> String {
     let folder = tilde(meta.get("cwd").str().unwrap_or(folder));
     let profile = trf!("profile: {}", "perfil: {}", crate::profile::shown(profile));
-    let skips = skipping.map(|_| tr("doesn't ask permission", "no pide permiso").to_string());
-    let head = [agent.or(skipping).map(String::from), skips, Some(profile), language(meta)].into_iter().flatten()
+    let head = [agent.or(own.map(|o| o.0)).map(String::from), own.map(|o| o.1.to_string()), Some(profile), language(meta)].into_iter().flatten()
         .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
     let room = TITLE_MAX.saturating_sub(head.chars().count() + 3);
     // Whole until shortened: its end is the part that names the project.
@@ -518,7 +518,7 @@ impl Viewer {
     /// when the header must be drawn again, because they moved in or out of it.
     fn update_title(&mut self) -> bool {
         let before = self.bordered;
-        self.check_skipping();
+        self.check_own();
         let want = self.wanted_title();
         let shown = want.as_ref().and_then(|(pane, _)| self.panes.iter().find(|p| herdr::pane_id(p) == pane))
             .and_then(|p| p.get("title").str()).map(String::from);
@@ -546,10 +546,10 @@ impl Viewer {
         Some((herdr::pane_id(pane).to_string(), script_title(&git_head(&folder)?)))
     }
 
-    /// Whether the agent in this workspace's agent pane was started without its own
-    /// permission checks: looked up again when another agent or session shows there, and
-    /// every 10 seconds (one herdr request and the command lines of its processes).
-    fn check_skipping(&mut self) {
+    /// How the agent in this workspace's agent pane runs its own shell commands: looked up
+    /// again when another agent or session shows there, and every 10 seconds (one herdr
+    /// request, the command lines of its processes and a few small settings files).
+    fn check_own(&mut self) {
         if !self.follow {
             return;
         }
@@ -557,10 +557,11 @@ impl Viewer {
         let found = pane.as_deref().and_then(|id| self.panes.iter().find(|p| herdr::pane_id(p) == id));
         let key = found.map(|p| format!("{} {} {}", herdr::pane_id(p), p.get("agent").str().unwrap_or(""),
                                          p.get("agent_session").get("value").str().unwrap_or(""))).unwrap_or_default();
-        if key != self.skipping_for || self.skipping_at.elapsed() >= Duration::from_secs(10) {
-            self.skipping = found.and_then(|p| herdr::skipping_permissions(herdr::pane_id(p))).map(|(agent, _)| agent);
-            self.skipping_for = key;
-            self.skipping_at = Instant::now();
+        if key != self.own_for || self.own_at.elapsed() >= Duration::from_secs(10) {
+            self.own = found.and_then(|p| herdr::agent_permissions(herdr::pane_id(p)))
+                .and_then(|a| a.border_word().map(|w| (a.agent, w)));
+            self.own_for = key;
+            self.own_at = Instant::now();
         }
     }
 
@@ -580,7 +581,7 @@ impl Viewer {
         let pane = agent_pane_of(env::current_workspace().as_deref())?;
         let agent = self.panes.iter().find(|p| herdr::pane_id(p) == pane)?.get("agent").str().map(String::from);
         let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = border_title(agent.as_deref(), self.skipping, self.profile, &self.meta, &folder);
+        let text = border_title(agent.as_deref(), self.own.as_ref().map(|(a, w)| (*a, w.as_str())), self.profile, &self.meta, &folder);
         Some((pane, text))
     }
 
@@ -847,7 +848,7 @@ pub fn run(args: &[String], _all: &[String], popup: bool) -> Result<(), String> 
         newer: crate::install::newer_version(), remind: crate::install::check_reminder(), newer_at: Instant::now(), profile: "standard",
         settings_seen: mtime(&crate::theme::corral_config_file()), panes: Vec::new(),
         border: Border::default(), bordered: false, script_border: Border::default(),
-        skipping: None, skipping_for: String::new(), skipping_at: Instant::now(),
+        own: None, own_for: String::new(), own_at: Instant::now(),
     };
     v.load();
     v.profile = v.current_profile();
@@ -1238,11 +1239,13 @@ mod tests {
         assert!(border_title(None, None, "balanced", &beside, "/x").ends_with(&format!("{home}2/x")));
         let sensitive = trf!("profile: {}", "perfil: {}", crate::profile::shown("sensitive"));
         assert!(border_title(None, None, "sensitive", &meta, "/x").starts_with(&sensitive));
-        // An agent started without its permission checks: said right after its name, which
-        // comes from what was found when herdr names none.
+        // An agent that runs its shell commands without asking you: said right after its
+        // name, which comes from what was found when herdr names none.
         let skips = tr("doesn't ask permission", "no pide permiso");
-        assert_eq!(border_title(Some("claude"), Some("claude"), "balanced", &meta, "/x"), format!("claude · {skips} · {profile} · R 4.6.1 · ~/work/onco"));
-        assert_eq!(border_title(None, Some("gemini"), "balanced", &Value::obj(), "/data/q"), format!("gemini · {skips} · {profile} · /data/q"));
+        assert_eq!(border_title(Some("claude"), Some(("claude", skips)), "balanced", &meta, "/x"), format!("claude · {skips} · {profile} · R 4.6.1 · ~/work/onco"));
+        assert_eq!(border_title(None, Some(("gemini", skips)), "balanced", &Value::obj(), "/data/q"), format!("gemini · {skips} · {profile} · /data/q"));
+        let auto = trf!("{} mode", "modo {}", "auto");
+        assert_eq!(border_title(Some("claude"), Some(("claude", &auto)), "balanced", &Value::obj(), "/data/q"), format!("claude · {auto} · {profile} · /data/q"));
     }
 
     /// herdr's answers, as they come: a pane that is gone, an older herdr without titles
