@@ -65,7 +65,7 @@ Corral's docs come with it. `corral --version` prints Corral's folder (`corral X
 | `plots.html` | Plots and Mirador |
 | `keys.html` | Keyboard shortcuts (but read `corral keys --json` for the user's current keys) |
 | `agents.html` | Working with agents, and what this skill does |
-| `harness.html` | The life of a request and who decides what |
+| `harness.html` | The two ways an agent can run code, the life of a request and who decides what |
 | `workflow.html` | The agentic workflow: who does what, where the user's attention goes, reviewing what ran |
 | `profiles.html` | The security profiles and what each one asks about |
 | `security.html` | What Corral enforces around agents |
