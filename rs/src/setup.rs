@@ -422,8 +422,11 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
             match p.shell {
                 Shell::Skips => report.warn(agent, trf!("{which}: doesn't ask permission ({shown}): it runs its shell commands without asking you; only corral eval keeps to your rules",
                                                         "{which}: no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas")),
-                Shell::Reviews => report.check(true, agent, trf!("{which}: {mode} mode ({shown}): it runs its shell commands without asking you, and a classifier of its own reviews them",
-                                                                 "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte, y los revisa un clasificador propio")),
+                Shell::Reviews => {
+                    let by = crate::permissions::reviewer_words(p.agent, mode);
+                    report.check(true, agent, trf!("{which}: {mode} mode ({shown}): it runs its shell commands without asking you; {by}",
+                                                   "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte; {by}"))
+                }
                 Shell::Asks => report.check(true, agent, trf!("{which}: asks you before its shell commands ({mode}, {shown})",
                                                               "{which}: te pregunta antes de sus comandos de shell ({mode}, {shown})")),
                 Shell::Unknown => {

@@ -306,8 +306,11 @@ fn pane_words(p: &Value) -> (&'static str, String) {
     match p.get("shell").str() {
         Some("skips") => ("!", trf!("{name} in {pane} doesn't ask permission ({shown}): it runs its shell commands without asking anyone; only corral eval keeps to these rules",
                                     "{name} en {pane} no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarle a nadie; solo corral eval sigue estas reglas")),
-        Some("reviews") => ("", trf!("{name} in {pane} runs its shell commands without asking you; a classifier of its own reviews them ({mode} mode, {shown})",
-                                     "{name} en {pane} ejecuta sus comandos de shell sin preguntarte; los revisa un clasificador propio (modo {mode}, {shown})")),
+        Some("reviews") => {
+            let by = crate::permissions::reviewer_words(p.get("agent").str().unwrap_or(""), mode);
+            ("", trf!("{name} in {pane} runs its shell commands without asking you; {by} ({mode} mode, {shown})",
+                      "{name} en {pane} ejecuta sus comandos de shell sin preguntarte; {by} (modo {mode}, {shown})"))
+        }
         Some("asks") => ("", trf!("{name} in {pane} asks you before its shell commands ({mode}, {shown})",
                                   "{name} en {pane} te pregunta antes de sus comandos de shell ({mode}, {shown})")),
         _ => {
@@ -445,25 +448,27 @@ mod tests {
                 pane("w1:p1", "claude", "skips", "bypassPermissions", "--dangerously-skip-permissions"),
                 pane("w1:p2", "claude", "reviews", "auto", "default"),
                 pane("w1:p3", "opencode", "asks", "ask", "~/.config/opencode/opencode.json"),
-                pane("w1:p4", "codex", "unknown", "", ""),
+                pane("w1:p4", "codex", "reviews", "workspace-write", "default"),
                 pane("w1:p5", "opencode", "unknown", "", "~/opencode.jsonc"),
-                pane("w1:p6", "aider", "unknown", "", ""),
-                pane("w1:p7", "claude", "unknown", "", ""),
-                pane("w1:p8", "opencode", "unknown", "plan", "--agent plan"),
+                pane("w1:p6", "gemini", "asks", "plan", "~/.gemini/settings.json"),
+                pane("w1:p7", "aider", "unknown", "", ""),
+                pane("w1:p8", "claude", "unknown", "", ""),
+                pane("w1:p9", "opencode", "unknown", "plan", "--agent plan"),
             ]))])),
         ]);
         let text = words(&ctx);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 14, "{text}");
-        let want: [(&str, &[&str]); 8] = [
+        assert_eq!(lines.len(), 15, "{text}");
+        let want: [(&str, &[&str]); 9] = [
             ("!", &["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"]),
             ("", &["Claude Code", "w1:p2", "auto", tr("its default", "su valor por defecto")]),
             ("", &["opencode", "w1:p3", "ask", "~/.config/opencode/opencode.json"]),
-            ("?", &["Codex", "w1:p4", "flags"]),
+            ("", &["Codex", "w1:p4", "workspace-write", "sandbox"]),
             ("?", &["opencode", "w1:p5", "~/opencode.jsonc"]),
-            ("?", &["aider", "w1:p6", tr("doesn't know this agent", "no conoce este agente")]),
-            ("?", &["Claude Code", "w1:p7", tr("couldn't see what runs", "no pudo ver lo que corre")]),
-            ("?", &["opencode", "w1:p8", "build", "plan (--agent plan)"]),
+            ("", &["Gemini CLI", "w1:p6", "plan", "~/.gemini/settings.json"]),
+            ("?", &["aider", "w1:p7", tr("doesn't know this agent", "no conoce este agente")]),
+            ("?", &["Claude Code", "w1:p8", tr("couldn't see what runs", "no pudo ver lo que corre")]),
+            ("?", &["opencode", "w1:p9", "build", "plan (--agent plan)"]),
         ];
         for (line, (mark, parts)) in lines[6..].iter().zip(want) {
             assert_eq!(line.split_whitespace().next() == Some(mark), !mark.is_empty(), "{line}");
