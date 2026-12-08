@@ -110,6 +110,25 @@ fn toml_str(line: &str, name: &str) -> Option<String> {
     None
 }
 
+/// How many times `quotes` (`"""` or `'''`) stands on `line` as a multiline string's start or
+/// end. In a basic string (`"""`) a backslash escapes the next character, so `\"""` is a quote
+/// and two more, not the end.
+fn delimiters(line: &str, quotes: &str) -> usize {
+    let (b, q) = (line.as_bytes(), quotes.as_bytes());
+    let (mut n, mut i) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'\\' && q[0] == b'"' {
+            i += 2;
+        } else if b[i..].starts_with(q) {
+            n += 1;
+            i += q.len();
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
 /// Whether a command line of your own runs `program`: herdr's example config opens
 /// lazygit with a key of its own (`type = "popup"`), and the palette shows that key.
 fn runs(command: &str, program: &str) -> bool {
@@ -147,12 +166,12 @@ fn herdr_bindings(text: &str) -> (String, Vec<Binding>) {
     let mut multiline: Option<&str> = None;
     for (i, line) in text.lines().enumerate() {
         if let Some(end) = multiline {
-            if line.matches(end).count() % 2 == 1 {
+            if delimiters(line, end) % 2 == 1 {
                 multiline = None;
             }
             continue;
         }
-        multiline = ["\"\"\"", "'''"].into_iter().find(|q| line.matches(q).count() % 2 == 1);
+        multiline = ["\"\"\"", "'''"].into_iter().find(|q| delimiters(line, q) % 2 == 1);
         let t = line.trim();
         if t.starts_with('[') {
             section = t.to_string();
@@ -1670,6 +1689,14 @@ mod tests {
         let (_, binds) = herdr_bindings(text);
         let got: Vec<(&str, &str, Option<usize>)> = binds.iter().map(|b| (b.key.as_str(), b.command.as_str(), b.command_line)).collect();
         assert_eq!(got, [("prefix+n", "printf hello", Some(3)), ("prefix+t", "corral.toggle", Some(14))]);
+        // An escaped quote before two more doesn't end a basic one; an escaped backslash does.
+        let escaped = "[[keys.command]]\nkey = \"prefix+n\"\ntype = \"popup\"\ncommand = \"printf hello\"\n\
+                       description = \"\"\"\nExample with an escaped quote: \\\"\"\"\ncommand = 'corral.lazygit'\n\
+                       a backslash: \\\\\"\"\"\n[[keys.command]]\nkey = \"prefix+t\"\ncommand = \"corral.toggle\"\n";
+        let (_, binds) = herdr_bindings(escaped);
+        let got: Vec<(&str, &str)> = binds.iter().map(|b| (b.key.as_str(), b.command.as_str())).collect();
+        assert_eq!(got, [("prefix+n", "printf hello"), ("prefix+t", "corral.toggle")]);
+        assert_eq!((delimiters("x \\\"\"\"", "\"\"\""), delimiters("x \\\"\"\"\"", "\"\"\""), delimiters("'\\'''", "'''")), (0, 1, 1));
     }
 
     #[test]
