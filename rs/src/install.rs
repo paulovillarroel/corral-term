@@ -235,6 +235,27 @@ fn gemini_dir() -> PathBuf {
     env::home().join(".gemini")
 }
 
+fn codex_dir() -> PathBuf {
+    std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| env::home().join(".codex"))
+}
+
+/// Where Corral's start hook goes (`corral context --agent-start`, SessionStart): the
+/// files the agents installed (or whose folder is there) read their hooks from. opencode
+/// has no hook at the start of a session; its skill is what tells it.
+fn hook_places() -> Vec<(PathBuf, &'static str)> {
+    let mut places = Vec::new();
+    if which("claude").is_some() || claude_dir().is_dir() {
+        places.push((claude_dir().join("settings.json"), "Claude Code"));
+    }
+    if which("codex").is_some() || codex_dir().is_dir() {
+        places.push((codex_dir().join("hooks.json"), "Codex"));
+    }
+    if which("gemini").is_some() || gemini_dir().is_dir() {
+        places.push((gemini_dir().join("settings.json"), "Gemini CLI"));
+    }
+    places
+}
+
 // ----------------------------------------------------------------------- output
 
 struct Style {
@@ -731,6 +752,12 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         }
     }
     out.push(check("optional", State::Ok, tr("Skill for agents", "Skill para agentes"), trf!("goes in {places}", "la dejo en {places}"), &[]));
+    let hooked = and_list(&hook_places().iter().map(|(_, agent)| *agent).collect::<Vec<_>>());
+    if !hooked.is_empty() {
+        out.push(check("optional", State::Ok, tr("Start hook for agents", "Hook de inicio para agentes"),
+                       trf!("goes in {hooked}: started in a workspace with Corral, they hear that its consoles are there",
+                            "lo dejo en {hooked}: al arrancar en un workspace con Corral, saben que sus consolas están ahí"), &[]));
+    }
     let browser = tr("Browser", "Navegador");
     if is_wsl() {
         out.push(check("optional", State::Ok, browser, tr("the Windows one, for Mirador", "el de Windows, para Mirador"), &[]));
@@ -2012,6 +2039,186 @@ fn skill(dest: &Path) {
     }
 }
 
+/// The command Corral's start hook runs.
+fn hook_command() -> String {
+    format!("{} context --agent-start", env::sh_quote(&bin().join("corral").to_string_lossy()))
+}
+
+/// Whether a hook is Corral's start hook, from this install or an earlier one.
+fn is_start_hook(h: &Value) -> bool {
+    h.get("command").str().is_some_and(|c| c.contains("corral") && c.trim_end().ends_with("context --agent-start"))
+}
+
+/// Whether `cfg` has a shape Corral can add its hook to without losing anything: no
+/// hooks yet, or hooks as an object whose SessionStart, if there, is a list.
+fn hooks_shape_ok(cfg: &Value) -> bool {
+    matches!(cfg, Value::Obj(_))
+        && (cfg.get("hooks").is_null() || matches!(cfg.get("hooks"), Value::Obj(_)))
+        && (cfg.get("hooks").get("SessionStart").is_null() || matches!(cfg.get("hooks").get("SessionStart"), Value::Arr(_)))
+}
+
+/// `cfg` with Corral's start hook running `command` in hooks.SessionStart, in a group of
+/// its own with no matcher (startup, resume, clear and compact alike), and no older one.
+/// Already there as it is: `cfg` unchanged. `named` gives it a name (Gemini CLI lists
+/// hooks by name to turn them off).
+fn with_start_hook(cfg: &Value, command: &str, named: bool) -> Value {
+    let mut hook = vec![("type", "command".into()), ("command", command.into())];
+    if named {
+        hook.insert(0, ("name", "corral".into()));
+    }
+    let hook = json::obj(hook);
+    let group = json::obj(vec![("hooks", Value::Arr(vec![hook.clone()]))]);
+    if cfg.get("hooks").get("SessionStart").arr().contains(&group) {
+        let others = cfg.get("hooks").get("SessionStart").arr().iter()
+            .flat_map(|g| g.get("hooks").arr().iter()).filter(|h| is_start_hook(h)).count();
+        if others == 1 {
+            return cfg.clone();
+        }
+    }
+    let mut out = without_start_hook(cfg);
+    let mut hooks = match out.get("hooks") {
+        v @ Value::Obj(_) => v.clone(),
+        _ => Value::obj(),
+    };
+    let mut list = hooks.get("SessionStart").arr().to_vec();
+    list.push(group);
+    hooks.set("SessionStart", Value::Arr(list));
+    out.set("hooks", hooks);
+    out
+}
+
+/// `cfg` without Corral's start hook: a group left with no hooks goes, and so do a
+/// SessionStart and a hooks left empty. Everything else stays as it was.
+fn without_start_hook(cfg: &Value) -> Value {
+    let mut out = cfg.clone();
+    let Value::Arr(groups) = cfg.get("hooks").get("SessionStart") else { return out };
+    if !groups.iter().any(|g| g.get("hooks").arr().iter().any(is_start_hook)) {
+        return out;
+    }
+    let kept: Vec<Value> = groups.iter().filter_map(|g| {
+        let list = g.get("hooks").arr();
+        if !list.iter().any(is_start_hook) {
+            return Some(g.clone());
+        }
+        let rest: Vec<Value> = list.iter().filter(|h| !is_start_hook(h)).cloned().collect();
+        (!rest.is_empty()).then(|| {
+            let mut g = g.clone();
+            g.set("hooks", Value::Arr(rest));
+            g
+        })
+    }).collect();
+    let mut hooks = cfg.get("hooks").clone();
+    if kept.is_empty() {
+        hooks.remove("SessionStart");
+    } else {
+        hooks.set("SessionStart", Value::Arr(kept));
+    }
+    if matches!(&hooks, Value::Obj(items) if items.is_empty()) {
+        out.remove("hooks");
+    } else {
+        out.set("hooks", hooks);
+    }
+    out
+}
+
+/// Codex warns at its start when one place declares hooks in both hooks.json and
+/// config.toml: with hooks already in config.toml, Corral leaves hooks.json alone.
+fn codex_hooks_in_toml() -> bool {
+    std::fs::read_to_string(codex_dir().join("config.toml"))
+        .is_ok_and(|t| t.lines().any(|l| { let l = l.trim_start(); l.starts_with("[hooks") || l.starts_with("[[hooks") }))
+}
+
+/// Corral's start hook in each agent that has one, so that an agent started (or resumed,
+/// cleared, compacted) in a herdr workspace with Corral's panes knows the user's live
+/// session is there: its own context shows it the folder, not herdr's variables. A file
+/// that isn't JSON (Gemini CLI's may have comments) or holds hooks in another shape is left
+/// alone, with the line to add; Codex runs a new hook only once you trust it in /hooks.
+fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
+    let command = hook_command();
+    let mut placed: Vec<Value> = Vec::new();
+    let mut created: Vec<Value> = before.get("hooks_created").arr().to_vec();
+    for (cfg_path, agent) in hook_places() {
+        let at = short(&cfg_path);
+        if agent == "Codex" && codex_hooks_in_toml() {
+            step(&trf!("Codex: its hooks are in config.toml, so I left them alone; to tell it when Corral is open, add a SessionStart hook there that runs {command}",
+                       "Codex: sus hooks están en config.toml, así que no los toqué; para avisarle cuando Corral está abierto, agrega ahí un hook SessionStart que ejecute {command}"), State::Warn);
+            continue;
+        }
+        let exists = cfg_path.exists();
+        let cfg = if exists {
+            match std::fs::read_to_string(&cfg_path).ok().and_then(|t| json::parse(&t).ok()) {
+                Some(v) if hooks_shape_ok(&v) => v,
+                _ => {
+                    step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); to tell it when Corral is open, add a SessionStart hook that runs {command}",
+                               "{agent}: no toqué {at} (no es JSON simple, o tiene hooks de otra forma); para avisarle cuando Corral está abierto, agrega un hook SessionStart que ejecute {command}"), State::Warn);
+                    continue;
+                }
+            }
+        } else {
+            Value::obj()
+        };
+        let new = with_start_hook(&cfg, &command, agent == "Gemini CLI");
+        if new != cfg {
+            if exists {
+                backup(&cfg_path, saved);
+            } else if let Some(dir) = cfg_path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&cfg_path, new.to_json_pretty(2) + "\n") {
+                step(&format!("{at}: {e}"), State::Warn);
+                continue;
+            }
+            let path = Value::from(cfg_path.to_string_lossy().as_ref());
+            if !exists && !created.contains(&path) {
+                created.push(path);
+            }
+        }
+        placed.push(Value::from(cfg_path.to_string_lossy().as_ref()));
+        let told = if agent == "Codex" {
+            trf!("Codex: told at its start when Corral is open (a hook in {at}; trust it once in Codex with /hooks)",
+                 "Codex: avisado al arrancar cuando Corral está abierto (un hook en {at}; confía en él una vez en Codex con /hooks)")
+        } else {
+            trf!("{agent}: told at its start when Corral is open (a hook in {at})", "{agent}: avisado al arrancar cuando Corral está abierto (un hook en {at})")
+        };
+        step(&told, State::Ok);
+    }
+    // Places from before that this machine still has, so uninstalling finds them all.
+    for p in before.get("agent_hooks").arr() {
+        if !placed.contains(p) && p.str().is_some_and(|f| Path::new(f).exists()) {
+            placed.push(p.clone());
+        }
+    }
+    done.set("agent_hooks", Value::Arr(placed));
+    done.set("hooks_created", Value::Arr(created));
+}
+
+/// Take Corral's start hook out of each agent's file it went in; a file Corral created
+/// for it, left empty, goes.
+fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
+    let created: Vec<&str> = done.get("hooks_created").arr().iter().filter_map(|v| v.str()).collect();
+    let mut places: Vec<PathBuf> = done.get("agent_hooks").arr().iter().filter_map(|v| v.str().map(PathBuf::from)).collect();
+    for (p, _) in hook_places() {
+        if !places.contains(&p) {
+            places.push(p);
+        }
+    }
+    for cfg_path in places {
+        let Some(cfg) = std::fs::read_to_string(&cfg_path).ok().and_then(|t| json::parse(&t).ok()) else { continue };
+        let clean = without_start_hook(&cfg);
+        if clean == cfg {
+            continue;
+        }
+        let empty = matches!(&clean, Value::Obj(items) if items.is_empty());
+        if empty && created.contains(&cfg_path.to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(&cfg_path);
+        } else {
+            backup(&cfg_path, saved);
+            let _ = std::fs::write(&cfg_path, clean.to_json_pretty(2) + "\n");
+        }
+        step(&trf!("{}: Corral's start hook", "{}: el hook de inicio de Corral", short(&cfg_path)), State::Ok);
+    }
+}
+
 /// With several agents installed and none chosen: the agent pane opens the first one
 /// installed, and the palette changes it. With CORRAL_ASK=1, in a terminal, it asks once
 /// instead (the answer comes from /dev/tty, since the install line reads its script from
@@ -2679,6 +2886,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     rprofile_step(&dest, &mut done, &mut saved);
     fresh(&dest, &mut done, &mut saved);
     skill(&dest);
+    agent_hooks(&before, &mut done, &mut saved);
     ask_agent(&before, &mut done);
     let path_in_rc = path_step(&mut saved);
     theme::apply();
@@ -3278,6 +3486,7 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
             fresh_note = true;
         }
     }
+    remove_agent_hooks(&done, &mut saved);
     let _ = std::fs::remove_file(fresh_dir().join("themes/corral.json"));
     for at in [bin().join("corral"), fresh_dir().join("plugins/corral.ts"), claude_dir().join("skills").join(SKILL),
                env::home().join(".agents/skills").join(SKILL), gemini_dir().join("skills").join(SKILL)].into_iter().chain(old_skill_links()) {
@@ -3726,6 +3935,60 @@ pub fn cmd_update_check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOOK: &str = "/home/u/.local/bin/corral context --agent-start";
+
+    /// Corral's start hook goes in next to yours, once, and comes out leaving yours as it was.
+    #[test]
+    fn the_start_hook_joins_your_hooks_once_and_leaves_them_as_they_were() {
+        let yours = json::parse(r#"{"model":"opus","hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]}],
+                                     "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"check.sh"}]}]},"cleanupPeriodDays":30}"#).unwrap();
+        assert!(hooks_shape_ok(&yours));
+        let with = with_start_hook(&yours, HOOK, false);
+        let starts = with.get("hooks").get("SessionStart").arr();
+        assert_eq!(starts.len(), 2, "yours, then Corral's in a group of its own");
+        assert_eq!(starts[0], yours.get("hooks").get("SessionStart").arr()[0]);
+        assert!(starts[1].get("matcher").is_null(), "no matcher: startup, resume, clear and compact alike");
+        assert_eq!(starts[1].get("hooks").arr()[0].get("command").str(), Some(HOOK));
+        assert_eq!(with.get("hooks").get("PreToolUse"), yours.get("hooks").get("PreToolUse"));
+        assert_eq!((with.get("model"), with.get("cleanupPeriodDays")), (yours.get("model"), yours.get("cleanupPeriodDays")));
+        assert!(with.to_json_pretty(2).contains("\"cleanupPeriodDays\": 30"), "numbers stay numbers");
+        // Installing again changes nothing; out again gives back exactly yours.
+        assert_eq!(with_start_hook(&with, HOOK, false), with);
+        assert_eq!(without_start_hook(&with), yours);
+        assert_eq!(without_start_hook(&yours), yours, "nothing of Corral's: untouched");
+    }
+
+    #[test]
+    fn the_start_hook_replaces_an_older_one_and_leaves_no_empty_hooks() {
+        // From an install in another folder: replaced, not added twice.
+        let old = with_start_hook(&Value::obj(), "'/old place/corral' context --agent-start", false);
+        let new = with_start_hook(&old, HOOK, false);
+        let commands: Vec<&str> = new.get("hooks").get("SessionStart").arr().iter()
+            .flat_map(|g| g.get("hooks").arr().iter()).filter_map(|h| h.get("command").str()).collect();
+        assert_eq!(commands, [HOOK]);
+        // A file with only Corral's hook comes back empty: uninstalling then removes it if Corral made it.
+        assert_eq!(without_start_hook(&new), Value::obj());
+        // Corral's hook sharing a group with one of yours: only Corral's goes.
+        let shared = json::parse(&format!(r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"echo hi"}},{{"type":"command","command":"{HOOK}"}}]}}]}}}}"#)).unwrap();
+        let left = without_start_hook(&shared);
+        assert_eq!(left.get("hooks").get("SessionStart").arr()[0].get("hooks").arr().len(), 1);
+        assert_eq!(left.get("hooks").get("SessionStart").arr()[0].get("hooks").arr()[0].get("command").str(), Some("echo hi"));
+    }
+
+    #[test]
+    fn the_start_hook_has_a_name_for_gemini_and_leaves_odd_shapes_alone() {
+        let gemini = with_start_hook(&Value::obj(), HOOK, true);
+        assert_eq!(gemini.get("hooks").get("SessionStart").arr()[0].get("hooks").arr()[0].get("name").str(), Some("corral"));
+        assert_eq!(with_start_hook(&gemini, HOOK, true), gemini);
+        // Hooks Corral can't add to without losing something: left alone.
+        for odd in [r#"{"hooks":"off"}"#, r#"{"hooks":{"SessionStart":{"command":"x"}}}"#, r#"[1,2]"#] {
+            assert!(!hooks_shape_ok(&json::parse(odd).unwrap()), "{odd}");
+        }
+        assert!(hooks_shape_ok(&Value::obj()));
+        assert!(is_start_hook(&json::obj(vec![("command", "corral context --agent-start".into())])));
+        assert!(!is_start_hook(&json::obj(vec![("command", "corral context --json".into())])));
+    }
 
     /// A status bar you arranged keeps its order: Corral only adds its buttons to it.
     #[test]
