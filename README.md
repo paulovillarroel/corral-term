@@ -36,7 +36,7 @@ Built for sensitive data. Written in Rust. DuckDB for your data.</p>
 | [herdr TUI](https://herdr.dev/tui/) 0.9.5 or newer | herdr's terminal version, not the Herdr App. If it's missing, the installer installs it, and if it's older, updates it with `herdr update`. |
 | R, if you use it, with the `jsonlite` package | Optional: R, Python and SQL are on equal footing, and without R Corral works in Python and SQL. Without R, the installer asks once whether to install it with [rig](https://github.com/r-lib/rig), Posit's R installation manager: R's current release for the whole system, where Positron, VS Code and RStudio find it, with pak and Posit's repository (your password, once). An R you already have is the one Corral uses. The installer puts jsonlite and httpgd, for the plots, in your R library with pak. |
 
-Optional: an agent (Claude Code, Codex, Gemini CLI, opencode…; the layout opens the first one installed, and the palette chooses another), [uv](https://docs.astral.sh/uv/) for the Python console (the installer brings it when it's missing), and the R package `rlang`.
+Optional: an agent (Claude Code, Codex, Gemini CLI, opencode…; the layout opens the first one installed, and the palette chooses another), [uv](https://docs.astral.sh/uv/) for the Python console (the installer brings it when it's missing), the R package `rlang`, and [lazygit](https://github.com/jesseduffield/lazygit), which the palette opens in the folder of the pane you are in once you install it.
 
 ### One line
 

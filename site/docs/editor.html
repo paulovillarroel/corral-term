@@ -100,6 +100,24 @@
     <h2 id="branch">The git branch</h2>
     <p>When the project is in a git repository, the script pane's border says which branch you are on: "script · branch: main". It follows a branch changed anywhere, in a shell or by your agent, within a second, and on no branch it shows the commit ("script · no branch, at commit 3f9a1c2"). Outside a repository the border keeps the pane's name. Corral reads it from the repository's files, without running git, and finds the repository as git does: the nearest <code>.git</code> above the folder where you opened the layout, a worktree's or a submodule's included. The variables pane keeps the border up to date, so with that pane closed it goes back to the pane's name. herdr's sidebar also shows the branch under the workspace's name.</p>
 
+    <h2 id="lazygit">lazygit</h2>
+    <p><a href="https://github.com/jesseduffield/lazygit">lazygit</a> is git in a terminal window: stage, commit, switch branches, read the history and solve conflicts with the keyboard. Corral doesn't bring it or need it, and once you install it the palette has "Git: lazygit, in the folder of the pane you are in" (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>git</code>). It opens in a popup over the panes, in the folder of the pane you were in (where its shell is after a <code>cd</code>), and the popup closes when you quit lazygit with <kbd>q</kbd>. <code>corral lazygit</code> does the same from a terminal. Without lazygit, the palette doesn't list it.</p>
+    <p>On a Mac, with Homebrew:</p>
+    <pre><code><span class="p">$ </span>brew install lazygit</code></pre>
+    <p>On Linux and WSL, its release from GitHub, checked against the SHA-256 the release publishes, in <code>~/.local/bin</code> (no <code>sudo</code>). <code>V</code> is the version, the newest on <a href="https://github.com/jesseduffield/lazygit/releases">its releases page</a>; <code>A</code> is <code>x86_64</code>, or <code>arm64</code> on an ARM machine:</p>
+    <pre><code><span class="p">$ </span>V=0.67.0 A=x86_64
+<span class="p">$ </span>curl -fsSLO "https://github.com/jesseduffield/lazygit/releases/download/v$V/lazygit_${V}_linux_$A.tar.gz"
+<span class="p">$ </span>curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v$V/checksums.txt" | grep "linux_$A.tar.gz" | sha256sum -c
+<span class="p">$ </span>tar -xzf "lazygit_${V}_linux_$A.tar.gz" lazygit &amp;&amp; install -m 755 lazygit ~/.local/bin/</code></pre>
+    <p>To open it with a key, give the palette's entry one (<kbd>Tab</kbd> on it, see <a href="keys.html#change">Change a shortcut</a>), or add a command of your own to herdr's configuration, <code>~/.config/herdr/config.toml</code>. This one is herdr's, so it works with Corral or without it: <kbd>ctrl+b</kbd> <kbd>alt+g</kbd> opens lazygit in the folder of the pane you are in, and the palette shows that key next to its entry. Put it outside the lines Corral marks (<code># &gt;&gt;&gt; Corral</code> to <code># &lt;&lt;&lt; Corral</code>), which an update writes again, and reload herdr's configuration with <kbd>ctrl+b</kbd> <kbd>shift+r</kbd>:</p>
+    <pre><code>[[keys.command]]
+key = "prefix+alt+g"
+type = "popup"
+command = "cd \"${HERDR_ACTIVE_PANE_CWD:-.}\" &amp;&amp; exec lazygit"
+description = "lazygit"
+width = "90%"
+height = "90%"</code></pre>
+
     <h2>Completion and diagnostics</h2>
     <p>Completion appears in a menu while you type. You also get help when you hover over a function, its signature when you open the parenthesis, and go to definition. Diagnostics show only real problems: style is never flagged, because the formatter fixes it when you save.</p>
 
