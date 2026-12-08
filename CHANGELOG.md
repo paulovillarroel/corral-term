@@ -2,6 +2,11 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **An agent hears that Corral is open when it starts.** An agent sees its folder in its own context, not herdr's variables, so it couldn't tell that your live session was next to it, and the skill's description asked for exactly that. In the sessions we looked at, agents in a workspace with Corral's panes open ran `Rscript` and `python` on their own instead, where you didn't see the code and the audit log didn't keep it. Now the installer adds a start hook to Claude Code, Codex and Gemini CLI: when the agent starts, resumes, clears or compacts its conversation in a herdr workspace with Corral's panes, `corral context --agent-start` tells it which consoles run, to use `corral eval` following the skill, that the project's own pipeline commands run as usual, and the profile in effect; elsewhere it says nothing. It goes next to your hooks, with a copy of the file kept first, and uninstalling takes it out. Codex runs it once you trust it in `/hooks`; opencode has no such hook. `corral config agent_hint off`, or the palette's "Agent: not told at its start, only its skill", silences it.
+- **The skill names a check the agent can run.** Its description now tells the agent to run `corral context --json` before it reads or analyzes data any other way, and to use Corral when `layout` is true: a new field that says whether Corral's panes are in the agent's own herdr workspace. It is also back under the 1,024 characters of the Agent Skills standard, and a test keeps it there. Running the project's own pipeline commands with `Rscript` stays as it was.
+
 ## 0.3.14
 
 The script editor has buttons to run the code where VS Code has them, in its status bar and on each chunk; lazygit opens from the palette once you install it; a weekly anonymous count says how many installations are in use; and an agent can no longer turn that count on, or the approval notice off, by itself.
