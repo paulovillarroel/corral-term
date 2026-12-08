@@ -4,11 +4,13 @@
 
 Report security problems privately, with GitHub's [Report a vulnerability](https://github.com/paulovillarroel/corral-term/security/advisories/new) form, not in a public issue. Only the maintainer sees the report, so the problem doesn't become public before there is a fix. It helps to include what you ran and what happened, `corral --version`, your system (Linux, WSL or macOS) and what `corral doctor` prints.
 
+If the form isn't there, open an issue that asks for a private way to report, without the details.
+
 The fix ships in a new version, and the advisory is published once that version is out.
 
 ## Supported versions
 
-Only the latest release gets fixes. `corral update` moves to it, and Corral tells you when there is a new one.
+Only the latest release gets fixes, and `corral update` moves to it. Opening the workspace, Corral tells you when there is a new one, unless the check is off: the `sensitive` profile and `corral config update_check off` turn it off. Then, after 30 days without a look, the palette and the variables pane say how long it has been, and `corral update` looks when you run it.
 
 ## What counts
 
