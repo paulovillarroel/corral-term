@@ -145,16 +145,17 @@ jobs:
           path: from-macos
 
       # From each artifact, only the files its job makes; each package as that job
-      # left it: its SHA-256 still matches.
+      # left it. Its .sha256, which install.sh reads, must be exactly that package's
+      # SHA-256 and name: sha256sum -c would check whatever file the .sha256 names.
       - name: The packages
         run: |
           mv from-linux/corral-term-x86_64-linux.tar.gz from-linux/corral-term-x86_64-linux.tar.gz.sha256 .
           for arch in aarch64 x86_64; do
             mv "from-macos/corral-term-$arch-macos.tar.gz" "from-macos/corral-term-$arch-macos.tar.gz.sha256" .
           done
-          sha256sum -c corral-term-x86_64-linux.tar.gz.sha256 \
-            corral-term-aarch64-macos.tar.gz.sha256 corral-term-x86_64-macos.tar.gz.sha256
           for p in corral-term-x86_64-linux.tar.gz corral-term-aarch64-macos.tar.gz corral-term-x86_64-macos.tar.gz; do
+            [ "$(cat "$p.sha256")" = "$(sha256sum "$p")" ] || { echo "::error::$p.sha256 isn't that package's SHA-256"; exit 1; }
+            echo "$p: OK"
             tar -tzf "$p" corral-term/rs/target/release/corral corral-term/install.sh
           done
 
