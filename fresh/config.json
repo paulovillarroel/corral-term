@@ -258,7 +258,33 @@
     "completion_popup_auto_show": true,
     "quick_suggestions": true,
     "quick_suggestions_delay_ms": 200,
-    "suggest_on_trigger_characters": true
+    "suggest_on_trigger_characters": true,
+    "status_bar": {
+      "left": [
+        "{corral:run}",
+        "{corral:file}",
+        "{corral:chunk}",
+        "{trust}",
+        "{remote}",
+        "{terminal_restart}",
+        "{cursor}",
+        "{diagnostics}",
+        "{cursor_count}",
+        "{search_nav}",
+        "{messages}"
+      ],
+      "right": [
+        "{read_only}",
+        "{line_ending}",
+        "{encoding}",
+        "{language}",
+        "{lsp}",
+        "{warnings}",
+        "{update}",
+        "{corral:keys}",
+        "{palette}"
+      ]
+    }
   },
   "plugins": {
     "orchestrator": {
