@@ -537,34 +537,17 @@ fn its_address_file_is_private() {
     assert_eq!(mode & 0o077, 0, "mirador.json holds the token: {mode:o}");
 }
 
-/// From the palette with no browser, a popup gives Mirador's address, token and all. It
-/// opens over herdr's socket, which only you can reach: herdr's CLI would have the address
-/// on its command line, where any user of the computer reads it (`ps`). When herdr can't
-/// open the popup, a toast takes its place: that toast and herdr's log (what the action
-/// prints) have the address without the token. herdr here is a socket of the test's that
-/// writes down what it is sent, and a stand-in for its CLI, alone on the PATH, that writes
-/// down its arguments.
+/// A herdr of the test's: a socket at `sock` that writes down each request it is sent and
+/// answers as herdr does when it works; a popup asked while the flag is false, as herdr
+/// does for a plugin from before the popup.
 #[cfg(target_os = "linux")]
-#[test]
-fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
+fn fake_herdr(sock: &Path) -> (std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-nobrowser-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&home.0);
-    // A PATH with herdr's stand-in alone: no browser, no xdg-open. It answers as herdr does
-    // when what it is asked works, so a popup asked of it would open.
-    let bin = home.0.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let herdr = bin.join("herdr");
-    std::fs::write(&herdr, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/herdr-argv\"\nprintf '{\"result\":{}}\\n'\n").unwrap();
-    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let sock = home.0.join("herdr.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
+    let listener = UnixListener::bind(sock).unwrap();
     let sent = Arc::new(Mutex::new(Vec::<String>::new()));
-    // Whether herdr opens the popup: it doesn't for a plugin from before it.
     let popups = Arc::new(AtomicBool::new(true));
     let (kept, opens) = (sent.clone(), popups.clone());
     std::thread::spawn(move || {
@@ -578,6 +561,32 @@ fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
             let _ = stream.write_all(reply);
         }
     });
+    (sent, popups)
+}
+
+/// From the palette with no browser, a popup gives Mirador's address, token and all. It
+/// opens over herdr's socket, which only you can reach: herdr's CLI would have the address
+/// on its command line, where any user of the computer reads it (`ps`). When herdr can't
+/// open the popup, a toast takes its place: that toast and herdr's log (what the action
+/// prints) have the address without the token. herdr here is a socket of the test's that
+/// writes down what it is sent, and a stand-in for its CLI, alone on the PATH, that writes
+/// down its arguments.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-nobrowser-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home.0);
+    // A PATH with herdr's stand-in alone: no browser, no xdg-open. It answers as herdr does
+    // when what it is asked works, so a popup asked of it would open.
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let herdr = bin.join("herdr");
+    std::fs::write(&herdr, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/herdr-argv\"\nprintf '{\"result\":{}}\\n'\n").unwrap();
+    std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = home.0.join("herdr.sock");
+    let (sent, popups) = fake_herdr(&sock);
     let corral = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
         c.args(args).env_clear().env("HOME", &home.0).env("PATH", &bin).env("CORRAL_LANG", "en")
@@ -640,4 +649,67 @@ fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
     assert!(stderr.contains("`corral mirador --url` in a terminal gives it whole"), "{stderr}");
     assert!(asked.iter().all(|r| !r.contains("\"plugin.pane.open\"") && !r.contains("notification.show")), "herdr was sent: {asked:?}");
     assert!(corral(&["mirador", "--stop"]).output().unwrap().status.success());
+}
+
+/// R opens its plot viewer (httpgd's page, or Mirador) with the output thrown away: with
+/// no browser, the address went nowhere. Inside herdr the popup gives it whole, over
+/// herdr's socket; outside herdr, or when the popup can't open, a desktop notice has it
+/// without its token and names the command that gives it whole. Read, it is printed as
+/// before, and nothing opens. Checked with a socket for herdr and a stand-in notify-send.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_browser_r_still_gets_its_plots_address() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    let home = Home(std::env::temp_dir().join(format!("corral-test-mirador-rviewer-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home.0);
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let notices = home.0.join("notify-send.log");
+    std::fs::write(bin.join("notify-send"), format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n", notices.display())).unwrap();
+    std::fs::set_permissions(bin.join("notify-send"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = home.0.join("herdr.sock");
+    let (sent, popups) = fake_herdr(&sock);
+    let session = home.0.join(".local/state/corral/sessions/pane-1-42");
+    std::fs::create_dir_all(&session).unwrap();
+    let token = "0123456789abcdefRVIEWER";
+    std::fs::write(session.join("plots-url"), format!("http://127.0.0.1:41234/live?token={token}\n")).unwrap();
+    // As R runs it: `corral open --plots SESSION`, its output thrown away. What herdr was
+    // sent, and the desktop notices shown.
+    let open = |herdr: bool, stderr: Stdio| {
+        let _ = std::fs::remove_file(&notices);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
+        c.args(["open", "--plots", "pane-1-42"]).env_clear().env("HOME", &home.0).env("PATH", &bin).env("DISPLAY", ":0")
+            .env("CORRAL_LANG", "en").env("CORRAL_NO_TELEMETRY", "1").env("HERDR_SOCKET_PATH", &sock)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr);
+        if herdr {
+            c.env("HERDR_ENV", "1");
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::thread::sleep(Duration::from_millis(300)); // the notifier runs detached
+        let notice = std::fs::read_to_string(&notices).unwrap_or_default();
+        assert!(!notice.contains(token), "the token went to a desktop notice: {notice}");
+        (String::from_utf8_lossy(&out.stdout).to_string(), std::mem::take(&mut *sent.lock().unwrap()), notice)
+    };
+    // Inside herdr: the popup, with the address whole; no notice.
+    let (_, asked, notice) = open(true, Stdio::null());
+    let popup: Vec<&String> = asked.iter().filter(|r| r.contains("\"plugin.pane.open\"")).collect();
+    assert_eq!(popup.len(), 1, "herdr was sent: {asked:?}");
+    assert!(popup[0].contains("\"entrypoint\":\"problem\"") && popup[0].contains("No browser found")
+            && popup[0].contains(&format!("41234/live?token={token}")), "{}", popup[0]);
+    assert_eq!(notice, "");
+    // herdr can't open it: a desktop notice, without the token, naming the command.
+    popups.store(false, Ordering::SeqCst);
+    let (_, asked, notice) = open(true, Stdio::null());
+    assert!(asked.iter().all(|r| !r.contains("notification.show")), "{asked:?}");
+    assert!(notice.contains("No browser found") && notice.contains("41234/live?token=…")
+            && notice.contains("`corral open --plots pane-1-42` in a terminal gives it whole"), "{notice}");
+    // Outside herdr: the notice, and herdr isn't asked.
+    let (_, asked, notice) = open(false, Stdio::null());
+    assert!(asked.is_empty() && notice.contains("41234/live?token=…"), "{asked:?} {notice}");
+    // In a terminal (stderr read): printed whole, as before, and nothing else.
+    let (stdout, asked, notice) = open(true, Stdio::piped());
+    assert_eq!(stdout.trim(), format!("http://127.0.0.1:41234/live?token={token}"));
+    assert!(asked.is_empty() && notice.is_empty(), "{asked:?} {notice}");
 }
