@@ -56,13 +56,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// `corral _lazygit`: what the popup runs, lazygit in CORRAL_LAZYGIT_DIR. The popup closes
-/// with it; if it can't start, the popup says why until Enter.
+/// with it. If the folder is gone or lazygit can't start, the popup says why until Enter:
+/// lazygit in another folder could be another repository.
 pub fn popup() -> Result<(), String> {
-    if let Some(dir) = std::env::var_os("CORRAL_LAZYGIT_DIR").filter(|d| !d.is_empty()) {
-        let _ = std::env::set_current_dir(dir);
-    }
-    let err = Command::new("lazygit").exec();
-    eprintln!("lazygit: {err}\n\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
+    let dir = std::env::var_os("CORRAL_LAZYGIT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+    let err = match dir.as_deref().map(std::env::set_current_dir) {
+        Some(Err(e)) => format!("{}: {e}", dir.unwrap_or_default().display()),
+        _ => format!("lazygit: {}", Command::new("lazygit").exec()),
+    };
+    eprintln!("{err}\n\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
     let _ = std::io::stdin().read_line(&mut String::new());
     Ok(())
 }
