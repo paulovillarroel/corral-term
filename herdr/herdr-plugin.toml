@@ -371,6 +371,19 @@ title = "Corral: no agent, a shell in the agent pane"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "agent", "none"]
 
+# Whether an agent started in a workspace with Corral hears so (corral config agent_hint).
+[[actions]]
+id = "hint-on"
+title = "Corral: tell agents at their start that its consoles are there"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "agent_hint", "on"]
+
+[[actions]]
+id = "hint-off"
+title = "Corral: don't tell agents at their start, only their skill"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "agent_hint", "off"]
+
 # The size Mirador draws R plots at: its window's, or fixed.
 [[actions]]
 id = "plot-size-window"

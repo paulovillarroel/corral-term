@@ -4,6 +4,11 @@
 //! to each session. Built from the files Corral already writes and its settings, plus
 //! herdr's list of panes: it starts no console and asks nothing over the network.
 //! `--json` is for agents; without it, the same in words (the palette shows it).
+//! `--agent-start` is what an agent's start hook runs (the installer adds one to Claude
+//! Code, Codex and Gemini CLI): inside a herdr workspace with Corral's panes, a few lines
+//! that tell the agent so, in the JSON their SessionStart hooks read; elsewhere nothing.
+//! The agent's own context shows it the folder, not herdr's variables, so without this
+//! it can't tell that the user's live session is next to it.
 
 use crate::console;
 use crate::env;
@@ -13,17 +18,24 @@ use crate::json::{obj, Value};
 use std::path::Path;
 
 fn usage() -> &'static str {
-    tr("usage: corral context [--json]", "uso: corral context [--json]")
+    tr("usage: corral context [--json | --agent-start]", "uso: corral context [--json | --agent-start]")
 }
 
-/// `corral context [--json]`; `corral _context` is the palette's popup.
+/// `corral context [--json | --agent-start]`; `corral _context` is the palette's popup.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", usage());
         return Ok(());
     }
-    if let Some(bad) = args.iter().find(|a| a.as_str() != "--json") {
+    if let Some(bad) = args.iter().find(|a| a.as_str() != "--json" && a.as_str() != "--agent-start") {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", usage()));
+    }
+    if args.iter().any(|a| a == "--agent-start") {
+        // A hook never fails the agent's start: nothing to say prints nothing.
+        if let Some(text) = agent_start() {
+            println!("{}", hook_output(&text));
+        }
+        return Ok(());
     }
     let json = args.iter().any(|a| a == "--json");
     // From the palette there is no terminal to print to: a popup has one.
@@ -47,7 +59,27 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
 fn gather() -> Value {
     let ws = env::current_workspace();
     let panes = herdr::panes(ws.as_deref());
+    gather_from(ws, panes, in_a_pane())
+}
+
+/// Whether this runs in a herdr pane, with its workspace from the variables herdr gives
+/// its panes; elsewhere (an editor's terminal, the palette) the workspace is the one herdr
+/// has in front, which isn't the caller's.
+fn in_a_pane() -> bool {
+    env::in_herdr() && std::env::var("HERDR_WORKSPACE_ID").is_ok_and(|w| !w.is_empty())
+}
+
+/// Whether Corral's panes are open among `panes` (a workspace's): its script, consoles,
+/// variables or shell, by their labels, with or without a console running.
+fn has_layout(panes: &[Value]) -> bool {
+    panes.iter().any(|p| p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
+}
+
+/// The snapshot, from the workspace and its panes (Err: not in herdr). `layout` says
+/// whether Corral's panes are in the caller's own workspace: `own`, it runs in one of its panes.
+fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool) -> Value {
     let in_herdr = panes.is_ok();
+    let layout = own && panes.as_deref().is_ok_and(has_layout);
     let showing = panes.ok().map(|p| env::active_lang(ws.as_deref(), &p));
     let cfg = env::config();
     let python_starts = cfg.get("python_console").str().is_some() || env::which("uv").is_some();
@@ -90,11 +122,68 @@ fn gather() -> Value {
     obj(vec![
         ("corral", env!("CARGO_PKG_VERSION").into()),
         ("herdr", in_herdr.into()),
+        ("layout", layout.into()),
         ("workspace", ws.map(Value::from).unwrap_or(Value::Null)),
         ("showing", showing.map(Value::from).unwrap_or(Value::Null)),
         ("consoles", obj(consoles)),
         ("agents", obj(vec![("access", here.access.into()), ("output", here.output.into()), ("profile", here.profile.into())])),
     ])
+}
+
+/// What `--agent-start` tells the agent, or None: outside a herdr pane (its own
+/// workspace, from the variables herdr gives its panes, so an agent elsewhere never hears
+/// of the workspace herdr has in front), in a workspace without Corral's panes, or with
+/// `corral config agent_hint off`.
+fn agent_start() -> Option<String> {
+    if env::config().get("agent_hint").str() == Some("off") || !in_a_pane() {
+        return None;
+    }
+    let ws = std::env::var("HERDR_WORKSPACE_ID").ok()?;
+    let panes = herdr::panes(Some(&ws)).ok()?;
+    if !has_layout(&panes) {
+        return None;
+    }
+    Some(start_text(&gather_from(Some(ws), Ok(panes), true)))
+}
+
+/// The JSON a SessionStart hook prints to add text to the agent's context: Claude Code,
+/// Codex and Gemini CLI read the same shape.
+fn hook_output(text: &str) -> String {
+    obj(vec![("hookSpecificOutput", obj(vec![("hookEventName", "SessionStart".into()), ("additionalContext", text.into())]))]).to_json()
+}
+
+/// The lines for the agent, from the snapshot: where the user's session is, to run R,
+/// Python and SQL there with `corral eval` (the skill says how), what stays as usual and
+/// the rules. For the agent, so in English, as Corral's skill is.
+fn start_text(ctx: &Value) -> String {
+    let home = env::home().to_string_lossy().to_string();
+    let running: Vec<String> = [("r", "R"), ("python", "Python")].iter().filter_map(|&(lang, name)| {
+        let c = ctx.get("consoles").get(lang);
+        (c.get("running") == &Value::Bool(true)).then(|| {
+            let version = c.get("version").str().map(|v| format!("{name} {v}"));
+            let cwd = c.get("cwd").str().map(|d| d.replace(&home, "~"));
+            let about: Vec<String> = [version, cwd].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+            if about.is_empty() { format!("{name} console") } else { format!("{name} console ({})", about.join(", ")) }
+        })
+    }).collect();
+    let python_waits = ctx.get("consoles").get("python").get("starts_on_request") == &Value::Bool(true);
+    let session = match running.as_slice() {
+        [] => "its panes are open, with no console running yet; `corral eval` starts one".to_string(),
+        [one] if python_waits => format!("the user's {one} is running; Python's starts with the first `corral eval --lang python`"),
+        [one] => format!("the user's {one} is running"),
+        both => format!("the user's {} are running", both.join(" and ")),
+    };
+    // The rules of the console running, else of one that would start here.
+    let c = ctx.get("consoles");
+    let rules = [c.get("r"), c.get("python"), ctx.get("agents")].into_iter()
+        .find(|v| v.get("running") == &Value::Bool(true) || v.get("running").is_null())
+        .and_then(|v| v.get("profile").str()).unwrap_or("balanced");
+    format!("Corral is open in this herdr workspace: {session}. The user sees what runs there. \
+             Run R, Python and SQL in it with `corral eval`, following the corral skill (load it before the first request), \
+             not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
+             stay in their session, and Corral's audit log keeps it for them to review. \
+             The project's own pipeline commands, as its docs give them (such as `Rscript scripts/build.R`), run as usual. \
+             Your requests here follow the {rules} profile; `corral context --json` has the details.")
 }
 
 pub(crate) fn access_words(access: &str) -> &'static str {
@@ -196,5 +285,63 @@ mod tests {
             assert!(text.contains(part), "{part} missing in:\n{text}");
         }
         assert_eq!(text.lines().count(), 5, "{text}");
+    }
+
+    fn console(running: bool, profile: &str) -> Value {
+        if running {
+            obj(vec![("running", true.into()), ("version", "4.6.1".into()), ("cwd", "/data/clinic".into()), ("profile", profile.into())])
+        } else {
+            obj(vec![("running", false.into())])
+        }
+    }
+
+    #[test]
+    fn corral_panes_are_found_by_their_labels() {
+        let pane = |label: Option<&str>| match label {
+            Some(l) => obj(vec![("pane_id", "w1:p1".into()), ("label", l.into())]),
+            None => obj(vec![("pane_id", "w1:p1".into())]),
+        };
+        assert!(has_layout(&[pane(None), pane(Some("corral:vars"))]));
+        assert!(has_layout(&[pane(Some("corral:script"))]), "an editor with no console running yet is Corral's too");
+        assert!(!has_layout(&[pane(None), pane(Some("server"))]));
+        assert!(!has_layout(&[]));
+        let ctx = gather_from(Some("w1".into()), Ok(vec![pane(Some("corral:r"))]), true);
+        assert_eq!(ctx.get("layout"), &Value::Bool(true));
+        // From outside a pane, herdr's workspace in front isn't the caller's.
+        let elsewhere = gather_from(Some("w1".into()), Ok(vec![pane(Some("corral:r"))]), false);
+        assert_eq!((elsewhere.get("herdr"), elsewhere.get("layout")), (&Value::Bool(true), &Value::Bool(false)));
+        let outside = gather_from(None, Err("not in herdr".into()), false);
+        assert_eq!((outside.get("herdr"), outside.get("layout")), (&Value::Bool(false), &Value::Bool(false)));
+    }
+
+    #[test]
+    fn the_agent_is_told_where_the_session_is_and_to_use_corral_eval() {
+        let ctx = |r: Value, py: Value| obj(vec![
+            ("consoles", obj(vec![("r", r), ("python", py)])),
+            ("agents", obj(vec![("profile", "standard".into())])),
+        ]);
+        let waits = obj(vec![("running", false.into()), ("starts_on_request", true.into())]);
+        let text = start_text(&ctx(console(true, "sensitive"), waits.clone()));
+        for part in ["R console (R 4.6.1, /data/clinic)", "corral eval", "corral skill", "Rscript", "audit log",
+                     "pipeline", "sensitive profile", "corral eval --lang python", "corral context --json"] {
+            assert!(text.contains(part), "{part} missing in:\n{text}");
+        }
+        assert!(!text.contains('\n'), "one paragraph: {text}");
+        assert!(text.chars().count() < 1000, "short, it goes in every session: {} characters", text.chars().count());
+        // No console yet: corral eval starts one, and the rules are those of one starting here.
+        let none = start_text(&ctx(console(false, ""), waits));
+        assert!(none.contains("no console running yet") && none.contains("standard profile"), "{none}");
+        // Both running: both named, without the line about starting Python.
+        let mut py = console(true, "balanced");
+        py.set("version", "3.12.1".into());
+        let both = start_text(&ctx(console(true, "balanced"), py));
+        assert!(both.contains("R console (R 4.6.1") && both.contains("Python console (Python 3.12.1") && !both.contains("--lang python"), "{both}");
+    }
+
+    #[test]
+    fn the_hook_prints_what_claude_codex_and_gemini_read() {
+        let out = crate::json::parse(&hook_output("Corral is open")).unwrap();
+        assert_eq!(out.get("hookSpecificOutput").get("hookEventName").str(), Some("SessionStart"));
+        assert_eq!(out.get("hookSpecificOutput").get("additionalContext").str(), Some("Corral is open"));
     }
 }

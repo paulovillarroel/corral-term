@@ -300,6 +300,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("agent-gemini", Group::Agent, "Agent: Gemini CLI in its pane", "Agente: Gemini CLI en su panel"),
     ("agent-opencode", Group::Agent, "Agent: opencode in its pane", "Agente: opencode en su panel"),
     ("agent-none", Group::Agent, "Agent: none, a shell in its pane", "Agente: ninguno, una shell en su panel"),
+    ("hint-on", Group::Agent, "Agent: told at its start that Corral's consoles are there", "Agente: avisado al arrancar de que las consolas de Corral están ahí"),
+    ("hint-off", Group::Agent, "Agent: not told at its start, only its skill", "Agente: sin aviso al arrancar, solo su skill"),
     ("theme-dark-2026", Group::Settings, "Theme: Dark 2026 (VS Code's and Positron's)", "Tema: Dark 2026 (el de VS Code y Positron)"),
     ("theme-herdr", Group::Settings, "Theme: back to herdr's", "Tema: volver al de herdr"),
     ("language-en", Group::Settings, "Language: English", "Language: English"),
@@ -556,6 +558,16 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     let previous = crate::install::previous_version();
     mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows, previous.as_deref());
     mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
+    mark_hint(list, env::config().get("agent_hint").str() != Some("off"));
+}
+
+/// Whether agents hear at their start that Corral is open (`corral config agent_hint`, on by default).
+fn mark_hint(list: &mut [Entry], on: bool) {
+    for e in list.iter_mut() {
+        if let Some(v) = e.id.strip_prefix("herdr:hint-") {
+            e.current = if (v == "on") == on { "●" } else { "" };
+        }
+    }
 }
 
 /// Whether the script editor shows its buttons (`corral config editor_buttons`, on by default).
@@ -1576,6 +1588,19 @@ mod tests {
         };
         assert_eq!(buttons(true), pairs(&[("editor-buttons-on", "●"), ("editor-buttons-off", "")]));
         assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
+    }
+
+    #[test]
+    fn the_palette_marks_whether_agents_hear_at_their_start() {
+        let hint = |on: bool| -> Vec<(String, &'static str)> {
+            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("hint-")).map(|a| Entry {
+                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
+            }).collect();
+            mark_hint(&mut list, on);
+            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+        };
+        assert_eq!(hint(true), pairs(&[("hint-on", "●"), ("hint-off", "")]));
+        assert_eq!(hint(false), pairs(&[("hint-on", ""), ("hint-off", "●")]));
     }
 
     /// The marked entries: (id, mark).
