@@ -106,10 +106,12 @@
     <pre><code><span class="p">$ </span>brew install lazygit</code></pre>
     <p>On Linux and WSL, its release from GitHub, checked against the SHA-256 the release publishes, in <code>~/.local/bin</code> (no <code>sudo</code>). <code>V</code> is the version, the newest on <a href="https://github.com/jesseduffield/lazygit/releases">its releases page</a>; <code>A</code> is <code>x86_64</code>, or <code>arm64</code> on an ARM machine:</p>
     <pre><code><span class="p">$ </span>V=0.67.0 A=x86_64
-<span class="p">$ </span>curl -fsSLO "https://github.com/jesseduffield/lazygit/releases/download/v$V/lazygit_${V}_linux_$A.tar.gz"
-<span class="p">$ </span>curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v$V/checksums.txt" | grep "linux_$A.tar.gz" | sha256sum -c
-<span class="p">$ </span>tar -xzf "lazygit_${V}_linux_$A.tar.gz" lazygit &amp;&amp; install -m 755 lazygit ~/.local/bin/</code></pre>
-    <p>To open it with a key, give the palette's entry one (<kbd>Tab</kbd> on it, see <a href="keys.html#change">Change a shortcut</a>), or add a command of your own to herdr's configuration, <code>~/.config/herdr/config.toml</code>. This one is herdr's, so it works with Corral or without it: <kbd>ctrl+b</kbd> <kbd>alt+g</kbd> opens lazygit in the folder of the pane you are in, and the palette shows that key next to its entry. Put it outside the lines Corral marks (<code># &gt;&gt;&gt; Corral</code> to <code># &lt;&lt;&lt; Corral</code>), which an update writes again, and reload herdr's configuration with <kbd>ctrl+b</kbd> <kbd>shift+r</kbd>:</p>
+<span class="p">$ </span>curl -fsSLO "https://github.com/jesseduffield/lazygit/releases/download/v$V/lazygit_${V}_linux_$A.tar.gz" &amp;&amp;
+  curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v$V/checksums.txt" | grep "linux_$A.tar.gz" | sha256sum -c &amp;&amp;
+  tar -xzf "lazygit_${V}_linux_$A.tar.gz" lazygit &amp;&amp; install -m 755 lazygit ~/.local/bin/</code></pre>
+    <p>It installs only when the check says <code>OK</code>: with <code>FAILED</code>, nothing is extracted or installed.</p>
+    <p>To open it with a key, give the palette's entry one: <kbd>Tab</kbd> on it (see <a href="keys.html#change">Change a shortcut</a>). That key opens lazygit where the entry does, in the folder of the program in front in the pane.</p>
+    <p>herdr can also open it with a command of its own, which works with Corral or without it. Add it to herdr's config: <code>~/.config/herdr/config.toml</code>, or <code>herdr/config.toml</code> under <code>$XDG_CONFIG_HOME</code> when it is set, or the file <code>HERDR_CONFIG_PATH</code> names. Put it outside the lines Corral marks (<code># &gt;&gt;&gt; Corral</code> to <code># &lt;&lt;&lt; Corral</code>), which an update writes again, and reload herdr's configuration with <kbd>ctrl+b</kbd> <kbd>shift+r</kbd>. <kbd>ctrl+b</kbd> <kbd>alt+g</kbd> then opens lazygit in the folder herdr gives it, <code>HERDR_ACTIVE_PANE_CWD</code>, and the palette shows that key next to its entry. That folder can lag behind: herdr follows the pane's own shell, so after <code>setwd()</code> in R, or a <code>cd</code> in a shell started inside the pane's, it may still be the earlier one, while the palette's entry opens in the new one.</p>
     <pre><code>[[keys.command]]
 key = "prefix+alt+g"
 type = "popup"
