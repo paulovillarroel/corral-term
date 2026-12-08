@@ -3112,15 +3112,9 @@ fn lazygit_opens_in_the_folder_of_the_pane_you_are_in() {
     }
 }
 
-/// The buttons in the script editor's status bar do what their keys do: a click on
-/// "▸ Run", where herdr draws it, sends the line under the cursor to the console.
-#[test]
-#[ignore]
-fn a_click_on_the_editors_run_button_runs_the_line() {
-    let live = Live::start_full("editorbuttons", &[], |proj| {
-        std::fs::write(proj.join("draft.R"), "answer <- 41 + 1\n").unwrap();
-    });
-    // Corral's editor configuration and plugin, as an install leaves them.
+/// Fresh in a pane of its own below the console, the whole width, with Corral's
+/// configuration and plugin as an install leaves them, showing `file` from the project.
+fn editor_pane(live: &Live, file: &str) -> String {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
     std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
@@ -3128,23 +3122,78 @@ fn a_click_on_the_editors_run_button_runs_the_line() {
     let run = live.dir.join("run");
     std::fs::create_dir_all(&run).unwrap();
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    // Below the console, the whole width: the status bar has room for the buttons.
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let script = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "rename", &script, "corral:script"]);
     live.run("herdr", &["pane", "run", &script,
-        &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en draft.R", run.display(), fresh_under_test())]);
-    live.wait_screen(&script, &["answer <- 41 + 1", "▸ Run", "▸▸ File"]);
-    // The button's row and column on the pane's screen; a document's chunk button isn't there.
+        &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en {file}", run.display(), fresh_under_test())]);
+    script
+}
+
+/// A left click on the pane's screen, 1-based, as the terminal reports it (SGR): pressed and released.
+fn click(live: &Live, pane: &str, col: usize, row: usize) {
+    live.run("herdr", &["pane", "send-text", pane, &format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")]);
+}
+
+/// Where `text` shows on the pane's screen, 1-based, its `nth` time from the top, plus `dx` cells.
+fn on_screen(screen: &str, text: &str, nth: usize, dx: usize) -> (usize, usize) {
+    screen.lines().enumerate()
+        .filter_map(|(y, l)| l.find(text).map(|x| (l[..x].chars().count() + 1 + dx, y + 1)))
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{text:?} isn't on the screen ({nth}):\n{screen}"))
+}
+
+/// The buttons in the script editor's status bar do what their keys do: a click on ▷,
+/// where herdr draws it, sends the line under the cursor to the console. A script has no
+/// chunk buttons.
+#[test]
+#[ignore]
+fn a_click_on_the_editors_run_button_runs_the_line() {
+    let live = Live::start_full("editorbuttons", &[], |proj| {
+        std::fs::write(proj.join("draft.R"), "answer <- 41 + 1\n").unwrap();
+    });
+    let script = editor_pane(&live, "draft.R");
+    // In a pane this narrow the status bar keeps ▷ and ▷▷; ≡ Corral needs more room.
+    live.wait_screen(&script, &["answer <- 41 + 1", "▷▷"]);
     let screen = live.screen(&script);
-    assert!(!screen.contains("▸ Chunk"), "{screen}");
-    let (row, col) = screen.lines().enumerate()
-        .find_map(|(y, l)| l.find("▸ Run").map(|x| (y + 1, l[..x].chars().count() + 2)))
-        .unwrap_or_else(|| panic!("no button on:\n{screen}"));
+    assert!(!screen.contains("Run Cell"), "{screen}");
+    // The status bar is the pane's last row; ▷ is its first button.
+    let bar = screen.lines().count() - 1;
+    let (col, row) = on_screen(&screen, "▷", 0, 0);
+    assert_eq!(row, bar + 1, "▷ isn't in the status bar:\n{screen}");
     assert!(live.eval(&["cat(exists('answer'))"]).1.contains("FALSE"), "nothing ran the line before the click");
-    // A left click there, as the terminal reports it (SGR): pressed and released.
-    live.run("herdr", &["pane", "send-text", &script, &format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")]);
+    click(&live, &script, col, row);
     wait_for(Duration::from_secs(30), "answer, from the line the button sent", || live.eval(&["cat(exists('answer') && answer == 42)"]).1.contains("TRUE"));
+}
+
+/// In a document, each chunk's opening line has "▷ Run Cell │ Run Above", as VS Code
+/// shows them: Run Above runs the chunks above it, Run Cell that chunk. A chunk Corral's
+/// consoles don't run ({dot}) has none.
+#[test]
+#[ignore]
+fn a_click_on_run_cell_or_run_above_runs_those_chunks() {
+    let live = Live::start_full("chunkbuttons", &[], |proj| {
+        std::fs::write(proj.join("report.qmd"), concat!(
+            // Short, for the test's small pane; accents before the chunks, which Fresh counts in bytes.
+            "Canción, año.\n```{r}\nfirst <- 1\n```\n",
+            "```{r}\nsecond <- first + 1\n```\n",
+            "```{dot}\ndigraph { a -> b }\n```\n",
+        )).unwrap();
+    });
+    let script = editor_pane(&live, "report.qmd");
+    live.wait_screen(&script, &["second <- first + 1", "Run Above"]);
+    let screen = live.screen(&script);
+    assert_eq!(screen.matches("Run Cell").count(), 2, "one for each chunk in R:\n{screen}");
+    let r = |code: &str| live.eval(&[code]).1;
+    // Run Above on the second chunk: the first one runs, not the second.
+    let (col, row) = on_screen(&screen, "Run Above", 1, 2);
+    click(&live, &script, col, row);
+    wait_for(Duration::from_secs(30), "first, from the chunk above", || r("cat(exists('first'))").contains("TRUE"));
+    assert!(r("cat(exists('second'))").contains("FALSE"), "Run Above ran its own chunk too");
+    // Run Cell on the second chunk: that one.
+    let (col, row) = on_screen(&live.screen(&script), "Run Cell", 1, 2);
+    click(&live, &script, col, row);
+    wait_for(Duration::from_secs(30), "second, from its chunk", || r("cat(exists('second') && second == 2)").contains("TRUE"));
 }
 
 /// Enter on a key the palette describes presses it in its pane, with the focus there:
