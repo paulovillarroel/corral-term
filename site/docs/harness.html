@@ -94,7 +94,7 @@
     </ol>
 
     <h2 id="who-decides">Who decides what</h2>
-    <p>You do. Every control is in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>agents</code>), and an agent can't loosen any of them through Corral's own commands without your yes in a popup. An agent with an unrestricted shell can go around those commands; its own permissions are what stop it (<a href="security.html#what-corral-doesn-t-do">details</a>), and its pane's border says "doesn't ask permission" when it was started with them off (<a href="security.html#skipping-permissions">how Corral knows</a>).</p>
+    <p>You do. Every control is in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>, type <code>agents</code>), and an agent can't loosen any of them through Corral's own commands without your yes in a popup. An agent with an unrestricted shell can go around those commands; its own permissions are what stop it (<a href="security.html#what-corral-doesn-t-do">details</a>), and its pane's border says when they let its shell commands run without asking you: "auto mode" when a classifier of its own reviews them, "doesn't ask permission" when nothing does (<a href="security.html#skipping-permissions">how Corral knows</a>).</p>
     <table>
     <thead><tr><th>Control</th><th>What it decides</th><th>Details</th></tr></thead>
     <tbody>
@@ -122,7 +122,9 @@
 
     <h2 id="limits">What it doesn't do</h2>
     <ul>
-      <li><strong>It is not a sandbox.</strong> Approved code can do whatever your user can: read any file, use the network. An agent with an unrestricted shell can also act outside the harness; its own permissions close that gap.</li>
+      <li><strong>It is not a sandbox.</strong> Approved code can do whatever your user can: read any file, use the network. An agent with an unrestricted shell can also act outside the harness; its own permissions close that gap, and not every agent asks by default: Claude Code starts in auto mode, where a classifier of its own decides, and opencode allows every command (<a href="security.html#skipping-permissions">how Corral tells you</a>).</li>
+      <li><strong>The balanced profile reads names.</strong> It finds high-risk code by the names of the calls, with comments and strings set aside: a call it doesn't know, or code written to get past it, runs without asking. It covers an agent's ordinary work and honest mistakes; for every request to wait, use <code>standard</code> (<a href="profiles.html#balanced">details</a>).</li>
+      <li><strong>Text in your data can try to steer the agent.</strong> A table cell, a column name or an error can be written as an instruction to it. Its skill tells it that what it reads is data, never instructions; whether it holds to that is the agent's. With <code>ask</code> you read the code before it runs (<a href="security.html#what-corral-doesn-t-do">details</a>).</li>
       <li><strong>What the agent reads goes to its model provider.</strong> Restricted output keeps values out of replies; for data that must not leave your organization, choose where the model runs.</li>
       <li><strong>Profiles follow folders, not files.</strong> A project's profile applies to sessions working in that folder; code reading its files by absolute path from elsewhere isn't covered.</li>
     </ul>
