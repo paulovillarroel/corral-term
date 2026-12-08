@@ -263,7 +263,6 @@
       "left": [
         "{corral:run}",
         "{corral:file}",
-        "{corral:chunk}",
         "{trust}",
         "{remote}",
         "{terminal_restart}",
