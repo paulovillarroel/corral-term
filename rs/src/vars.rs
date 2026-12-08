@@ -169,10 +169,10 @@ struct Viewer {
     bordered: bool,
     /// The script pane's border, with the git branch, as herdr took it from this pane.
     script_border: Border,
-    /// The agent in the agent pane and what its border says about its own shell
+    /// The agent pane, its agent and what its border says about the agent's own shell
     /// commands, when it runs them without asking you (herdr::agent_permissions); what that
     /// was looked up for (the pane, the agent and its session there) and when.
-    own: Option<(&'static str, String)>,
+    own: Option<(String, &'static str, String)>,
     own_for: String,
     own_at: Instant,
 }
@@ -558,8 +558,11 @@ impl Viewer {
         let key = found.map(|p| format!("{} {} {}", herdr::pane_id(p), p.get("agent").str().unwrap_or(""),
                                          p.get("agent_session").get("value").str().unwrap_or(""))).unwrap_or_default();
         if key != self.own_for || self.own_at.elapsed() >= Duration::from_secs(10) {
-            self.own = found.and_then(|p| herdr::agent_permissions(herdr::pane_id(p)))
-                .and_then(|a| a.border_word().map(|w| (a.agent, w)));
+            self.own = found.and_then(|p| {
+                let pane = herdr::pane_id(p);
+                let a = herdr::agent_permissions(pane)?;
+                a.border_word().map(|w| (pane.to_string(), a.agent, w))
+            });
             self.own_for = key;
             self.own_at = Instant::now();
         }
@@ -581,7 +584,9 @@ impl Viewer {
         let pane = agent_pane_of(env::current_workspace().as_deref())?;
         let agent = self.panes.iter().find(|p| herdr::pane_id(p) == pane)?.get("agent").str().map(String::from);
         let folder = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = border_title(agent.as_deref(), self.own.as_ref().map(|(a, w)| (*a, w.as_str())), self.profile, &self.meta, &folder);
+        // Only what was looked up for this pane: the layout may have changed in between.
+        let own = self.own.as_ref().filter(|(at, _, _)| *at == pane).map(|(_, a, w)| (*a, w.as_str()));
+        let text = border_title(agent.as_deref(), own, self.profile, &self.meta, &folder);
         Some((pane, text))
     }
 
