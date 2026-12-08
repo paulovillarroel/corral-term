@@ -103,15 +103,39 @@ impl Place<'_> {
         self.env.iter().rev().find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=')).filter(|v| !v.is_empty())
     }
 
-    /// A file's name for people, under ~ when it is in the home folder, and its text, when
-    /// it is there and can be read.
-    fn read(&self, path: &Path) -> (String, Option<String>) {
+    /// A file's name for people, under ~ when it is in the home folder, and its text (Text).
+    fn read(&self, path: &Path) -> (String, Text) {
         let shown = match path.strip_prefix(self.home) {
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => path.display().to_string(),
         };
-        (shown, std::fs::read_to_string(path).ok())
+        (shown, text(path))
     }
+}
+
+/// A settings file: its text; None when it isn't there, or Corral may not open it, as for
+/// the agent; Err when it is there but isn't a file Corral reads whole (a device, a pipe,
+/// a folder, over a megabyte, not text), so Corral can't tell what it says.
+type Text = Result<Option<String>, ()>;
+
+/// The largest settings file Corral reads.
+const LARGEST: u64 = 1 << 20;
+
+/// A settings file, read only when it is a regular file of at most LARGEST bytes, what
+/// it links to included: a project's settings can be a link (git keeps them) to a device
+/// or a pipe, which would never end or never answer, and Corral reads them each time you
+/// ask for the context, run doctor or the agent's border is refreshed.
+fn text(path: &Path) -> Text {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else { return Ok(None) };
+    if !meta.is_file() || meta.len() > LARGEST {
+        return Err(());
+    }
+    let Ok(f) = std::fs::File::open(path) else { return Ok(None) };
+    // At most one byte past the limit, also if the file grew since its size was read.
+    let mut text = String::new();
+    f.take(LARGEST + 1).read_to_string(&mut text).map_err(|_| ())?;
+    if text.len() as u64 > LARGEST { Err(()) } else { Ok(Some(text)) }
 }
 
 /// An interpreter's options that take their value as the next argument, so that argument
@@ -218,7 +242,7 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
         _ => Shell::Unknown,
     };
     // Each file, highest first: its name, whether it is the project's, and its text.
-    let mut files: Vec<(String, bool, Option<String>)> = Vec::new();
+    let mut files: Vec<(String, bool, Text)> = Vec::new();
     let managed = claude_managed(place.root);
     // The drop-in folder is merged in alphabetical order over managed-settings.json, the
     // last one counting: highest first, it is read backwards.
@@ -234,7 +258,7 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
         if settings.trim_start().starts_with('{') {
             // Named, not quoted: settings given inline may hold keys (`env`), and the name
             // goes into `corral context`, which any agent in the workspace reads.
-            files.push(("--settings {…}".into(), false, Some(settings)));
+            files.push(("--settings {…}".into(), false, Ok(Some(settings))));
         } else {
             let path = place.cwd.map(|c| c.join(&settings)).unwrap_or_else(|| PathBuf::from(&settings));
             let (name, text) = place.read(&path);
@@ -254,7 +278,11 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
     let mut mode = value(opts, "--permission-mode", None);
     let mut every_bash = None;
     for (name, project, text) in files {
-        let Some(text) = text else { continue };
+        let text = match text {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(()) => return Permissions::new("claude", Shell::Unknown, "", name),
+        };
         let Ok(v) = json::parse(&text) else { return Permissions::new("claude", Shell::Unknown, "", name) };
         let perms = v.get("permissions");
         if mode.is_none() {
@@ -306,15 +334,19 @@ fn opencode(place: &Place) -> Permissions {
     let project = project_dirs(place.cwd);
     paths.extend(project.iter().flat_map(|d| both(d)));
     paths.extend(project.iter().flat_map(|d| both(&d.join(".opencode"))));
-    let mut layers: Vec<(String, Option<String>)> = paths.iter().map(|f| place.read(f)).collect();
+    let mut layers: Vec<(String, Text)> = paths.iter().map(|f| place.read(f)).collect();
     if let Some(text) = place.var("OPENCODE_CONFIG_CONTENT") {
-        layers.push(("OPENCODE_CONFIG_CONTENT".into(), Some(text.to_string())));
+        layers.push(("OPENCODE_CONFIG_CONTENT".into(), Ok(Some(text.to_string()))));
     }
     layers.extend(both(&place.root.join("etc/opencode")).iter().map(|f| place.read(f)));
 
     let (mut action, mut from) = ("allow".to_string(), "default".to_string());
     for (name, text) in layers {
-        let Some(text) = text else { continue };
+        let text = match text {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(()) => return p(Shell::Unknown, "", name),
+        };
         let Ok(v) = json::parse_jsonc(&text) else { return p(Shell::Unknown, "", name) };
         for scope in [&v, v.get("agent").get("build")] {
             if let Some(a) = shell_rule(scope) {
@@ -323,6 +355,7 @@ fn opencode(place: &Place) -> Permissions {
         }
     }
     let (cli, text) = place.read(&config.join("cli.json"));
+    let Ok(text) = text else { return p(Shell::Unknown, "", cli) };
     if text.and_then(|t| json::parse_jsonc(&t).ok()).is_some_and(|v| v.get("session").get("permissions").str() == Some("autoaccept")) {
         return p(Shell::Skips, "autoaccept", cli);
     }
@@ -558,6 +591,39 @@ mod tests {
         write(&global, "{ \"permission\": ");
         assert_eq!(state(&dir, "opencode", &[]), st(Shell::Unknown, "", "~/.config/opencode/opencode.json"));
         assert_eq!(state(&dir, "opencode", &[r#"OPENCODE_PERMISSION={"bash":"ask"}"#]), st(Shell::Unknown, "", "OPENCODE_PERMISSION"));
+    }
+
+    /// A settings file that isn't a regular file of a megabyte at most, what it links to
+    /// included, isn't read: one that never ends or never answers would hold up the
+    /// context, doctor and the border. Corral can't tell then; a link to a file is read.
+    #[test]
+    fn only_small_regular_settings_files_are_read() {
+        let dir = folder("files");
+        let (claude, opencode) = (dir.join("home/proj/.claude/settings.json"), dir.join("home/proj/opencode.json"));
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        let unknown = |line: &str, file: &str| assert_eq!(state(&dir, line, &[]), st(Shell::Unknown, "", file), "{line}: {file}");
+        std::os::unix::fs::symlink("/dev/zero", &claude).unwrap();
+        unknown("claude", "~/proj/.claude/settings.json");
+        std::fs::remove_file(&claude).unwrap();
+        let fifo = |path: &Path| {
+            let made = std::process::Command::new("mkfifo").arg(path).status();
+            assert!(made.is_ok_and(|s| s.success()), "mkfifo");
+        };
+        fifo(&claude);
+        unknown("claude", "~/proj/.claude/settings.json");
+        std::fs::remove_file(&claude).unwrap();
+        write(&claude, &format!(r#"{{"permissions": {{"defaultMode": "plan"}}, "x": "{}"}}"#, " ".repeat(LARGEST as usize)));
+        unknown("claude", "~/proj/.claude/settings.json");
+        write(&dir.join("home/real.json"), r#"{"permissions": {"defaultMode": "plan"}}"#);
+        std::fs::remove_file(&claude).unwrap();
+        std::os::unix::fs::symlink(dir.join("home/real.json"), &claude).unwrap();
+        assert_eq!(state(&dir, "claude", &[]), st(Shell::Asks, "plan", "~/proj/.claude/settings.json"));
+        fifo(&opencode);
+        unknown("opencode", "~/proj/opencode.json");
+        std::fs::remove_file(&opencode).unwrap();
+        std::fs::create_dir_all(dir.join("home/.config/opencode")).unwrap();
+        fifo(&dir.join("home/.config/opencode/cli.json"));
+        unknown("opencode", "~/.config/opencode/cli.json");
     }
 
     /// The border names the mode only when the agent runs its shell commands unasked.
