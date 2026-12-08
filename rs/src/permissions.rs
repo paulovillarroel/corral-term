@@ -313,8 +313,8 @@ fn claude_managed(root: &Path) -> PathBuf {
 /// opencode's permission for shell commands as a whole, by its layers of settings, lowest
 /// first, the last one that says counting: yours (under XDG_CONFIG_HOME), OPENCODE_CONFIG,
 /// the project's from its git folder down to where it runs (opencode.json, then the
-/// .opencode folders), OPENCODE_CONFIG_CONTENT, and an organization's (/etc/opencode). In
-/// each, at the top and for its default agent (build): `permission`, opencode 1's (one
+/// .opencode folders), OPENCODE_CONFIG_CONTENT, and an organization's (/etc/opencode). At
+/// the top of each, then for its default agent (build) in each: `permission`, opencode 1's (one
 /// action for every tool, or bash's, whose `*` pattern is the one for every command), and
 /// `permissions`, opencode 2's (rules for `shell`, the last that matches counting). With
 /// nothing set, allow, its default; `autoaccept` in its cli.json (opencode 2) also accepts
@@ -340,7 +340,7 @@ fn opencode(place: &Place) -> Permissions {
     }
     layers.extend(both(&place.root.join("etc/opencode")).iter().map(|f| place.read(f)));
 
-    let (mut action, mut from) = ("allow".to_string(), "default".to_string());
+    let mut parsed = Vec::new();
     for (name, text) in layers {
         let text = match text {
             Ok(Some(text)) => text,
@@ -348,7 +348,14 @@ fn opencode(place: &Place) -> Permissions {
             Err(()) => return p(Shell::Unknown, "", name),
         };
         let Ok(v) = json::parse_jsonc(&text) else { return p(Shell::Unknown, "", name) };
-        for scope in [&v, v.get("agent").get("build")] {
+        parsed.push((name, v));
+    }
+    // opencode merges the layers, then puts the agent's own rules after the ones at the
+    // top: build's, from any layer, come after the top's, from every layer.
+    let (mut action, mut from) = ("allow".to_string(), "default".to_string());
+    for build in [false, true] {
+        for (name, v) in &parsed {
+            let scope = if build { v.get("agent").get("build") } else { v };
             if let Some(a) = shell_rule(scope) {
                 (action, from) = (a.to_string(), name.clone());
             }
@@ -565,6 +572,17 @@ mod tests {
         assert_eq!(state(&dir, "opencode", &[]).unwrap().0, Shell::Asks);
         write(&global, r#"{"agent": {"build": {"permission": {"bash": "deny"}}}}"#);
         assert_eq!(state(&dir, "opencode", &[]).unwrap().1, "deny");
+        // build's rules, from any layer, come after the top's from every layer, as
+        // `opencode debug agent build` (1.18.32) shows them.
+        std::fs::create_dir_all(dir.join("home/proj/.git")).unwrap();
+        write(&global, r#"{"agent": {"build": {"permission": {"bash": "allow"}}}}"#);
+        write(&dir.join("home/proj/opencode.json"), r#"{"permission": {"bash": "ask"}}"#);
+        assert_eq!(state(&dir, "opencode", &[]), st(Shell::Skips, "allow", "~/.config/opencode/opencode.json"));
+        write(&global, r#"{"permission": {"bash": "allow"}}"#);
+        write(&dir.join("home/proj/opencode.json"), r#"{"agent": {"build": {"permission": {"bash": "ask"}}}}"#);
+        assert_eq!(state(&dir, "opencode", &[]), st(Shell::Asks, "ask", "~/proj/opencode.json"));
+        std::fs::remove_file(dir.join("home/proj/opencode.json")).unwrap();
+        std::fs::remove_dir_all(dir.join("home/proj/.git")).unwrap();
         // A project's settings, JSONC included, over yours; the git folder's, then the folder's own.
         std::fs::create_dir_all(dir.join("home/.git")).unwrap();
         write(&global, r#"{"permission": {"bash": "ask"}}"#);
