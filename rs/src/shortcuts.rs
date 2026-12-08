@@ -369,6 +369,22 @@ fn fresh_key(kb: &Value) -> String {
     parts.join("+")
 }
 
+/// An editor action as the palette lists it: with the button that does the same, while
+/// the editor shows its buttons (`corral config editor_buttons`), so a search for the
+/// button's name finds its key too.
+fn palette_editor_desc(action: &str, buttons: bool) -> String {
+    if !buttons {
+        return editor_desc(action);
+    }
+    match action {
+        "corral_run_line" => tr("Run the line or the selection (or ▷, in the status bar)", "Ejecutar la línea o la selección (o ▷, en la barra de estado)"),
+        "corral_run_file" => tr("Run the whole file; in a document, every chunk (or ▷▷)", "Ejecutar el archivo completo; en un documento, todos los chunks (o ▷▷)"),
+        "corral_run_chunk" => tr("Run the chunk (Quarto, R Markdown; or ▷ Run Cell)", "Ejecutar el chunk (Quarto, R Markdown; o ▷ Ejecutar chunk)"),
+        "corral_run_above" => tr("Run the chunks above (Quarto, R Markdown; or Run Above)", "Ejecutar los chunks de arriba (Quarto, R Markdown; o Ejecutar arriba)"),
+        _ => return editor_desc(action),
+    }.to_string()
+}
+
 fn editor_desc(action: &str) -> String {
     match action {
         "corral_save" => tr("Save (a draft asks where)", "Guardar (el borrador pregunta dónde)"),
@@ -686,8 +702,10 @@ pub fn entries() -> Vec<Entry> {
             None => editor_actions.push((action.to_string(), vec![fresh_key(kb)])),
         }
     }
+    let buttons = env::config().get("editor_buttons").str() != Some("off");
     for (action, keys) in editor_actions {
-        list.push(Entry { group: Group::Editor, keys, desc: categorized("Editor", &editor_desc(&action)), id: format!("editor:{action}"), run: None, current: "" });
+        let desc = palette_editor_desc(&action, buttons);
+        list.push(Entry { group: Group::Editor, keys, desc: categorized("Editor", &desc), id: format!("editor:{action}"), run: None, current: "" });
     }
     list.extend(fixed(Group::Editor, "editor-fixed", ("Editor", "Editor"), &[
         ("Command palette (all its actions)", "Paleta de comandos (todas sus acciones)", &["ctrl+p"]),
@@ -1531,6 +1549,19 @@ mod tests {
         let list = updates(Some("0.3.9"));
         let back = list.iter().find(|(id, _)| id == "update-previous").expect("the entry shows");
         assert!(back.1.contains("0.3.9"), "{back:?}");
+    }
+
+    #[test]
+    fn the_editors_keys_name_their_buttons_while_it_shows_them() {
+        assert!(palette_editor_desc("corral_run_chunk", true).contains("Run Cell"));
+        assert!(palette_editor_desc("corral_run_above", true).contains("Run Above"));
+        assert!(palette_editor_desc("corral_run_file", true).starts_with("Run the whole file"), "the palette's live test searches it");
+        assert!(palette_editor_desc("corral_run_line", true).contains('▷'));
+        // Without buttons, the actions as they were; actions with no button, the same either way.
+        for a in ["corral_run_line", "corral_run_file", "corral_run_chunk", "corral_run_above"] {
+            assert_eq!(palette_editor_desc(a, false), editor_desc(a));
+        }
+        assert_eq!(palette_editor_desc("corral_save", true), editor_desc("corral_save"));
     }
 
     #[test]
