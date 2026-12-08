@@ -76,6 +76,13 @@ title = "Corral: open the HTML in the editor in the browser"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "open", "--html"]
 
+# lazygit, when you installed it (Corral doesn't bring it), in a popup in the folder of the pane you are in.
+[[actions]]
+id = "lazygit"
+title = "Corral: lazygit, in the folder of the pane you are in"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "lazygit"]
+
 [[actions]]
 id = "send"
 title = "Corral: send the selection to the console (R or Python)"
@@ -650,6 +657,15 @@ placement = "popup"
 width = "95%"
 height = "90%"
 command = ["../rs/target/release/corral", "_table"]
+
+# `corral lazygit` opens this one with CORRAL_LAZYGIT_DIR set; it closes with lazygit.
+[[panes]]
+id = "lazygit"
+title = "lazygit"
+placement = "popup"
+width = "90%"
+height = "90%"
+command = ["../rs/target/release/corral", "_lazygit"]
 
 # Ctrl+click on local URLs (`quarto preview`, httpgd, Shiny) opens them in the browser.
 [[link_handlers]]

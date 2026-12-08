@@ -15,6 +15,7 @@ mod eval;
 mod herdr;
 mod install;
 mod json;
+mod lazygit;
 mod layout;
 mod lsp;
 mod mirador;
@@ -55,6 +56,7 @@ Workspace
   console      marks a pane as the R or Python console (ctrl+b m)
   versions     the R version (rig) or Python version (uv) the consoles run
   keys         the shortcut palette (ctrl+b space); --list, --json, --change
+  lazygit      lazygit, if you installed it, in the folder of the pane you are in
 
 Code and data
   send         sends code to the console (Ctrl+R, F5, ctrl+b enter)
@@ -95,6 +97,7 @@ Espacio de trabajo
   console      marca un panel como consola de R o Python (ctrl+b m)
   versions     la versión de R (rig) o de Python (uv) de las consolas
   keys         la paleta de atajos (ctrl+b space); --list, --json, --change
+  lazygit      lazygit, si lo instalaste, en la carpeta del panel donde estás
 
 Código y datos
   send         envía código a la consola (Ctrl+R, F5, ctrl+b enter)
@@ -197,6 +200,8 @@ fn main() {
         Some("_news") => news::popup(),
         Some("_news-due") => news::run_due(rest),
         Some("_problem") => problem::popup(),
+        Some("lazygit") => lazygit::run(rest),
+        Some("_lazygit") => lazygit::popup(),
         Some("config") => theme::cmd_config(rest),
         Some("--version" | "-V") => {
             println!("corral {} ({})", env!("CARGO_PKG_VERSION"), env::repo().display());
