@@ -1083,34 +1083,80 @@ registerHandler("corral_shortcuts", async function () {
   }
 });
 
-// Buttons in the status bar, for whoever reaches for the mouse: each one does what its
-// key does. config.json places them ({corral:run}, {corral:file}, {corral:chunk},
-// {corral:keys}); a file Corral doesn't run shows none, and only a document shows the chunk.
-// `corral config editor_buttons off` hides them all.
+// Buttons, for whoever reaches for the mouse, as VS Code draws them: icons in the status
+// bar (config.json places them: {corral:run} ▷ runs the line, {corral:file} ▷▷ the file
+// or every chunk, {corral:keys} ≡ Corral opens Corral's palette), and on the opening line
+// of each chunk of a document "▷ Run Cell │ Run Above". Each one does what its key does.
+// A file Corral doesn't run shows none; `corral config editor_buttons off` hides them all.
 const BUTTONS: [string, string, string][] = [
   ["run", "corral_run_line", tr("Corral: run line or selection", "Corral: ejecutar línea o selección")],
   ["file", "corral_run_file", tr("Corral: run file", "Corral: ejecutar archivo")],
-  ["chunk", "corral_run_chunk", tr("Corral: run chunk", "Corral: ejecutar chunk")],
   ["keys", "corral_shortcuts", tr("Corral: shortcuts and actions", "Corral: atajos y acciones")],
 ];
 for (const [name, , title] of BUTTONS) editor.registerStatusBarElement(name, title);
 
-function buttonLabels(path: string): Record<string, string> {
-  const doc = isDocument(path);
-  if ((!doc && !langOf(path)) || setting("editor_buttons") === "off") return { run: "", file: "", chunk: "", keys: "" };
-  return {
-    run: tr("▸ Run", "▸ Ejecutar"),
-    file: doc ? tr("▸▸ All chunks", "▸▸ Todos") : tr("▸▸ File", "▸▸ Archivo"),
-    chunk: doc ? "▸ Chunk" : "",
-    keys: "Corral",
-  };
+function buttonsShown(path: string): boolean {
+  return (isDocument(path) || langOf(path) !== null) && setting("editor_buttons") !== "off";
 }
 
-registerHandler("corral_buttons", function (args?: { buffer_id: number }) {
+function buttonLabels(path: string): Record<string, string> {
+  if (!buttonsShown(path)) return { run: "", file: "", keys: "" };
+  return { run: "▷", file: "▷▷", keys: "≡ Corral" };
+}
+
+// The chunk buttons, drawn after the opening line ("```{r}"): their text, and where each
+// button starts and ends in it. Every character in it takes one cell (▷ and │ too).
+function lens(): { text: string; run: [number, number]; above: [number, number] } {
+  const run = tr("▷ Run Cell", "▷ Ejecutar chunk");
+  const above = tr("Run Above", "Ejecutar arriba");
+  const text = "  " + run + "  │  " + above;
+  const r = 2;
+  const a = r + run.length + 5;
+  return { text, run: [r, r + run.length], above: [a, a + above.length] };
+}
+
+// The chunks whose opening line has the buttons, by buffer: the line and its text.
+const lensLines: Record<number, Record<number, string>> = {};
+
+// A string's length in UTF-8 bytes: Fresh places text by byte.
+function utf8(s: string): number {
+  let n = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0) || 0;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+async function drawLens(id: number): Promise<void> {
+  editor.removeVirtualTextsByPrefix(id, "corral-lens-");
+  delete lensLines[id];
+  const path = editor.getBufferPath(id) || "";
+  if (!isDocument(path) || !buttonsShown(path)) return;
+  const lines = (await editor.getBufferText(id)).split("\n");
+  const text = lens().text;
+  const shown: Record<number, string> = {};
+  let byte = 0;
+  const starts: number[] = [];
+  for (const l of lines) {
+    starts.push(byte);
+    byte += utf8(l) + 1;
+  }
+  for (const c of chunksOf(lines)) {
+    if (!CHUNK_LANG[c.engine]) continue;
+    const at = starts[c.open] + utf8(lines[c.open]);
+    editor.addVirtualTextStyled(id, "corral-lens-" + c.open, at, text, { fg: "editor.line_number_fg" }, true);
+    shown[c.open] = lines[c.open];
+  }
+  lensLines[id] = shown;
+}
+
+registerHandler("corral_buttons", async function (args?: { buffer_id: number }) {
   try {
     const id = args && typeof args.buffer_id === "number" ? args.buffer_id : editor.getActiveBufferId();
     const labels = buttonLabels(editor.getBufferPath(id) || "");
     for (const [name] of BUTTONS) editor.setStatusBarValue(id, name, labels[name]);
+    await drawLens(id);
   } catch (e) {
     // The buttons are a convenience; the keys still work.
   }
@@ -1120,6 +1166,15 @@ editor.on("after_file_open", "corral_buttons");
 editor.on("after_file_save", "corral_buttons");  // a draft saved as .qmd becomes a document
 editor.on("ready", "corral_buttons");
 editor.setTimeout(800, "corral_buttons");  // the file Fresh opened at start
+
+// An edit can open, close or move a chunk: its buttons follow, once typing pauses.
+let lensTimer = -1;
+registerHandler("corral_lens_edited", function (args: { buffer_id: number }) {
+  if (!lensLines[args.buffer_id] && !isDocument(editor.getBufferPath(args.buffer_id) || "")) return;
+  if (lensTimer >= 0) editor.clearInterval(lensTimer);
+  lensTimer = editor.setTimeout(300, "corral_buttons");
+});
+editor.on("buffer_modified", "corral_lens_edited");
 
 // Turned on or off from the palette while the editor is open: shown or hidden right away.
 let buttonsWatch = -1;
@@ -1138,6 +1193,55 @@ registerHandler("corral_button_clicked", async function (args: { plugin_name: st
   if (typeof run === "function") await run();
 });
 editor.on("status_bar_token_clicked", "corral_button_clicked");
+
+// Where a line's text starts on screen: after the gutter, which is a column for marks,
+// the line numbers (two digits at least) and a space, or " │ " when the theme draws the
+// separator (Corral's doesn't). Without line numbers, only the column for marks.
+function textStart(contentX: number, lineCount: number): number {
+  const cfg: any = editor.getConfig();
+  if (cfg && cfg.editor && cfg.editor.line_numbers === false) return contentX + 1;
+  let separator = true;
+  try {
+    const name = String((cfg && cfg.theme) || "").replace(/\.json$/, "");
+    const theme: any = name ? editor.getThemeData(name) : null;
+    if (theme && theme.chrome && theme.chrome.gutter_separator === false) separator = false;
+  } catch (e) {
+    // Fresh's own themes draw it.
+  }
+  return contentX + 1 + Math.max(2, String(lineCount).length) + (separator ? 3 : 1);
+}
+
+// A click after a chunk's opening line: on "Run Cell" it runs that chunk, on "Run Above"
+// the chunks above it, as F6 and F7 do there. The cursor goes to the chunk first.
+registerHandler("corral_lens_clicked", async function (a: {
+  column: number; button: string; content_x: number; buffer_id: number | null; buffer_row: number | null; buffer_col: number | null;
+}) {
+  try {
+    if (a.button !== "left" || a.buffer_id === null || a.buffer_row === null || a.buffer_col === null) return;
+    const line = (lensLines[a.buffer_id] || {})[a.buffer_row];
+    if (line === undefined || a.buffer_col < utf8(line)) return;
+    const lines = (await editor.getBufferText(a.buffer_id)).split("\n");
+    if (lines[a.buffer_row] !== line || a.buffer_id !== editor.getActiveBufferId()) return;  // edited since drawn
+    // Fresh puts a space before inline text; the lens starts after it.
+    const start = textStart(a.content_x, lines.length) + [...line].length + 1;
+    const l = lens();
+    // In a pane too narrow for the whole line, the lens wraps to the next row, where
+    // columns no longer say which button is which: such a click runs nothing.
+    const view = editor.getViewport();
+    if (!view || start + l.text.length >= a.content_x + view.width) return;
+    const x = a.column - start;
+    const on = (r: [number, number]) => r[0] <= x && x < r[1];
+    const handler = on(l.run) ? "corral_run_chunk" : on(l.above) ? "corral_run_above" : null;
+    if (!handler) return;
+    const pos = await editor.getLineStartPosition(a.buffer_row);
+    if (pos !== null) editor.setBufferCursor(a.buffer_id, pos);
+    const run = (globalThis as any)[handler];
+    if (typeof run === "function") await run();
+  } catch (e) {
+    editor.setStatus("Corral: " + String(e));
+  }
+});
+editor.on("mouse_click", "corral_lens_clicked");
 
 // The palette's names, in the language the editor started with.
 editor.registerCommand(tr("Corral: keyboard shortcuts", "Corral: atajos de teclado"),
