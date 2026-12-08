@@ -4,18 +4,19 @@
 //! (the agent pane's border, `corral context`, `corral doctor`): it never changes them.
 //!
 //! Three states, and one for not knowing: the agent asks you before each shell command
-//! (`asks`); runs them without asking you, past a reviewer of its own (`reviews`: Claude
-//! Code's auto mode, where a classifier checks each one); or runs them with nothing in
-//! between (`skips`: `--dangerously-skip-permissions`, `--yolo`, opencode's default).
+//! (`asks`); runs them without asking you, past a reviewer or sandbox of its own
+//! (`reviews`: Claude Code's auto mode, where a classifier checks each one, or Codex's
+//! sandbox); or runs them with nothing in between (`skips`:
+//! `--dangerously-skip-permissions`, `--yolo`, opencode's default).
 //!
-//! Claude Code and opencode are read in full: the command line, their settings files in
-//! the order they read them, and their built-in default (auto mode in Claude Code 2.1.283
-//! and later, allow in opencode). Codex and Gemini CLI only by the flags that turn their
-//! checks off, `unknown` otherwise. What doesn't show from outside: a mode changed while
-//! the agent runs (Claude Code's Shift+Tab, Gemini CLI's Ctrl+Y, opencode's settings), and
-//! settings an organization serves from a server or through macOS's device management. A
-//! Claude Code older than 2.1.283 may still start by asking; it reads as auto, the way
-//! Corral errs here: toward fewer checks than there are, never more.
+//! Each agent is read in full: the command line, its settings files in the order it reads
+//! them, and its built-in default (auto mode in Claude Code 2.1.283 and later, a sandbox in
+//! Codex, asking in Gemini CLI, allow in opencode). What doesn't show from outside: a mode
+//! changed while the agent runs (Claude Code's Shift+Tab, Codex's /permissions, Gemini
+//! CLI's Ctrl+Y, opencode's settings), and settings an organization serves from a server
+//! or through macOS's device management. A Claude Code older than 2.1.283 may still start
+//! by asking; it reads as auto, the way Corral errs here: toward fewer checks than there
+//! are, never more.
 
 use crate::env::AGENTS;
 use crate::i18n::tr;
@@ -83,10 +84,25 @@ impl Permissions {
     }
 }
 
+/// What stands between an agent and the shell commands it runs without asking you
+/// (Shell::Reviews), by its mode, for people: Claude Code's classifier, Codex's sandbox,
+/// or Codex's sandbox with its reviewer answering in your place.
+pub fn reviewer_words(agent: &str, mode: &str) -> &'static str {
+    match (agent, mode) {
+        ("codex", "auto_review") => tr("they run inside a sandbox of its own, and when one needs to leave it, a reviewer of its own approves it instead of asking you",
+                                       "corren dentro de un sandbox propio, y si uno necesita salir de él, lo aprueba un revisor propio en vez de preguntarte"),
+        ("codex", _) => tr("they run inside a sandbox of its own", "corren dentro de un sandbox propio"),
+        _ => tr("a classifier of its own reviews them", "los revisa un clasificador propio"),
+    }
+}
+
 /// Where a mode comes from, for people: the agent's default in words, the rest as written.
 pub fn from_words(from: &str) -> String {
     if from == "default" { tr("its default", "su valor por defecto").to_string() } else { from.to_string() }
 }
+
+/// A settings file's name for people, or the flag as written, and what it says.
+type Layer = (String, Value);
 
 /// Where an agent's settings are found: the home folder, the folder the agent runs in, its
 /// environment (NAME=value, as the system gives a process's), and the system's root (`/`),
@@ -163,6 +179,8 @@ pub fn of(args: &[String], place: &Place) -> Option<Permissions> {
     }
     Some(match agent {
         "claude" => claude(&opts, place),
+        "codex" => codex(&opts, place),
+        "gemini" => gemini(&opts, place),
         "opencode" => opencode(place),
         _ => Permissions::new(agent, Shell::Unknown, "", ""),
     })
@@ -171,28 +189,37 @@ pub fn of(args: &[String], place: &Place) -> Option<Permissions> {
 /// An option's value, `--name value`, `-n value` or `--name=value`, with the option as
 /// written; the last one counts, as for the agents' own parsers.
 fn value(opts: &[&str], long: &str, short: Option<&str>) -> Option<(String, String)> {
-    let mut found = None;
+    values(opts, long, short).pop()
+}
+
+/// Every value of an option given more than once (Codex's `-c`), first to last, each with
+/// the option as written.
+fn values(opts: &[&str], long: &str, short: Option<&str>) -> Vec<(String, String)> {
+    let mut found = Vec::new();
     for (i, a) in opts.iter().enumerate() {
         if *a == long || Some(*a) == short {
             if let Some(v) = opts.get(i + 1) {
-                found = Some((v.to_string(), format!("{a} {v}")));
+                found.push((v.to_string(), format!("{a} {v}")));
             }
         } else if let Some(v) = a.strip_prefix(long).and_then(|r| r.strip_prefix('=')) {
-            found = Some((v.to_string(), a.to_string()));
+            found.push((v.to_string(), a.to_string()));
         }
     }
     found
 }
 
 /// The flags that turn an agent's checks off, as written, as the agents' own --help gives
-/// them (Claude Code 2.1.339, Gemini CLI 0.42.0, opencode 1.18.32) and Codex's docs.
+/// them (Claude Code 2.1.339, Gemini CLI 0.42.0, opencode 1.18.32) and Codex's source
+/// (0.174.0). Gemini CLI's --yolo counts even where it goes back to default (a folder it
+/// doesn't trust): toward fewer checks.
 fn skip_flag(agent: &str, opts: &[&str]) -> Option<String> {
     let has = |flag: &str| opts.contains(&flag).then(|| flag.to_string());
     let set_to = |long: &str, short: Option<&str>, wanted: &str| value(opts, long, short).filter(|(v, _)| v == wanted).map(|(_, w)| w);
     match agent {
         "claude" => has("--dangerously-skip-permissions").or_else(|| set_to("--permission-mode", None, "bypassPermissions")),
-        // Codex: both off at once, or its sandbox off with no approvals (either alone
-        // still leaves the other).
+        // Codex: both off at once, or its sandbox off with no approvals. The sandbox off
+        // alone is read with its settings (codex): in a project you marked untrusted, it
+        // still asks.
         "codex" => has("--dangerously-bypass-approvals-and-sandbox").or_else(|| has("--yolo")).or_else(|| {
             let sandbox = set_to("--sandbox", Some("-s"), "danger-full-access")?;
             Some(format!("{sandbox} {}", set_to("--ask-for-approval", Some("-a"), "never")?))
@@ -369,6 +396,351 @@ fn project_dirs(cwd: Option<&Path>) -> Vec<PathBuf> {
     vec![cwd.to_path_buf()]
 }
 
+/// Codex's approval policy and sandbox (Codex 0.174.0 and its source of 2026-12-08). Its
+/// layers of settings, lowest first, the last that sets a key counting: the system's
+/// (/etc/codex/config.toml), yours (~/.codex/config.toml, under CODEX_HOME when set), the
+/// profile's file with --profile, the project's (.codex/config.toml from its root down to
+/// where it runs, read only in a project you trust), `-c` and --approve-for-me, and an
+/// organization's managed_config.toml; then --ask-for-approval and --sandbox. A command
+/// that isn't dangerous runs unasked inside its sandbox (read-only or workspace-write,
+/// `sandbox_mode` or `default_permissions`), with no sandbox at all with danger-full-access,
+/// and asks only where Codex itself sets `untrusted`: for a project you marked untrusted.
+/// With `approvals_reviewer = "auto_review"` a reviewer of its own, not you, answers when one
+/// would leave the sandbox. With nothing set: workspace-write in a project you trust, or one
+/// you marked untrusted, or out of any project in its interactive app; read-only otherwise.
+/// What doesn't show from outside: a project trusted from a cloud or device-managed
+/// configuration, and the limits an organization's requirements.toml puts on these.
+fn codex(opts: &[&str], place: &Place) -> Permissions {
+    let p = |shell, mode: &str, from: String| Permissions::new("codex", shell, mode, from);
+    let home = place.var("CODEX_HOME").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| place.home.join(".codex"));
+    let etc = place.root.join("etc/codex");
+    let cwd = place.cwd.map(|c| value(opts, "--cd", Some("-C")).map(|(d, _)| c.join(d)).unwrap_or_else(|| c.to_path_buf()));
+    let read = |path: &Path| -> Result<Option<Layer>, String> {
+        match place.read(path) {
+            (_, None) => Ok(None),
+            (name, Some(text)) => crate::toml::parse(&text).map(|v| Some((name.clone(), v))).map_err(|_| name),
+        }
+    };
+    // The layers below the project's and above it, each with its name, lowest first.
+    let mut below = vec![etc.join("config.toml"), home.join("config.toml")];
+    if let Some((profile, _)) = value(opts, "--profile", Some("-p")) {
+        below.push(home.join(format!("{profile}.config.toml")));
+    }
+    let below: Vec<Layer> = match below.iter().map(|f| read(f)).collect::<Result<Vec<_>, _>>() {
+        Ok(found) => found.into_iter().flatten().collect(),
+        Err(name) => return p(Shell::Unknown, "", name),
+    };
+    let mut flags: Vec<Layer> = Vec::new();
+    for (pair, written) in values(opts, "--config", Some("-c")) {
+        // A value that isn't TOML is taken as text, as Codex does.
+        let Some((key, v)) = pair.split_once('=') else { continue };
+        match crate::toml::parse(&format!("{key} = {v}")).or_else(|_| crate::toml::parse(&format!("{key} = '{v}'"))) {
+            Ok(layer) => flags.push((written, layer)),
+            Err(_) => return p(Shell::Unknown, "", written),
+        }
+    }
+    if let Some(flag) = ["--approve-for-me", "--not-so-yolo"].into_iter().find(|f| opts.contains(f)) {
+        let set = json::obj(vec![("approvals_reviewer", "auto_review".into()), ("approval_policy", "on-request".into()),
+                                 ("sandbox_mode", "workspace-write".into())]);
+        flags.push((flag.to_string(), set));
+    }
+    let above: Vec<Layer> = match read(&etc.join("managed_config.toml")) {
+        Ok(managed) => flags.iter().cloned().chain(managed).collect(),
+        Err(name) => return p(Shell::Unknown, "", name),
+    };
+
+    // Which projects you trust is read from every layer but the project's own.
+    let trust_of = |dirs: &[&Path]| -> Option<String> {
+        dirs.iter().flat_map(|d| [std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()), d.to_path_buf()]).find_map(|d| {
+            setting(below.iter().chain(&above), &["projects", &d.to_string_lossy(), "trust_level"]).and_then(|(v, _)| v.str().map(String::from))
+        })
+    };
+    let markers: Vec<String> = setting(below.iter().chain(&above), &["project_root_markers"])
+        .map(|(v, _)| v.arr().iter().filter_map(|m| m.str().map(String::from)).collect())
+        .unwrap_or_else(|| vec![".git".into()]);
+    let root = cwd.as_deref().and_then(|c| codex_project_root(c, &markers));
+    let repo = cwd.as_deref().and_then(git_repo_root);
+    let mut project: Vec<Layer> = Vec::new();
+    if let Some(cwd) = cwd.as_deref() {
+        let top = root.as_deref().unwrap_or(cwd);
+        let mut dirs: Vec<&Path> = cwd.ancestors().take_while(|d| d.starts_with(top)).collect();
+        dirs.reverse();
+        for dir in dirs {
+            let file = dir.join(".codex/config.toml");
+            let own = dir.join(".codex") == home;
+            let trusted = trust_of(&[dir, root.as_deref().unwrap_or(dir), repo.as_deref().unwrap_or(dir)]).as_deref() == Some("trusted");
+            if !own && trusted {
+                match read(&file) {
+                    Ok(found) => project.extend(found),
+                    Err(name) => return p(Shell::Unknown, "", name),
+                }
+            }
+        }
+    }
+    let layers: Vec<&Layer> = below.iter().chain(&project).chain(&above).collect();
+
+    // The sandbox: --sandbox; else default_permissions given with -c; else the highest
+    // layer that names one, default_permissions over sandbox_mode in the same layer. Its
+    // built-in permission profiles by their names, without the colon; None for one of
+    // your own, or a name Codex doesn't take.
+    let mode = |v: &Value, profile: bool| -> Option<&'static str> {
+        match (v.str()?, profile) {
+            (":read-only", true) | ("read-only", false) => Some("read-only"),
+            (":workspace", true) => Some("workspace"),
+            ("workspace-write", false) => Some("workspace-write"),
+            (":danger-full-access", true) | ("danger-full-access", false) => Some("danger-full-access"),
+            _ => None,
+        }
+    };
+    let profile = |layer: &Layer| (!layer.1.get("default_permissions").is_null()).then(|| (mode(layer.1.get("default_permissions"), true), layer.0.clone()));
+    let sandbox = value(opts, "--sandbox", Some("-s")).map(|(v, w)| (mode(&Value::Str(v), false), w))
+        .or_else(|| flags.iter().rev().find_map(profile))
+        .or_else(|| layers.iter().rev().find_map(|l| {
+            profile(l).or_else(|| (!l.1.get("sandbox_mode").is_null()).then(|| (mode(l.1.get("sandbox_mode"), false), l.0.clone())))
+        }));
+    let here = trust_of(&[cwd.as_deref(), repo.as_deref()].into_iter().flatten().collect::<Vec<_>>());
+    let approval = value(opts, "--ask-for-approval", Some("-a")).or_else(|| {
+        setting(layers.iter().copied(), &["approval_policy"]).map(|(v, name)| {
+            let shown = if v.get("granular").is_null() { v.str().unwrap_or("").to_string() } else { "granular".into() };
+            (shown, name.to_string())
+        })
+    });
+    let (sandbox, from) = sandbox.unwrap_or_else(|| {
+        // Out of any project, Codex's interactive app starts in workspace-write; `codex
+        // exec` doesn't.
+        let outside = root.is_none() && !cwd.as_deref().is_some_and(|c| c.join(".codex/config.toml").exists())
+            && !layers.iter().any(|l| ["sandbox_workspace_write", "permissions", "network"].iter().any(|k| !l.1.get(k).is_null()))
+            && !opts.iter().any(|a| matches!(*a, "exec" | "e"));
+        let workspace = here.is_some() || outside;
+        (Some(if workspace { "workspace-write" } else { "read-only" }), "default".into())
+    });
+    let approval = match approval {
+        Some((a, name)) => match a.as_str() {
+            "on-request" | "on-failure" | "never" | "granular" => a,
+            _ => return p(Shell::Unknown, "", name),
+        },
+        // Codex's own, for a project you marked untrusted: it asks before every command.
+        None if here.as_deref() == Some("untrusted") => return p(Shell::Asks, "untrusted", "default".into()),
+        None => "on-request".into(),
+    };
+    match sandbox {
+        Some("danger-full-access") => p(Shell::Skips, "danger-full-access", from),
+        Some(mode) => {
+            let reviewer = setting(layers.iter().copied(), &["approvals_reviewer"])
+                .filter(|(v, _)| matches!(v.str(), Some("auto_review" | "guardian_subagent")) && approval != "never");
+            match reviewer {
+                Some((_, name)) => p(Shell::Reviews, "auto_review", name.to_string()),
+                None => p(Shell::Reviews, mode, from),
+            }
+        }
+        // A permission profile of your own: Corral doesn't judge it.
+        None => p(Shell::Unknown, "", from),
+    }
+}
+
+/// The folder a Codex project starts at: the nearest one above `cwd` with one of its
+/// markers (`project_root_markers`, .git by default, a .git folder only with a HEAD).
+fn codex_project_root(cwd: &Path, markers: &[String]) -> Option<PathBuf> {
+    cwd.ancestors().find(|dir| markers.iter().any(|m| {
+        let path = dir.join(m);
+        path.exists() && !(m == ".git" && path.is_dir() && !path.join("HEAD").exists())
+    })).map(Path::to_path_buf)
+}
+
+/// The folder of the git repository that holds `cwd`, a worktree's main checkout for a
+/// worktree, as Codex finds it to see whether you trust it.
+fn git_repo_root(cwd: &Path) -> Option<PathBuf> {
+    let dir = cwd.ancestors().find(|d| d.join(".git").exists())?;
+    let dot_git = dir.join(".git");
+    if dot_git.is_dir() {
+        return Some(dir.to_path_buf());
+    }
+    // A worktree's .git is a file naming its folder in the main repository's .git.
+    let main = std::fs::read_to_string(&dot_git).ok().and_then(|text| {
+        let git_dir = dir.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+        let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+        let common = std::fs::canonicalize(git_dir.join(common.trim())).ok()?;
+        Some(common.parent()?.to_path_buf())
+    });
+    Some(main.unwrap_or_else(|| dir.to_path_buf()))
+}
+
+/// Gemini CLI's approval mode (Gemini CLI 0.42.0 and 0.73's source). Its settings files
+/// are merged lowest first, the last that sets a key counting: the system's defaults,
+/// yours (in ~/.gemini, under GEMINI_CLI_HOME when set), the project's (.gemini/ where it
+/// runs, read only in a folder it trusts), the system's (/etc/gemini-cli, or GeminiCli in
+/// macOS's Application Support). The mode is --approval-mode's, else
+/// `general.defaultApprovalMode`'s (where yolo is ignored), else default; in a folder it
+/// doesn't trust, always default. In default, auto_edit and plan it asks before a shell
+/// command, but for a few it knows only read; --yolo (skip_flag) runs them all. A rule that
+/// allows every shell command lets them through in any mode: `run_shell_command` in
+/// `tools.allowed` (or --allowed-tools) or, but in plan, `tools.core`; or a policy, yours
+/// (~/.gemini/policies, or --policy) or the system's, for run_shell_command or `*`, with
+/// decision allow and no command to match. A project's policies and an extension's allow
+/// rules don't take effect. Gemini CLI's sandbox doesn't count: its limits are in a profile
+/// or an image Corral doesn't judge.
+fn gemini(opts: &[&str], place: &Place) -> Permissions {
+    let p = |shell, mode: &str, from: String| Permissions::new("gemini", shell, mode, from);
+    let dir = place.var("GEMINI_CLI_HOME").map(PathBuf::from).unwrap_or_else(|| place.home.to_path_buf()).join(".gemini");
+    let system_dir = if cfg!(target_os = "macos") {
+        place.root.join("Library/Application Support/GeminiCli")
+    } else {
+        place.root.join("etc/gemini-cli")
+    };
+    let system = place.var("GEMINI_CLI_SYSTEM_SETTINGS_PATH").map(PathBuf::from).unwrap_or_else(|| system_dir.join("settings.json"));
+    let defaults = place.var("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").map(PathBuf::from)
+        .unwrap_or_else(|| system.parent().unwrap_or(&system_dir).join("system-defaults.json"));
+    // A settings file's name and what it says; nothing when it isn't there, Err with its
+    // name when Corral can't read it (Gemini CLI doesn't start with it so).
+    let layer = |path: &Path| -> Result<Option<Layer>, String> {
+        match place.read(path) {
+            (_, None) => Ok(None),
+            (name, Some(text)) => json::parse_jsonc(&text).map(|v| Some((name.clone(), v))).map_err(|_| name),
+        }
+    };
+    let read_all = || -> Result<(Vec<Layer>, Option<Layer>), String> {
+        Ok((vec![layer(&defaults)?, layer(&dir.join("settings.json"))?].into_iter().flatten().collect(), layer(&system)?))
+    };
+    let (mut layers, system) = match read_all() {
+        Ok(found) => found,
+        Err(name) => return p(Shell::Unknown, "", name),
+    };
+    // Whether it trusts the folder is decided by these three, never by the project's.
+    let trust_on = setting(layers.iter().chain(&system), &["security", "folderTrust", "enabled"]).is_none_or(|(v, _)| *v != Value::Bool(false));
+    let trusted = match gemini_trusts(opts, place, &dir, trust_on) {
+        Ok(t) => t,
+        Err(name) => return p(Shell::Unknown, "", name),
+    };
+    if let Some(cwd) = place.cwd.filter(|c| trusted && *c != place.home) {
+        match layer(&cwd.join(".gemini/settings.json")) {
+            Ok(found) => layers.extend(found),
+            Err(name) => return p(Shell::Unknown, "", name),
+        }
+    }
+    layers.extend(system);
+
+    let (mut mode, mut from) = match value(opts, "--approval-mode", None) {
+        Some(flag) => flag,
+        None => match setting(&layers, &["general", "defaultApprovalMode"]).filter(|(v, _)| v.str() != Some("yolo")) {
+            Some((v, name)) => (v.str().unwrap_or("").to_string(), name.to_string()),
+            None => ("default".into(), "default".into()),
+        },
+    };
+    if !matches!(mode.as_str(), "default" | "auto_edit" | "plan") {
+        return p(Shell::Unknown, "", from);
+    }
+    let plan_off = setting(&layers, &["general", "plan", "enabled"]).is_some_and(|(v, _)| *v == Value::Bool(false));
+    if (!trusted && mode != "default") || (mode == "plan" && plan_off) {
+        (mode, from) = ("default".into(), "default".into());
+    }
+
+    // What lets every shell command through unasked, whatever the mode.
+    let is_shell = |t: &str| matches!(t, "run_shell_command" | "ShellTool");
+    let flags: Vec<(String, String)> = values(opts, "--allowed-tools", None);
+    let allowed = if flags.is_empty() {
+        setting(&layers, &["tools", "allowed"]).filter(|(v, _)| v.arr().iter().any(|t| t.str().is_some_and(is_shell))).map(|(_, n)| n.to_string())
+    } else {
+        flags.into_iter().find(|(v, _)| v.split(',').any(|t| is_shell(t.trim()))).map(|(_, w)| w)
+    };
+    let core = setting(&layers, &["tools", "core"]).filter(|(v, _)| mode != "plan" && v.arr().iter().any(|t| t.str().is_some_and(is_shell)));
+    if let Some(name) = allowed.or_else(|| core.map(|(_, n)| n.to_string())) {
+        return p(Shell::Skips, "run_shell_command", name);
+    }
+    // The policies: the system's folder and the admin's own, then yours, which --policy or
+    // policyPaths take the place of. Paths as Gemini CLI takes them: ~ for your home,
+    // relative to the folder it runs in.
+    let paths = |flag: &str, key: &str| -> Vec<PathBuf> {
+        let given: Vec<String> = match values(opts, flag, None) {
+            v if v.is_empty() => setting(&layers, &[key]).map(|(v, _)| v.arr().iter().filter_map(|s| s.str().map(String::from)).collect()).unwrap_or_default(),
+            v => v.into_iter().map(|(v, _)| v).collect(),
+        };
+        given.iter().map(|s| match s.strip_prefix("~/") {
+            Some(rest) => place.home.join(rest),
+            None => place.cwd.map(|c| c.join(s)).unwrap_or_else(|| PathBuf::from(s)),
+        }).collect()
+    };
+    let mut dirs = vec![system_dir.join("policies")];
+    dirs.extend(paths("--admin-policy", "adminPolicyPaths"));
+    match paths("--policy", "policyPaths") {
+        yours if yours.is_empty() => dirs.push(dir.join("policies")),
+        yours => dirs.extend(yours),
+    }
+    for path in dirs {
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(&path) {
+            Ok(d) => d.flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|e| e == "toml")).collect(),
+            Err(_) => vec![path],
+        };
+        files.sort();
+        for file in files {
+            let (name, Some(text)) = place.read(&file) else { continue };
+            let Ok(v) = crate::toml::parse(&text) else { return p(Shell::Unknown, "", name) };
+            if v.get("rule").arr().iter().any(|r| allows_every_shell(r, &mode)) {
+                return p(Shell::Skips, "run_shell_command", name);
+            }
+        }
+    }
+    p(Shell::Asks, &mode, from)
+}
+
+/// A key's value in the last of `layers` that sets it, and that layer's name.
+fn setting<'v>(layers: impl IntoIterator<Item = &'v Layer>, path: &[&str]) -> Option<(&'v Value, &'v str)> {
+    layers.into_iter().filter_map(|(name, v)| {
+        let found = path.iter().fold(v, |v, k| v.get(k));
+        (!found.is_null()).then_some((found, name.as_str()))
+    }).last()
+}
+
+/// Whether Gemini CLI trusts the folder it runs in: by --skip-trust or
+/// GEMINI_CLI_TRUST_WORKSPACE=true; always with folder trust off; otherwise by the longest
+/// rule in trustedFolders.json whose folder holds it (TRUST_PARENT's is the one above it),
+/// and not without one. Err with the file's name when Corral can't read it. What doesn't
+/// show from outside: an IDE's trust, and a GEMINI_CLI_TRUST_WORKSPACE from a .env file.
+fn gemini_trusts(opts: &[&str], place: &Place, dir: &Path, trust_on: bool) -> Result<bool, String> {
+    if opts.contains(&"--skip-trust") || place.var("GEMINI_CLI_TRUST_WORKSPACE") == Some("true") || !trust_on {
+        return Ok(true);
+    }
+    let Some(cwd) = place.cwd else { return Ok(false) };
+    let file = place.var("GEMINI_CLI_TRUSTED_FOLDERS_PATH").map(PathBuf::from).unwrap_or_else(|| dir.join("trustedFolders.json"));
+    let (name, Some(text)) = place.read(&file) else { return Ok(false) };
+    let Ok(Value::Obj(rules)) = json::parse_jsonc(&text) else { return Err(name) };
+    // Paths as the system resolves them; a Mac's disk doesn't mind case.
+    let real = |p: &Path| {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(target_os = "macos") { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
+    };
+    let here = real(cwd);
+    let mut best: Option<(usize, bool)> = None;
+    for (rule, level) in &rules {
+        let (folder, trusts) = match level.str() {
+            Some("TRUST_FOLDER") => (Path::new(rule), true),
+            Some("TRUST_PARENT") => (Path::new(rule).parent().unwrap_or(Path::new(rule)), true),
+            Some("DO_NOT_TRUST") => (Path::new(rule), false),
+            _ => return Err(name),
+        };
+        if here.starts_with(real(folder)) && best.is_none_or(|(len, _)| rule.len() > len) {
+            best = Some((rule.len(), trusts));
+        }
+    }
+    Ok(best.is_some_and(|(_, trusts)| trusts))
+}
+
+/// Whether a rule of a Gemini CLI policy (`[[rule]]`) allows every shell command in `mode`:
+/// for run_shell_command or every tool, with nothing that narrows it.
+fn allows_every_shell(rule: &Value, mode: &str) -> bool {
+    let tools: Vec<&str> = match rule.get("toolName") {
+        Value::Arr(a) => a.iter().filter_map(Value::str).collect(),
+        v => v.str().into_iter().collect(),
+    };
+    // Policies name auto_edit as autoEdit.
+    let mode = if mode == "auto_edit" { "autoEdit" } else { mode };
+    let modes = rule.get("modes").arr();
+    tools.iter().any(|t| matches!(*t, "run_shell_command" | "*"))
+        && rule.get("decision").str() == Some("allow")
+        && ["commandPrefix", "commandRegex", "argsPattern", "mcpName", "subagent", "toolAnnotations"].iter().all(|k| rule.get(k).is_null())
+        && *rule.get("interactive") != Value::Bool(false)
+        && (modes.is_empty() || modes.iter().any(|m| m.str() == Some(mode)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,10 +827,11 @@ mod tests {
                      "node -e require('x') gemini --yolo", "node --require gemini.cjs script.js --yolo", "node run gemini --yolo"] {
             assert_eq!(state(&dir, line, &[]), None, "{line}");
         }
-        // Codex and Gemini CLI are read by their flags only: without one, Corral can't tell.
-        assert_eq!(state(&dir, "codex", &[]), st(Shell::Unknown, "", ""));
-        assert_eq!(state(&dir, "gemini --approval-mode auto_edit", &[]), st(Shell::Unknown, "", ""));
+        // Each one Corral knows has a state, from its flags first.
         assert_eq!(state(&dir, "gemini --yolo", &[]), st(Shell::Skips, "yolo", "--yolo"));
+        for line in ["claude", "codex", "gemini", "opencode"] {
+            assert!(state(&dir, line, &[]).is_some_and(|(shell, _, from)| shell != Shell::Unknown && !from.is_empty()), "{line}");
+        }
     }
 
     /// Claude Code: the flag, then the settings files highest first, then auto, its
@@ -551,6 +924,162 @@ mod tests {
         write(&global, "{ \"permission\": ");
         assert_eq!(state(&dir, "opencode", &[]), st(Shell::Unknown, "", "~/.config/opencode/opencode.json"));
         assert_eq!(state(&dir, "opencode", &[r#"OPENCODE_PERMISSION={"bash":"ask"}"#]), st(Shell::Unknown, "", "OPENCODE_PERMISSION"));
+    }
+
+    /// Codex: its commands run unasked inside its sandbox, read-only or workspace-write by
+    /// where it runs; with danger-full-access nothing is in between, and it asks only in a
+    /// project you marked untrusted. A project's settings count only in one you trust.
+    #[test]
+    fn codexs_approvals_and_sandbox() {
+        let dir = folder("codex");
+        let user = dir.join("home/.codex/config.toml");
+        let project = dir.join("home/proj/.codex/config.toml");
+        let proj = dir.join("home/proj").display().to_string();
+        let trust = |level: &str, rest: &str| write(&user, &format!("{rest}\n[projects.\"{proj}\"]\ntrust_level = \"{level}\"\n"));
+        // Out of any project, its interactive app starts in workspace-write; `codex exec`, read-only.
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "workspace-write", "default"));
+        assert_eq!(state(&dir, "codex exec hello", &[]), st(Shell::Reviews, "read-only", "default"));
+        assert_eq!(state(&dir, "codex --yolo", &[]), st(Shell::Skips, "danger-full-access", "--yolo"));
+        // No sandbox: nothing in between, never asking or not.
+        write(&user, "sandbox_mode = \"danger-full-access\"\n");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Skips, "danger-full-access", "~/.codex/config.toml"));
+        write(&user, "approval_policy = \"never\"\n");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "workspace-write", "default"));
+        // In a git project you haven't trusted: read-only, and its own settings don't count.
+        write(&dir.join("home/proj/.git/HEAD"), "ref: refs/heads/main\n");
+        write(&project, "sandbox_mode = \"danger-full-access\"\n");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "read-only", "default"));
+        trust("trusted", "");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Skips, "danger-full-access", "~/proj/.codex/config.toml"));
+        std::fs::remove_file(&project).unwrap();
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "workspace-write", "default"));
+        // Marked untrusted, it asks before every command, also without a sandbox; unless
+        // you set an approval policy.
+        trust("untrusted", "");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Asks, "untrusted", "default"));
+        assert_eq!(state(&dir, "codex -s danger-full-access", &[]), st(Shell::Asks, "untrusted", "default"));
+        assert_eq!(state(&dir, "codex -a never", &[]), st(Shell::Reviews, "workspace-write", "default"));
+        // A reviewer of its own answers when a command would leave the sandbox, but with never.
+        trust("trusted", "approvals_reviewer = \"auto_review\"");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "auto_review", "~/.codex/config.toml"));
+        assert_eq!(state(&dir, "codex -a never", &[]), st(Shell::Reviews, "workspace-write", "default"));
+        trust("trusted", "");
+        assert_eq!(state(&dir, "codex --approve-for-me", &[]), st(Shell::Reviews, "auto_review", "--approve-for-me"));
+        // -c, default_permissions over sandbox_mode in one layer, and --profile's file.
+        assert_eq!(state(&dir, "codex -c sandbox_mode=danger-full-access", &[]),
+                   st(Shell::Skips, "danger-full-access", "-c sandbox_mode=danger-full-access"));
+        trust("trusted", "sandbox_mode = \"danger-full-access\"\ndefault_permissions = \":read-only\"");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "read-only", "~/.codex/config.toml"));
+        write(&dir.join("home/.codex/work.config.toml"), "default_permissions = \":danger-full-access\"\n");
+        assert_eq!(state(&dir, "codex -p work", &[]), st(Shell::Skips, "danger-full-access", "~/.codex/work.config.toml"));
+        // An organization's managed_config.toml over -c; --sandbox over both.
+        write(&dir.join("root/etc/codex/managed_config.toml"), "sandbox_mode = \"workspace-write\"\n");
+        assert_eq!(state(&dir, "codex -c sandbox_mode=danger-full-access", &[]).unwrap().1, "workspace-write");
+        assert_eq!(state(&dir, "codex --sandbox danger-full-access", &[]).unwrap().0, Shell::Skips);
+        std::fs::remove_dir_all(dir.join("root")).unwrap();
+        // CODEX_HOME moves your folder.
+        write(&dir.join("home/alt/config.toml"), "sandbox_mode = \"danger-full-access\"\n");
+        assert_eq!(state(&dir, "codex", &[&format!("CODEX_HOME={}", dir.join("home/alt").display())]),
+                   st(Shell::Skips, "danger-full-access", "~/alt/config.toml"));
+        // What Corral can't read or doesn't judge.
+        trust("trusted", "default_permissions = \"mine\"\n[permissions.mine]");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Unknown, "", "~/.codex/config.toml"));
+        trust("trusted", "default_permissions = \":workspace\"");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Reviews, "workspace", "~/.codex/config.toml"));
+        trust("trusted", "sandbox_mode = \":workspace\"");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Unknown, "", "~/.codex/config.toml"));
+        write(&user, "approval_policy = \"untrusted\"\n");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Unknown, "", "~/.codex/config.toml"));
+        write(&user, "sandbox_mode = ");
+        assert_eq!(state(&dir, "codex", &[]), st(Shell::Unknown, "", "~/.codex/config.toml"));
+    }
+
+    /// The repository Codex looks up your trust for: a worktree's is its main checkout.
+    #[test]
+    fn a_worktrees_repository_is_its_main_checkout() {
+        let dir = folder("worktree");
+        write(&dir.join("main/.git/HEAD"), "ref: refs/heads/main\n");
+        write(&dir.join("main/.git/worktrees/wt/commondir"), "../..\n");
+        write(&dir.join("wt/.git"), &format!("gitdir: {}\n", dir.join("main/.git/worktrees/wt").display()));
+        std::fs::create_dir_all(dir.join("wt/src")).unwrap();
+        let main = std::fs::canonicalize(dir.join("main")).unwrap();
+        assert_eq!(git_repo_root(&dir.join("wt/src")), Some(main));
+        assert_eq!(git_repo_root(&dir.join("main")), Some(dir.join("main")));
+    }
+
+    /// Gemini CLI: it asks by default, in auto_edit and in plan; --yolo, or a rule that
+    /// allows every shell command, lets them through. A project's settings count only in a
+    /// folder it trusts, and there the mode goes back to default.
+    #[test]
+    fn gemini_clis_mode() {
+        let dir = folder("gemini");
+        let (user, project, trust) = (dir.join("home/.gemini/settings.json"), dir.join("home/proj/.gemini/settings.json"),
+                                      dir.join("home/.gemini/trustedFolders.json"));
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Asks, "default", "default"));
+        assert_eq!(state(&dir, "gemini -y", &[]), st(Shell::Skips, "yolo", "-y"));
+        // Without trust, a mode other than default goes back to it.
+        assert_eq!(state(&dir, "gemini --approval-mode auto_edit", &[]), st(Shell::Asks, "default", "default"));
+        write(&trust, &format!(r#"{{"{}": "TRUST_FOLDER"}}"#, dir.join("home").display()));
+        assert_eq!(state(&dir, "gemini --approval-mode auto_edit", &[]), st(Shell::Asks, "auto_edit", "--approval-mode auto_edit"));
+        write(&user, r#"{"general": {"defaultApprovalMode": "plan"}}"#);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Asks, "plan", "~/.gemini/settings.json"));
+        // yolo isn't taken from a settings file: the project's, merged over yours, leaves default.
+        write(&project, "{\n  // the project's\n  \"general\": {\"defaultApprovalMode\": \"yolo\"},\n}");
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Asks, "default", "default"));
+        // Every shell command allowed, in the project's settings: only in a trusted folder.
+        write(&project, r#"{"tools": {"allowed": ["read_file", "run_shell_command"]}}"#);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Skips, "run_shell_command", "~/proj/.gemini/settings.json"));
+        write(&trust, &format!(r#"{{"{}": "TRUST_FOLDER", "{}": "DO_NOT_TRUST"}}"#, dir.join("home").display(), dir.join("home/proj").display()));
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Asks, "default", "default"));
+        assert_eq!(state(&dir, "gemini --skip-trust", &[]).unwrap().0, Shell::Skips);
+        assert_eq!(state(&dir, "gemini", &["GEMINI_CLI_TRUST_WORKSPACE=true"]).unwrap().0, Shell::Skips);
+        write(&user, r#"{"security": {"folderTrust": {"enabled": false}}}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
+        // TRUST_PARENT trusts the folder above the one named.
+        write(&user, "{}");
+        write(&trust, &format!(r#"{{"{}": "TRUST_PARENT"}}"#, dir.join("home/proj/src").display()));
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
+        // Some commands only, or a higher layer's list without it, don't let them all through.
+        write(&project, r#"{"tools": {"allowed": ["run_shell_command(git)"]}}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Asks);
+        write(&project, r#"{"tools": {"allowed": ["read_file"]}}"#);
+        write(&user, r#"{"tools": {"allowed": ["run_shell_command"]}}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Asks);
+        assert_eq!(state(&dir, "gemini --allowed-tools run_shell_command", &[]), st(Shell::Skips, "run_shell_command", "--allowed-tools run_shell_command"));
+        // tools.core lets it through but in plan.
+        write(&user, "{}");
+        write(&project, r#"{"tools": {"core": ["run_shell_command"]}}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
+        assert_eq!(state(&dir, "gemini --approval-mode plan", &[]).unwrap().0, Shell::Asks);
+        std::fs::remove_file(&project).unwrap();
+        // A policy that allows every shell command, in its modes; one for some commands doesn't.
+        let policy = dir.join("home/.gemini/policies/mine.toml");
+        write(&policy, "[[rule]]\ntoolName = \"run_shell_command\"\ncommandPrefix = \"git\"\ndecision = \"allow\"\npriority = 100\n");
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Asks);
+        write(&policy, "[[rule]]\ntoolName = [\"read_file\", \"run_shell_command\"]\ndecision = \"allow\"\nmodes = [\"autoEdit\"]\n");
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Asks);
+        assert_eq!(state(&dir, "gemini --approval-mode auto_edit", &[]), st(Shell::Skips, "run_shell_command", "~/.gemini/policies/mine.toml"));
+        // --policy takes the place of your folder; the system's still counts.
+        assert_eq!(state(&dir, "gemini --approval-mode auto_edit --policy other.toml", &[]).unwrap().0, Shell::Asks);
+        std::fs::remove_file(&policy).unwrap();
+        write(&dir.join("root/etc/gemini-cli/policies/org.toml"), "[[rule]]\ntoolName = \"*\"\ndecision = \"allow\"\npriority = 1\n");
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
+        std::fs::remove_dir_all(dir.join("root")).unwrap();
+        // The system's settings over yours; GEMINI_CLI_HOME moves your folder.
+        write(&dir.join("root/etc/gemini-cli/settings.json"), r#"{"general": {"defaultApprovalMode": "auto_edit"}}"#);
+        assert_eq!(state(&dir, "gemini", &[]).unwrap().1, "auto_edit");
+        std::fs::remove_dir_all(dir.join("root")).unwrap();
+        write(&dir.join("home/alt/.gemini/settings.json"), r#"{"tools": {"allowed": ["run_shell_command"]}}"#);
+        assert_eq!(state(&dir, "gemini", &[&format!("GEMINI_CLI_HOME={}", dir.join("home/alt").display())]),
+                   st(Shell::Skips, "run_shell_command", "~/alt/.gemini/settings.json"));
+        // What Corral can't read.
+        write(&user, "{ \"general\": ");
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        write(&user, "{}");
+        write(&trust, r#"{"/x": "MAYBE"}"#);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Unknown, "", "~/.gemini/trustedFolders.json"));
+        write(&trust, "{}");
+        assert_eq!(state(&dir, "gemini --approval-mode sometimes", &[]).unwrap().0, Shell::Unknown);
     }
 
     /// The border names the mode only when the agent runs its shell commands unasked.
