@@ -1892,9 +1892,20 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
     let _ = link(&dest.join("fresh/plugins/corral.ts"), &fresh_dir().join("plugins/corral.ts"));
 }
 
+/// A status-bar element without its braces: Fresh reads "{cursor}" and "cursor" alike.
+fn bar_name(v: &Value) -> Option<&str> {
+    let s = v.str()?;
+    Some(s.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(s))
+}
+
+/// Whether a status-bar list has this element, written with braces or without.
+fn bar_has(list: &[Value], v: &Value) -> bool {
+    bar_name(v).is_some_and(|name| list.iter().any(|x| bar_name(x) == Some(name)))
+}
+
 /// One of Corral's buttons in Fresh's status bar ({corral:run}, …).
 fn corral_button(v: &Value) -> bool {
-    v.str().is_some_and(|s| s.starts_with("{corral:"))
+    bar_name(v).is_some_and(|s| s.starts_with("corral:"))
 }
 
 /// The editor's status bar, when you set its lists yourself: yours stay, with Corral's
@@ -1909,23 +1920,25 @@ fn keep_status_bar(user: &Value, ours: &mut Value) {
     let sides = ["left", "right"];
     let theirs = user.get("editor").get("status_bar");
     let buttons: Vec<Value> = sides.iter().flat_map(|s| bar.get(s).arr().to_vec()).filter(corral_button).collect();
-    let placed: Vec<Value> = sides.iter().flat_map(|s| theirs.get(s).arr().to_vec()).filter(|v| buttons.contains(v)).collect();
+    let placed: Vec<Value> = sides.iter().flat_map(|s| theirs.get(s).arr().to_vec()).filter(|v| bar_has(&buttons, v)).collect();
     for side in sides {
         let corral = bar.get(side).arr().to_vec();
         let list: Vec<Value> = match theirs.get(side) {
             Value::Arr(yours) => {
-                let mut list: Vec<Value> = yours.iter().filter(|v| !corral_button(v) || buttons.contains(v)).cloned().collect();
+                let mut list: Vec<Value> = yours.iter().filter(|v| !corral_button(v) || bar_has(&buttons, v)).cloned().collect();
                 for (i, item) in corral.iter().enumerate() {
-                    if !corral_button(item) || placed.contains(item) || list.contains(item) {
+                    if !corral_button(item) || bar_has(&placed, item) || bar_has(&list, item) {
                         continue;
                     }
-                    let at = corral[i + 1..].iter().find_map(|next| list.iter().position(|x| x == next)).unwrap_or(list.len());
+                    let at = corral[i + 1..].iter()
+                        .find_map(|next| list.iter().position(|x| bar_name(x).is_some() && bar_name(x) == bar_name(next)))
+                        .unwrap_or(list.len());
                     list.insert(at, item.clone());
                 }
                 list
             }
             // Corral's list, without the buttons you put on the other side.
-            _ if corral.iter().any(|v| placed.contains(v)) => corral.iter().filter(|v| !placed.contains(v)).cloned().collect(),
+            _ if corral.iter().any(|v| bar_has(&placed, v)) => corral.iter().filter(|v| !bar_has(&placed, v)).cloned().collect(),
             _ => continue,
         };
         bar.set(side, Value::Arr(list));
@@ -3751,12 +3764,19 @@ mod tests {
         assert_eq!(bar(&merged, "left"), ["{corral:keys}", "{corral:run}", "{corral:file}", "{cursor}"]);
         assert!(!bar(&merged, "right").contains(&"{corral:keys}".to_string()), "{:?}", bar(&merged, "right"));
         assert!(bar(&merged, "right").contains(&"{palette}".to_string()));
+        // Fresh reads an element with braces or without: yours keep their spelling.
+        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["cursor"], "right": ["corral:run", "palette"]}}}"#).unwrap();
+        let mut mine = ours.clone();
+        keep_status_bar(&user, &mut mine);
+        let merged = merge(&user, &mine);
+        assert_eq!(bar(&merged, "left"), ["{corral:file}", "cursor"]);
+        assert_eq!(bar(&merged, "right"), ["corral:run", "{corral:keys}", "palette"]);
     }
 
     /// Uninstalling takes Corral's buttons out of the status bar and leaves the rest of your lists.
     #[test]
     fn uninstalling_takes_the_buttons_out_of_the_status_bar() {
-        let mut cfg = json::parse(r#"{"theme": "x", "editor": {"line_wrap": true, "status_bar": {"left": ["{corral:run}", "{cursor}"], "right": ["{lsp}", "{corral:keys}"]}}}"#).unwrap();
+        let mut cfg = json::parse(r#"{"theme": "x", "editor": {"line_wrap": true, "status_bar": {"left": ["{corral:run}", "{cursor}"], "right": ["{lsp}", "corral:keys"]}}}"#).unwrap();
         drop_status_bar_buttons(&mut cfg);
         assert_eq!(cfg.to_json(), r#"{"theme":"x","editor":{"line_wrap":true,"status_bar":{"left":["{cursor}"],"right":["{lsp}"]}}}"#);
         let mut plain = json::parse(r#"{"editor": {"line_wrap": true}}"#).unwrap();
