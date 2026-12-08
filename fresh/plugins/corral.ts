@@ -1106,7 +1106,8 @@ function buttonLabels(path: string): Record<string, string> {
 
 // The chunk buttons, drawn after the opening line ("```{r}"): their text, and where each
 // button starts and ends in it. Every character in it takes one cell (▷ and │ too).
-function lens(): { text: string; run: [number, number]; above: [number, number] } {
+type Lens = { text: string; run: [number, number]; above: [number, number] };
+function lens(): Lens {
   const run = tr("▷ Run Cell", "▷ Ejecutar chunk");
   const above = tr("Run Above", "Ejecutar arriba");
   const text = "  " + run + "  │  " + above;
@@ -1115,8 +1116,30 @@ function lens(): { text: string; run: [number, number]; above: [number, number] 
   return { text, run: [r, r + run.length], above: [a, a + above.length] };
 }
 
-// The chunks whose opening line has the buttons, by buffer: the line and its text.
-const lensLines: Record<number, Record<number, string>> = {};
+// The chunks whose opening line has the buttons, by buffer: each line's text, and the
+// buttons as drawn there, so a click lands on what's on screen even after a change of language.
+const lensLines: Record<number, { lines: Record<number, string>; lens: Lens }> = {};
+// Each buffer's latest draw: one that was still reading the text when a newer one started
+// (or the buttons were turned off) draws nothing.
+const lensDraws: Record<number, number> = {};
+
+// The cells a line takes on screen: a tab up to the next stop, East Asian wide characters
+// two, combining marks none.
+function cells(line: string, tab: number): number {
+  let n = 0;
+  for (const ch of line) {
+    const c = ch.codePointAt(0) || 0;
+    if (c === 9) n += tab - (n % tab);
+    else if ((c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff)
+      || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f) || c === 0x200b || c === 0x200d) continue;
+    else if ((c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0x303e) || (c >= 0x3041 && c <= 0x33ff) || (c >= 0x3400 && c <= 0x4dbf)
+      || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xa000 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff)
+      || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1f64f)
+      || (c >= 0x1f900 && c <= 0x1f9ff) || (c >= 0x20000 && c <= 0x3fffd)) n += 2;
+    else n += 1;
+  }
+  return n;
+}
 
 // A string's length in UTF-8 bytes: Fresh places text by byte.
 function utf8(s: string): number {
@@ -1129,12 +1152,15 @@ function utf8(s: string): number {
 }
 
 async function drawLens(id: number): Promise<void> {
+  const draw = (lensDraws[id] = (lensDraws[id] || 0) + 1);
+  const path = editor.getBufferPath(id) || "";
+  const lines = isDocument(path) && buttonsShown(path) ? (await editor.getBufferText(id)).split("\n") : null;
+  if (lensDraws[id] !== draw) return;
   editor.removeVirtualTextsByPrefix(id, "corral-lens-");
   delete lensLines[id];
-  const path = editor.getBufferPath(id) || "";
-  if (!isDocument(path) || !buttonsShown(path)) return;
-  const lines = (await editor.getBufferText(id)).split("\n");
-  const text = lens().text;
+  if (!lines) return;
+  const drawn = lens();
+  const text = drawn.text;
   const shown: Record<number, string> = {};
   let byte = 0;
   const starts: number[] = [];
@@ -1148,19 +1174,40 @@ async function drawLens(id: number): Promise<void> {
     editor.addVirtualTextStyled(id, "corral-lens-" + c.open, at, text, { fg: "editor.line_number_fg" }, true);
     shown[c.open] = lines[c.open];
   }
-  lensLines[id] = shown;
+  lensLines[id] = { lines: shown, lens: drawn };
+}
+
+async function refreshButtons(id: number): Promise<void> {
+  const labels = buttonLabels(editor.getBufferPath(id) || "");
+  for (const [name] of BUTTONS) editor.setStatusBarValue(id, name, labels[name]);
+  await drawLens(id);
 }
 
 registerHandler("corral_buttons", async function (args?: { buffer_id: number }) {
   try {
-    const id = args && typeof args.buffer_id === "number" ? args.buffer_id : editor.getActiveBufferId();
-    const labels = buttonLabels(editor.getBufferPath(id) || "");
-    for (const [name] of BUTTONS) editor.setStatusBarValue(id, name, labels[name]);
-    await drawLens(id);
+    await refreshButtons(args && typeof args.buffer_id === "number" ? args.buffer_id : editor.getActiveBufferId());
   } catch (e) {
     // The buttons are a convenience; the keys still work.
   }
 });
+
+// After a change of setting, every open file: a document in the other split too.
+registerHandler("corral_buttons_all", async function () {
+  langCache = [-Infinity, "en"];  // a change of language shows on the buttons right away
+  for (const b of editor.listBuffers()) {
+    if (!b.path) continue;
+    try {
+      await refreshButtons(b.id);
+    } catch (e) {
+      // The buttons are a convenience; the keys still work.
+    }
+  }
+});
+let settingTimer = -1;
+function refreshAllSoon(): void {
+  if (settingTimer >= 0) editor.clearInterval(settingTimer);
+  settingTimer = editor.setTimeout(150, "corral_buttons_all");  // one refresh for a burst of writes
+}
 editor.on("buffer_activated", "corral_buttons");
 editor.on("after_file_open", "corral_buttons");
 editor.on("after_file_save", "corral_buttons");  // a draft saved as .qmd becomes a document
@@ -1180,7 +1227,7 @@ editor.on("buffer_modified", "corral_lens_edited");
 let buttonsWatch = -1;
 registerHandler("corral_buttons_setting", function (args: { handle: number; path: string }) {
   if (args.handle !== buttonsWatch || !args.path.endsWith("config.json")) return;
-  editor.setTimeout(150, "corral_buttons");  // one refresh for a burst of writes
+  refreshAllSoon();
 });
 editor.on("path_changed", "corral_buttons_setting");
 editor.watchPath(corralConfigDir).then((h: number) => { buttonsWatch = h; }, () => {});
@@ -1218,13 +1265,15 @@ registerHandler("corral_lens_clicked", async function (a: {
 }) {
   try {
     if (a.button !== "left" || a.buffer_id === null || a.buffer_row === null || a.buffer_col === null) return;
-    const line = (lensLines[a.buffer_id] || {})[a.buffer_row];
-    if (line === undefined || a.buffer_col < utf8(line)) return;
+    const drawn = lensLines[a.buffer_id];
+    const line = drawn ? drawn.lines[a.buffer_row] : undefined;
+    if (!drawn || line === undefined || a.buffer_col < utf8(line)) return;
     const lines = (await editor.getBufferText(a.buffer_id)).split("\n");
     if (lines[a.buffer_row] !== line || a.buffer_id !== editor.getActiveBufferId()) return;  // edited since drawn
     // Fresh puts a space before inline text; the lens starts after it.
-    const start = textStart(a.content_x, lines.length) + [...line].length + 1;
-    const l = lens();
+    const info = editor.getBufferInfo(a.buffer_id);
+    const start = textStart(a.content_x, lines.length) + cells(line, info && info.tab_size > 0 ? info.tab_size : 4) + 1;
+    const l = drawn.lens;
     // In a pane too narrow for the whole line, the lens wraps to the next row, where
     // columns no longer say which button is which: such a click runs nothing.
     const view = editor.getViewport();
@@ -1233,8 +1282,10 @@ registerHandler("corral_lens_clicked", async function (a: {
     const on = (r: [number, number]) => r[0] <= x && x < r[1];
     const handler = on(l.run) ? "corral_run_chunk" : on(l.above) ? "corral_run_above" : null;
     if (!handler) return;
+    // The chunk runs from its own line, or not at all: never from wherever the cursor was.
     const pos = await editor.getLineStartPosition(a.buffer_row);
-    if (pos !== null) editor.setBufferCursor(a.buffer_id, pos);
+    if (pos === null || a.buffer_id !== editor.getActiveBufferId()) return;
+    editor.setBufferCursor(a.buffer_id, pos);
     const run = (globalThis as any)[handler];
     if (typeof run === "function") await run();
   } catch (e) {
@@ -1248,7 +1299,7 @@ registerHandler("corral_buttons_toggle", async function () {
   try {
     const on = setting("editor_buttons") !== "off";
     if (!(await runCorral(["config", "editor_buttons", on ? "off" : "on"]))) return;
-    editor.setTimeout(150, "corral_buttons");
+    refreshAllSoon();
     editor.setStatus(on ? tr("Corral: no buttons; the keys still run the code", "Corral: sin botones; las teclas siguen ejecutando el código")
       : tr("Corral: buttons to run the code, in the status bar and on each chunk", "Corral: botones para ejecutar el código, en la barra de estado y en cada chunk"));
   } catch (e) {
