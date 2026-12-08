@@ -1015,6 +1015,9 @@ mod tests {
         let dir = folder("gemini");
         let (user, project, trust) = (dir.join("home/.gemini/settings.json"), dir.join("home/proj/.gemini/settings.json"),
                                       dir.join("home/.gemini/trustedFolders.json"));
+        // The folder it runs in is there, as it always is for a running agent: trust is
+        // matched on real paths, and macOS's temporary folder is a link (/var to /private/var).
+        std::fs::create_dir_all(dir.join("home/proj")).unwrap();
         assert_eq!(state(&dir, "gemini", &[]), st(Shell::Asks, "default", "default"));
         assert_eq!(state(&dir, "gemini -y", &[]), st(Shell::Skips, "yolo", "-y"));
         // Without trust, a mode other than default goes back to it.
