@@ -26,6 +26,17 @@ const editor = getEditor();
 // Corral's language: CORRAL_LANG (Corral sets it when it opens the editor), else
 // `language` in ~/.config/corral/config.json (`corral config language`), else English.
 let langCache: [number, string] = [-Infinity, "en"];
+const corralConfigDir = (editor.getEnv("XDG_CONFIG_HOME") || (editor.getEnv("HOME") || "") + "/.config") + "/corral";
+
+// One of Corral's settings (`corral config`), or null when it isn't set or can't be read.
+function setting(key: string): unknown {
+  try {
+    const text = editor.readFile(corralConfigDir + "/config.json");
+    return text ? JSON.parse(text)[key] ?? null : null;
+  } catch (e) {
+    return null;
+  }
+}
 
 function normalizeLang(value: unknown): string | null {
   const v = String(value || "").trim().toLowerCase();
@@ -37,16 +48,7 @@ function normalizeLang(value: unknown): string | null {
 function lang(): string {
   const now = Date.now();
   if (now - langCache[0] < 2000) return langCache[1];
-  let value = normalizeLang(editor.getEnv("CORRAL_LANG"));
-  if (!value) {
-    const config = editor.getEnv("XDG_CONFIG_HOME") || (editor.getEnv("HOME") || "") + "/.config";
-    try {
-      const text = editor.readFile(config + "/corral/config.json");
-      if (text) value = normalizeLang(JSON.parse(text).language);
-    } catch (e) {
-      // No settings, or not readable: English.
-    }
-  }
+  const value = normalizeLang(editor.getEnv("CORRAL_LANG")) || normalizeLang(setting("language"));
   langCache = [now, value || "en"];
   return langCache[1];
 }
@@ -1080,6 +1082,62 @@ registerHandler("corral_shortcuts", async function () {
     editor.setStatus("Corral: " + String(e));
   }
 });
+
+// Buttons in the status bar, for whoever reaches for the mouse: each one does what its
+// key does. config.json places them ({corral:run}, {corral:file}, {corral:chunk},
+// {corral:keys}); a file Corral doesn't run shows none, and only a document shows the chunk.
+// `corral config editor_buttons off` hides them all.
+const BUTTONS: [string, string, string][] = [
+  ["run", "corral_run_line", tr("Corral: run line or selection", "Corral: ejecutar línea o selección")],
+  ["file", "corral_run_file", tr("Corral: run file", "Corral: ejecutar archivo")],
+  ["chunk", "corral_run_chunk", tr("Corral: run chunk", "Corral: ejecutar chunk")],
+  ["keys", "corral_shortcuts", tr("Corral: shortcuts and actions", "Corral: atajos y acciones")],
+];
+for (const [name, , title] of BUTTONS) editor.registerStatusBarElement(name, title);
+
+function buttonLabels(path: string): Record<string, string> {
+  const doc = isDocument(path);
+  if ((!doc && !langOf(path)) || setting("editor_buttons") === "off") return { run: "", file: "", chunk: "", keys: "" };
+  return {
+    run: tr("▸ Run", "▸ Ejecutar"),
+    file: doc ? tr("▸▸ All chunks", "▸▸ Todos") : tr("▸▸ File", "▸▸ Archivo"),
+    chunk: doc ? "▸ Chunk" : "",
+    keys: "Corral",
+  };
+}
+
+registerHandler("corral_buttons", function (args?: { buffer_id: number }) {
+  try {
+    const id = args && typeof args.buffer_id === "number" ? args.buffer_id : editor.getActiveBufferId();
+    const labels = buttonLabels(editor.getBufferPath(id) || "");
+    for (const [name] of BUTTONS) editor.setStatusBarValue(id, name, labels[name]);
+  } catch (e) {
+    // The buttons are a convenience; the keys still work.
+  }
+});
+editor.on("buffer_activated", "corral_buttons");
+editor.on("after_file_open", "corral_buttons");
+editor.on("after_file_save", "corral_buttons");  // a draft saved as .qmd becomes a document
+editor.on("ready", "corral_buttons");
+editor.setTimeout(800, "corral_buttons");  // the file Fresh opened at start
+
+// Turned on or off from the palette while the editor is open: shown or hidden right away.
+let buttonsWatch = -1;
+registerHandler("corral_buttons_setting", function (args: { handle: number; path: string }) {
+  if (args.handle !== buttonsWatch || !args.path.endsWith("config.json")) return;
+  editor.setTimeout(150, "corral_buttons");  // one refresh for a burst of writes
+});
+editor.on("path_changed", "corral_buttons_setting");
+editor.watchPath(corralConfigDir).then((h: number) => { buttonsWatch = h; }, () => {});
+
+registerHandler("corral_button_clicked", async function (args: { plugin_name: string; token_name: string }) {
+  if (args.plugin_name !== "corral") return;
+  const button = BUTTONS.find(([name]) => name === args.token_name);
+  if (!button) return;
+  const run = (globalThis as any)[button[1]];
+  if (typeof run === "function") await run();
+});
+editor.on("status_bar_token_clicked", "corral_button_clicked");
 
 // The palette's names, in the language the editor started with.
 editor.registerCommand(tr("Corral: keyboard shortcuts", "Corral: atajos de teclado"),
