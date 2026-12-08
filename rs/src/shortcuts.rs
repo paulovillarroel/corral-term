@@ -1553,9 +1553,10 @@ mod tests {
 
     #[test]
     fn the_editors_keys_name_their_buttons_while_it_shows_them() {
-        assert!(palette_editor_desc("corral_run_chunk", true).contains("Run Cell"));
-        assert!(palette_editor_desc("corral_run_above", true).contains("Run Above"));
-        assert!(palette_editor_desc("corral_run_file", true).starts_with("Run the whole file"), "the palette's live test searches it");
+        assert!(palette_editor_desc("corral_run_chunk", true).contains(tr("Run Cell", "Ejecutar chunk")));
+        assert!(palette_editor_desc("corral_run_above", true).contains(tr("Run Above", "Ejecutar arriba")));
+        assert!(palette_editor_desc("corral_run_file", true).starts_with(tr("Run the whole file", "Ejecutar el archivo completo")),
+                "the palette's live test searches it");
         assert!(palette_editor_desc("corral_run_line", true).contains('▷'));
         // Without buttons, the actions as they were; actions with no button, the same either way.
         for a in ["corral_run_line", "corral_run_file", "corral_run_chunk", "corral_run_above"] {
