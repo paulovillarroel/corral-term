@@ -3973,14 +3973,25 @@ fn the_audit_lists_what_agents_changed_in_the_data() {
     assert_eq!(live.eval(&["sales <- data.frame(id = 1:10000, amount = c(rep(-1, 588), rep(5, 9412)))"]).0, 0);
     // A binding that fails when read doesn't keep the others from being measured.
     assert_eq!(live.eval(&["makeActiveBinding('unavailable', function() stop('offline'), globalenv())"]).0, 0);
-    assert_eq!(live.eval(&["sales <- sales[sales$amount > 0, ]\nsales$net <- sales$amount * 0.8"]).0, 0);
-    assert_eq!(live.eval(&["x <- 1"]).0, 0);
+    let (code, text) = live.eval(&["sales <- sales[sales$amount > 0, ]\nsales$net <- sales$amount * 0.8"]);
+    assert_eq!(code, 0, "{text}");
+    // The agent hears it right away, not only the audit log.
+    assert!(text.contains("[corral] data: sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)"), "{text}");
+    let (code, text) = live.eval(&["x <- 1"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("[corral] data:") && !text.contains("[corral] noted"), "{text}");
     let changes = live.run("corral", &["audit", "--changes"]);
     assert!(changes.contains("sales: new, 10,000 × 2"), "{changes}");
     assert!(changes.contains("sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)"), "{changes}");
     assert!(changes.contains("2 of 4 requests recorded shape changes") && changes.contains("Their code: corral audit --script\n"), "{changes}");
     let script = live.run("corral", &["audit", "--script"]);
     assert!(script.contains("#   sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)\n"), "{script}");
+    // A model fitted is noted, the agent hears it, and the summary counts it.
+    let (code, text) = live.eval(&["fit <- lm(amount ~ id, sales)\nt.test(id ~ I(id > 5000), sales)$p.value"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] noted for the user's review: fits a model or runs a statistical test: lm, t.test"), "{text}");
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("1 fitted a model or ran a statistical test (lm, t.test): corral audit --noted"), "{summary}");
 
     let py = "import pyarrow as pa, pyarrow.compute as pc\nt = pa.table({'a': [1, 2, 3, 4]})\ntmp = pa.table({'b': [1]})";
     assert_eq!(live.eval(&["--lang", "python", py]).0, 0);

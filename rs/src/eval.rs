@@ -51,6 +51,9 @@ struct Opts {
     /// What it found and only noted, without asking: everyday steps in the balanced
     /// profile (writes files, drops missing values…), everything with `agents on`.
     noted: Vec<String>,
+    /// The models it fits and the tests it runs, by their calls (lm, t.test, .fit), with
+    /// `agents balanced` or `on`: `corral audit --summary` counts them.
+    models: Vec<String>,
     /// Kinds of risk it didn't ask about, because the user allowed them for the session.
     allowed: Vec<String>,
     /// Kinds the user allowed for the rest of the session on this request (the popup's `a`).
@@ -72,7 +75,7 @@ fn usage() -> &'static str {
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
-                       max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(),
+                       max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None, session_started: None };
     let mut it = args.iter();
     let mut rest = false;
@@ -248,6 +251,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if !o.noted.is_empty() {
         e.set("noted", list(&o.noted));
+    }
+    if !o.models.is_empty() {
+        e.set("models", list(&o.models));
     }
     if !o.allowed.is_empty() {
         e.set("allowed", list(&o.allowed));
@@ -648,6 +654,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if access == "on" {
         o.noted = judged.iter().map(|r| r.text.clone()).collect();
     }
+    o.models = judged.iter().filter(|r| r.kind == "models").flat_map(|r| r.what.iter().cloned()).collect();
     let found = if access == "balanced" { judged } else { Vec::new() };
     let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
@@ -847,10 +854,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         full_text
     };
     println!("{shown}");
+    let changes = data_changes(&result);
+    if result.get("status").str() != Some("expired") {
+        for line in agent_notes(&o.noted, changes.as_ref()) {
+            println!("{line}");
+        }
+    }
     let status = result.get("status").str().unwrap_or("ok").to_string();
     let mut entry = audit_entry(&o, &code, access, output_mode, "ran");
     entry.set("status", status.as_str().into());
-    if let Some(changes) = data_changes(&result) {
+    if let Some(changes) = changes {
         entry.set("changes", changes);
     }
     entry.set("printed_chars", (output.chars().count() as f64).into());
@@ -927,6 +940,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     entry.set("plots_shared", (plots_shared as f64).into());
     audit::record(entry);
     std::process::exit(if result.get("status").str() == Some("error") { 1 } else { 0 })
+}
+
+/// What the agent hears after its request, besides its output: what Corral noted for the
+/// user's review (files written, rows dropped, a model fitted) and how the tables that
+/// were there before changed shape. It would otherwise reach the user only in the audit
+/// log, and the agent's summary would depend on its remembering each one. Only names and
+/// shapes, never values, so restricted output gets it too.
+fn agent_notes(noted: &[String], changes: Option<&Value>) -> Vec<String> {
+    let mut out: Vec<String> = noted.iter()
+        .map(|n| trf!("[corral] noted for the user's review: {n}", "[corral] anotado para la revisión del usuario: {n}"))
+        .collect();
+    if let Some(c) = changes {
+        out.extend(audit::changes_for_agent(c).into_iter().map(|l| trf!("[corral] data: {l}", "[corral] datos: {l}")));
+    }
+    out
 }
 
 /// What the request changed in the data, as the console measured it (frame_shapes in
@@ -1078,6 +1106,33 @@ mod tests {
         assert!(sql_results(&json::parse(r#"{"status":"ok"}"#).unwrap()).is_empty());
     }
 
+    /// After its output the agent hears what Corral noted for the user's review, and which
+    /// tables that were there before gained or lost rows or columns, or went away: not the
+    /// ones it made, nor those it changed in the same shape.
+    #[test]
+    fn the_agent_hears_what_was_noted_and_how_tables_changed() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let result = json::parse(r#"{"status":"ok","changes":{
+            "name":       ["sales", "fit_data", "same", "tmp"],
+            "rows_before":[10000,   null,       5,      500],
+            "cols_before":[8,       null,       2,      3],
+            "rows_after": [6200,    12,         5,      null],
+            "cols_after": [8,       4,          2,      null]}}"#).unwrap();
+        let noted = vec!["drops, invents or samples data, which can bias the analysis: drop_na".to_string(),
+                         "fits a model or runs a statistical test: lm".to_string()];
+        let lines = agent_notes(&noted, data_changes(&result).as_ref());
+        assert_eq!(lines, [
+            p("[corral] noted for the user's review: drops, invents or samples data, which can bias the analysis: drop_na",
+              "[corral] anotado para la revisión del usuario: drops, invents or samples data, which can bias the analysis: drop_na"),
+            p("[corral] noted for the user's review: fits a model or runs a statistical test: lm",
+              "[corral] anotado para la revisión del usuario: fits a model or runs a statistical test: lm"),
+            p("[corral] data: sales: 10,000 → 6,200 rows (-3,800)", "[corral] datos: sales: 10.000 → 6.200 filas (-3.800)"),
+            p("[corral] data: tmp: removed (it was 500 × 3)", "[corral] datos: tmp: eliminado (era 500 × 3)"),
+        ]);
+        // Nothing noted and nothing changed: nothing more than the output.
+        assert!(agent_notes(&[], None).is_empty());
+    }
+
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
     #[test]
     fn a_refusal_carries_the_users_note() {
@@ -1097,8 +1152,8 @@ mod tests {
         assert_eq!(split_answer("share").0, "share");
     }
 
-    use super::{access_from, approval_from, data_changes, json, prints_something, split_answer, sql_audit, sql_lines, sql_results, waiting_notice,
-                Approval, Value, NOTE_MAX};
+    use super::{access_from, agent_notes, approval_from, data_changes, json, prints_something, split_answer, sql_audit, sql_lines, sql_results,
+                waiting_notice, Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
