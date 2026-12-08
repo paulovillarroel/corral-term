@@ -311,16 +311,7 @@ fn pane_words(p: &Value) -> (&'static str, String) {
         Some("asks") => ("", trf!("{name} in {pane} asks you before its shell commands ({mode}, {shown})",
                                   "{name} en {pane} te pregunta antes de sus comandos de shell ({mode}, {shown})")),
         _ => {
-            let agent = p.get("agent").str().unwrap_or("");
-            let why = if !from.is_empty() {
-                trf!("it couldn't read {from}", "no pudo leer {from}")
-            } else if agent == "codex" || agent == "gemini" {
-                tr("of this agent it reads only the flags", "de este agente solo lee los flags").to_string()
-            } else if env::AGENTS.iter().any(|(cmd, _)| *cmd == agent) {
-                tr("it couldn't see what runs in the pane", "no pudo ver lo que corre en el panel").to_string()
-            } else {
-                tr("it doesn't know this agent", "no conoce este agente").to_string()
-            };
+            let why = crate::permissions::why_unknown(p.get("agent").str().unwrap_or(""), mode, from);
             ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; {why}",
                        "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; {why}"))
         }
@@ -458,12 +449,13 @@ mod tests {
                 pane("w1:p5", "opencode", "unknown", "", "~/opencode.jsonc"),
                 pane("w1:p6", "aider", "unknown", "", ""),
                 pane("w1:p7", "claude", "unknown", "", ""),
+                pane("w1:p8", "opencode", "unknown", "plan", "--agent plan"),
             ]))])),
         ]);
         let text = words(&ctx);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 13, "{text}");
-        let want: [(&str, &[&str]); 7] = [
+        assert_eq!(lines.len(), 14, "{text}");
+        let want: [(&str, &[&str]); 8] = [
             ("!", &["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"]),
             ("", &["Claude Code", "w1:p2", "auto", tr("its default", "su valor por defecto")]),
             ("", &["opencode", "w1:p3", "ask", "~/.config/opencode/opencode.json"]),
@@ -471,6 +463,7 @@ mod tests {
             ("?", &["opencode", "w1:p5", "~/opencode.jsonc"]),
             ("?", &["aider", "w1:p6", tr("doesn't know this agent", "no conoce este agente")]),
             ("?", &["Claude Code", "w1:p7", tr("couldn't see what runs", "no pudo ver lo que corre")]),
+            ("?", &["opencode", "w1:p8", "build", "plan (--agent plan)"]),
         ];
         for (line, (mark, parts)) in lines[6..].iter().zip(want) {
             assert_eq!(line.split_whitespace().next() == Some(mark), !mark.is_empty(), "{line}");
