@@ -12,6 +12,9 @@ use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::path::Path;
 
+/// The panes Corral's own programs run in: the consoles, the editor and the variables.
+const CORRAL_PROGRAMS: &[&str] = &["corral:r", "corral:python", "corral:script", "corral:vars"];
+
 fn usage() -> &'static str {
     tr("usage: corral context [--json]", "uso: corral context [--json]")
 }
@@ -89,15 +92,20 @@ fn gather() -> Value {
     // The rules for a console that starts here now (the project's profile included).
     let here = crate::profile::folder_rules(&std::env::current_dir().unwrap_or_else(|_| env::home()));
     // The agents in this workspace and how each treats its own shell commands, which these
-    // rules don't cover (crate::permissions). Corral's own panes run consoles and its
-    // tools, never an agent.
-    let agent_panes: Vec<Value> = panes.iter().filter(|p| !p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
+    // rules don't cover (crate::permissions). The panes Corral's own programs run in never
+    // hold an agent; its shell (corral layout --shell) can. A pane herdr sees an agent in
+    // that Corral can't read (its processes out of reach, or an agent Corral doesn't know)
+    // is listed as unknown, not left out: left out would read as no agent there.
+    let agent_panes: Vec<Value> = panes.iter().filter(|p| !p.get("label").str().is_some_and(|l| CORRAL_PROGRAMS.contains(&l)))
         .filter_map(|p| {
             let pane = herdr::pane_id(p);
-            herdr::agent_permissions(pane).map(|a| obj(vec![
-                ("pane", pane.into()), ("agent", a.agent.into()), ("shell", a.shell.name().into()),
-                ("mode", a.mode.into()), ("from", a.from.into()),
-            ]))
+            let entry = |agent: &str, shell: &str, mode: String, from: String| obj(vec![
+                ("pane", pane.into()), ("agent", agent.into()), ("shell", shell.into()), ("mode", mode.into()), ("from", from.into()),
+            ]);
+            match herdr::agent_permissions(pane) {
+                Some(a) => Some(entry(a.agent, a.shell.name(), a.mode, a.from)),
+                None => p.get("agent").str().map(|seen| entry(seen, "unknown", String::new(), String::new())),
+            }
         })
         .collect();
     obj(vec![
@@ -201,10 +209,20 @@ fn pane_words(p: &Value) -> (&'static str, String) {
                                      "{name} en {pane} ejecuta sus comandos de shell sin preguntarte; los revisa un clasificador propio (modo {mode}, {shown})")),
         Some("asks") => ("", trf!("{name} in {pane} asks you before its shell commands ({mode}, {shown})",
                                   "{name} en {pane} te pregunta antes de sus comandos de shell ({mode}, {shown})")),
-        _ if from.is_empty() => ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; of this agent it reads only the flags",
-                                           "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; de este agente solo lee los flags")),
-        _ => ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; it couldn't read {from}",
-                        "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; no pudo leer {from}")),
+        _ => {
+            let agent = p.get("agent").str().unwrap_or("");
+            let why = if !from.is_empty() {
+                trf!("it couldn't read {from}", "no pudo leer {from}")
+            } else if agent == "codex" || agent == "gemini" {
+                tr("of this agent it reads only the flags", "de este agente solo lee los flags").to_string()
+            } else if env::AGENTS.iter().any(|(cmd, _)| *cmd == agent) {
+                tr("it couldn't see what runs in the pane", "no pudo ver lo que corre en el panel").to_string()
+            } else {
+                tr("it doesn't know this agent", "no conoce este agente").to_string()
+            };
+            ("?", trf!("{name} in {pane}: Corral can't tell whether it asks before its shell commands; {why}",
+                       "{name} en {pane}: Corral no sabe si pregunta antes de sus comandos de shell; {why}"))
+        }
     }
 }
 
@@ -261,17 +279,21 @@ mod tests {
                 pane("w1:p3", "opencode", "asks", "ask", "~/.config/opencode/opencode.json"),
                 pane("w1:p4", "codex", "unknown", "", ""),
                 pane("w1:p5", "opencode", "unknown", "", "~/opencode.jsonc"),
+                pane("w1:p6", "aider", "unknown", "", ""),
+                pane("w1:p7", "claude", "unknown", "", ""),
             ]))])),
         ]);
         let text = words(&ctx);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 11, "{text}");
-        let want: [(&str, &[&str]); 5] = [
+        assert_eq!(lines.len(), 13, "{text}");
+        let want: [(&str, &[&str]); 7] = [
             ("!", &["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"]),
             ("", &["Claude Code", "w1:p2", "auto", tr("its default", "su valor por defecto")]),
             ("", &["opencode", "w1:p3", "ask", "~/.config/opencode/opencode.json"]),
             ("?", &["Codex", "w1:p4", "flags"]),
             ("?", &["opencode", "w1:p5", "~/opencode.jsonc"]),
+            ("?", &["aider", "w1:p6", tr("doesn't know this agent", "no conoce este agente")]),
+            ("?", &["Claude Code", "w1:p7", tr("couldn't see what runs", "no pudo ver lo que corre")]),
         ];
         for (line, (mark, parts)) in lines[6..].iter().zip(want) {
             assert_eq!(line.split_whitespace().next() == Some(mark), !mark.is_empty(), "{line}");
