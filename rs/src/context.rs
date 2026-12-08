@@ -125,6 +125,15 @@ fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool)
     }).collect::<Vec<_>>();
     // The rules for a console that starts here now (the project's profile included).
     let here = crate::profile::folder_rules(&std::env::current_dir().unwrap_or_else(|_| env::home()));
+    // Agents in this workspace started without their own permission checks: they run their
+    // shell commands without asking anyone, and only `corral eval` keeps to these rules. Corral's own
+    // panes run consoles and its tools, never an agent.
+    let skipping: Vec<Value> = panes.as_deref().unwrap_or(&[]).iter().filter(|p| !p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
+        .filter_map(|p| {
+            let pane = herdr::pane_id(p);
+            herdr::skipping_permissions(pane).map(|(agent, flag)| obj(vec![("pane", pane.into()), ("agent", agent.into()), ("flag", flag.into())]))
+        })
+        .collect();
     obj(vec![
         ("corral", env!("CARGO_PKG_VERSION").into()),
         ("herdr", in_herdr.into()),
@@ -132,7 +141,8 @@ fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool)
         ("workspace", ws.map(Value::from).unwrap_or(Value::Null)),
         ("showing", showing.map(Value::from).unwrap_or(Value::Null)),
         ("consoles", obj(consoles)),
-        ("agents", obj(vec![("access", here.access.into()), ("output", here.output.into()), ("profile", here.profile.into())])),
+        ("agents", obj(vec![("access", here.access.into()), ("output", here.output.into()), ("profile", here.profile.into()),
+                            ("skipping_permissions", Value::Arr(skipping))])),
     ])
 }
 
@@ -264,6 +274,12 @@ fn words(ctx: &Value) -> String {
     let a = ctx.get("agents");
     out += &format!("  {:<8} {} · {}\n", tr("Agents", "Agentes"),
                     access_words(a.get("access").str().unwrap_or("ask")), output_words(a.get("output").str().unwrap_or("full")));
+    for s in a.get("skipping_permissions").arr() {
+        let (pane, flag) = (s.get("pane").str().unwrap_or(""), s.get("flag").str().unwrap_or(""));
+        out += &format!("  {:<8} {}\n", "!", trf!("{} in {pane} doesn't ask permission ({flag}): it runs its shell commands without asking anyone; only corral eval keeps to these rules",
+                                                    "{} en {pane} no pide permiso ({flag}): ejecuta sus comandos de shell sin preguntarle a nadie; solo corral eval sigue estas reglas",
+                                                    env::agent_name(s.get("agent").str().unwrap_or(""))));
+    }
     out
 }
 
@@ -374,5 +390,23 @@ mod tests {
         let out = crate::json::parse(&hook_output("Corral is open")).unwrap();
         assert_eq!(out.get("hookSpecificOutput").get("hookEventName").str(), Some("SessionStart"));
         assert_eq!(out.get("hookSpecificOutput").get("additionalContext").str(), Some("Corral is open"));
+    }
+
+    /// An agent started without its permission checks gets a line of its own, naming it,
+    /// its pane and the flag, after the rules it goes around.
+    #[test]
+    fn an_agent_that_skips_its_permissions_is_named() {
+        let skipping = obj(vec![("pane", "w1:p1".into()), ("agent", "claude".into()), ("flag", "--dangerously-skip-permissions".into())]);
+        let ctx = obj(vec![
+            ("herdr", true.into()),
+            ("consoles", obj(vec![("r", obj(vec![("running", false.into())])), ("python", obj(vec![("running", false.into())]))])),
+            ("agents", obj(vec![("access", "balanced".into()), ("output", "full".into()), ("skipping_permissions", Value::Arr(vec![skipping]))])),
+        ]);
+        let text = words(&ctx);
+        let last = text.lines().last().unwrap_or("");
+        for part in ["Claude Code", "w1:p1", "--dangerously-skip-permissions", "corral eval"] {
+            assert!(last.contains(part), "{part} missing in:\n{text}");
+        }
+        assert_eq!(text.lines().count(), 6, "{text}");
     }
 }
