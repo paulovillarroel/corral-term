@@ -3839,3 +3839,42 @@ fn the_audit_gives_back_the_agents_code_as_a_script() {
     let out = live.command("Rscript").args(["-e", &format!("source('{}'); cat(y)", file.display())]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "27", "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// An agent started in the layout's workspace hears that Corral is open, in the JSON its
+/// start hook reads (Claude Code, Codex and Gemini CLI alike), and `corral context --json`
+/// says `layout: true`. One in a workspace without Corral's panes, one outside a herdr pane
+/// (where the workspace herdr has in front isn't its own) and any with agent_hint off hear
+/// nothing, and the hook still ends well.
+#[test]
+#[ignore]
+fn an_agent_hears_at_its_start_that_corral_is_open() {
+    let live = Live::start("agent-start");
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let start = |c: &mut Command| -> String {
+        let out = c.args(["context", "--agent-start"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let told = start(live.command("corral").env("HERDR_ENV", "1"));
+    for part in [r#""hookEventName":"SessionStart""#, "Corral is open in this herdr workspace", "R console (R ", "corral eval",
+                 "corral skill", "balanced profile"] {
+        assert!(told.contains(part), "{part} missing: {told}");
+    }
+    let ctx = live.command("corral").env("HERDR_ENV", "1").args(["context", "--json"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&ctx.stdout).contains(r#""layout":true"#), "{}", String::from_utf8_lossy(&ctx.stdout));
+    // Another workspace, with no Corral panes: nothing to say.
+    let other_dir = live.dir.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other = field(&live.run("herdr", &["workspace", "create", "--cwd", other_dir.to_str().unwrap()]), "workspace_id").expect("no workspace");
+    assert_eq!(start(live.command("corral").env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", &other)), "");
+    let ctx = live.command("corral").env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", &other).args(["context", "--json"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&ctx.stdout).contains(r#""layout":false"#), "{}", String::from_utf8_lossy(&ctx.stdout));
+    // Outside a herdr pane (an editor's terminal): herdr answers, but its workspace isn't the caller's.
+    assert_eq!(start(live.command("corral").env_remove("HERDR_WORKSPACE_ID")), "");
+    let ctx = live.command("corral").env_remove("HERDR_WORKSPACE_ID").args(["context", "--json"]).output().unwrap();
+    let ctx = String::from_utf8_lossy(&ctx.stdout);
+    assert!(ctx.contains(r#""herdr":true"#) && ctx.contains(r#""layout":false"#), "{ctx}");
+    // Turned off: silent, in the layout's workspace too.
+    live.config(r#"{"agents":"balanced","update_check":"off","agent_hint":"off"}"#);
+    assert_eq!(start(live.command("corral").env("HERDR_ENV", "1")), "");
+}
