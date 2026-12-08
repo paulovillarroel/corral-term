@@ -1672,12 +1672,12 @@ fn context_tells_an_agent_where_it_is_and_its_rules() {
     // Python isn't running, says it starts on request, and asking didn't start it.
     assert!(python.contains(r#""running":false,"starts_on_request":true"#), "{all}");
     assert!(live.session("python").is_none(), "corral context started Python");
-    assert!(all.contains(r#""agents":{"access":"on","output":"full","profile":"open"}"#), "{all}");
+    assert!(all.contains(r#""agents":{"access":"on","output":"full","profile":"open","skipping_permissions":[]}"#), "{all}");
     // A session marked sensitive: that console asks and gives only structure; new ones don't.
     assert_eq!(live.eval(&["corral_sensitive()"]).0, 0);
     let (all, r, _) = context();
     assert!(r.contains(r#""sensitive":true,"access":"ask","output":"structure","profile":"sensitive""#), "{all}");
-    assert!(all.contains(r#""agents":{"access":"on","output":"full","profile":"open"}"#), "{all}");
+    assert!(all.contains(r#""agents":{"access":"on","output":"full","profile":"open","skipping_permissions":[]}"#), "{all}");
     // Agents off: it says so, the way eval would refuse.
     live.config(r#"{"agents":"off","update_check":"off"}"#);
     let (all, r, _) = context();
@@ -1692,6 +1692,36 @@ fn context_tells_an_agent_where_it_is_and_its_rules() {
         .any(|c| String::from_utf8_lossy(&c).replace('\0', " ").ends_with("corral _context "));
     live.run("herdr", &["plugin", "action", "invoke", "context", "--plugin", "corral"]);
     wait_for(Duration::from_secs(20), "the context popup", running);
+}
+
+/// An agent started without its own permission checks is named where you and it look:
+/// in `corral context` (for the agent, and in words for you) and in its pane's border,
+/// which drops the words again once it no longer runs. The agent here is a stand-in, a
+/// shell named claude with Claude Code's flag on its command line, as `ps` shows one.
+#[test]
+#[ignore]
+fn an_agent_that_skips_its_permissions_is_named() {
+    let live = Live::start("skipping");
+    live.wait_title("profile: open · R ");
+    let flag = "--dangerously-skip-permissions";
+    live.run("herdr", &["pane", "run", &live.agent, &format!("bash -c \"exec -a claude sh -c 'sleep 600; :' x {flag}\"")]);
+    let entry = format!(r#""skipping_permissions":[{{"pane":"{}","agent":"claude","flag":"{flag}"}}]"#, live.agent);
+    let mut json = String::new();
+    wait_for(Duration::from_secs(15), "the agent in corral context", || {
+        json = live.run("corral", &["context", "--json"]);
+        json.contains(&entry)
+    });
+    let words = live.run("corral", &["context"]);
+    assert!(words.contains(&format!("Claude Code in {} doesn't ask permission ({flag})", live.agent)), "{words}");
+    live.wait_title("claude · doesn't ask permission · profile: open · R ");
+    // Stopped: the border says it no more, within the 10 s it is looked up again.
+    live.run("herdr", &["pane", "send-keys", &live.agent, "ctrl+c"]);
+    let mut title = String::new();
+    wait_for(Duration::from_secs(15), "the border without the warning", || {
+        title = live.agent_title();
+        title.starts_with("profile: open · R ")
+    });
+    assert!(live.run("corral", &["context", "--json"]).contains(r#""skipping_permissions":[]"#));
 }
 
 /// An action run from the palette (or a ctrl+b key) that can't do what you asked says why
