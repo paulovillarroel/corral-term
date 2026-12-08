@@ -350,13 +350,15 @@ fn is_corral_dir(d: &Path) -> bool {
     d.join("rs/Cargo.toml").is_file() && d.join("herdr/herdr-plugin.toml").is_file()
 }
 
-fn backup(path: &Path, done: &mut Vec<String>) {
+fn backup(path: &Path, done: &mut Vec<String>) -> bool {
     if path.exists() {
         let copy = path.with_file_name(format!("{}.before-corral-{}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), env::stamp()));
-        if std::fs::copy(path, &copy).is_ok() {
-            done.push(copy.to_string_lossy().into_owned());
+        if std::fs::copy(path, &copy).is_err() {
+            return false;
         }
+        done.push(copy.to_string_lossy().into_owned());
     }
+    true
 }
 
 /// A symlink at `at` pointing to `target`, replacing an older symlink or file.
@@ -2039,14 +2041,16 @@ fn skill(dest: &Path) {
     }
 }
 
-/// The command Corral's start hook runs.
+/// The command Corral's start hook runs. The three agents run it in a shell; quiet and
+/// never failing, so that a Corral without `--agent-start` (an earlier version put back
+/// with `corral update --previous`) or no Corral at all adds nothing to the agent's start.
 fn hook_command() -> String {
-    format!("{} context --agent-start", env::sh_quote(&bin().join("corral").to_string_lossy()))
+    format!("{} context --agent-start 2>/dev/null || true", env::sh_quote(&bin().join("corral").to_string_lossy()))
 }
 
 /// Whether a hook is Corral's start hook, from this install or an earlier one.
 fn is_start_hook(h: &Value) -> bool {
-    h.get("command").str().is_some_and(|c| c.contains("corral") && c.trim_end().ends_with("context --agent-start"))
+    h.get("command").str().is_some_and(|c| c.contains("corral") && c.contains(" context --agent-start"))
 }
 
 /// Whether `cfg` has a shape Corral can add its hook to without losing anything: no
@@ -2058,23 +2062,20 @@ fn hooks_shape_ok(cfg: &Value) -> bool {
 }
 
 /// `cfg` with Corral's start hook running `command` in hooks.SessionStart, in a group of
-/// its own with no matcher (startup, resume, clear and compact alike), and no older one.
-/// Already there as it is: `cfg` unchanged. `named` gives it a name (Gemini CLI lists
-/// hooks by name to turn them off).
+/// its own with no matcher (every start the agent reports), and no older one. A hook that
+/// already runs `command` stays where it is, as it is (in a group you made, with your
+/// matcher): only older ones go, and with none, `cfg` is unchanged. `named` gives a new
+/// one a name (Gemini CLI lists hooks by name to turn them off).
 fn with_start_hook(cfg: &Value, command: &str, named: bool) -> Value {
+    let ours = |h: &Value| h.get("command").str() == Some(command);
+    if cfg.get("hooks").get("SessionStart").arr().iter().flat_map(|g| g.get("hooks").arr().iter()).any(ours) {
+        return without_hooks(cfg, |h| is_start_hook(h) && !ours(h));
+    }
     let mut hook = vec![("type", "command".into()), ("command", command.into())];
     if named {
         hook.insert(0, ("name", "corral".into()));
     }
-    let hook = json::obj(hook);
-    let group = json::obj(vec![("hooks", Value::Arr(vec![hook.clone()]))]);
-    if cfg.get("hooks").get("SessionStart").arr().contains(&group) {
-        let others = cfg.get("hooks").get("SessionStart").arr().iter()
-            .flat_map(|g| g.get("hooks").arr().iter()).filter(|h| is_start_hook(h)).count();
-        if others == 1 {
-            return cfg.clone();
-        }
-    }
+    let group = json::obj(vec![("hooks", Value::Arr(vec![json::obj(hook)]))]);
     let mut out = without_start_hook(cfg);
     let mut hooks = match out.get("hooks") {
         v @ Value::Obj(_) => v.clone(),
@@ -2090,17 +2091,22 @@ fn with_start_hook(cfg: &Value, command: &str, named: bool) -> Value {
 /// `cfg` without Corral's start hook: a group left with no hooks goes, and so do a
 /// SessionStart and a hooks left empty. Everything else stays as it was.
 fn without_start_hook(cfg: &Value) -> Value {
+    without_hooks(cfg, is_start_hook)
+}
+
+/// `cfg` without the SessionStart hooks `drop` picks, as without_start_hook says.
+fn without_hooks(cfg: &Value, drop: impl Fn(&Value) -> bool) -> Value {
     let mut out = cfg.clone();
     let Value::Arr(groups) = cfg.get("hooks").get("SessionStart") else { return out };
-    if !groups.iter().any(|g| g.get("hooks").arr().iter().any(is_start_hook)) {
+    if !groups.iter().any(|g| g.get("hooks").arr().iter().any(&drop)) {
         return out;
     }
     let kept: Vec<Value> = groups.iter().filter_map(|g| {
         let list = g.get("hooks").arr();
-        if !list.iter().any(is_start_hook) {
+        if !list.iter().any(&drop) {
             return Some(g.clone());
         }
-        let rest: Vec<Value> = list.iter().filter(|h| !is_start_hook(h)).cloned().collect();
+        let rest: Vec<Value> = list.iter().filter(|h| !drop(h)).cloned().collect();
         (!rest.is_empty()).then(|| {
             let mut g = g.clone();
             g.set("hooks", Value::Arr(rest));
@@ -2124,8 +2130,62 @@ fn without_start_hook(cfg: &Value) -> Value {
 /// Codex warns at its start when one place declares hooks in both hooks.json and
 /// config.toml: with hooks already in config.toml, Corral leaves hooks.json alone.
 fn codex_hooks_in_toml() -> bool {
-    std::fs::read_to_string(codex_dir().join("config.toml"))
-        .is_ok_and(|t| t.lines().any(|l| { let l = l.trim_start(); l.starts_with("[hooks") || l.starts_with("[[hooks") }))
+    std::fs::read_to_string(codex_dir().join("config.toml")).is_ok_and(|t| toml_has_hooks(&t))
+}
+
+/// Whether TOML text declares `hooks` at its root, in any of the forms TOML allows: a
+/// table (`[hooks]`, `[ hooks ]`, `[hooks.SessionStart]`, `[[hooks.SessionStart]]`, with
+/// the key quoted or not), or a key before the first table (`hooks = {…}`,
+/// `hooks.SessionStart = […]`). Read by lines, as Corral reads no TOML otherwise; a
+/// multi-line string with such a line in it counts too, which only leaves hooks.json alone.
+fn toml_has_hooks(text: &str) -> bool {
+    let names_hooks = |s: &str, after: &[char]| {
+        let s = s.trim_start().trim_start_matches(['"', '\'']);
+        s.strip_prefix("hooks").is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(after))
+    };
+    let mut root = true;
+    for line in text.lines().map(str::trim) {
+        if let Some(table) = line.strip_prefix('[') {
+            if names_hooks(table.trim_start_matches('['), &[']', '.']) {
+                return true;
+            }
+            root = false;
+        } else if root && names_hooks(line, &['=', '.']) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Writes an agent's settings file whole, or leaves it as it was: the new text goes to a
+/// file next to it, then takes its place in one step, with the mode the file had (a new
+/// one, readable only by you). A symlink stays a symlink: what it points to is replaced.
+/// `read`: the text the change was made from, so an edit made meanwhile (the agent saving
+/// a setting) is never written over.
+fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let target = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::canonicalize(path).map_err(|e| e.to_string())?
+    } else {
+        path.to_path_buf()
+    };
+    if let Some(before) = read {
+        if std::fs::read_to_string(&target).ok().as_deref() != Some(before) {
+            return Err(tr("it changed while Corral was writing it; run corral install again", "cambió mientras Corral lo escribía; vuelve a ejecutar corral install").into());
+        }
+    }
+    let mode = std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = target.with_file_name(format!(".{name}.corral-new"));
+    let written = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(mode).open(&tmp)
+        .and_then(|mut f| f.write_all(body.as_bytes()).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)))
+        .and_then(|_| std::fs::rename(&tmp, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(|e| e.to_string())
 }
 
 /// Corral's start hook in each agent that has one, so that an agent started (or resumed,
@@ -2145,8 +2205,9 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
             continue;
         }
         let exists = cfg_path.exists();
+        let text = if exists { std::fs::read_to_string(&cfg_path).ok() } else { None };
         let cfg = if exists {
-            match std::fs::read_to_string(&cfg_path).ok().and_then(|t| json::parse(&t).ok()) {
+            match text.as_deref().and_then(|t| json::parse(t).ok()) {
                 Some(v) if hooks_shape_ok(&v) => v,
                 _ => {
                     step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); to tell it when Corral is open, add a SessionStart hook that runs {command}",
@@ -2159,12 +2220,15 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         };
         let new = with_start_hook(&cfg, &command, agent == "Gemini CLI");
         if new != cfg {
-            if exists {
-                backup(&cfg_path, saved);
-            } else if let Some(dir) = cfg_path.parent() {
+            if exists && !backup(&cfg_path, saved) {
+                step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; to tell it when Corral is open, add a SessionStart hook that runs {command}",
+                           "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; para avisarle cuando Corral está abierto, agrega un hook SessionStart que ejecute {command}"), State::Warn);
+                continue;
+            }
+            if let Some(dir) = cfg_path.parent().filter(|_| !exists) {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(&cfg_path, new.to_json_pretty(2) + "\n") {
+            if let Err(e) = write_settings(&cfg_path, text.as_deref(), &(new.to_json_pretty(2) + "\n")) {
                 step(&format!("{at}: {e}"), State::Warn);
                 continue;
             }
@@ -2203,19 +2267,27 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
         }
     }
     for cfg_path in places {
-        let Some(cfg) = std::fs::read_to_string(&cfg_path).ok().and_then(|t| json::parse(&t).ok()) else { continue };
+        let Ok(text) = std::fs::read_to_string(&cfg_path) else { continue };
+        let Ok(cfg) = json::parse(&text) else { continue };
         let clean = without_start_hook(&cfg);
         if clean == cfg {
             continue;
         }
+        let at = short(&cfg_path);
         let empty = matches!(&clean, Value::Obj(items) if items.is_empty());
-        if empty && created.contains(&cfg_path.to_string_lossy().as_ref()) {
-            let _ = std::fs::remove_file(&cfg_path);
+        let removed = if empty && created.contains(&cfg_path.to_string_lossy().as_ref()) {
+            std::fs::remove_file(&cfg_path).map_err(|e| e.to_string())
+        } else if !backup(&cfg_path, saved) {
+            Err(tr("couldn't keep a copy of it next to it", "no pude guardar una copia junto a él").into())
         } else {
-            backup(&cfg_path, saved);
-            let _ = std::fs::write(&cfg_path, clean.to_json_pretty(2) + "\n");
+            write_settings(&cfg_path, Some(&text), &(clean.to_json_pretty(2) + "\n"))
+        };
+        match removed {
+            Ok(()) => step(&trf!("{at}: Corral's start hook", "{at}: el hook de inicio de Corral"), State::Ok),
+            // Left there, it runs nothing: its command is quiet when Corral is gone.
+            Err(e) => step(&trf!("{at}: Corral's start hook is still there ({e}); take out the SessionStart hook that runs corral context --agent-start",
+                                 "{at}: el hook de inicio de Corral sigue ahí ({e}); quita el hook SessionStart que ejecuta corral context --agent-start"), State::Warn),
         }
-        step(&trf!("{}: Corral's start hook", "{}: el hook de inicio de Corral", short(&cfg_path)), State::Ok);
     }
 }
 
@@ -3936,7 +4008,7 @@ pub fn cmd_update_check() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const HOOK: &str = "/home/u/.local/bin/corral context --agent-start";
+    const HOOK: &str = "/home/u/.local/bin/corral context --agent-start 2>/dev/null || true";
 
     /// Corral's start hook goes in next to yours, once, and comes out leaving yours as it was.
     #[test]
@@ -3988,6 +4060,59 @@ mod tests {
         assert!(hooks_shape_ok(&Value::obj()));
         assert!(is_start_hook(&json::obj(vec![("command", "corral context --agent-start".into())])));
         assert!(!is_start_hook(&json::obj(vec![("command", "corral context --json".into())])));
+    }
+
+    /// A hook that already runs Corral's command stays where you put it; only older ones go.
+    #[test]
+    fn your_own_placing_of_the_start_hook_is_kept() {
+        let yours = json::parse(&format!(r#"{{"hooks":{{"SessionStart":[{{"matcher":"startup","hooks":[{{"type":"command","command":"{HOOK}","timeout":5}}]}}]}}}}"#)).unwrap();
+        assert_eq!(with_start_hook(&yours, HOOK, false), yours, "matcher and timeout kept, nothing added");
+        // An older one beside it goes; yours stays as it is.
+        let mut both = yours.clone();
+        let mut starts = both.get("hooks").get("SessionStart").arr().to_vec();
+        starts.push(with_start_hook(&Value::obj(), "'/old place/corral' context --agent-start", false).get("hooks").get("SessionStart").arr()[0].clone());
+        let mut hooks = both.get("hooks").clone();
+        hooks.set("SessionStart", Value::Arr(starts));
+        both.set("hooks", hooks);
+        assert_eq!(with_start_hook(&both, HOOK, false), yours);
+    }
+
+    #[test]
+    fn codex_hooks_in_toml_are_found_in_every_form() {
+        for has in ["[hooks]", "[ hooks ]", "[hooks.SessionStart]", "[[hooks.SessionStart]]", "[[ hooks . SessionStart ]]",
+                    "[\"hooks\"]", "hooks = { SessionStart = [] }", "hooks.SessionStart = []", "model = \"o4\"\n  [hooks]"] {
+            assert!(toml_has_hooks(has), "{has}");
+        }
+        for not in ["", "model = \"o4\"", "[hooks_extra]", "[features]\nhooks = true", "# [hooks]", "[mcp_servers.hooks]", "hooksy = 1"] {
+            assert!(!toml_has_hooks(not), "{not}");
+        }
+    }
+
+    /// Settings are replaced whole: their mode stays, a symlink stays one, and an edit
+    /// made after Corral read them isn't written over.
+    #[test]
+    fn agent_settings_are_written_whole_keeping_mode_and_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("corral-settings-{}", env::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        std::fs::write(&real, "{}\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_settings(&link, Some("{}\n"), "{\"a\": 1}\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a symlink");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\": 1}\n");
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        // Changed since it was read: left as it is.
+        assert!(write_settings(&link, Some("{}\n"), "{\"b\": 2}\n").is_err());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\": 1}\n");
+        // A new file: readable only by you, and no temporary file left.
+        let new = dir.join("hooks.json");
+        write_settings(&new, None, "{}\n").unwrap();
+        assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A status bar you arranged keeps its order: Corral only adds its buttons to it.
