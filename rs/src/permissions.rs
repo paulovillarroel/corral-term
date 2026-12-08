@@ -1219,6 +1219,9 @@ mod tests {
         assert_eq!(state(&dir, "gemini --approval-mode auto_edit", &[]), st(Shell::Skips, "run_shell_command", "~/.gemini/policies/mine.toml"));
         // --policy takes the place of your folder; the system's still counts.
         assert_eq!(state(&dir, "gemini --approval-mode auto_edit --policy other.toml", &[]).unwrap().0, Shell::Asks);
+        // Each --policy takes a comma-separated list.
+        assert_eq!(state(&dir, "gemini --approval-mode auto_edit --policy other.toml,~/.gemini/policies/mine.toml", &[]),
+                   st(Shell::Skips, "run_shell_command", "~/.gemini/policies/mine.toml"));
         std::fs::remove_file(&policy).unwrap();
         // The system's, where each system keeps them (/etc/gemini-cli; on macOS, /Library/Application Support).
         let system = gemini_system(&dir.join("root"));
