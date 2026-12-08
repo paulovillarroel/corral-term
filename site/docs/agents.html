@@ -90,6 +90,11 @@
 
     <h3>What comes back</h3>
     <p>The code, echoed (<code>&gt; </code> in R, <code>&gt;&gt;&gt; </code> in Python), followed by what it printed. In R every top-level value prints, messages included, and warnings come after the output as <code>[corral] warning: ...</code>. In Python, as in IPython, only the value of the last expression prints.</p>
+    <p>After it, the agent hears what Corral noted for your review, one line each, and which tables that were there before gained or lost rows or columns, or went away, so its summary can name them:</p>
+    <pre><code>[corral] noted for the user's review: drops, invents or samples data, which can bias the analysis: drop_na
+[corral] noted for the user's review: fits a model or runs a statistical test: lm
+[corral] data: sales: 10,000 → 6,200 rows (-3,800)</code></pre>
+    <p>They hold names and shapes, never values, so they come with restricted output too. The changes come in every profile; what was noted, in <code>balanced</code> and <code>open</code>, where requests run without asking (<a href="profiles.html#noted">what is noted</a>).</p>
     <p>Output longer than 20,000 characters is cut in the middle, and the path to the full text is printed. <code>--max-chars</code> changes that limit.</p>
     <table>
     <thead><tr><th>Exit code</th><th>Meaning</th></tr></thead>
