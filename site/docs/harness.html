@@ -109,7 +109,7 @@
     </table>
 
     <h2 id="what-the-agent-knows">What the agent knows</h2>
-    <p><code>corral context --json</code> tells it, in one call, which consoles run, whether SQL works there, and the rules as they apply to each session, so it plans around them (related code in one request when each one asks, shapes instead of values with restricted output) instead of learning them by being refused. It can read the rules; it can't change them. The palette's "What your agent sees" shows you the same, in words (<a href="agents.html#context">details</a>).</p>
+    <p>A start hook tells it, when it starts in a workspace with Corral's panes, that your session is there and to run its code with <code>corral eval</code> (<a href="agents.html#start-hook">how</a>). <code>corral context --json</code> tells it, in one call, whether Corral's panes are in its workspace, which consoles run, whether SQL works there, and the rules as they apply to each session, so it plans around them (related code in one request when each one asks, shapes instead of values with restricted output) instead of learning them by being refused. It can read the rules; it can't change them. The palette's "What your agent sees" shows you the same, in words (<a href="agents.html#context">details</a>).</p>
 
     <h2 id="always">What always holds</h2>
     <ul>

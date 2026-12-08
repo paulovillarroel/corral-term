@@ -196,29 +196,30 @@
 Corral 0.3.14: checking what it needs, without changing anything yet.
 
 Required
-  ✓ System            Linux x86_64 (WSL)
-  ✓ herdr             0.9.5
-  ✓ R                 4.6.1
-  ✓ R packages        jsonlite 2.0.0
+  ✓ System                 Linux x86_64 (WSL)
+  ✓ herdr                  0.9.5
+  ✓ R                      4.6.1
+  ✓ R packages             jsonlite 2.0.0
 
 Provided by the installer
-  ✓ httpgd            2.1.4, you already have it (R's plots)
-  ↓ nanoparquet       will install it in your R library (big tables open faster in View(), R's memory stays steady)
-  ↓ duckdb            will install it in your R library, already compiled (SQL in R)
-  ✓ corral            0.3.14, built
-  ↓ Fresh             will download 0.5.9 (script editor), Corral's own copy
-  ↓ DuckDB            will download 1.5.6 (View() tables), Corral's own copy; yours (1.5.6) stays yours
-  ↓ Air               will download 0.13.0 (R code formatting), Corral's own copy
-  ✓ Ark               0.1.252, you already have it
+  ✓ httpgd                 2.1.4, you already have it (R's plots)
+  ↓ nanoparquet            will install it in your R library (big tables open faster in View(), R's memory stays steady)
+  ↓ duckdb                 will install it in your R library, already compiled (SQL in R)
+  ✓ corral                 0.3.14, built
+  ↓ Fresh                  will download 0.5.9 (script editor), Corral's own copy
+  ↓ DuckDB                 will download 1.5.6 (View() tables), Corral's own copy; yours (1.5.6) stays yours
+  ↓ Air                    will download 0.13.0 (R code formatting), Corral's own copy
+  ✓ Ark                    0.1.252, you already have it
 
 Optional
-  ✓ uv                0.13.10 (Python console)
-  ✓ Python            3.14.3, the console's
-  ✓ chafa             plots inside the terminal (ctrl+b f)
-  ✓ Agent             Claude Code in the agent pane; also opencode: the palette chooses (Agent: …)
-  ✓ Skill for agents  goes in ~/.agents/skills (Codex, opencode and other agents) and ~/.claude/skills (Claude Code)
-  ✓ Browser           the Windows one, for Mirador
-  ✓ PATH              ~/.local/bin is on the PATH</code></pre>
+  ✓ uv                     0.13.10 (Python console)
+  ✓ Python                 3.14.3, the console's
+  ✓ chafa                  plots inside the terminal (ctrl+b f)
+  ✓ Agent                  Claude Code in the agent pane; also opencode: the palette chooses (Agent: …)
+  ✓ Skill for agents       goes in ~/.agents/skills (Codex, opencode and other agents) and ~/.claude/skills (Claude Code)
+  ✓ Start hook for agents  goes in Claude Code: started in a workspace with Corral, they hear that its consoles are there
+  ✓ Browser                the Windows one, for Mirador
+  ✓ PATH                   ~/.local/bin is on the PATH</code></pre>
     <p>If you have several agents and haven't chosen one, the agent pane opens the first one installed, and the palette changes it ("Agent: … in its pane"). With <code>CORRAL_ASK=1</code> the installer asks once instead.</p>
     <h3 id="how-the-download-is-checked">How the download is checked</h3>
     <ul>
@@ -242,7 +243,7 @@ Optional
     <li><strong>herdr</strong>: it links Corral's plugin and adds its shortcuts at the end of <code>~/.config/herdr/config.toml</code>, between two Corral comments. If you already use one of those keys, it leaves yours and tells you; <code>corral keys --change</code> gives the Corral action another key (see <a href="keys.html">Keyboard shortcuts</a>).</li>
     <li><strong>R</strong>: one line in <code>~/.Rprofile</code> that loads Corral. It only switches on in the consoles Corral opens; your other R sessions don't change. If you said yes to installing R, rig put it in <code>/opt/R</code> (Linux) or <code>/Library/Frameworks/R.framework</code> (macOS), with <code>R</code> and <code>Rscript</code> in <code>/usr/local/bin</code>, and rig itself in <code>~/.local/bin</code> unless you had it. Both are yours from then on: uninstalling Corral leaves them, and <code>rig</code> manages R's versions.</li>
     <li><strong>Fresh</strong>: it adds Corral's shortcuts and language servers to <code>~/.config/fresh/config.json</code> without removing your settings, and links its plugin.</li>
-    <li><strong>Agents</strong>: it links Corral's skill in <code>~/.agents/skills/corral</code>, the shared folder of the open Agent Skills standard, which Codex and other agents read, in <code>~/.claude/skills/corral</code> if you have Claude Code, and in <code>~/.gemini/skills/corral</code> if you have Gemini CLI. If you already have a folder of your own with that name, it leaves it alone.</li>
+    <li><strong>Agents</strong>: it links Corral's skill in <code>~/.agents/skills/corral</code>, the shared folder of the open Agent Skills standard, which Codex and other agents read, in <code>~/.claude/skills/corral</code> if you have Claude Code, and in <code>~/.gemini/skills/corral</code> if you have Gemini CLI. If you already have a folder of your own with that name, it leaves it alone. It also adds a start hook to Claude Code's <code>~/.claude/settings.json</code>, Codex's <code>~/.codex/hooks.json</code> and Gemini CLI's <code>~/.gemini/settings.json</code>, for the ones you have, so an agent started in a workspace with Corral hears that your session is there (<a href="agents.html#start-hook">how the agent knows</a>). It goes next to your hooks, with a copy of the file kept first; Codex asks you to trust it once in <code>/hooks</code>.</li>
     </ul>
     <p>The line in <code>~/.Rprofile</code> looks like this, with the full path to your copy of Corral:</p>
     <pre><code>if (interactive()) try(source("~/.local/share/corral-term/r/corral.R"))  # Corral</code></pre>
