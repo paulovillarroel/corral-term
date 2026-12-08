@@ -1238,6 +1238,9 @@ fn a_quarto_document_runs_chunk_by_chunk() {
     std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
     std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
     std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    // The cursor's line, read below in the status bar, needs the room the buttons take
+    // in a pane this narrow.
+    live.config(r#"{"agents":"on","update_check":"off","editor_buttons":"off"}"#);
     // Fresh's sockets go in a folder of the test's own.
     let run = live.dir.join("run");
     std::fs::create_dir_all(&run).unwrap();
@@ -3107,6 +3110,41 @@ fn lazygit_opens_in_the_folder_of_the_pane_you_are_in() {
         let palette = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && !palette.contains("lazygit"), "{palette}");
     }
+}
+
+/// The buttons in the script editor's status bar do what their keys do: a click on
+/// "▸ Run", where herdr draws it, sends the line under the cursor to the console.
+#[test]
+#[ignore]
+fn a_click_on_the_editors_run_button_runs_the_line() {
+    let live = Live::start_full("editorbuttons", &[], |proj| {
+        std::fs::write(proj.join("draft.R"), "answer <- 41 + 1\n").unwrap();
+    });
+    // Corral's editor configuration and plugin, as an install leaves them.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    std::fs::copy(repo.join("fresh/config.json"), live.dir.join("config/fresh/config.json")).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    let run = live.dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // Below the console, the whole width: the status bar has room for the buttons.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let script = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "rename", &script, "corral:script"]);
+    live.run("herdr", &["pane", "run", &script,
+        &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en draft.R", run.display(), fresh_under_test())]);
+    live.wait_screen(&script, &["answer <- 41 + 1", "▸ Run", "▸▸ File"]);
+    // The button's row and column on the pane's screen; a document's chunk button isn't there.
+    let screen = live.screen(&script);
+    assert!(!screen.contains("▸ Chunk"), "{screen}");
+    let (row, col) = screen.lines().enumerate()
+        .find_map(|(y, l)| l.find("▸ Run").map(|x| (y + 1, l[..x].chars().count() + 2)))
+        .unwrap_or_else(|| panic!("no button on:\n{screen}"));
+    assert!(live.eval(&["cat(exists('answer'))"]).1.contains("FALSE"), "nothing ran the line before the click");
+    // A left click there, as the terminal reports it (SGR): pressed and released.
+    live.run("herdr", &["pane", "send-text", &script, &format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")]);
+    wait_for(Duration::from_secs(30), "answer, from the line the button sent", || live.eval(&["cat(exists('answer') && answer == 42)"]).1.contains("TRUE"));
 }
 
 /// Enter on a key the palette describes presses it in its pane, with the focus there:
