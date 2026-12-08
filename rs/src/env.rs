@@ -369,6 +369,12 @@ pub fn is_assignment(word: &str) -> bool {
     })
 }
 
+/// Whether a word, as shell_words gives it, holds what only a shell expands: a variable
+/// or a command ($HOME, $(…), `…`), or ~ for a home folder (at its start, or after = or :).
+pub fn expands(word: &str) -> bool {
+    word.contains(['$', '`']) || word.starts_with('~') || word.contains("=~") || word.contains(":~")
+}
+
 /// An agent's name, for a command Corral knows; the command itself otherwise.
 pub fn agent_name(command: &str) -> String {
     let cmd = command.split_whitespace().next().unwrap_or("");
@@ -795,5 +801,12 @@ mod tests {
         assert_eq!(w(r#"a 'b c' "d \"e\" $f \x" g\ h '' """#), ["a", "b c", "d \"e\" $f \\x", "g h", "", ""]);
         assert_eq!(w(""), Vec::<String>::new());
         assert!(is_assignment("CLAUDE_CONFIG_DIR=/x") && is_assignment("_A1=") && !is_assignment("--mode=x") && !is_assignment("1A=x") && !is_assignment("claude"));
+        // What only the shell expands, which Corral leaves as written.
+        for word in w(r#"CLAUDE_CONFIG_DIR="$HOME/x" A=`pwd` B=$(pwd) C=~/x ~/s.json PATH=/a:~/b ${X}"#) {
+            assert!(expands(&word), "{word}");
+        }
+        for word in w("CLAUDE_CONFIG_DIR=/home/u/x claude --settings s.json a~b --permission-mode plan") {
+            assert!(!expands(&word), "{word}");
+        }
     }
 }

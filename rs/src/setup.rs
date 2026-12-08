@@ -380,17 +380,21 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval
     // keeps to your rules. The command is read as the agent pane's shell will, which the
     // layout types it into: quotes and backslashes taken out, NAME=value before it its
-    // environment.
+    // environment. What only that shell can expand ($HOME, `…`, ~) Corral doesn't: with it,
+    // a settings folder or file may be another than the one Corral would read, and only a
+    // flag that turns the checks off is still certain.
     let agent = tr("agent", "agente");
     let (chosen, from) = match std::env::var("CORRAL_AGENT") {
         Ok(a) => (Some(a), "CORRAL_AGENT"),
         Err(_) => (cfg.get("agent").str().map(String::from), "corral config agent"),
     };
     let mut vars: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut expands = false;
     let (args, which) = match chosen.as_deref().map(str::trim) {
         Some("" | "none") => (None, trf!("none: the agent pane is a shell ({from})", "ninguno: el panel del agente es una shell ({from})")),
         Some(cmd) => {
             let mut words = env::shell_words(cmd);
+            expands = words.iter().any(|w| env::expands(w));
             let assigned = words.iter().take_while(|w| env::is_assignment(w)).count();
             vars.extend(words.drain(..assigned));
             // The agent's name, also when an interpreter runs it (node …/gemini).
@@ -409,6 +413,10 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     match (args.and_then(|a| crate::permissions::of(&a, &place)), which.is_empty()) {
         (_, true) => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
                                                    "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
+        (Some(p), _) if expands && p.shell != Shell::Skips => {
+            report.check(true, agent, trf!("{which}: Corral can't tell whether it asks before its shell commands; its command has $, ` or ~, which only its shell expands",
+                                           "{which}: Corral no sabe si pregunta antes de sus comandos de shell; su comando tiene $, ` o ~, que solo su shell expande"))
+        }
         (Some(p), _) => {
             let (mode, shown) = (&p.mode, p.where_from());
             match p.shell {
