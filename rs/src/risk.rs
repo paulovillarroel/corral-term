@@ -1918,6 +1918,8 @@ mod tests {
             assert!(!text.contains("reaches files") && !text.contains("llega a archivos"), "{text}");
             // LOAD asks like INSTALL.
             assert!(text.contains("installs or loads an extension") || text.contains("instala o carga una extensión"), "{text}");
+            // How it finds them, and so what gets past: what you choose by should say where it ends.
+            assert!(text.contains("names of the calls") || text.contains("nombre de las llamadas"), "{text}");
         }
         // The steps the descriptions leave out are the ones asks() only notes.
         assert!(!asks(Kind::Files, "write.csv") && !asks(Kind::Environment, "setwd") && !asks(Kind::Bias, "sample_n"));
