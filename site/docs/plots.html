@@ -147,7 +147,7 @@
     <p>Mirador opens in your default browser, on WSL (Windows'), macOS and Linux alike. When that browser is Chromium-based (Chrome, Edge, Brave, Chromium), it opens Mirador as an app window, without tabs or address bar; Firefox opens it in a new window, and Safari or another one as it opens any link. <code>CORRAL_BROWSER</code> picks another one (see <a href="config.html#environment-variables">Configuration</a>).</p>
 
     <h2>R options for plots</h2>
-    <p>In R, a few options change what the first plot does or which device draws; you set them in your <code>.Rprofile</code>. <a href="config.html#r-options">Configuration</a> lists them: <code>corral.viewer</code>, <code>corral.open_plots</code> and <code>corral.httpgd</code>.</p>
+    <p>In R, a few options change what the first plot does or which device draws; you set them in your <code>.Rprofile</code>. <a href="config.html#r-options">Configuration</a> lists them: <code>corral.viewer</code>, <code>corral.open_plots</code> and <code>corral.httpgd</code>. R opens Mirador or httpgd's page without showing what that prints, so with no browser to open, a popup gives the address inside herdr, and outside herdr a desktop notice does, without the token, naming the command that prints it whole in a terminal.</p>
 
     <h2>Local URLs</h2>
     <p><kbd>Ctrl</kbd>+click on a local address in herdr (<code>http://localhost:…</code> or <code>http://127.0.0.1:…</code>) opens it in the browser: a <code>quarto preview</code> you started yourself (Corral's own opens the browser by itself, see <a href="quarto.html#preview">Quarto's preview</a>), httpgd's own page, a Shiny app. From the command line:</p>
