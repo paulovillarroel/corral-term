@@ -87,10 +87,33 @@ fn fresh_config_path() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| env::home().join(".config")).join("fresh/config.json")
 }
 
-/// `name = "value"` on a TOML line (no escapes: enough for these files).
+/// `name = "value"` or `name = 'value'` on a TOML line, a basic string's escapes read:
+/// a command of your own can quote inside (`command = "cd \"$DIR\" && lazygit"`).
 fn toml_str(line: &str, name: &str) -> Option<String> {
-    let rest = line.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?.trim().strip_prefix('"')?;
-    Some(rest[..rest.find('"')?].to_string())
+    let rest = line.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?.trim();
+    if let Some(literal) = rest.strip_prefix('\'') {
+        return Some(literal[..literal.find('\'')?].to_string());
+    }
+    let mut out = String::new();
+    let mut chars = rest.strip_prefix('"')?.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                e => out.push(e),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Whether a command line of your own runs `program`: herdr's example config opens
+/// lazygit with a key of its own (`type = "popup"`), and the palette shows that key.
+fn runs(command: &str, program: &str) -> bool {
+    command.split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c)).any(|w| w.rsplit('/').next() == Some(program))
 }
 
 struct Binding {
@@ -200,6 +223,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
      "Quarto: renderizar el documento del editor (el archivo terminado, en sus formatos)"),
     ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
      "HTML: abrir en el navegador el archivo del editor (de un .qmd o .Rmd, su HTML renderizado)"),
+    ("lazygit", Group::Editor, "Git: lazygit, in the folder of the pane you are in", "Git: lazygit, en la carpeta del panel donde estás"),
     ("switch", Group::Console, "Console: R or Python", "Consola: R o Python"),
     ("r-version", Group::Console, "Console: R version (rig)", "Consola: versión de R (rig)"),
     ("python-version", Group::Console, "Console: Python version (uv)", "Consola: versión de Python (uv)"),
@@ -597,9 +621,12 @@ pub fn entries() -> Vec<Entry> {
     let (prefix, binds) = herdr_bindings(&std::fs::read_to_string(herdr_config_path()).unwrap_or_default());
     let mut list = Vec::new();
 
-    let mut actions: Vec<(usize, Entry)> = plugin_actions().into_iter().map(|(id, title, args)| {
+    // lazygit only when you installed it: Corral doesn't bring it.
+    let lazygit = crate::lazygit::installed();
+    let mut actions: Vec<(usize, Entry)> = plugin_actions().into_iter().filter(|a| a.0 != "lazygit" || lazygit).map(|(id, title, args)| {
         let command = format!("corral.{id}");
-        let keys = binds.iter().filter(|b| b.kind == "plugin_action" && b.command == command)
+        let keys = binds.iter()
+            .filter(|b| b.kind == "plugin_action" && b.command == command || id == "lazygit" && b.kind != "plugin_action" && runs(&b.command, "lazygit"))
             .map(|b| herdr_key(&prefix, &b.key)).collect();
         let (group, desc, order) = action_label(&id, &title);
         (order, Entry { group, keys, desc, id: format!("herdr:{id}"), run: Some((id, args)), current: "" })
@@ -1603,6 +1630,24 @@ mod tests {
         assert_eq!(herdr_key_spec("ctrl+b", "ctrl+b shift+k"), "prefix+shift+k");
         assert_eq!(herdr_key_spec("ctrl+b", "space"), "prefix+space");
         assert_eq!(norm("Gráfico"), "grafico");
+    }
+
+    /// A command of your own that opens lazygit, as herdr's example config has it (with its
+    /// quotes escaped, or in a literal string), is the lazygit entry's key in the palette;
+    /// a command that only mentions it is not.
+    #[test]
+    fn your_lazygit_key() {
+        let text = "[[keys.command]]\nkey = \"prefix+alt+g\"\ntype = \"popup\"\n\
+                    command = \"cd \\\"${HERDR_ACTIVE_PANE_CWD:-.}\\\" && exec lazygit\"\nwidth = \"90%\"\n\n\
+                    [[keys.command]]\nkey = \"prefix+u\"\ntype = 'pane'\ncommand = '/usr/local/bin/lazygit -p \"$HOME/notes\"'\n";
+        let (_, binds) = herdr_bindings(text);
+        assert_eq!(binds[0].command, "cd \"${HERDR_ACTIVE_PANE_CWD:-.}\" && exec lazygit");
+        assert_eq!((binds[1].kind.as_str(), binds[1].command.as_str()), ("pane", "/usr/local/bin/lazygit -p \"$HOME/notes\""));
+        assert!(binds.iter().all(|b| runs(&b.command, "lazygit")));
+        assert!(runs("lazygit", "lazygit") && runs("(cd ~/p; lazygit)", "lazygit"));
+        assert!(!runs("echo lazygit-is-nice", "lazygit") && !runs("open https://github.com/jesseduffield/lazygit/releases", "lazygit"));
+        assert_eq!(toml_str(r#"title = "a \\ b\tc""#, "title").as_deref(), Some("a \\ b\tc"));
+        assert_eq!(toml_str("key = \"unclosed", "key"), None);
     }
 
     #[test]
