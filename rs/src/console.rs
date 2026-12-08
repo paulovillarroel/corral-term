@@ -247,7 +247,12 @@ pub fn find(lang: &str, ws: Option<&str>) -> Option<String> {
 
 /// The console pane for `lang` and the Corral session in it.
 pub fn session(lang: &str, ws: Option<&str>) -> Result<(String, Value), String> {
-    let Some(console) = find(lang, ws) else {
+    session_of(lang, find(lang, ws))
+}
+
+/// The Corral session in `console` (the pane for `lang`, if there is one), or why not.
+pub fn session_of(lang: &str, console: Option<String>) -> Result<(String, Value), String> {
+    let Some(console) = console else {
         let label = label(lang);
         return Err(if lang == "python" {
             tr("no Python console: it opens on its own when Python code runs, or with ctrl+b y",
