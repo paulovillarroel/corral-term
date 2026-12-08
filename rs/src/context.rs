@@ -80,11 +80,17 @@ fn has_layout(panes: &[Value]) -> bool {
 fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool) -> Value {
     let in_herdr = panes.is_ok();
     let layout = own && panes.as_deref().is_ok_and(has_layout);
-    let showing = panes.ok().map(|p| env::active_lang(ws.as_deref(), &p));
+    let showing = panes.as_deref().ok().map(|p| env::active_lang(ws.as_deref(), p));
     let cfg = env::config();
     let python_starts = cfg.get("python_console").str().is_some() || env::which("uv").is_some();
     let consoles = ["r", "python"].iter().map(|&lang| {
-        let found = if in_herdr { console::session(lang, ws.as_deref()) } else { Err(String::new()) };
+        // From a pane, the consoles of its own workspace, as `corral eval` uses them: never
+        // one in another workspace, whose objects its requests wouldn't see.
+        let found = match &panes {
+            Ok(list) if own => console::session_of(lang, herdr::labeled(list, &console::label(lang)).map(|p| herdr::pane_id(p).to_string())),
+            Ok(_) => console::session(lang, ws.as_deref()),
+            Err(_) => Err(String::new()),
+        };
         let entry = match found {
             Ok((pane, s)) => {
                 let dir = Path::new(s.get("dir").str().unwrap_or(""));
@@ -133,9 +139,11 @@ fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool)
 /// What `--agent-start` tells the agent, or None: outside a herdr pane (its own
 /// workspace, from the variables herdr gives its panes, so an agent elsewhere never hears
 /// of the workspace herdr has in front), in a workspace without Corral's panes, or with
-/// `corral config agent_hint off`.
+/// `corral config agent_hint off`. Settings it can't read stay quiet too: they may hold
+/// that off.
 fn agent_start() -> Option<String> {
-    if env::config().get("agent_hint").str() == Some("off") || !in_a_pane() {
+    let cfg = env::config();
+    if env::config_unreadable(&cfg) || cfg.get("agent_hint").str() == Some("off") || !in_a_pane() {
         return None;
     }
     let ws = std::env::var("HERDR_WORKSPACE_ID").ok()?;
@@ -154,17 +162,16 @@ fn hook_output(text: &str) -> String {
 
 /// The lines for the agent, from the snapshot: where the user's session is, to run R,
 /// Python and SQL there with `corral eval` (the skill says how), what stays as usual and
-/// the rules. For the agent, so in English, as Corral's skill is.
+/// the rules. For the agent, so in English, as Corral's skill is. No folders: they arrive
+/// without the agent asking, and `corral context --json` has them.
 fn start_text(ctx: &Value) -> String {
-    let home = env::home().to_string_lossy().to_string();
-    let running: Vec<String> = [("r", "R"), ("python", "Python")].iter().filter_map(|&(lang, name)| {
-        let c = ctx.get("consoles").get(lang);
-        (c.get("running") == &Value::Bool(true)).then(|| {
-            let version = c.get("version").str().map(|v| format!("{name} {v}"));
-            let cwd = c.get("cwd").str().map(|d| d.replace(&home, "~"));
-            let about: Vec<String> = [version, cwd].into_iter().flatten().filter(|s| !s.is_empty()).collect();
-            if about.is_empty() { format!("{name} console") } else { format!("{name} console ({})", about.join(", ")) }
-        })
+    let langs = [("r", "R"), ("python", "Python")];
+    let up = |lang: &str| ctx.get("consoles").get(lang).get("running") == &Value::Bool(true);
+    let running: Vec<String> = langs.iter().filter(|(lang, _)| up(lang)).map(|&(lang, name)| {
+        match ctx.get("consoles").get(lang).get("version").str().filter(|v| !v.is_empty()) {
+            Some(v) => format!("{name} console ({name} {v})"),
+            None => format!("{name} console"),
+        }
     }).collect();
     let python_waits = ctx.get("consoles").get("python").get("starts_on_request") == &Value::Bool(true);
     let session = match running.as_slice() {
@@ -173,17 +180,23 @@ fn start_text(ctx: &Value) -> String {
         [one] => format!("the user's {one} is running"),
         both => format!("the user's {} are running", both.join(" and ")),
     };
-    // The rules of the console running, else of one that would start here.
-    let c = ctx.get("consoles");
-    let rules = [c.get("r"), c.get("python"), ctx.get("agents")].into_iter()
-        .find(|v| v.get("running") == &Value::Bool(true) || v.get("running").is_null())
-        .and_then(|v| v.get("profile").str()).unwrap_or("balanced");
+    // The rules of the consoles running, each its own when they differ; with none
+    // running, those of one that would start here.
+    let profile = |v: &Value| v.get("profile").str().unwrap_or("balanced").to_string();
+    let named: Vec<(&str, String)> = langs.iter().filter(|(lang, _)| up(lang))
+        .map(|&(lang, name)| (name, profile(ctx.get("consoles").get(lang)))).collect();
+    let rules = match named.as_slice() {
+        [] => format!("Your requests here follow the {} profile", profile(ctx.get("agents"))),
+        [(_, p), rest @ ..] if rest.iter().all(|(_, q)| q == p) => format!("Your requests here follow the {p} profile"),
+        each => format!("Your requests follow each console's own profile ({})",
+                        each.iter().map(|(name, p)| format!("{name}: {p}")).collect::<Vec<_>>().join(", ")),
+    };
     format!("Corral is open in this herdr workspace: {session}. The user sees what runs there. \
              Run R, Python and SQL in it with `corral eval`, following the corral skill (load it before the first request), \
              not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
              stay in their session, and Corral's audit log keeps it for them to review. \
              The project's own pipeline commands, as its docs give them (such as `Rscript scripts/build.R`), run as usual. \
-             Your requests here follow the {rules} profile; `corral context --json` has the details.")
+             {rules}; `corral context --json` has the details.")
 }
 
 pub(crate) fn access_words(access: &str) -> &'static str {
@@ -322,7 +335,7 @@ mod tests {
         ]);
         let waits = obj(vec![("running", false.into()), ("starts_on_request", true.into())]);
         let text = start_text(&ctx(console(true, "sensitive"), waits.clone()));
-        for part in ["R console (R 4.6.1, /data/clinic)", "corral eval", "corral skill", "Rscript", "audit log",
+        for part in ["R console (R 4.6.1)", "corral eval", "corral skill", "Rscript", "audit log",
                      "pipeline", "sensitive profile", "corral eval --lang python", "corral context --json"] {
             assert!(text.contains(part), "{part} missing in:\n{text}");
         }
@@ -336,6 +349,24 @@ mod tests {
         py.set("version", "3.12.1".into());
         let both = start_text(&ctx(console(true, "balanced"), py));
         assert!(both.contains("R console (R 4.6.1") && both.contains("Python console (Python 3.12.1") && !both.contains("--lang python"), "{both}");
+        assert!(both.contains("follow the balanced profile") && !text.contains("/data/clinic"), "{both}\n{text}");
+        // Each console with its own profile: both named, so neither is taken for the other.
+        let mut strict = console(true, "sensitive");
+        strict.set("version", "3.12.1".into());
+        let mixed = start_text(&ctx(console(true, "balanced"), strict));
+        assert!(mixed.contains("each console's own profile (R: balanced, Python: sensitive)"), "{mixed}");
+    }
+
+    /// From a pane, only its own workspace's consoles count: with Corral's panes there and
+    /// no console yet, a console in another workspace (this machine may have one) isn't named.
+    #[test]
+    fn a_pane_hears_only_of_its_own_workspace_consoles() {
+        let script = obj(vec![("pane_id", "wtest:p1".into()), ("label", "corral:script".into())]);
+        let ctx = gather_from(Some("w-not-a-workspace".into()), Ok(vec![script]), true);
+        assert_eq!(ctx.get("layout"), &Value::Bool(true));
+        for lang in ["r", "python"] {
+            assert_eq!(ctx.get("consoles").get(lang).get("running"), &Value::Bool(false), "{lang}: {}", ctx.to_json());
+        }
     }
 
     #[test]
