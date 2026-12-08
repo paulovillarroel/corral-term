@@ -524,7 +524,7 @@ fn open_window(url: &str, again: Option<&str>) {
             // thrown away, so nobody reads the address there either. Inside herdr the popup
             // gives it whole; outside herdr, or when it can't open, a desktop notice, which
             // the system keeps, has it without its token.
-            if stderr_discarded() && !print {
+            if output_discarded() && !print {
                 let (whole, public) = no_browser(url, again);
                 if !crate::problem::open_in_herdr(title, &whole) {
                     desktop_notice(title, &public);
@@ -592,10 +592,23 @@ fn mac_launch(id: String, firefox: Option<PathBuf>, url: &str) -> (Option<Kind>,
 /// Whether what this process writes to stderr goes nowhere (/dev/null), as when R starts it.
 fn stderr_discarded() -> bool {
     use std::os::fd::AsFd;
+    to_null(std::io::stderr().as_fd())
+}
+
+/// Whether nobody reads what this process prints, stdout and stderr both going to
+/// /dev/null, as R and Python start it for their plot viewer. A caller that still reads
+/// stdout (`url=$(corral open --plots S 2>/dev/null)`) gets the address there.
+fn output_discarded() -> bool {
+    use std::os::fd::AsFd;
+    to_null(std::io::stdout().as_fd()) && stderr_discarded()
+}
+
+/// Whether `fd` is /dev/null.
+fn to_null(fd: std::os::fd::BorrowedFd) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() else { return false };
+    let Ok(fd) = fd.try_clone_to_owned() else { return false };
     match (std::fs::File::from(fd).metadata(), std::fs::metadata("/dev/null")) {
-        (Ok(err), Ok(null)) => err.dev() == null.dev() && err.ino() == null.ino(),
+        (Ok(out), Ok(null)) => out.dev() == null.dev() && out.ino() == null.ino(),
         _ => false,
     }
 }
