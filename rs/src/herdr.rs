@@ -78,14 +78,23 @@ pub fn agent_in(pane: &str) -> Option<String> {
         .and_then(|p| p.get("agent").str().map(String::from))
 }
 
-/// The agent running in `pane` when it was started without its own permission checks
-/// (env::skips_permissions): its command and the flags, from the command lines of what
-/// runs in the pane's foreground. None when it asks, or herdr or the system don't say.
-pub fn skipping_permissions(pane: &str) -> Option<(&'static str, String)> {
+/// How the agent running in `pane` treats its own shell commands (crate::permissions),
+/// from what runs in the pane's foreground: its command line, the folder it runs in and
+/// its environment. None when no agent Corral knows runs there, or herdr or the system
+/// don't say.
+pub fn agent_permissions(pane: &str) -> Option<crate::permissions::Permissions> {
     let info = call("pane.process_info", obj(vec![("pane_id", pane.into())])).ok()?;
+    let home = crate::env::home();
     info.get("process_info").get("foreground_processes").arr().iter()
-        .filter_map(|p| p.get("pid").num().and_then(|pid| crate::os::args(pid as i32)))
-        .find_map(|args| crate::env::skips_permissions(&args))
+        .filter_map(|p| p.get("pid").num().map(|pid| pid as i32))
+        .find_map(|pid| {
+            let args = crate::os::args(pid)?;
+            crate::permissions::agent_of(&args)?;
+            let cwd = crate::os::cwd(pid as i64);
+            let env = crate::os::environ(pid).unwrap_or_default();
+            let place = crate::permissions::Place { home: &home, cwd: cwd.as_deref(), env: &env, root: std::path::Path::new("/") };
+            crate::permissions::of(&args, &place)
+        })
 }
 
 /// The source Corral names an agent as waiting under, apart from the pane titles it
