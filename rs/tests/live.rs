@@ -1699,7 +1699,8 @@ fn context_tells_an_agent_where_it_is_and_its_rules() {
 /// which drops the words again once it no longer runs. The agent here is a stand-in, a
 /// shell named claude as `ps` shows one, with its settings in an empty folder of the
 /// test's: first with nothing set, so Claude Code's default, auto mode; then with the flag
-/// that turns its checks off.
+/// that turns its checks off. Then Codex, out of any project, in its default sandbox; and
+/// Gemini CLI, which asks by default, so its border says nothing of it.
 #[test]
 #[ignore]
 fn how_an_agent_runs_its_shell_is_named() {
@@ -1741,6 +1742,33 @@ fn how_an_agent_runs_its_shell_is_named() {
         title.starts_with("profile: open · R ")
     });
     assert!(live.run("corral", &["context", "--json"]).contains(r#""panes":[]"#));
+
+    let (codex_home, outside) = (live.dir.join("codex-home"), live.dir.join("no-project"));
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    live.run("herdr", &["pane", "run", &live.agent,
+                        &format!("CODEX_HOME={} bash -c \"exec -a codex sh -c 'sleep 600; :' x -C {}\"", codex_home.display(), outside.display())]);
+    in_context(&format!(r#""panes":[{{"pane":"{}","agent":"codex","shell":"reviews","mode":"workspace-write","from":"default"}}]"#, live.agent),
+               "Codex's default sandbox in corral context");
+    let words = live.run("corral", &["context"]);
+    assert!(words.contains(&format!("Codex in {} runs its shell commands without asking you; they run inside a sandbox of its own", live.agent)), "{words}");
+    live.wait_title("codex · workspace-write mode · profile: open · R ");
+    live.run("herdr", &["pane", "send-keys", &live.agent, "ctrl+c"]);
+    in_context(r#""panes":[]"#, "no agent in corral context");
+
+    let gemini_home = live.dir.join("gemini-home");
+    std::fs::create_dir_all(&gemini_home).unwrap();
+    live.run("herdr", &["pane", "run", &live.agent,
+                        &format!("GEMINI_CLI_HOME={} bash -c \"exec -a gemini sh -c 'sleep 600; :'\"", gemini_home.display())]);
+    in_context(&format!(r#""panes":[{{"pane":"{}","agent":"gemini","shell":"asks","mode":"default","from":"default"}}]"#, live.agent),
+               "Gemini CLI's default in corral context");
+    // It asks: within the 10 s the border is looked up again, it names no mode.
+    wait_for(Duration::from_secs(15), "the border without Codex's mode", || {
+        let title = live.agent_title();
+        !title.contains("mode") && title.contains("profile: open · R ")
+    });
+    live.run("herdr", &["pane", "send-keys", &live.agent, "ctrl+c"]);
+    in_context(r#""panes":[]"#, "no agent in corral context");
 }
 
 /// An action run from the palette (or a ctrl+b key) that can't do what you asked says why
