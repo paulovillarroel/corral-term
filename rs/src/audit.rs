@@ -268,6 +268,17 @@ fn signed(d: i64) -> String {
     if d < 0 { format!("-{n}") } else { format!("+{n}") }
 }
 
+/// The changes an agent hears about right after its request (crate::eval): tables that
+/// were there before and gained or lost rows or columns, or went away. Not the ones it
+/// made, nor those replaced in the same shape, which every mutate() would add.
+pub(crate) fn changes_for_agent(changes: &Value) -> Vec<String> {
+    let kept: Vec<Value> = changes.arr().iter().filter(|c| {
+        let (b, a) = (c.get("before"), c.get("after"));
+        !b.is_null() && b != a
+    }).cloned().collect();
+    change_lines(&json::obj(vec![("changes", Value::Arr(kept))]))
+}
+
 /// One line for each change an entry's request made to the data ("changes": what the
 /// console measured), such as "sales: 10,000 → 9,412 rows (-588)".
 fn change_lines(e: &Value) -> Vec<String> {
@@ -609,6 +620,24 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
                      "{changed} cambiaron la forma de los datos (filas, columnas, nuevos o eliminados): corral audit --changes\n");
     }
+    // The models fitted and the tests run, each with how many requests did it: how many
+    // were tried for one question is part of judging what they found.
+    let (mut fitted, mut tried): (usize, Vec<(String, usize)>) = (0, Vec::new());
+    for e in entries.iter().filter(|e| executed(e)) {
+        let names = models(e);
+        fitted += usize::from(!names.is_empty());
+        for n in names {
+            match tried.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, k)) => *k += 1,
+                None => tried.push((n, 1)),
+            }
+        }
+    }
+    if fitted > 0 {
+        let list: Vec<String> = tried.iter().map(|(n, k)| if *k > 1 { format!("{n} ×{k}") } else { n.clone() }).collect();
+        out += &trf!("{fitted} fitted a model or ran a statistical test ({}): corral audit --noted\n",
+                     "{fitted} ajustaron un modelo o hicieron una prueba estadística ({}): corral audit --noted\n", list.join(", "));
+    }
     // What you allowed for the rest of the session, and what ran because of it.
     let granted: Vec<(String, Vec<String>)> = entries.iter()
         .filter(|e| !e.get("granted").arr().is_empty())
@@ -680,6 +709,19 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     out
 }
 
+/// The models a request fitted and the tests it ran, by their calls, each once: a script's
+/// ("lm (analysis.R)") counted as its call.
+fn models(e: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in e.get("models").arr().iter().filter_map(|n| n.str()) {
+        let call = one_line(n.split(" (").next().unwrap_or(n));
+        if !call.is_empty() && !out.contains(&call) {
+            out.push(call);
+        }
+    }
+    out
+}
+
 /// What the balanced profile noted in a request without asking.
 fn noted(e: &Value) -> Vec<String> {
     e.get("noted").arr().iter().filter_map(|n| n.str().map(String::from)).collect()
@@ -712,6 +754,40 @@ mod tests {
         assert!(!n.contains("unlink") && !n.contains("summary(d)"), "{n}");
         assert!(n.contains(&p("2 of 3 requests that ran without asking had something noted", "2 de 3 peticiones que corrieron sin preguntar")), "{n}");
         assert!(noted_report("t", &[&plain], true).contains(&p("Nothing was noted for them.", "No se anotó nada para ellas.")));
+    }
+
+    /// The summary counts the requests that fitted a model or ran a test, and names each
+    /// call with how many requests made it; a script's are counted as its call.
+    #[test]
+    fn the_summary_counts_models_and_tests() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let entry = |models: &str, decision: &str| json::parse(&format!(
+            r#"{{"decision":"{decision}","access":"balanced","risk":[],"models":{models},"lang":"r","code":"x","status":"ok","time":"2026-12-01 10:00:00"}}"#)).unwrap();
+        let (a, b, c, refused) = (entry(r#"["lm","t.test"]"#, "ran"), entry(r#"["lm (analysis.R)"]"#, "ran"), entry(r#"["glm"]"#, "ran"),
+                                  entry(r#"["lm"]"#, "refused"));
+        let d = digest("t", &[&a, &b, &c, &refused]);
+        assert!(d.contains(&p("3 fitted a model or ran a statistical test (lm ×2, t.test, glm): corral audit --noted",
+                              "3 ajustaron un modelo o hicieron una prueba estadística (lm ×2, t.test, glm): corral audit --noted")), "{d}");
+        let none = entry("[]", "ran");
+        assert!(!digest("t", &[&none]).contains(&p("fitted a model", "ajustaron un modelo")));
+    }
+
+    /// Right after a request, the agent hears only the changes to tables that were there
+    /// before: not a new one, nor one replaced in the same shape.
+    #[test]
+    fn the_agent_hears_only_changes_to_tables_from_before() {
+        let changes = json::parse(r#"[
+            {"name":"sales","before":[10000,8],"after":[9412,8]},
+            {"name":"wide","before":[100,8],"after":[100,9]},
+            {"name":"fit_data","before":null,"after":[12,4]},
+            {"name":"tmp","before":[500,3],"after":null},
+            {"name":"same","before":[3,3],"after":[3,3]}]"#).unwrap();
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert_eq!(changes_for_agent(&changes), [
+            p("sales: 10,000 → 9,412 rows (-588)", "sales: 10.000 → 9.412 filas (-588)"),
+            p("wide: 8 → 9 columns (+1)", "wide: 8 → 9 columnas (+1)"),
+            p("tmp: removed (it was 500 × 3)", "tmp: eliminado (era 500 × 3)"),
+        ]);
     }
 
     /// What a request changed in the data reads as one line per object: rows and columns
