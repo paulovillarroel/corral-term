@@ -219,11 +219,7 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
     };
     // Each file, highest first: its name, whether it is the project's, and its text.
     let mut files: Vec<(String, bool, Option<String>)> = Vec::new();
-    let managed = if cfg!(target_os = "macos") {
-        place.root.join("Library/Application Support/ClaudeCode")
-    } else {
-        place.root.join("etc/claude-code")
-    };
+    let managed = claude_managed(place.root);
     // The drop-in folder is merged in alphabetical order over managed-settings.json, the
     // last one counting: highest first, it is read backwards.
     let mut dropins: Vec<PathBuf> = std::fs::read_dir(managed.join("managed-settings.d"))
@@ -272,6 +268,15 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
     match (shell_of(&mode), every_bash) {
         (Shell::Asks | Shell::Reviews, Some(file)) => Permissions::new("claude", Shell::Skips, "Bash", file),
         (shell, _) => Permissions::new("claude", shell, &mode, from),
+    }
+}
+
+/// Where Claude Code keeps an organization's managed settings, under the system's root.
+fn claude_managed(root: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        root.join("Library/Application Support/ClaudeCode")
+    } else {
+        root.join("etc/claude-code")
     }
 }
 
@@ -473,12 +478,14 @@ mod tests {
         assert_eq!(state(&dir, "claude", &[]), st(Shell::Asks, "default", "~/.claude/settings.json"));
         write(&project, r#"{"permissions": {"defaultMode": "acceptEdits"}}"#);
         assert_eq!(state(&dir, "claude", &[]), st(Shell::Asks, "acceptEdits", "~/proj/.claude/settings.json"));
-        // An organization's managed settings come first, the drop-in folder over the file.
-        write(&dir.join("root/etc/claude-code/managed-settings.json"), r#"{"permissions": {"defaultMode": "plan"}}"#);
+        // An organization's managed settings come first, the drop-in folder over the file,
+        // where the system keeps them (/etc/claude-code; on macOS, /Library/Application Support).
+        let managed = claude_managed(&dir.join("root"));
+        write(&managed.join("managed-settings.json"), r#"{"permissions": {"defaultMode": "plan"}}"#);
         assert_eq!(state(&dir, "claude", &[]).unwrap().1, "plan");
-        write(&dir.join("root/etc/claude-code/managed-settings.d/10-a.json"), r#"{"permissions": {"defaultMode": "dontAsk"}}"#);
-        write(&dir.join("root/etc/claude-code/managed-settings.d/20-b.json"), r#"{"permissions": {"defaultMode": "auto"}}"#);
-        assert_eq!(state(&dir, "claude", &[]), st(Shell::Reviews, "auto", &dir.join("root/etc/claude-code/managed-settings.d/20-b.json").display().to_string()));
+        write(&managed.join("managed-settings.d/10-a.json"), r#"{"permissions": {"defaultMode": "dontAsk"}}"#);
+        write(&managed.join("managed-settings.d/20-b.json"), r#"{"permissions": {"defaultMode": "auto"}}"#);
+        assert_eq!(state(&dir, "claude", &[]), st(Shell::Reviews, "auto", &managed.join("managed-settings.d/20-b.json").display().to_string()));
         std::fs::remove_dir_all(dir.join("root")).unwrap();
         // Your settings under CLAUDE_CONFIG_DIR, and --settings, a file or JSON.
         std::fs::remove_file(&project).unwrap();
