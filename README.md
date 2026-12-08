@@ -115,7 +115,7 @@ Data science runs on records about people, and agents run code in your real sess
 
 ## Problems and ideas
 
-If something doesn't work, or you have an idea, please [open an issue](https://github.com/paulovillarroel/corral-term/issues). It helps to include `corral --version`, your system (Linux, macOS or WSL) and what `corral doctor` prints; for an installation problem, the output of the install line with `sh -s -- --check` at the end.
+If something doesn't work, or you have an idea, please [open an issue](https://github.com/paulovillarroel/corral-term/issues). It helps to include `corral --version`, your system (Linux, macOS or WSL) and what `corral doctor` prints; for an installation problem, the output of the install line with `sh -s -- --check` at the end. For a security problem, report it privately instead, as [SECURITY.md](SECURITY.md) explains.
 
 ## Telemetry
 
