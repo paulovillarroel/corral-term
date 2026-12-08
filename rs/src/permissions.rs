@@ -717,7 +717,8 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
     let paths = |flag: &str, key: &str| -> Vec<PathBuf> {
         let given: Vec<String> = match values(opts, flag, None) {
             v if v.is_empty() => setting(&layers, &[key]).map(|(v, _)| v.arr().iter().filter_map(|s| s.str().map(String::from)).collect()).unwrap_or_default(),
-            v => v.into_iter().map(|(v, _)| v).collect(),
+            // Each flag takes a comma-separated list too (Gemini CLI's coerceCommaSeparated).
+            v => v.iter().flat_map(|(v, _)| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
         };
         given.iter().map(|s| match s.strip_prefix("~/") {
             Some(rest) => place.home.join(rest),
