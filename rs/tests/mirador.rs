@@ -654,8 +654,8 @@ fn with_no_browser_the_token_stays_out_of_herdrs_log_toasts_and_command_line() {
 /// R opens its plot viewer (httpgd's page, or Mirador) with the output thrown away: with
 /// no browser, the address went nowhere. Inside herdr the popup gives it whole, over
 /// herdr's socket; outside herdr, or when the popup can't open, a desktop notice has it
-/// without its token and names the command that gives it whole. Read, it is printed as
-/// before, and nothing opens. Checked with a socket for herdr and a stand-in notify-send.
+/// without its token and names the command that gives it whole. With its stdout read, it
+/// is printed as before, and nothing opens. Checked with a socket for herdr and a stand-in notify-send.
 #[cfg(target_os = "linux")]
 #[test]
 fn with_no_browser_r_still_gets_its_plots_address() {
@@ -676,12 +676,12 @@ fn with_no_browser_r_still_gets_its_plots_address() {
     std::fs::write(session.join("plots-url"), format!("http://127.0.0.1:41234/live?token={token}\n")).unwrap();
     // As R runs it: `corral open --plots SESSION`, its output thrown away. What herdr was
     // sent, and the desktop notices shown.
-    let open = |herdr: bool, stderr: Stdio| {
+    let open = |herdr: bool, stdout: Stdio, stderr: Stdio| {
         let _ = std::fs::remove_file(&notices);
         let mut c = Command::new(env!("CARGO_BIN_EXE_corral"));
         c.args(["open", "--plots", "pane-1-42"]).env_clear().env("HOME", &home.0).env("PATH", &bin).env("DISPLAY", ":0")
             .env("CORRAL_LANG", "en").env("CORRAL_NO_TELEMETRY", "1").env("HERDR_SOCKET_PATH", &sock)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr);
+            .stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         if herdr {
             c.env("HERDR_ENV", "1");
         }
@@ -693,7 +693,7 @@ fn with_no_browser_r_still_gets_its_plots_address() {
         (String::from_utf8_lossy(&out.stdout).to_string(), std::mem::take(&mut *sent.lock().unwrap()), notice)
     };
     // Inside herdr: the popup, with the address whole; no notice.
-    let (_, asked, notice) = open(true, Stdio::null());
+    let (_, asked, notice) = open(true, Stdio::null(), Stdio::null());
     let popup: Vec<&String> = asked.iter().filter(|r| r.contains("\"plugin.pane.open\"")).collect();
     assert_eq!(popup.len(), 1, "herdr was sent: {asked:?}");
     assert!(popup[0].contains("\"entrypoint\":\"problem\"") && popup[0].contains("No browser found")
@@ -701,15 +701,19 @@ fn with_no_browser_r_still_gets_its_plots_address() {
     assert_eq!(notice, "");
     // herdr can't open it: a desktop notice, without the token, naming the command.
     popups.store(false, Ordering::SeqCst);
-    let (_, asked, notice) = open(true, Stdio::null());
+    let (_, asked, notice) = open(true, Stdio::null(), Stdio::null());
     assert!(asked.iter().all(|r| !r.contains("notification.show")), "{asked:?}");
     assert!(notice.contains("No browser found") && notice.contains("41234/live?token=…")
             && notice.contains("`corral open --plots pane-1-42` in a terminal gives it whole"), "{notice}");
     // Outside herdr: the notice, and herdr isn't asked.
-    let (_, asked, notice) = open(false, Stdio::null());
+    let (_, asked, notice) = open(false, Stdio::null(), Stdio::null());
     assert!(asked.is_empty() && notice.contains("41234/live?token=…"), "{asked:?} {notice}");
-    // In a terminal (stderr read): printed whole, as before, and nothing else.
-    let (stdout, asked, notice) = open(true, Stdio::piped());
-    assert_eq!(stdout.trim(), format!("http://127.0.0.1:41234/live?token={token}"));
-    assert!(asked.is_empty() && notice.is_empty(), "{asked:?} {notice}");
+    // Read, all of it or only stdout (`url=$(corral open --plots S 2>/dev/null)`): printed
+    // whole, as before, and nothing else.
+    popups.store(true, Ordering::SeqCst);
+    for stderr in [Stdio::piped(), Stdio::null()] {
+        let (stdout, asked, notice) = open(true, Stdio::piped(), stderr);
+        assert_eq!(stdout.trim(), format!("http://127.0.0.1:41234/live?token={token}"));
+        assert!(asked.is_empty() && notice.is_empty(), "{asked:?} {notice}");
+    }
 }
