@@ -2048,9 +2048,22 @@ fn hook_command() -> String {
     format!("{} context --agent-start 2>/dev/null || true", env::sh_quote(&bin().join("corral").to_string_lossy()))
 }
 
-/// Whether a hook is Corral's start hook, from this install or an earlier one.
+/// Whether a hook is Corral's start hook, from this install or an earlier one: exactly a
+/// command Corral writes (hook_command, with or without its quiet ending), a `corral`
+/// binary as sh_quote gives its path, then ` context --agent-start`. A hook of yours that
+/// only mentions it (`echo 'run corral context --agent-start'; setup.sh`) isn't.
 fn is_start_hook(h: &Value) -> bool {
-    h.get("command").str().is_some_and(|c| c.contains("corral") && c.contains(" context --agent-start"))
+    let Some(c) = h.get("command").str().map(str::trim) else { return false };
+    let c = c.strip_suffix("2>/dev/null || true").map(str::trim_end).unwrap_or(c);
+    let Some(bin) = c.strip_suffix(" context --agent-start") else { return false };
+    let path = match bin.strip_prefix('\'').and_then(|b| b.strip_suffix('\'')) {
+        // Quoted as sh_quote quotes: a quote inside only as '"'"'.
+        Some(inner) if !inner.replace("'\"'\"'", "").contains('\'') => inner.replace("'\"'\"'", "'"),
+        Some(_) => return false,
+        None if bin.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c)) => bin.to_string(),
+        None => return false,
+    };
+    path == "corral" || path.ends_with("/corral")
 }
 
 /// Whether `cfg` has a shape Corral can add its hook to without losing anything: no
@@ -2161,7 +2174,7 @@ fn toml_has_hooks(text: &str) -> bool {
 /// file next to it, then takes its place in one step, with the mode the file had (a new
 /// one, readable only by you). A symlink stays a symlink: what it points to is replaced.
 /// `read`: the text the change was made from, so an edit made meanwhile (the agent saving
-/// a setting) is never written over.
+/// a setting) isn't written over, short of one in the instant before the rename.
 fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -2170,22 +2183,26 @@ fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), Str
     } else {
         path.to_path_buf()
     };
-    if let Some(before) = read {
-        if std::fs::read_to_string(&target).ok().as_deref() != Some(before) {
-            return Err(tr("it changed while Corral was writing it; run corral install again", "cambió mientras Corral lo escribía; vuelve a ejecutar corral install").into());
-        }
-    }
     let mode = std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = target.with_file_name(format!(".{name}.corral-new"));
-    let written = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(mode).open(&tmp)
-        .and_then(|mut f| f.write_all(body.as_bytes()).and_then(|_| f.sync_all()))
-        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)))
-        .and_then(|_| std::fs::rename(&tmp, &target));
-    if written.is_err() {
+    // A name of this run's own, made new: another install at the same moment never shares it.
+    let tmp = target.with_file_name(format!(".{name}.corral-{}-{}", std::process::id(), env::random_hex(3)));
+    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(mode).open(&tmp).map_err(|e| e.to_string())?;
+    let staged = file.write_all(body.as_bytes()).and_then(|_| file.sync_all())
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)));
+    drop(file);
+    // Ready before the last look, so only the rename is left after it: a save the agent
+    // makes in that instant can still be lost, but not one made while this was written.
+    let unchanged = read.is_none_or(|before| std::fs::read_to_string(&target).ok().as_deref() == Some(before));
+    let done = match staged {
+        Err(e) => Err(e.to_string()),
+        Ok(()) if !unchanged => Err(tr("it changed while Corral was writing it; run corral install again", "cambió mientras Corral lo escribía; vuelve a ejecutar corral install").into()),
+        Ok(()) => std::fs::rename(&tmp, &target).map_err(|e| e.to_string()),
+    };
+    if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written.map_err(|e| e.to_string())
+    done
 }
 
 /// Corral's start hook in each agent that has one, so that an agent started (or resumed,
@@ -4058,8 +4075,16 @@ mod tests {
             assert!(!hooks_shape_ok(&json::parse(odd).unwrap()), "{odd}");
         }
         assert!(hooks_shape_ok(&Value::obj()));
-        assert!(is_start_hook(&json::obj(vec![("command", "corral context --agent-start".into())])));
-        assert!(!is_start_hook(&json::obj(vec![("command", "corral context --json".into())])));
+        let start = |c: &str| is_start_hook(&json::obj(vec![("command", c.into())]));
+        for ours in ["corral context --agent-start", HOOK, "/home/u/.local/bin/corral context --agent-start",
+                     "'/old place/corral' context --agent-start", "'/Users/o'\"'\"'neil/bin/corral' context --agent-start 2>/dev/null || true"] {
+            assert!(start(ours), "{ours}");
+        }
+        for yours in ["corral context --json", "echo 'Use corral context --agent-start'; ~/bin/session-setup",
+                      "echo /x/corral context --agent-start", "~/bin/setup.sh && corral context --agent-start",
+                      "'a'; rm x; '/b/corral' context --agent-start", "/usr/bin/notcorral context --agent-start"] {
+            assert!(!start(yours), "{yours}");
+        }
     }
 
     /// A hook that already runs Corral's command stays where you put it; only older ones go.
