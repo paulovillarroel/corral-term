@@ -516,18 +516,30 @@ fn open_window(url: &str, again: Option<&str>) {
         // its token (Mirador's, httpgd's), as the toast that takes the popup's place when
         // herdr can't open it. CORRAL_BROWSER=print asks for the address alone: no popup,
         // and the log says beside it where to get it whole.
+        let print = std::env::var("CORRAL_BROWSER").is_ok_and(|b| b.trim() == "print");
+        let title = tr("No browser found", "No encontré un navegador");
         if !crate::problem::unseen() {
             println!("{url}");
+            // R starts it for its plot viewer (httpgd's page, or Mirador) with the output
+            // thrown away, so nobody reads the address there either. Inside herdr the popup
+            // gives it whole; outside herdr, or when it can't open, a desktop notice, which
+            // the system keeps, has it without its token.
+            if stderr_discarded() && !print {
+                let (whole, public) = no_browser(url, again);
+                if !crate::problem::open_in_herdr(title, &whole) {
+                    desktop_notice(title, &public);
+                }
+            }
             return;
         }
         println!("{}", without_token(url));
         let (whole, public) = no_browser(url, again);
-        if std::env::var("CORRAL_BROWSER").is_ok_and(|b| b.trim() == "print") {
+        if print {
             if public != whole {
                 eprintln!("corral: {public}");
             }
         } else {
-            crate::problem::show_private(tr("No browser found", "No encontré un navegador"), &whole, &public);
+            crate::problem::show_private(title, &whole, &public);
         }
         return;
     };

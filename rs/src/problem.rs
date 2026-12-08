@@ -75,6 +75,13 @@ pub fn failed(args: &[String], err: &str) {
     }
 }
 
+/// The popup, for a command herdr didn't start for the plugin but whose output nobody
+/// reads either: R starts some with it thrown away (its plot viewer). Only inside herdr;
+/// whether it opened.
+pub fn open_in_herdr(title: &str, body: &str) -> bool {
+    std::env::var("HERDR_ENV").as_deref() == Ok("1") && open(title, body)
+}
+
 /// The popup with `title` and `body`; false when herdr didn't open it (a plugin manifest
 /// from before it, or another popup that kept herdr busy).
 fn open(title: &str, body: &str) -> bool {
