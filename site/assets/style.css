@@ -528,6 +528,7 @@ kbd {
 .arch marker path { stroke: var(--dim); }
 /* The security diagram: what leaves the machine, Corral's private folder, and what is kept out. */
 .arch .out rect { fill: none; stroke: var(--line-2); stroke-width: 1; }
+.arch .you rect, .arch .you-k { fill: none; stroke: var(--fg); stroke-width: 1.2; }
 .arch .vault { fill: color-mix(in srgb, var(--accent) 5%, transparent); stroke: var(--accent); stroke-width: 1; stroke-dasharray: 5 4; }
 .arch .no { stroke: var(--warn); stroke-width: 1.5; fill: none; }
 .arch .no-t { fill: var(--warn); font: 12px var(--sans); }
