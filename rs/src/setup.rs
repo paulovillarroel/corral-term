@@ -394,7 +394,7 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     report.check(browser.is_some(), tr("plot window", "ventana de gráficos"), shown);
     let info = plots::mirador_info();
     let up = plots::mirador_alive(&info, false);
-    report.check(true, "Mirador", if up { info.get("url").str().unwrap_or("").to_string() } else {
+    report.check(true, "Mirador", if up { without_token(info.get("url").str().unwrap_or("")).to_string() } else {
         tr("stopped; it starts with the first plot or with `corral mirador`", "detenido; se inicia con el primer gráfico o con `corral mirador`").into()
     });
 
@@ -402,9 +402,22 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Mirador's address without its token: doctor's output goes into bug reports, and the
+/// token is a credential. `corral mirador` opens it with the token.
+fn without_token(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_shows_mirador_without_its_token() {
+        assert_eq!(without_token("http://127.0.0.1:8123/?token=abc123"), "http://127.0.0.1:8123/");
+        assert_eq!(without_token("http://127.0.0.1:8123/"), "http://127.0.0.1:8123/");
+        assert_eq!(without_token(""), "");
+    }
 
     #[test]
     fn newer_is_by_major_minor_only() {
