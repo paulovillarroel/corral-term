@@ -368,20 +368,37 @@ pub fn width(s: &str) -> usize {
 /// The columns `s` takes in a terminal, where a character of CJK, kana or Hangul takes two
 /// (term::width counts characters, one each).
 pub fn cells(s: &str) -> usize {
-    s.chars().map(char_cells).sum()
+    clusters(s).map(|(_, w)| w).sum()
+}
+
+/// `s` in the pieces a terminal draws as one, each with the columns it takes: a character
+/// with the marks after it (U+0303 over an n, U+FE0F after a heart), which draw on it, so
+/// a row cut between pieces never leaves a mark on its own. U+FE0F asks for the character
+/// as a picture: a heart with it takes two columns, as a wide emoji does without it.
+pub fn clusters(s: &str) -> impl Iterator<Item = (&str, usize)> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        let (_, first) = chars.next()?;
+        let end = chars.find(|&(_, c)| char_cells(c) > 0).map_or(rest.len(), |(i, _)| i);
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        let base = char_cells(first);
+        Some((piece, if base == 1 && piece.contains('\u{FE0F}') { 2 } else { base }))
+    })
 }
 
 /// The columns one character takes: two for Unicode's wide and fullwidth ones (East Asian
 /// Width W and F: CJK ideographs, kana, Hangul, fullwidth forms, emoji shown as pictures,
 /// whose blocks count whole), none for a combining mark or a variation selector, which
-/// draw on the character before them, and one for the rest. U+FE0F, which asks for the
-/// character before it as a picture, counts one: a heart with it takes two columns. A
-/// count over the terminal's only wraps a row early; one under it would pass the edge.
-pub fn char_cells(c: char) -> usize {
+/// draw on the character before them (clusters counts what U+FE0F does to it), and one for
+/// the rest. A count over the terminal's only wraps a row early; one under it would pass
+/// the edge.
+fn char_cells(c: char) -> usize {
     match c as u32 {
         0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F
         | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x3099..=0x309A
-        | 0xFE00..=0xFE0E | 0xFE20..=0xFE2F => 0,
+        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F => 0,
         0x1100..=0x115F | 0x231A..=0x231B | 0x2329..=0x232A | 0x23E9..=0x23EC | 0x23F0 | 0x23F3
         | 0x25FD..=0x25FE | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1
         | 0x26AA..=0x26AB | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA
@@ -603,5 +620,16 @@ mod tests {
         // a heart takes two columns, and as text one.
         assert_eq!(cells("n\u{303}"), 1);
         assert_eq!((cells("❤\u{fe0f}"), cells("❤\u{fe0e}")), (2, 1));
+        // A wide emoji asked to show as a picture is two columns still, not three.
+        assert_eq!((cells("✅\u{fe0f}"), cells("12345678✅\u{fe0f}")), (2, 10));
+    }
+
+    #[test]
+    fn a_mark_stays_with_its_character() {
+        let pieces: Vec<(&str, usize)> = clusters("n\u{303}a❤\u{fe0f}文").collect();
+        assert_eq!(pieces, [("n\u{303}", 1), ("a", 1), ("❤\u{fe0f}", 2), ("文", 2)]);
+        // A mark with nothing before it is a piece of its own, and takes no column.
+        assert_eq!(clusters("\u{fe0f}x").collect::<Vec<_>>(), [("\u{fe0f}", 0), ("x", 1)]);
+        assert_eq!(clusters("").count(), 0);
     }
 }

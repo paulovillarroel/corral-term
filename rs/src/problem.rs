@@ -9,7 +9,7 @@
 
 use crate::env;
 use crate::i18n::tr;
-use crate::term::{cells, char_cells, clip, out, visible, Screen};
+use crate::term::{cells, clip, clusters, out, visible, Screen};
 use crate::vars::Colors;
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,15 +223,17 @@ pub(crate) fn fold(line: &str, cols: usize) -> Vec<String> {
 }
 
 /// `word` cut after the characters that fit in `room` columns, and at least one, so a row
-/// one column wide still takes a wide character and the wrap goes on.
+/// one column wide still takes a wide character and the wrap goes on. A character keeps
+/// the marks after it (term::clusters): U+FE0F on a row of its own would draw nothing.
 fn split_at_cells(word: &str, room: usize) -> (&str, &str) {
-    let mut used = 0;
-    let at = word.char_indices()
-        .find(|&(i, c)| {
-            used += char_cells(c);
-            i > 0 && used > room
-        })
-        .map_or(word.len(), |(i, _)| i);
+    let (mut used, mut at) = (0, 0);
+    for (piece, w) in clusters(word) {
+        if at > 0 && used + w > room {
+            break;
+        }
+        used += w;
+        at += piece.len();
+    }
     word.split_at(at)
 }
 
@@ -268,6 +270,11 @@ mod tests {
         assert_eq!(fold("漢字", 1), ["漢", "字"]);
         // The indentation counts in columns too: an ideographic space takes two.
         assert_eq!(fold("\u{3000}文書", 6), ["\u{3000}文書"]);
+        // An emoji asked to show as a picture fills the row's last two columns, U+FE0F with
+        // it; one column further, both go to the next row.
+        assert_eq!(fold("12345678✅\u{fe0f}", 10), ["12345678✅\u{fe0f}"]);
+        assert_eq!(fold("123456789✅\u{fe0f}", 10), ["123456789", "✅\u{fe0f}"]);
+        assert_eq!(fold("abcdefghijn\u{303}", 10), ["abcdefghij", "n\u{303}"]);
     }
 
     #[test]
