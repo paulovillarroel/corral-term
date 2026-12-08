@@ -643,10 +643,11 @@ fn git_repo_root(cwd: &Path) -> Option<PathBuf> {
 /// command, but for a few it knows only read; --yolo (skip_flag) runs them all. A rule that
 /// allows every shell command lets them through in any mode: `run_shell_command` in
 /// `tools.allowed` (or --allowed-tools) or, but in plan, `tools.core`; or a policy, yours
-/// (~/.gemini/policies, or --policy) or the system's, for run_shell_command or `*`, with
-/// decision allow and no command to match. A project's policies and an extension's allow
-/// rules don't take effect. Gemini CLI's sandbox doesn't count: its limits are in a profile
-/// or an image Corral doesn't judge.
+/// (~/.gemini/policies, or --policy and policyPaths, every file's) or the system's, for
+/// run_shell_command or `*`, with decision allow and no command to match. Settings take
+/// their $VARIABLES from the agent's environment, and one Corral can't see makes it
+/// unknown. A project's policies and an extension's allow rules don't take effect. Gemini
+/// CLI's sandbox doesn't count: its limits are in a profile or an image Corral doesn't judge.
 fn gemini(opts: &[&str], place: &Place) -> Permissions {
     let p = |shell, mode: &str, from: String| Permissions::new("gemini", shell, mode, from);
     let dir = place.var("GEMINI_CLI_HOME").map(PathBuf::from).unwrap_or_else(|| place.home.to_path_buf()).join(".gemini");
@@ -686,8 +687,13 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
 
     let (mut mode, mut from) = match value(opts, "--approval-mode", None) {
         Some(flag) => flag,
-        None => match setting(&layers, &["general", "defaultApprovalMode"]).filter(|(v, _)| v.str() != Some("yolo")) {
-            Some((v, name)) => (v.str().unwrap_or("").to_string(), name.to_string()),
+        None => match setting(&layers, &["general", "defaultApprovalMode"]) {
+            Some((v, name)) => match v.str().map(|s| gemini_env(s, place)) {
+                Some(None) => return p(Shell::Unknown, "", name.to_string()),
+                Some(Some(s)) if s == "yolo" => ("default".into(), "default".into()),
+                Some(Some(s)) => (s, name.to_string()),
+                None => (String::new(), name.to_string()),
+            },
             None => ("default".into(), "default".into()),
         },
     };
@@ -699,24 +705,52 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
         (mode, from) = ("default".into(), "default".into());
     }
 
+    // A setting with a variable Corral can't put in: unknown, unless something else lets
+    // every shell command through.
+    let mut unsure: Option<String> = None;
     // What lets every shell command through unasked, whatever the mode.
     let is_shell = |t: &str| matches!(t, "run_shell_command" | "ShellTool");
+    let names_shell = |key: &str, unsure: &mut Option<String>| -> Option<String> {
+        let (v, name) = setting(&layers, &["tools", key])?;
+        let (tools, missing) = gemini_strings(v, place);
+        if tools.iter().any(|t| is_shell(t)) {
+            return Some(name.to_string());
+        }
+        if missing {
+            unsure.get_or_insert_with(|| name.to_string());
+        }
+        None
+    };
     let flags: Vec<(String, String)> = values(opts, "--allowed-tools", None);
     let allowed = if flags.is_empty() {
-        setting(&layers, &["tools", "allowed"]).filter(|(v, _)| v.arr().iter().any(|t| t.str().is_some_and(is_shell))).map(|(_, n)| n.to_string())
+        names_shell("allowed", &mut unsure)
     } else {
         flags.into_iter().find(|(v, _)| v.split(',').any(|t| is_shell(t.trim()))).map(|(_, w)| w)
     };
-    let core = setting(&layers, &["tools", "core"]).filter(|(v, _)| mode != "plan" && v.arr().iter().any(|t| t.str().is_some_and(is_shell)));
-    if let Some(name) = allowed.or_else(|| core.map(|(_, n)| n.to_string())) {
+    if let Some(name) = allowed.or_else(|| (mode != "plan").then(|| names_shell("core", &mut unsure)).flatten()) {
         return p(Shell::Skips, "run_shell_command", name);
     }
     // The policies: the system's folder and the admin's own, then yours, which --policy or
     // policyPaths take the place of. Paths as Gemini CLI takes them: ~ for your home,
     // relative to the folder it runs in.
-    let paths = |flag: &str, key: &str| -> Vec<PathBuf> {
+    let paths = |flag: &str, key: &str, unsure: &mut Option<String>| -> Vec<PathBuf> {
         let given: Vec<String> = match values(opts, flag, None) {
-            v if v.is_empty() => setting(&layers, &[key]).map(|(v, _)| v.arr().iter().filter_map(|s| s.str().map(String::from)).collect()).unwrap_or_default(),
+            // In settings, every file's list counts: Gemini CLI joins them (UNION).
+            v if v.is_empty() => {
+                let mut all: Vec<String> = Vec::new();
+                for (name, v) in &layers {
+                    let (found, missing) = gemini_strings(v.get(key), place);
+                    if missing {
+                        unsure.get_or_insert_with(|| name.clone());
+                    }
+                    for s in found {
+                        if !all.contains(&s) {
+                            all.push(s);
+                        }
+                    }
+                }
+                all
+            }
             // Each flag takes a comma-separated list too (Gemini CLI's coerceCommaSeparated).
             v => v.iter().flat_map(|(v, _)| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
         };
@@ -726,8 +760,8 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
         }).collect()
     };
     let mut dirs = vec![system_dir.join("policies")];
-    dirs.extend(paths("--admin-policy", "adminPolicyPaths"));
-    match paths("--policy", "policyPaths") {
+    dirs.extend(paths("--admin-policy", "adminPolicyPaths", &mut unsure));
+    match paths("--policy", "policyPaths", &mut unsure) {
         yours if yours.is_empty() => dirs.push(dir.join("policies")),
         yours => dirs.extend(yours),
     }
@@ -750,7 +784,67 @@ fn gemini(opts: &[&str], place: &Place) -> Permissions {
             }
         }
     }
-    p(Shell::Asks, &mode, from)
+    match unsure {
+        Some(name) => p(Shell::Unknown, "", name),
+        None => p(Shell::Asks, &mode, from),
+    }
+}
+
+/// A string from Gemini CLI's settings with its variables ($NAME, ${NAME},
+/// ${NAME:-default}) put in from the agent's environment, as Gemini CLI does when it reads
+/// them. None when one isn't set there (a .env file may set it) or is empty with a default
+/// (where versions differ).
+fn gemini_env(s: &str, place: &Place) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (name, default, len) = match after.strip_prefix('{') {
+            Some(inner) => match inner.find('}') {
+                // The name ends at the first ":-" past its first character, else at the brace.
+                Some(end) if end > 0 => {
+                    let body = &inner[..end];
+                    match body.char_indices().skip(1).find(|(k, _)| body[*k..].starts_with(":-")) {
+                        Some((k, _)) => (&body[..k], Some(&body[k + 2..]), end + 2),
+                        None => (body, None, end + 2),
+                    }
+                }
+                _ => (after, None, 0),
+            },
+            None => {
+                let n = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+                (&after[..n], None, n)
+            }
+        };
+        if len == 0 {
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        let set = place.env.iter().rev().find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='));
+        match (set, default) {
+            (Some(v), None) => out.push_str(v),
+            (Some(v), Some(_)) if !v.is_empty() => out.push_str(v),
+            (None, Some(d)) => out.push_str(d),
+            _ => return None,
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The strings in a list from Gemini CLI's settings, variables put in (gemini_env), and
+/// whether one of them couldn't be.
+fn gemini_strings(v: &Value, place: &Place) -> (Vec<String>, bool) {
+    let mut missing = false;
+    let found = v.arr().iter().filter_map(Value::str).filter_map(|s| {
+        let r = gemini_env(s, place);
+        missing |= r.is_none();
+        r
+    }).collect();
+    (found, missing)
 }
 
 /// Where Gemini CLI keeps the system's settings and policies, under the system's root.
