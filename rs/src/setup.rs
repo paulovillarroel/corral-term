@@ -378,15 +378,26 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
     // the first one installed, and how it treats its own shell commands, read here, in this
     // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval
-    // keeps to your rules.
+    // keeps to your rules. The command is read as the agent pane's shell will, which the
+    // layout types it into: quotes and backslashes taken out, NAME=value before it its
+    // environment.
     let agent = tr("agent", "agente");
     let (chosen, from) = match std::env::var("CORRAL_AGENT") {
         Ok(a) => (Some(a), "CORRAL_AGENT"),
         Err(_) => (cfg.get("agent").str().map(String::from), "corral config agent"),
     };
+    let mut vars: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     let (args, which) = match chosen.as_deref().map(str::trim) {
         Some("" | "none") => (None, trf!("none: the agent pane is a shell ({from})", "ninguno: el panel del agente es una shell ({from})")),
-        Some(cmd) => (Some(cmd.split_whitespace().map(String::from).collect::<Vec<_>>()), trf!("{} ({from})", "{} ({from})", env::agent_name(cmd))),
+        Some(cmd) => {
+            let mut words = env::shell_words(cmd);
+            let assigned = words.iter().take_while(|w| env::is_assignment(w)).count();
+            vars.extend(words.drain(..assigned));
+            // The agent's name, also when an interpreter runs it (node …/gemini).
+            let program = crate::permissions::agent_of(&words).map(|(a, _)| a).or(words.first().map(String::as_str)).unwrap_or("");
+            let name = env::agent_name(program);
+            (Some(words), trf!("{} ({from})", "{} ({from})", name))
+        }
         None => match env::first_agent(|c| env::which(c).is_some()) {
             Some(c) => (Some(vec![c.to_string()]), trf!("{}, the first one installed", "{}, el primero que está instalado", env::agent_name(c))),
             None => (None, String::new()),
@@ -394,7 +405,6 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     };
     let home = env::home();
     let here = std::env::current_dir().ok();
-    let vars: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     let place = crate::permissions::Place { home: &home, cwd: here.as_deref(), env: &vars, root: std::path::Path::new("/") };
     match (args.and_then(|a| crate::permissions::of(&a, &place)), which.is_empty()) {
         (_, true) => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",

@@ -317,6 +317,58 @@ pub fn first_agent(installed: impl Fn(&str) -> bool) -> Option<&'static str> {
     AGENTS.iter().map(|(cmd, _)| *cmd).find(|cmd| installed(cmd))
 }
 
+/// A command's words as a POSIX shell splits them, without running or expanding anything:
+/// single quotes keep what they hold, double quotes all but the backslash before `"`, `\`,
+/// `$` and `` ` ``, and a backslash outside quotes the character after it. How `corral
+/// config agent` reads once the layout types it into the agent pane's shell.
+pub fn shell_words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                started = true;
+                word.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                started = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => word.extend(chars.next()),
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                word.extend(chars.next().filter(|n| *n != '\n'));
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+/// A shell word that sets a variable for the command after it: NAME=value.
+pub fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// An agent's name, for a command Corral knows; the command itself otherwise.
 pub fn agent_name(command: &str) -> String {
     let cmd = command.split_whitespace().next().unwrap_or("");
@@ -729,5 +781,19 @@ mod tests {
         assert_eq!(agent_name("opencode"), "opencode");
         assert_eq!(agent_name("gemini --yolo"), "Gemini CLI");
         assert_eq!(agent_name("aider --model x"), "aider");
+    }
+
+    /// `corral config agent` as the agent pane's shell reads it: quoted or not, the same words.
+    #[test]
+    fn a_command_split_as_the_shell_does() {
+        let w = |line: &str| shell_words(line);
+        for line in ["claude --permission-mode bypassPermissions", "claude --permission-mode 'bypassPermissions'",
+                     "claude --permission-mode \"bypassPermissions\"", "claude --permission-mode bypass\\Permissions",
+                     "  claude   --permission-mode 'bypass'\"Permissions\"  "] {
+            assert_eq!(w(line), ["claude", "--permission-mode", "bypassPermissions"], "{line}");
+        }
+        assert_eq!(w(r#"a 'b c' "d \"e\" $f \x" g\ h '' """#), ["a", "b c", "d \"e\" $f \\x", "g h", "", ""]);
+        assert_eq!(w(""), Vec::<String>::new());
+        assert!(is_assignment("CLAUDE_CONFIG_DIR=/x") && is_assignment("_A1=") && !is_assignment("--mode=x") && !is_assignment("1A=x") && !is_assignment("claude"));
     }
 }
