@@ -90,9 +90,11 @@ pub fn agent_permissions(pane: &str) -> Option<crate::permissions::Permissions> 
         .find_map(|pid| {
             let args = crate::os::args(pid)?;
             crate::permissions::agent_of(&args)?;
-            let cwd = crate::os::cwd(pid as i64);
-            let env = crate::os::environ(pid).unwrap_or_default();
-            let place = crate::permissions::Place { home: &home, cwd: cwd.as_deref(), env: &env, root: std::path::Path::new("/") };
+            // Without its folder or environment the agent's settings may be elsewhere
+            // (a project's, CODEX_HOME…): unknown rather than the defaults' guess.
+            let cwd = crate::os::cwd(pid as i64)?;
+            let env = crate::os::environ(pid)?;
+            let place = crate::permissions::Place { home: &home, cwd: Some(&cwd), env: &env, root: std::path::Path::new("/") };
             crate::permissions::of(&args, &place)
         })
 }
