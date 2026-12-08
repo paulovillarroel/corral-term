@@ -1894,7 +1894,8 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
 
 /// The editor's status bar, when you set its lists yourself: yours stay, with Corral's
 /// buttons ({corral:run}, …) added, each before the element it comes before in Corral's
-/// list (the end, without it). Without lists of your own, Corral's apply.
+/// list (the end, without it), and those Corral no longer has taken out. Without lists of
+/// your own, Corral's apply.
 fn keep_status_bar(user: &Value, ours: &mut Value) {
     let mut bar = ours.get("editor").get("status_bar").clone();
     if !matches!(bar, Value::Obj(_)) {
@@ -1903,9 +1904,10 @@ fn keep_status_bar(user: &Value, ours: &mut Value) {
     for side in ["left", "right"] {
         let Value::Arr(theirs) = user.get("editor").get("status_bar").get(side) else { continue };
         let corral = bar.get(side).arr().to_vec();
-        let mut list = theirs.clone();
+        let ours_only = |v: &Value| v.str().is_some_and(|s| s.starts_with("{corral:"));
+        let mut list: Vec<Value> = theirs.iter().filter(|v| !ours_only(v) || corral.contains(v)).cloned().collect();
         for (i, item) in corral.iter().enumerate() {
-            if !item.str().is_some_and(|s| s.starts_with("{corral:")) || list.contains(item) {
+            if !ours_only(item) || list.contains(item) {
                 continue;
             }
             let at = corral[i + 1..].iter().find_map(|next| list.iter().position(|x| x == next)).unwrap_or(list.len());
@@ -3685,12 +3687,12 @@ mod tests {
         let bar = |cfg: &Value, side: &str| -> Vec<String> {
             cfg.get("editor").get("status_bar").get(side).arr().iter().filter_map(|v| v.str().map(String::from)).collect()
         };
-        // Yours: no trust chip, the palette first on the right.
-        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["{cursor}", "{messages}"], "right": ["{palette}", "{lsp}"]}}}"#).unwrap();
+        // Yours: no trust chip, the palette first on the right, and a button Corral no longer has.
+        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["{cursor}", "{corral:chunk}", "{messages}"], "right": ["{palette}", "{lsp}"]}}}"#).unwrap();
         let mut mine = ours.clone();
         keep_status_bar(&user, &mut mine);
         let merged = merge(&user, &mine);
-        assert_eq!(bar(&merged, "left"), ["{corral:run}", "{corral:file}", "{corral:chunk}", "{cursor}", "{messages}"]);
+        assert_eq!(bar(&merged, "left"), ["{corral:run}", "{corral:file}", "{cursor}", "{messages}"]);
         assert_eq!(bar(&merged, "right"), ["{corral:keys}", "{palette}", "{lsp}"]);
         // Installing again changes nothing.
         let mut again = ours.clone();
