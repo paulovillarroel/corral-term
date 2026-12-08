@@ -143,6 +143,7 @@
     <tr><td>An agent: Claude Code, Codex, Gemini CLI, opencode…</td><td>Install it on its own. The layout opens the first one installed, even when you have several (<code>CORRAL_ASK=1</code> makes the installer ask), and the palette or <code>corral config agent</code> picks another. The installer puts Corral's skill where agents look for it; if you install one later, run the install line again.</td></tr>
     <tr><td><a href="https://docs.astral.sh/uv/">uv</a></td><td>The Python console. Without uv there is no Python in Corral. If it's missing, the installer brings it: uv 0.13.10 from its GitHub release, checked against a SHA-256 in Corral's code, in <code>~/.local/bin</code> as uv's own installer puts it. Then it prepares the Python console, which gets Python and its packages once (about 400 MB on disk). Uninstalling Corral leaves uv.</td></tr>
     <tr><td>The R package <code>rlang</code></td><td>Saves redrawing a plot, and lets checkpoints see objects changed in place.</td></tr>
+    <tr><td><a href="https://github.com/jesseduffield/lazygit">lazygit</a></td><td>git in a terminal window. Corral doesn't install it; with it installed, the palette opens it in a popup, in the folder of the pane you are in (<a href="editor.html#lazygit">lazygit</a>).</td></tr>
     <tr><td>A browser</td><td>For Mirador. On WSL, Corral uses your Windows browser; on Linux, your default browser (<code>xdg-settings</code>, or <code>xdg-open</code>); on macOS, your default browser (<code>open</code>).</td></tr>
     </tbody>
     </table>
