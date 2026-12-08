@@ -1281,6 +1281,7 @@ mod tests {
         assert_eq!(put("${E}").as_deref(), Some(""));
         // Not a variable: left as written.
         assert_eq!(put("cost $ 5, ${}, ${open, end $").as_deref(), Some("cost $ 5, ${}, ${open, end $"));
+        assert_eq!(put("${open $A ${B_2").as_deref(), Some("${open 1 ${B_2"));
         // One the environment doesn't have, or empty where a default is given.
         assert_eq!(put("$MISSING/x"), None);
         assert_eq!(put("${E:-d}"), None);
@@ -1358,6 +1359,12 @@ mod tests {
         write(&user, r#"{"policyPaths": ["${ALLOW_DIR:-~}/allow.toml"]}"#);
         assert_eq!(state(&dir, "gemini", &[]).unwrap().0, Shell::Skips);
         assert_eq!(state(&dir, "gemini", &["ALLOW_DIR="]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        // A list it can't put in still takes the place of your folder.
+        let mine = dir.join("home/.gemini/policies/all.toml");
+        write(&mine, "[[rule]]\ntoolName = \"run_shell_command\"\ndecision = \"allow\"\n");
+        write(&user, r#"{"policyPaths": ["$MISSING/other.toml"]}"#);
+        assert_eq!(state(&dir, "gemini", &[]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
+        std::fs::remove_file(&mine).unwrap();
         std::fs::remove_file(&allow).unwrap();
         write(&user, r#"{"general": {"defaultApprovalMode": "$MODE"}, "tools": {"allowed": ["$SHELL_TOOL"]}}"#);
         assert_eq!(state(&dir, "gemini", &["MODE=plan"]), st(Shell::Unknown, "", "~/.gemini/settings.json"));
