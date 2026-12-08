@@ -1871,6 +1871,7 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
                     explorer.remove("width");
                     ours.set("file_explorer", explorer);
                 }
+                keep_status_bar(&user, &mut ours);
                 let merged = merge(&user, &ours);
                 if merged != user {
                     backup(&cfg, saved);
@@ -1889,6 +1890,32 @@ fn fresh(dest: &Path, done: &mut Value, saved: &mut Vec<String>) {
         step(tr("editor configuration (Fresh)", "configuración del editor (Fresh)"), State::Ok);
     }
     let _ = link(&dest.join("fresh/plugins/corral.ts"), &fresh_dir().join("plugins/corral.ts"));
+}
+
+/// The editor's status bar, when you set its lists yourself: yours stay, with Corral's
+/// buttons ({corral:run}, …) added, each before the element it comes before in Corral's
+/// list (the end, without it). Without lists of your own, Corral's apply.
+fn keep_status_bar(user: &Value, ours: &mut Value) {
+    let mut bar = ours.get("editor").get("status_bar").clone();
+    if !matches!(bar, Value::Obj(_)) {
+        return;
+    }
+    for side in ["left", "right"] {
+        let Value::Arr(theirs) = user.get("editor").get("status_bar").get(side) else { continue };
+        let corral = bar.get(side).arr().to_vec();
+        let mut list = theirs.clone();
+        for (i, item) in corral.iter().enumerate() {
+            if !item.str().is_some_and(|s| s.starts_with("{corral:")) || list.contains(item) {
+                continue;
+            }
+            let at = corral[i + 1..].iter().find_map(|next| list.iter().position(|x| x == next)).unwrap_or(list.len());
+            list.insert(at, item.clone());
+        }
+        bar.set(side, Value::Arr(list));
+    }
+    let mut editor = ours.get("editor").clone();
+    editor.set("status_bar", bar);
+    ours.set("editor", editor);
 }
 
 /// R's formatter command in a Fresh configuration (languages.r.formatter.command).
@@ -3650,6 +3677,30 @@ pub fn cmd_update_check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A status bar you arranged keeps its order: Corral only adds its buttons to it.
+    #[test]
+    fn your_status_bar_gets_the_buttons_and_keeps_its_order() {
+        let ours = json::parse(include_str!("../../fresh/config.json")).unwrap();
+        let bar = |cfg: &Value, side: &str| -> Vec<String> {
+            cfg.get("editor").get("status_bar").get(side).arr().iter().filter_map(|v| v.str().map(String::from)).collect()
+        };
+        // Yours: no trust chip, the palette first on the right.
+        let user = json::parse(r#"{"editor": {"status_bar": {"left": ["{cursor}", "{messages}"], "right": ["{palette}", "{lsp}"]}}}"#).unwrap();
+        let mut mine = ours.clone();
+        keep_status_bar(&user, &mut mine);
+        let merged = merge(&user, &mine);
+        assert_eq!(bar(&merged, "left"), ["{corral:run}", "{corral:file}", "{corral:chunk}", "{cursor}", "{messages}"]);
+        assert_eq!(bar(&merged, "right"), ["{corral:keys}", "{palette}", "{lsp}"]);
+        // Installing again changes nothing.
+        let mut again = ours.clone();
+        keep_status_bar(&merged, &mut again);
+        assert_eq!(merge(&merged, &again), merged);
+        // Without lists of your own, Corral's.
+        let mut mine = ours.clone();
+        keep_status_bar(&json::parse("{}").unwrap(), &mut mine);
+        assert_eq!(bar(&mine, "right"), bar(&ours, "right"));
+    }
 
     /// Fresh comes as a .tar.xz on macOS: the program comes out of its folder in the package.
     #[test]
