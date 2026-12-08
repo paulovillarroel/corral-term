@@ -38,3 +38,18 @@ fn the_skill_runs_nothing_when_it_loads() {
         }
     }
 }
+
+/// What agents read before they load the skill: its frontmatter. The description fits the
+/// Agent Skills limit (1,024 characters; agents may cut a longer one), stays a plain YAML
+/// value (no ": " or " #", which would end it), and says how to find out that Corral is
+/// open with a command, since an agent can't see herdr's variables in its own context.
+#[test]
+fn the_description_fits_and_names_a_check_an_agent_can_run() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/corral/SKILL.md")).unwrap();
+    let front = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n")).map(|(f, _)| f).expect("frontmatter");
+    let desc = front.lines().find_map(|l| l.strip_prefix("description: ")).expect("description");
+    assert!(front.lines().any(|l| l == "name: corral"), "{front}");
+    assert!(desc.chars().count() <= 1024, "description is {} characters", desc.chars().count());
+    assert!(!desc.contains(": ") && !desc.contains(" #"), "description breaks as a plain YAML value: {desc}");
+    assert!(desc.contains("corral context --json") && desc.contains("layout"), "description doesn't say how to check: {desc}");
+}
