@@ -4188,6 +4188,119 @@ fn corral_verify_reruns_a_script_from_scratch() {
 /// corral approve: only a verified run whose files are in the project can be approved; an
 /// agent can only ask, in a popup; the approval holds every file of the project by its
 /// SHA-256, and --status says when one changed or a later verification didn't pass.
+/// A review: a second agent's answer on a verified script, its checks run by Corral from
+/// scratch (one that would delete a file never runs), its second round told how they went,
+/// with what agent_output allows, and none of it for an agent to start.
+#[test]
+#[ignore]
+fn a_review_runs_the_reviewer_s_checks_and_keeps_what_it_was_given() {
+    let live = Live::start_full("review", &[], |proj| {
+        for d in ["data", "results"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+        }
+        std::fs::write(proj.join("study.Rproj"), "").unwrap();
+        std::fs::write(proj.join("data/raw.csv"), "age\n17\n18\n19\n40\n").unwrap();
+        std::fs::write(proj.join("analysis.R"), concat!(
+            "d <- read.csv('data/raw.csv')\n",
+            "adults <- subset(d, age > 18)\n",
+            "stopifnot('someone left' = nrow(adults) > 0)\n",
+            "write.csv(adults, 'results/adults.csv', row.names = FALSE)\n")).unwrap();
+    });
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    // The reviewer: keeps each brief it is given, and answers wrong once its checks ran.
+    let briefs = live.dir.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    let fake = live.dir.join("reviewer.sh");
+    std::fs::write(&fake, format!(r#"n=$(ls {b} | wc -l); f={b}/brief-$((n + 1)).txt; cat > "$f"
+if grep -q "Corral ran your checks" "$f"; then v=wrong; else v=doubtful; fi
+cat <<JSON
+{{"decisions":[{{"decision":"subset(age > 18)","lines":"2","verdict":"$v","why":"it leaves out those aged 18","check":"stopifnot(min(adults\$age) == 18)"}},
+{{"decision":"reads the raw data","lines":"1","verdict":"cannot_tell","why":"w","check":"unlink('data/raw.csv')"}},
+{{"decision":"writes the table","lines":"4","verdict":"holds","why":"fine","check":"stopifnot(nrow(adults) > 0)"}}],"summary":"not as it is"}}
+JSON
+"#, b = briefs.display())).unwrap();
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let review = || live.command("corral").args(["review", "analysis.R"]).env("HERDR_PLUGIN_ID", "test")
+        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).output().unwrap();
+    let brief = |n: usize| std::fs::read_to_string(briefs.join(format!("brief-{n}.txt"))).unwrap_or_default();
+
+    // Not verified: nothing to review. An agent can't start one.
+    let out = review();
+    assert!(out.status.code() == Some(1) && said(&out).contains("hasn't been verified"), "{}", said(&out));
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let out = live.corral(&["review", "analysis.R"]);
+    assert!(out.status.code() == Some(3) && said(&out).contains("a review is the user's to start"), "{}", said(&out));
+
+    // Reviewed: the check that would delete a file skipped, the others run from scratch.
+    let out = review();
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "concerns: {text}");
+    assert!(text.contains("1 concern(s)") && text.contains("✗ wrong: subset(age > 18) (line 2)"), "{text}");
+    assert!(text.contains("Its check, run by Corral from scratch: failed: min(adults$age) == 18 is not TRUE"), "{text}");
+    assert!(text.contains("skipped: not run: it deletes files: unlink") && text.contains("held"), "{text}");
+    assert!(live.dir.join("proj/data/raw.csv").is_file());
+    // What it was given: the script, numbered, and the objects by their shape.
+    let first = brief(1);
+    assert!(first.contains("   2 | adults <- subset(d, age > 18)") && first.contains("someone left held"), "{first}");
+    assert!(first.contains("adults: data.frame, 2 rows × 1 column: age integer") && first.contains("d: data.frame, 4 rows × 1 column"), "{first}");
+    let second = brief(2);
+    assert!(second.contains("- 01: failed: min(adults$age) == 18 is not TRUE") && second.contains("- 02: skipped") && second.contains("- 03: held"), "{second}");
+    // Kept, with the brief and the first round; in the audit log too.
+    let verify_dir = live.dir.join("state/corral/verify");
+    let kept: Vec<String> = std::fs::read_dir(&verify_dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("review-") && !n.contains("-run") && n.ends_with(".json")).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let record = std::fs::read_to_string(verify_dir.join(&kept[0])).unwrap();
+    assert!(record.contains("\"rounds\": 2") && record.contains("\"first_round\"") && record.contains("\"brief\""), "{record}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.contains("\"lang\":\"review\"") && audit.contains("\"outcome\":\"concerns\""), "{audit}");
+
+    // With output kept from agents, the reviewer hears that a check failed, not R's message.
+    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    let out = review();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let second = brief(4);
+    assert!(second.contains("- 01: failed (its message is kept") && !second.contains("is not TRUE"), "{second}");
+}
+
+/// The same in Python: the objects by their shape, each check on its own, an assert that
+/// fails with its message.
+#[test]
+#[ignore]
+fn a_review_of_a_python_script_runs_its_checks_too() {
+    let live = Live::start_full("review-py", &[], |proj| {
+        // An R project, so the harness's R console starts; the script is Python's.
+        std::fs::write(proj.join("study.Rproj"), "").unwrap();
+        std::fs::write(proj.join("analysis.py"), concat!(
+            "ages = [17, 18, 19, 40]\n",
+            "adults = [a for a in ages if a > 18]\n",
+            "assert adults, 'someone left'\n",
+            "summary = {'n': len(adults)}\n")).unwrap();
+    });
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let briefs = live.dir.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    let fake = live.dir.join("reviewer.sh");
+    std::fs::write(&fake, format!(r#"n=$(ls {b} | wc -l); cat > {b}/brief-$((n + 1)).txt
+cat <<'JSON'
+{{"decisions":[{{"decision":"a > 18","lines":"2","verdict":"doubtful","why":"18 left out","check":"assert min(adults) == 18, 'the youngest adult is 18'"}},
+{{"decision":"the count","lines":"4","verdict":"holds","why":"fine","check":"adults.append(0)\nassert len(adults) == 3"}},
+{{"decision":"the list","lines":"1","verdict":"holds","why":"fine","check":"assert len(adults) == 2"}}],"summary":"s"}}
+JSON
+"#, b = briefs.display())).unwrap();
+    let out = live.command("corral").args(["verify", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test")
+        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let first = std::fs::read_to_string(briefs.join("brief-1.txt")).unwrap();
+    assert!(first.contains("adults: list, length 2") && first.contains("summary: dict, length 1") && first.contains("someone left held"), "{first}");
+    // Each check in a copy of the namespace: the one that appends changes nothing for the next.
+    let second = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
+    assert!(second.contains("- 01: failed: AssertionError: the youngest adult is 18") && second.contains("- 02: held") && second.contains("- 03: held"), "{second}");
+}
+
 #[test]
 #[ignore]
 fn an_approval_holds_the_files_it_was_given() {
