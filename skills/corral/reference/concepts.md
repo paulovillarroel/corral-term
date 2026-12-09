@@ -26,10 +26,15 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 | Request | Code you send with `corral eval` to one session. One queue per console. Exit codes: 0 ran, 1 error, 2 busy or out of time, 3 not allowed. | `corral eval`, `--check` |
 | Rules | Access (`agents`: `balanced`, `ask`, `on`, `off`) and output (`agent_output`: `full`, `review`, `structure`) for each session, from the global settings, the project's profile and the session's mark; the stricter wins. | `corral context --json` |
 | Security profile | A named pair of rules: `open`, `balanced`, `standard`, `sensitive`; any other mix is `custom`. A project folder can have its own, which only tightens. | `corral profile --json` |
-| Risk classifier | What `balanced` reads to decide: each finding has a kind (`deletes`, `files`, `system`, `network`, `packages`, `secrets`, `exports`…); high-risk ones ask, everyday ones are only noted. | the popup's reason, `corral audit --noted` |
+| Risk classifier | What `balanced` reads to decide: each finding has a kind (`deletes`, `files`, `system`, `network`, `packages`, `secrets`, `exports`…); high-risk ones ask, everyday ones (a file written, rows dropped, a sample, a model or test) are only noted, and you hear them after the request. | the popup's reason, `corral audit --noted` |
 | Approval popup | The question to the user when the rules say a request asks: run, refuse, or refuse with a reason for you. No answer in 5 minutes: nothing runs. | |
 | Allowance | Overwriting files allowed for the rest of a session (the popup's `a`). | `corral context --json` (`allowed`) |
-| Audit log | One line per agent request: code, rules, decision (`ran`, `refused`, `not approved`, `blocked`, `not run`), why it asked, what was noted, how the data's shape changed. | `corral audit --json`, `--noted`, `--changes`, `--script` |
+| Measured facts | What Corral measures about a request that ran, not taken from your word: tables' shape changes, the project's files written with their SHA-256, warnings, random numbers drawn with or without a seed set in the session, packages and versions. You hear names, shapes and sizes. | the lines after a request, `corral audit --changes` |
+| Check | A `stopifnot()` or `assert` your request ran, recorded with its label and whether it held. The first 100 are listed, the rest counted, the last failed one always listed. With restricted output a failed one comes by its label only. | `corral audit --checks` |
+| Audit log | One line per agent request: code, rules, decision (`ran`, `refused`, `not approved`, `blocked`, `not run`), why it asked, what was noted, the measured facts and the checks; also your verifications and each decision on an approval to go out. | `corral audit --json`, `--noted`, `--checks`, `--changes`, `--script` |
+| Verification | A rerun of a script from scratch in a copy of its project and a fresh R or Python, apart from the user's consoles. Results: `verified`, `differs`, `failed`, `unverified` (never a pass). Exit codes: 0 verified, 1 differs or failed, 2 unverified, 3 not allowed. Judged by the project folder's rules, except what stays in the copy. | `corral verify SCRIPT` |
+| Receipt | What a verification found, in `~/.local/state/corral/verify/<id>.json`: the script's SHA-256, the project's files, each file written with its SHA-256 and how it compares, checks, warnings, seed, packages. | the report `corral verify` prints |
+| Approval to go out | The user's decision that a verified script's results may go out, held to the SHA-256 of every project file. Only the user approves; your `corral approve` asks them in a popup (exit 3: not yet). It no longer holds when a file changes or a later verification fails. | `corral approve SCRIPT`, `corral approve --status --json` |
 | Settings | The user's choices in `~/.config/corral/config.json`. `agents`, `agent_output`, `audit_days` and the profiles are the user's controls over you. | `corral config` |
 | Palette | Everything the user can do, with ids `herdr:<action>` and `editor:<action>` and their keys. | `corral keys --json` |
 
@@ -39,18 +44,19 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 - A console runs one session at a time; a session holds objects and plots and has at most one checkpoint.
 - An agent sends any number of requests; each runs in exactly one session, queued per console.
 - The global settings, the project's profile and the session's mark make one set of rules per session; the rules judge every request, before it runs and again where the session ended up.
-- A request may wait in one approval popup, and is recorded as one audit line.
+- A request may wait in one approval popup, and is recorded as one audit line, with its measured facts and checks.
+- A script can be verified any number of times; each verification writes one receipt. An approval to go out holds one verified receipt and every project file by its SHA-256; a changed file or a later failed verification voids it until the script is verified and approved again.
 - A document holds chunks; a workspace runs at most one preview; an agent's preview or render is judged by the rules of the document's folder, may wait in the approval popup and is recorded in the audit log. A `quarto render` in your own shell is outside the rules.
 
 ## What you can rely on
 
-Stable: the commands and options (`corral --help`), `corral eval`'s exit codes, the JSON of `context`, `vars`, `profile`, `keys` and `audit`, the settings and their values, the profile names, the pane labels, the palette ids, `corral_sensitive()`, `View()`, `sql_result`, `-- name:`.
+Stable: the commands and options (`corral --help`), the exit codes of `corral eval`, `corral verify` and `corral approve`, the JSON of `context`, `vars`, `profile`, `keys`, `audit` and `approve --status`, the settings and their values, the profile names, the pane labels, the palette ids, `corral_sensitive()`, `View()`, `sql_result`, `-- name:`.
 
-Internal, and can change between versions: commands that start with `_`, the files of a request, `layout.json`, `sizes.json`, `drafts.json`, the checkpoints and the other state files. Read them only to understand Corral; never write them. Use the commands.
+Internal, and can change between versions: commands that start with `_`, the files of a request, `layout.json`, `sizes.json`, `drafts.json`, the checkpoints, the fields of receipts and approval files, and the other state files. Read them only to understand Corral; never write them. Use the commands.
 
 ## Where things are kept
 
-- `~/.local/state/corral/`: `sessions/`, `checkpoints/`, `audit.jsonl`, `layout.json`, `sizes.json`, `drafts.json`, `history-r.jsonl`, Mirador's files, `requests/` (setting requests, previews and renders waiting for the user), `previews.json` (each workspace's preview), Ark's files, and the installer's records.
+- `~/.local/state/corral/`: `sessions/`, `checkpoints/`, `audit.jsonl`, `layout.json`, `sizes.json`, `drafts.json`, `history-r.jsonl`, Mirador's files, `requests/` (setting requests, previews and renders waiting for the user), `previews.json` (each workspace's preview), `verify/` (receipts, run logs and approvals to go out), Ark's files, and the installer's records.
 - `~/.local/share/corral/`: Ark and Corral's copies of Fresh, DuckDB and Air (`tools/`).
 - `~/.local/share/corral-term/` (or `CORRAL_DIR`): Corral itself, with these docs in `site/docs/`.
 - `~/.config/corral/`: `config.json` and `palette.json`.
