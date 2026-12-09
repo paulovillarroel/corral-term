@@ -60,12 +60,13 @@
     <p>Corral works with Quarto but doesn't install it: the installer's checklist says whether you have it, and when you don't, marks it with <code>!</code> among the optional ones with a link here. Without Quarto, a document's chunks still run in your consoles (<a href="#run">Running chunks</a>); the preview and the render need it. Install it where Corral runs: on Windows, the Linux one inside WSL, where Corral looks for it. The current version is on <a href="https://quarto.org/docs/get-started/">quarto.org</a>; the commands below use 1.11.9.</p>
     <p><strong>Linux and WSL</strong> (Ubuntu, Debian), with its package, which asks for your password (on ARM, <code>linux-arm64</code>):</p>
     <pre><code><span class="p">$ </span>VERSION=1.11.9
-<span class="p">$ </span>curl -LO https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.deb
+<span class="p">$ </span>curl -fLO https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.deb
 <span class="p">$ </span>sudo dpkg -i quarto-$VERSION-linux-amd64.deb</code></pre>
     <p>Or without <code>sudo</code>, in your own folder:</p>
     <pre><code><span class="p">$ </span>VERSION=1.11.9
-<span class="p">$ </span>curl -L https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.tar.gz | tar -xz -C ~/.local/share
-<span class="p">$ </span>ln -sf ~/.local/share/quarto-$VERSION/bin/quarto ~/.local/bin/quarto</code></pre>
+<span class="p">$ </span>mkdir -p ~/.local/share ~/.local/bin
+<span class="p">$ </span>curl -fL https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.tar.gz | tar -xz -C ~/.local/share &amp;&amp; ln -sf ~/.local/share/quarto-$VERSION/bin/quarto ~/.local/bin/quarto</code></pre>
+    <p>The link changes only when the download and the unpacking worked, so a failed update leaves the Quarto you had.</p>
     <p><strong>macOS</strong>: the installer <code>quarto-1.11.9-macos.pkg</code> from <a href="https://quarto.org/docs/get-started/">quarto.org</a>, or with Homebrew:</p>
     <pre><code><span class="p">$ </span>brew install --cask quarto</code></pre>
     <p>Then <code>quarto --version</code> answers, and <code>corral doctor</code> shows it in its Quarto line. To update it, do the same with the new version. Documents with R chunks also need the knitr and rmarkdown packages, and a PDF needs LaTeX (<a href="#needs">What it needs</a>).</p>
