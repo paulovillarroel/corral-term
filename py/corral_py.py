@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+import builtins
 import functools
 import inspect
 import io
@@ -837,6 +838,41 @@ def sets_seed(code: str) -> bool:
     return False
 
 
+# ---- checks: each assert an agent's request runs, recorded with whether it held
+#
+# While a request runs, its code is rewritten before it runs (an IPython AST transformer):
+# each `assert test, "label"` stays as it is, inside a try that tells Corral whether it
+# held, so it fails and says what Python says. Its label is the message, or the
+# condition. Code keeps plain asserts, so it runs the same anywhere, with Corral or
+# without. A function the request defines keeps telling, in later requests; asserts in a
+# module it imports or a script it runs aren't rewritten.
+
+_checking: list | None = None
+
+
+def _corral_check(label: str, ok: bool) -> None:
+    """What a rewritten assert calls: kept only while a request runs, at most 100."""
+    if _checking is not None and len(_checking) < 100:
+        _checking.append((label, ok))
+
+
+# On builtins, so a function from an earlier request still finds it after %reset.
+builtins._corral_check = _corral_check
+
+
+class _Checks(ast.NodeTransformer):
+    def visit_Assert(self, node):
+        self.generic_visit(node)
+        msg = node.msg
+        label = msg.value if isinstance(msg, ast.Constant) and isinstance(msg.value, str) else ast.unparse(node.test)
+        tell = lambda ok: ast.Expr(ast.Call(ast.Name("_corral_check", ast.Load()),  # noqa: E731
+                                            [ast.Constant(label[:300]), ast.Constant(ok)], []))
+        held = ast.Try(body=[node],
+                       handlers=[ast.ExceptHandler(ast.Name("AssertionError", ast.Load()), None, [tell(False), ast.Raise()])],
+                       orelse=[tell(True)], finalbody=[])
+        return ast.fix_missing_locations(ast.copy_location(held, node))
+
+
 def rng_state() -> dict:
     """The state of Python's and, once imported, numpy's global random generators, by
     name. numpy's with its cached Gaussian: a draw can take only that one."""
@@ -1479,10 +1515,21 @@ def corral_eval(rid: str) -> None:
                 show(message, category, filename, lineno, file, line)
 
             warnings.showwarning = record
+            global _checking
+            _checking = []
+            # Rewritten only when it has one: 0.7 ms for 60 lines, nothing without.
+            checks = _Checks()
+            if "assert" in code:
+                session.shell.ast_transformers.append(checks)
             try:
                 result = session.shell.run_cell(code, store_history=False)
             finally:
                 warnings.showwarning = show
+                if checks in session.shell.ast_transformers:
+                    session.shell.ast_transformers.remove(checks)
+                if _checking:
+                    status["checks"] = {"label": [c[0] for c in _checking], "ok": [c[1] for c in _checking]}
+                _checking = None
             error = result.error_before_exec or result.error_in_exec
             if error is not None:
                 status["status"] = "error"
