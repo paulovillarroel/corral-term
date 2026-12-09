@@ -481,7 +481,7 @@ pub(crate) fn summarize(src: &str) -> Result<Value, String> {
 /// before tells which columns those are, so that none of their values reaches stddev_samp,
 /// where a 1e300 next to an Inf would still stop it.
 fn floating_summary(src: &str) -> Result<Value, String> {
-    let cols: Vec<(String, String)> = duck(&format!("DESCRIBE SELECT * FROM {src}"))?.arr().iter()
+    let cols: Vec<(String, String)> = columns(src)?.arr().iter()
         .map(|c| (c.get("column_name").str().unwrap_or("").to_string(), c.get("column_type").str().unwrap_or("").to_string())).collect();
     let floats: Vec<&String> = cols.iter().filter(|(_, ty)| floating(ty)).map(|(name, _)| name).collect();
     if floats.is_empty() {
