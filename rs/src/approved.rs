@@ -8,7 +8,9 @@
 //! so it holds only while they stay as they were; a later verification that didn't pass
 //! voids it too. Files that change on their own without being part of the analysis (R's
 //! history and saved workspace, which a script run from scratch doesn't load, the
-//! system's folder files, editors' lock files) aren't held.
+//! system's folder files, editors' lock files) aren't held, nor tools' folders (renv,
+//! .venv, .git). A link in the project is held by where it points and, when it points to
+//! a file, by that file's content; what is inside a linked folder isn't.
 //!
 //! You approve: in a terminal, `corral approve SCRIPT`; in the palette, at the end of a
 //! verification that can be approved. An agent can only ask: its `corral approve` opens a
@@ -54,6 +56,44 @@ fn project_files(root: &Path) -> Result<Listing, String> {
     })
 }
 
+/// The links an approval holds, by path: where each points and, for one to a file, that
+/// file's size and time.
+type Links = std::collections::BTreeMap<String, (String, Option<(u64, u128)>)>;
+
+/// Links as a receipt or an approval keeps them (crate::verify::links_record).
+fn links_from(v: &Value) -> Links {
+    let (paths, targets, sizes, times) = (v.get("path").arr(), v.get("target").arr(), v.get("size").arr(), v.get("mtime").arr());
+    paths.iter().enumerate().filter_map(|(i, p)| {
+        let meta = sizes.get(i).and_then(Value::num).zip(times.get(i).and_then(Value::str).and_then(|t| t.parse().ok()))
+            .map(|(s, t)| (s as u64, t));
+        Some((p.str()?.to_string(), (targets.get(i)?.str()?.to_string(), meta)))
+    }).collect()
+}
+
+fn project_links(root: &Path) -> Links {
+    links_from(&crate::verify::links_record(root))
+}
+
+/// What differs between two sets of links: one new, removed, pointing elsewhere, or whose
+/// file changed, unless `same(path)` says its content is the same. Without `then` (a
+/// receipt or an approval from before links were held), nothing.
+fn link_differences(then: &Value, now: &Links, same: impl Fn(&str) -> bool) -> Vec<(String, &'static str)> {
+    if then.is_null() {
+        return Vec::new();
+    }
+    let then = links_from(then);
+    let mut out = Vec::new();
+    for (p, (target, meta)) in now {
+        match then.get(p) {
+            None => out.push((p.clone(), "new")),
+            Some((t, m)) if t != target || (m != meta && !same(p)) => out.push((p.clone(), "changed")),
+            _ => {}
+        }
+    }
+    out.extend(then.keys().filter(|p| !now.contains_key(*p)).map(|p| (p.clone(), "removed")));
+    out
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", usage());
@@ -80,9 +120,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if status {
         // From the palette there is no terminal to print to: a popup has one.
         if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
-            return crate::vars::open_popup("approvals", &[]);
+            // The project of the pane in view: the popup itself starts in the plugin's folder.
+            let focused = env::plugin_context().get("focused_pane_cwd").str().unwrap_or("").to_string();
+            return crate::vars::open_popup("approvals", &[("CORRAL_APPROVALS_FOLDER", &focused)]);
         }
-        let script = given.first().map(|g| crate::verify::script_file(Some(g), false)).transpose()?;
+        // A script deleted since its approval is looked up by where it was.
+        let script = given.first().map(|g| std::path::absolute(g).map_err(|e| format!("{g}: {e}"))).transpose()?;
         let (all, place) = statuses(script.as_deref(), root.as_deref())?;
         if json {
             println!("{}", Value::Arr(all.iter().map(|s| s.json()).collect()).to_json_pretty(2));
@@ -105,11 +148,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let rel = crate::verify::shown_path(&script, &root);
     let receipt = last_receipt(&root, &rel).ok_or_else(|| trf!(
         "{rel} hasn't been verified: corral verify {rel} first", "{rel} no se ha verificado: primero corral verify {rel}"))?;
-    approvable(&receipt, &root)?;
+    // An agent whose rules keep results from it doesn't get a failed run's reason either.
+    let rules = crate::profile::script_rules(&script, &root);
+    let show_why = !agent || !(rules.sensitive || rules.output != "full");
+    approvable(&receipt, &root, show_why)?;
     let asked_by = if agent {
         ask_user(&receipt)?;
         // The popup can wait minutes: what was approved must still be what was verified.
-        approvable(&receipt, &root)?;
+        approvable(&receipt, &root, show_why)?;
         "agent"
     } else {
         "you"
@@ -136,6 +182,14 @@ pub(crate) fn last_receipt(root: &Path, script: &str) -> Option<Value> {
         .find(|r| r.get("receipt").num().is_some() && r.get("root").str() == Some(&root) && r.get("script").str() == Some(script))
 }
 
+/// Every receipt for `script` in that project.
+fn receipts(root: &Path, script: &str) -> Vec<Value> {
+    let root = root.display().to_string();
+    json_files(false).into_iter().map(|p| env::read_json(&p))
+        .filter(|r| r.get("receipt").num().is_some() && r.get("root").str() == Some(&root) && r.get("script").str() == Some(script))
+        .collect()
+}
+
 /// The JSON files in the verify folder: the approvals, or the receipts.
 fn json_files(approvals: bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(crate::verify::verify_dir()) else { return Vec::new() };
@@ -147,15 +201,20 @@ fn json_files(approvals: bool) -> Vec<PathBuf> {
 
 /// Whether a receipt can be approved now: it was verified, every file the run wrote is in
 /// the project as the run made it, and the project is as it was when the run started.
-/// Err says why not, and what to do.
-pub(crate) fn approvable(receipt: &Value, root: &Path) -> Result<(), String> {
+/// Err says why not, and what to do; with `show_why`, a failed run's reason too (an agent
+/// whose rules keep results from it doesn't get it: it can hold the data's values).
+pub(crate) fn approvable(receipt: &Value, root: &Path, show_why: bool) -> Result<(), String> {
     let rel = receipt.get("script").str().unwrap_or("");
     let time = receipt.get("time").str().unwrap_or("");
     if receipt.get("status").str() != Some("verified") {
         let status = receipt.get("status").str().unwrap_or("");
-        let why = receipt.get("why").str().map(|w| format!(": {w}")).unwrap_or_default();
+        let why = receipt.get("why").str().filter(|_| show_why).map(|w| format!(": {w}")).unwrap_or_default();
         return Err(trf!("{rel}: its last verification ({time}) wasn't verified ({status}{why}); only a verified run can be approved",
                         "{rel}: su última verificación ({time}) no quedó verificada ({status}{why}); solo se aprueba una corrida verificada"));
+    }
+    if !matches!(receipt.get("outputs"), Value::Arr(_)) {
+        return Err(trf!("{rel}: its verification ({time}) didn't list the files it wrote: verify it again",
+                        "{rel}: su verificación ({time}) no listó los archivos que escribió: vuelve a verificarlo"));
     }
     let missing: Vec<&str> = receipt.get("outputs").arr().iter().filter(|o| o.get("project").str() != Some("same"))
         .filter_map(|o| o.get("path").str()).collect();
@@ -166,7 +225,8 @@ pub(crate) fn approvable(receipt: &Value, root: &Path) -> Result<(), String> {
     }
     let then = receipt_listing(receipt);
     let now = held(project_files(root)?);
-    let changed = differences(&then, &now, |_, _| false);
+    let mut changed = differences(&then, &now, |_, _| false);
+    changed.extend(link_differences(receipt.get("project_links"), &project_links(root), |_| false));
     if !changed.is_empty() {
         let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
         return Err(trf!("{rel}: the project changed since its verification at {time} ({}): verify it again",
@@ -237,7 +297,22 @@ fn ask_user(receipt: &Value) -> Result<(), String> {
 /// Approves a receipt that approvable() let through: every project file it holds, with its
 /// SHA-256, saved as an approval and in the audit log. `asked_by`: "you" or "agent".
 pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<&str>) -> Result<Value, String> {
+    let rel = receipt.get("script").str().unwrap_or("");
+    // Only the latest verification is approved: a newer one, passed or not, is what holds now.
+    if last_receipt(root, rel).as_ref().and_then(|r| r.get("id").str()) != receipt.get("id").str() {
+        return Err(trf!("{rel}: it was verified again meanwhile: approve that verification (corral approve {rel})",
+                        "{rel}: se volvió a verificar mientras tanto: aprueba esa verificación (corral approve {rel})"));
+    }
     let listing = held(project_files(root)?);
+    let links = project_links(root);
+    // What it holds is what was verified: the files as the run found them.
+    let mut changed = differences(&receipt_listing(receipt), &listing, |_, _| false);
+    changed.extend(link_differences(receipt.get("project_links"), &links, |_| false));
+    if !changed.is_empty() {
+        let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
+        return Err(trf!("{rel}: the project changed since its verification ({}): verify it again",
+                        "{rel}: el proyecto cambió desde su verificación ({}): vuelve a verificarlo", shown_list(&paths)));
+    }
     // About 400 MB a second: a large project takes a while, and says so.
     let bytes: u64 = listing.values().map(|(s, _)| s).sum();
     if bytes > 500_000_000 {
@@ -249,8 +324,17 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
         let h = files::sha256_file(&root.join(p)).ok_or_else(|| trf!("couldn't read {p}", "no pude leer {p}"))?;
         hashes.push(Value::from(h));
     }
+    let link_hashes: Vec<Value> = links.iter().map(|(p, (_, meta))| match meta {
+        Some(_) => files::sha256_file(&root.join(p)).map(Value::from).unwrap_or(Value::Null),
+        None => Value::Null,
+    }).collect();
+    // A file saved while it was being read isn't what was hashed: read the listing again.
+    if held(project_files(root)?) != listing || project_links(root) != links {
+        return Err(trf!("{rel}: the project changed while its files were read: approve it again",
+                        "{rel}: el proyecto cambió mientras se leían sus archivos: apruébalo de nuevo"));
+    }
     let (y, mo, d, h, mi, s) = env::local_now();
-    let id = crate::verify::sortable_id((y, mo, d, h, mi, s));
+    let id = crate::verify::sortable_id();
     let file = crate::verify::verify_dir().join(format!("approved-{id}.json"));
     let mut a = obj(vec![
         ("approval", 1.0.into()),
@@ -271,6 +355,13 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
             ("size", Value::Arr(listing.values().map(|(s, _)| Value::from(*s as f64)).collect())),
             ("mtime", Value::Arr(listing.values().map(|(_, t)| Value::from(t.to_string())).collect())),
             ("sha256", Value::Arr(hashes)),
+        ])),
+        ("links", obj(vec![
+            ("path", Value::Arr(links.keys().map(|p| Value::from(p.as_str())).collect())),
+            ("target", Value::Arr(links.values().map(|(t, _)| Value::from(t.as_str())).collect())),
+            ("size", Value::Arr(links.values().map(|(_, m)| m.map(|(s, _)| Value::from(s as f64)).unwrap_or(Value::Null)).collect())),
+            ("mtime", Value::Arr(links.values().map(|(_, m)| m.map(|(_, t)| Value::from(t.to_string())).unwrap_or(Value::Null)).collect())),
+            ("sha256", Value::Arr(link_hashes)),
         ])),
     ]);
     if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
@@ -335,6 +426,15 @@ impl Status {
 /// and by SHA-256 when those changed, and any later verification that didn't pass. Without
 /// a script or a folder: the current folder's, else the console's. Also the place looked at.
 fn statuses(script: Option<&Path>, root: Option<&Path>) -> Result<(Vec<Status>, String), String> {
+    if let Some(s) = script.filter(|s| !s.exists()) {
+        // Deleted since: its latest approval by where it was, which then no longer holds.
+        let at = s.parent().and_then(|p| std::fs::canonicalize(p).ok()).map(|p| p.join(s.file_name().unwrap_or_default()))
+            .unwrap_or_else(|| s.to_path_buf());
+        let latest = json_files(true).iter().map(|p| env::read_json(p))
+            .filter(|a| a.get("root").str().zip(a.get("script").str()).is_some_and(|(r, sc)| Path::new(r).join(sc) == at))
+            .max_by(|a, b| a.get("id").str().cmp(&b.get("id").str()));
+        return Ok((latest.into_iter().map(check).collect(), s.display().to_string()));
+    }
     if let Some(s) = script {
         let r = crate::verify::project_root(s, root)?;
         let rel = crate::verify::shown_path(s, &r);
@@ -344,11 +444,13 @@ fn statuses(script: Option<&Path>, root: Option<&Path>) -> Result<(Vec<Status>, 
         let r = std::fs::canonicalize(r).map_err(|e| format!("{}: {e}", r.display()))?;
         return Ok((approvals_in(&r, None), crate::profile::short(&r)));
     }
-    let here = std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok());
+    // The palette's popup names the folder of the pane in view; then this one's.
+    let focused = std::env::var("CORRAL_APPROVALS_FOLDER").ok().filter(|f| !f.is_empty()).and_then(|d| std::fs::canonicalize(d).ok());
+    let here = focused.into_iter().chain(std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok()));
     let console = crate::console::pick_session().and_then(|s| s.get("started_in").str().or(s.get("cwd").str()).map(PathBuf::from))
         .and_then(|d| std::fs::canonicalize(d).ok());
     let mut first = None;
-    for base in here.into_iter().chain(console) {
+    for base in here.chain(console) {
         let found = approvals_in(&base, None);
         if !found.is_empty() {
             return Ok((found, crate::profile::short(&base)));
@@ -388,12 +490,28 @@ fn check(approval: Value) -> Status {
             sha.insert(p.to_string(), h.to_string());
         }
     }
+    let links = approval.get("links");
+    let link_sha: std::collections::HashMap<&str, &str> = links.get("path").arr().iter().zip(links.get("sha256").arr())
+        .filter_map(|(p, h)| Some((p.str()?, h.str()?))).collect();
     let changed = match crate::verify::list_whole(&root) {
-        Ok(now) => differences(&then, &held(now.files), |p, _| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str)),
-        Err(_) => vec![(root.display().to_string(), "removed")],
+        Ok(now) => {
+            let same = |p: &str, _: &(u64, u128)| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str);
+            let mut c = differences(&then, &held(now.files), same);
+            c.extend(link_differences(links, &project_links(&root), |p| files::sha256_file(&root.join(p)).as_deref() == link_sha.get(p).copied()));
+            c.sort();
+            c
+        }
+        Err(_) if !root.exists() => vec![(root.display().to_string(), "removed")],
+        // There, but not readable now: it doesn't hold, and says why.
+        Err(e) => vec![(format!("{} ({})", root.display(), crate::verify::listing_why(&e)), "unread")],
     };
-    let later = last_receipt(&root, approval.get("script").str().unwrap_or(""))
-        .filter(|r| r.get("id").str() > approval.get("receipt").str() && r.get("status").str() != Some("verified"))
+    // Any later run that didn't pass voids it, even if one after that passed: that pass
+    // wasn't approved.
+    let script = approval.get("script").str().unwrap_or("");
+    let since = approval.get("receipt").str().unwrap_or("");
+    let later = receipts(&root, script).into_iter()
+        .filter(|r| r.get("id").str().is_some_and(|id| id > since) && r.get("status").str() != Some("verified"))
+        .min_by(|a, b| a.get("id").str().cmp(&b.get("id").str()))
         .map(|r| (r.get("time").str().unwrap_or("").to_string(), r.get("status").str().unwrap_or("").to_string()));
     Status { approval, changed, later }
 }
@@ -419,6 +537,7 @@ fn status_text(all: &[Status], place: &str) -> String {
                 out += &match *c {
                     "new" => trf!("  {p}: new since the approval\n", "  {p}: nuevo desde la aprobación\n"),
                     "removed" => trf!("  {p}: gone since the approval\n", "  {p}: ya no está desde la aprobación\n"),
+                    "unread" => trf!("  {p}: couldn't be read now\n", "  {p}: no se pudo leer ahora\n"),
                     _ => trf!("  {p}: changed since the approval\n", "  {p}: cambió desde la aprobación\n"),
                 };
             }
@@ -471,13 +590,39 @@ mod tests {
         let receipt = |status: &str, project: &str| crate::json::parse(&format!(
             r#"{{"status":"{status}","script":"a.R","time":"t","outputs":[{{"path":"o.csv","project":"{project}"}}],
                 "project_files":{{"path":["{p}"],"size":[{s}],"mtime":["{t}"]}}}}"#)).unwrap();
-        assert!(approvable(&receipt("differs", "same"), &d).is_err());
-        assert!(approvable(&receipt("verified", "absent"), &d).unwrap_err().contains("o.csv"));
-        assert!(approvable(&receipt("verified", "same"), &d).is_ok());
+        assert!(approvable(&receipt("differs", "same"), &d, true).is_err());
+        assert!(approvable(&receipt("verified", "absent"), &d, true).unwrap_err().contains("o.csv"));
+        assert!(approvable(&receipt("verified", "same"), &d, true).is_ok());
         std::fs::write(d.join("new.csv"), "1").unwrap();
-        assert!(approvable(&receipt("verified", "same"), &d).unwrap_err().contains("new.csv"));
+        assert!(approvable(&receipt("verified", "same"), &d, true).unwrap_err().contains("new.csv"));
         std::fs::write(d.join(".Rhistory"), "q()").unwrap();
         std::fs::remove_file(d.join("new.csv")).unwrap();
-        assert!(approvable(&receipt("verified", "same"), &d).is_ok(), "R's history isn't held");
+        assert!(approvable(&receipt("verified", "same"), &d, true).is_ok(), "R's history isn't held");
+        // A failed run's reason reaches you, not an agent whose rules keep results from it.
+        let failed = crate::json::parse(r#"{"status":"failed","why":"top income 52817","script":"a.R","time":"t"}"#).unwrap();
+        assert!(approvable(&failed, &d, true).unwrap_err().contains("52817"));
+        assert!(!approvable(&failed, &d, false).unwrap_err().contains("52817"));
+        // A run whose outputs weren't listed isn't approvable; one that wrote nothing is.
+        let unlisted = crate::json::parse(&format!(r#"{{"status":"verified","script":"a.R","time":"t",
+            "project_files":{{"path":["{p}"],"size":[{s}],"mtime":["{t}"]}}}}"#)).unwrap();
+        assert!(approvable(&unlisted, &d, true).is_err());
+        let wrote_nothing = crate::json::parse(&format!(r#"{{"status":"verified","script":"a.R","time":"t","outputs":[],
+            "project_files":{{"path":["{p}"],"size":[{s}],"mtime":["{t}"]}}}}"#)).unwrap();
+        assert!(approvable(&wrote_nothing, &d, true).is_ok());
+    }
+
+    /// Links are held by where they point and, for a file, by its content: one new, gone,
+    /// pointing elsewhere or whose file changed counts; a receipt from before links didn't.
+    #[test]
+    fn links_are_held_by_where_they_point() {
+        let then = crate::json::parse(r#"{"path":["data","raw.csv","old.csv"],"target":["/mnt/data","/mnt/raw.csv","/mnt/old.csv"],
+            "size":[null,10,5],"mtime":[null,"1","1"]}"#).unwrap();
+        let now: Links = [("data", ("/mnt/data2", None)), ("raw.csv", ("/mnt/raw.csv", Some((11, 2)))), ("new.csv", ("/mnt/new.csv", Some((1, 1))))]
+            .map(|(p, (t, m))| (p.to_string(), (t.to_string(), m))).into_iter().collect();
+        let mut got = link_differences(&then, &now, |_| false);
+        got.sort();
+        assert_eq!(got, [("data".to_string(), "changed"), ("new.csv".to_string(), "new"), ("old.csv".to_string(), "removed"), ("raw.csv".to_string(), "changed")]);
+        assert!(!link_differences(&then, &now, |p| p == "raw.csv").iter().any(|(p, _)| p == "raw.csv"), "same content");
+        assert!(link_differences(&Value::Null, &now, |_| false).is_empty());
     }
 }
