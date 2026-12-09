@@ -523,9 +523,9 @@ pub(crate) fn invalid_filter(error: &str) -> String {
     trf!("invalid filter: {why}", "filtro no válido: {why}")
 }
 
-/// The filter that keeps the rows whose column `name` has the value `cell` (the
-/// `=` key): what it shows (R style) and its SQL.
-pub(crate) fn equal_condition(name: &str, cell: &Value) -> (String, String) {
+/// The filter that keeps the rows whose column `name`, of DuckDB type `ty`, has the
+/// value `cell` (the `=` key): what it shows (R style) and its SQL.
+pub(crate) fn equal_condition(name: &str, ty: &str, cell: &Value) -> (String, String) {
     match cell {
         Value::Null => (format!("is.na({name})"), format!("{} IS NULL", sql_ident(name))),
         // R's NaN == NaN is NA, so R asks is.nan(); DuckDB's isnan() is the same.
@@ -534,7 +534,16 @@ pub(crate) fn equal_condition(name: &str, cell: &Value) -> (String, String) {
         Value::Num(n) => (format!("{name} == {}", fmt(cell)), format!("{} = {n}", sql_ident(name))),
         Value::Bool(b) => (format!("{name} == {}", fmt(cell)), format!("{} = {b}", sql_ident(name))),
         Value::Str(t) => (format!("{name} == \"{t}\""), format!("CAST({} AS VARCHAR) = {}", sql_ident(name), sql_lit(t))),
-        other => (format!("{name} == {}", other.to_json()), format!("CAST({} AS VARCHAR) = {}", sql_ident(name), sql_lit(&other.to_json()))),
+        // A list, a struct or a map: DuckDB reads Corral's JSON of it as a value of the
+        // column's own type, and compares values. Texts don't compare: DuckDB writes
+        // [1.5, 2.0] and {'a': 1.5}, Corral [1.5,2] and {"a":1.5}. Inf, -Inf and NaN go
+        // as R's text, as Mirador's page has them (nonfinite_as_text) and sends them
+        // back, so both give the same JSON; the cast reads them as numbers where the type
+        // is DOUBLE or FLOAT, and leaves them as they are in a VARCHAR.
+        Value::Arr(_) | Value::Obj(_) => {
+            let json = nonfinite_as_text(cell.clone()).to_json();
+            (format!("{name} == {json}"), format!("{} = CAST(CAST({} AS JSON) AS {ty})", sql_ident(name), sql_lit(&json)))
+        }
     }
 }
 
@@ -831,7 +840,7 @@ pub fn run(args: &[String], _all: &[String]) -> Result<(), String> {
                 // Keep the rows with the value of the selected cell.
                 v.ensure(v.row, 1);
                 let cell = v.cache.get(v.row.wrapping_sub(v.cache_start)).map(|r| r[v.col].clone()).unwrap_or(Value::Null);
-                let (label, sql) = equal_condition(&v.cols[v.col].name, &cell);
+                let (label, sql) = equal_condition(&v.cols[v.col].name, &v.cols[v.col].ty, &cell);
                 v.add_condition(label, sql);
             }
             "x" => {
@@ -891,10 +900,10 @@ mod tests {
 
     #[test]
     fn equal_to_the_cell() {
-        assert_eq!(equal_condition("region", &Value::Str("North".into())),
+        assert_eq!(equal_condition("region", "VARCHAR", &Value::Str("North".into())),
                    ("region == \"North\"".into(), "CAST(\"region\" AS VARCHAR) = 'North'".into()));
-        assert_eq!(equal_condition("mpg", &Value::Num(21.0)).0, "mpg == 21");
-        assert_eq!(equal_condition("x", &Value::Null), ("is.na(x)".into(), "\"x\" IS NULL".into()));
+        assert_eq!(equal_condition("mpg", "DOUBLE", &Value::Num(21.0)).0, "mpg == 21");
+        assert_eq!(equal_condition("x", "DOUBLE", &Value::Null), ("is.na(x)".into(), "\"x\" IS NULL".into()));
         assert_eq!(filter_name("Sepal.Length"), "`Sepal.Length`");
         assert_eq!(filter_name("mpg"), "mpg");
         let names = ["mpg".to_string(), "cyl".to_string()];
@@ -911,9 +920,9 @@ mod tests {
         // A column named Inf is that column.
         let named = ["Inf".to_string(), "x".to_string()];
         assert_eq!(translate("Inf > 0", &named), "Inf > 0");
-        assert_eq!(equal_condition("x", &Value::Num(f64::INFINITY)), ("x == Inf".into(), "\"x\" = CAST('Infinity' AS DOUBLE)".into()));
-        assert_eq!(equal_condition("x", &Value::Num(f64::NEG_INFINITY)).0, "x == -Inf");
-        assert_eq!(equal_condition("x", &Value::Num(f64::NAN)), ("is.nan(x)".into(), "isnan(\"x\")".into()));
+        assert_eq!(equal_condition("x", "DOUBLE", &Value::Num(f64::INFINITY)), ("x == Inf".into(), "\"x\" = CAST('Infinity' AS DOUBLE)".into()));
+        assert_eq!(equal_condition("x", "DOUBLE", &Value::Num(f64::NEG_INFINITY)).0, "x == -Inf");
+        assert_eq!(equal_condition("x", "DOUBLE", &Value::Num(f64::NAN)), ("is.nan(x)".into(), "isnan(\"x\")".into()));
         assert_eq!(fmt(&Value::Arr(vec![1.5.into(), f64::INFINITY.into(), Value::Null])), "[1.5,\"Inf\",null]");
     }
 
@@ -968,7 +977,7 @@ mod tests {
         let n = |conditions: &[(String, String)], search: &str| count(&format!("SELECT count(*) AS n FROM {}{}", v.src, where_sql(conditions, search, &v.cols))).unwrap();
         for name in ["dbl", "flt"] {
             for r in 0..6 {
-                let cond = equal_condition(name, &v.cache[r][at(&v, name)]);
+                let cond = equal_condition(name, &v.cols[at(&v, name)].ty, &v.cache[r][at(&v, name)]);
                 assert_eq!(n(std::slice::from_ref(&cond), ""), 1, "{cond:?}");
             }
         }
@@ -986,7 +995,7 @@ mod tests {
         let back = crate::json::parse(&page).unwrap();
         for (r, name, ty) in [(2, "dbl", "DOUBLE"), (3, "flt", "FLOAT"), (4, "dbl", "DOUBLE"), (1, "s", "VARCHAR")] {
             let cell = text_as_nonfinite(back.arr()[r].get(name), ty);
-            assert_eq!(n(&[equal_condition(name, &cell)], ""), 1, "{name} {cell:?}");
+            assert_eq!(n(&[equal_condition(name, ty, &cell)], ""), 1, "{name} {cell:?}");
         }
         assert_eq!(text_as_nonfinite(&"Inf".into(), "VARCHAR"), Value::from("Inf"));
 
