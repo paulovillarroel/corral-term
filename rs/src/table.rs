@@ -926,6 +926,26 @@ mod tests {
         assert_eq!(fmt(&Value::Arr(vec![1.5.into(), f64::INFINITY.into(), Value::Null])), "[1.5,\"Inf\",null]");
     }
 
+    /// `=` on a list or a struct: DuckDB reads the cell's JSON as a value of the column's
+    /// type. Its own text of the cell, [1.5, 2.0] and {'a': 1.5}, isn't that JSON.
+    #[test]
+    fn equal_to_a_list_or_a_struct() {
+        let list = Value::Arr(vec![1.5.into(), 2.0.into()]);
+        assert_eq!(equal_condition("l", "DOUBLE[]", &list),
+                   ("l == [1.5,2]".into(), "\"l\" = CAST(CAST('[1.5,2]' AS JSON) AS DOUBLE[])".into()));
+        let s = obj(vec![("a", 1.5.into()), ("b", "it's".into())]);
+        assert_eq!(equal_condition("s", "STRUCT(a DOUBLE, b VARCHAR)", &s),
+                   (r#"s == {"a":1.5,"b":"it's"}"#.into(), r#""s" = CAST(CAST('{"a":1.5,"b":"it''s"}' AS JSON) AS STRUCT(a DOUBLE, b VARCHAR))"#.into()));
+        // Inf, -Inf and NaN as R's text, whether the viewer's numbers or the text Mirador's
+        // page got and sends back.
+        let want: (String, String) = (r#"li == [1.5,"Inf","NaN","-Inf",null]"#.into(),
+                                      r#""li" = CAST(CAST('[1.5,"Inf","NaN","-Inf",null]' AS JSON) AS DOUBLE[])"#.into());
+        let numbers = Value::Arr(vec![1.5.into(), f64::INFINITY.into(), f64::NAN.into(), f64::NEG_INFINITY.into(), Value::Null]);
+        assert_eq!(equal_condition("li", "DOUBLE[]", &numbers), want);
+        let page = Value::Arr(vec![1.5.into(), "Inf".into(), "NaN".into(), "-Inf".into(), Value::Null]);
+        assert_eq!(equal_condition("li", "DOUBLE[]", &text_as_nonfinite(&page, "DOUBLE[]")), want);
+    }
+
     /// The viewer's own queries (bench's path, and the summary) on a file with NA, Inf,
     /// -Inf and NaN, which the DuckDB CLI writes in -json as bare Infinity, -Infinity and
     /// NaN; and what Mirador's page gets from the same rows. Needs the duckdb CLI; without
@@ -1027,6 +1047,62 @@ mod tests {
         assert!(ours.arr().iter().all(|r| keys(r) == SUMMARY), "{}", ours.to_json());
         let same = ours.arr().iter().find(|r| r.get("column_name").str() == Some("same")).unwrap();
         assert_eq!(same.get("std").str(), Some("0.0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `=` on a list, a struct, a list with Inf, -Inf, NaN and NA, a map, and a list of
+    /// text with "Inf" in it keeps exactly the selected row, in the viewer and from what
+    /// Mirador's page sends back. It kept none: DuckDB's text of the cell was compared with
+    /// Corral's JSON of it. Needs the duckdb CLI; without it, there is nothing to check.
+    #[test]
+    fn equal_on_a_list_or_a_struct() {
+        if !env::has_tool("duckdb") {
+            return;
+        }
+        let _one = crate::duckdb::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // DuckDB 1.4 writes NaN as null, in a list too, and a list or a struct as its own
+        // text ("[1.5, 2.0]"), which `=` compares as text: no NaN of it, nor these labels.
+        let v14 = duck("SELECT 'nan'::DOUBLE AS x").unwrap().arr()[0].get("x").is_null();
+        let dir = std::env::temp_dir().join(format!("corral-test-nested-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.parquet");
+        let path = file.to_str().unwrap();
+        duck(&format!("COPY (SELECT i, l::DOUBLE[] AS l, s::STRUCT(a DOUBLE, b VARCHAR) AS s, li::DOUBLE[] AS li, m::MAP(VARCHAR, INTEGER) AS m, lv FROM (VALUES \
+                       (1, [1.5, 2], {{'a': 1.5, 'b': 'x'}}, ['1.5', 'inf', 'nan', '-inf'], MAP {{'k': 1}}, ['Inf']), \
+                       (2, [1.5, 3], {{'a': 2.5, 'b': 'x'}}, ['1.5', 'inf'], MAP {{'k': 1, 'j': 2}}, ['it''s', 'Inf']), \
+                       (3, [], {{'a': NULL, 'b': 'y'}}, ['nan', NULL], MAP {{}}, [])) t(i, l, s, li, m, lv)) TO {}", sql_lit(path))).unwrap();
+
+        let mut v = Viewer::open(path, "t").unwrap();
+        let at = |v: &Viewer, name: &str| v.cols.iter().position(|c| c.name == name).unwrap();
+        let cells: Vec<Vec<Value>> = v.cache.clone();
+        let page = crate::json::parse(&nonfinite_as_text(duck(&format!("SELECT * FROM {}", v.src)).unwrap()).to_json()).unwrap();
+        let names: &[&str] = if v14 { &["l", "s", "m", "lv"] } else { &["l", "s", "li", "m", "lv"] };
+        for &name in names {
+            let c = at(&v, name);
+            let ty = v.cols[c].ty.clone();
+            for r in 0..3 {
+                // The viewer: its cell, its filter, and the one row it keeps.
+                let (label, sql) = equal_condition(name, &ty, &cells[r][c]);
+                v.add_condition(label.clone(), sql);
+                assert!(v.status.is_empty(), "{label}: {}", v.status);
+                assert_eq!(v.total, 1, "{label}");
+                assert_eq!(v.cache[0][at(&v, "i")].num(), Some(r as f64 + 1.0), "{label}");
+                v.conditions.clear();
+                v.requery();
+                // Mirador: the cell its page got, sent back, gives the same filter.
+                let back = equal_condition(name, &ty, &text_as_nonfinite(page.arr()[r].get(name), &ty));
+                assert_eq!(back.0, label);
+                assert_eq!(count(&format!("SELECT count(*) AS n FROM {}{}", v.src, where_sql(&[back], "", &v.cols))).unwrap(), 1, "{label}");
+            }
+        }
+        let label = |name: &str, r: usize| equal_condition(name, &v.cols[at(&v, name)].ty, &cells[r][at(&v, name)]).0;
+        if !v14 {
+            assert_eq!(label("l", 0), "l == [1.5,2]");
+            assert_eq!(label("s", 2), r#"s == {"a":null,"b":"y"}"#);
+            assert_eq!(label("m", 1), r#"m == {"k":1,"j":2}"#);
+            assert_eq!(label("lv", 0), r#"lv == ["Inf"]"#);
+            assert_eq!(label("li", 0), r#"li == [1.5,"Inf","NaN","-Inf"]"#);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
