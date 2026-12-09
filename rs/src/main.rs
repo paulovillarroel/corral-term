@@ -11,6 +11,7 @@ mod context;
 mod duckdb;
 mod editor;
 mod env;
+mod files;
 mod eval;
 mod herdr;
 mod install;

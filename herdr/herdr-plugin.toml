@@ -274,10 +274,10 @@ title = "Corral: save the code agents ran as a script"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--script", "--save"]
 
-# What those requests changed in the data: rows and columns before and after, request by request.
+# What those requests changed in the data and the project's files: rows and columns before and after, files written, request by request.
 [[actions]]
 id = "audit-changes"
-title = "Corral: what agents changed in the data"
+title = "Corral: what agents changed in the data and files"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--changes"]
 
@@ -551,7 +551,7 @@ command = ["../rs/target/release/corral", "_audit", "--summary"]
 # What agents' requests changed in the data, in the console's session.
 [[panes]]
 id = "audit-changes"
-title = "Corral: what agents changed in the data"
+title = "Corral: what agents changed in the data and files"
 placement = "popup"
 width = "84%"
 height = "70%"

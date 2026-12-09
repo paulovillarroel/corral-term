@@ -311,6 +311,76 @@ fn change_lines(e: &Value) -> Vec<String> {
     }).collect()
 }
 
+/// A size in bytes as people read it: 820 B, 12 KB, 3.4 MB, 1.2 GB.
+fn size_text(n: u64) -> String {
+    let one = |x: f64, unit: &str| {
+        let t = if x < 10.0 { format!("{x:.1}") } else { format!("{x:.0}") };
+        format!("{} {unit}", if crate::i18n::es() { t.replace('.', ",") } else { t })
+    };
+    match n {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1 << 20 => format!("{} KB", n.div_ceil(1024)),
+        n if n < 1 << 30 => one(n as f64 / (1u64 << 20) as f64, "MB"),
+        n => one(n as f64 / (1u64 << 30) as f64, "GB"),
+    }
+}
+
+/// One line for each of the project's files an entry's request wrote, changed or removed
+/// ("files": what Corral listed before and after it), such as "results/t1.csv: new, 12 KB".
+pub(crate) fn file_lines(e: &Value) -> Vec<String> {
+    let mut out: Vec<String> = e.get("files").arr().iter().filter_map(|f| {
+        let path = one_line(f.get("path").str()?);
+        let size = f.get("size").num().map(|s| size_text(s as u64)).unwrap_or_default();
+        Some(match f.get("change").str()? {
+            "new" => trf!("{path}: new, {size}", "{path}: nuevo, {size}"),
+            "changed" => trf!("{path}: changed, {size}", "{path}: cambió, {size}"),
+            "removed" => trf!("{path}: removed", "{path}: eliminado"),
+            _ => return None,
+        })
+    }).collect();
+    if let Some(n) = e.get("files_more").num() {
+        out.push(trf!("and {} more files", "y {} archivos más", n as u64));
+    }
+    out
+}
+
+/// What the session and the folder measured about an entry's request, besides shapes and
+/// files: its warnings, random numbers drawn with no seed set in the session, and a
+/// project whose files couldn't be listed.
+fn fact_lines(e: &Value) -> Vec<String> {
+    let mut out: Vec<String> = e.get("warnings").arr().iter().filter_map(|w| w.str())
+        .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))).collect();
+    if e.get("random").str() == Some("unseeded") {
+        out.push(tr("random numbers with no seed set in the session: it won't come out the same when run again",
+                    "números aleatorios sin semilla fijada en la sesión: no saldrá igual al correrlo de nuevo").into());
+    }
+    match e.get("files_unmeasured").str() {
+        Some("too many files") => out.push(trf!("the project's files weren't listed: more than {}", "los archivos del proyecto no se listaron: más de {}",
+                                                crate::i18n::thousands(crate::files::MAX_FILES as u64))),
+        Some(_) => out.push(tr("the project's files couldn't be read", "no se pudieron leer los archivos del proyecto").into()),
+        None => {}
+    }
+    out
+}
+
+/// Everything measured about an entry's request, for the reports and the script: shape
+/// changes, files, and the session's facts.
+fn measured_lines(e: &Value) -> Vec<String> {
+    change_lines(e).into_iter().chain(file_lines(e)).chain(fact_lines(e)).collect()
+}
+
+/// The packages the session saw in use over `entries`, each "name version" once, in the
+/// order they were first seen (R's or Python's own version first).
+fn packages(entries: &[&Value]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in entries.iter().flat_map(|e| e.get("loaded").arr()).filter_map(|p| p.str()) {
+        if !out.iter().any(|o| o == p) {
+            out.push(one_line(p));
+        }
+    }
+    out
+}
+
 /// `corral audit --noted`: what agents' requests did without asking, request by request,
 /// for the console in view's session or, with `today` or without one that made requests,
 /// for today's.
@@ -337,7 +407,10 @@ fn noted_text(today: bool) -> String {
 fn noted_report(title: &str, entries: &[&Value], session: bool) -> String {
     let mut out = format!("{title}\n");
     let unasked: Vec<&&Value> = entries.iter().filter(|e| executed(e) && !was_asked(e)).collect();
-    let shown: Vec<&&&Value> = unasked.iter().filter(|e| !noted(e).is_empty()).collect();
+    let with_noted = unasked.iter().filter(|e| !noted(e).is_empty()).count();
+    // Also one you approved, when the session measured something about it (a warning).
+    let shown: Vec<&&Value> = entries.iter().filter(|e| executed(e)
+        && ((!was_asked(e) && !noted(e).is_empty()) || !fact_lines(e).is_empty())).collect();
     if shown.is_empty() {
         out += &format!("\n{}\n", if unasked.is_empty() { tr("No agent request ran without asking.", "Ninguna petición de agentes corrió sin preguntar.") }
                        else { tr("Nothing was noted for them.", "No se anotó nada para ellas.") });
@@ -346,8 +419,10 @@ fn noted_report(title: &str, entries: &[&Value], session: bool) -> String {
     for e in &shown {
         let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
         let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
-        out += &format!("\n{}\n", one_line(&format!("{time} · {pane}")));
-        for line in noted(e).iter().chain(change_lines(e).iter()) {
+        let how = if was_asked(e) { trf!(" · {}", " · {}", tr("approved by you", "aprobada por ti")) } else { String::new() };
+        out += &format!("\n{}\n", one_line(&format!("{time} · {pane}{how}")));
+        let noted = if was_asked(e) { Vec::new() } else { noted(e) };
+        for line in noted.iter().chain(measured_lines(e).iter()) {
             out += &format!("  {}\n", one_line(line));
         }
         let code = e.get("code").str().unwrap_or("");
@@ -360,9 +435,9 @@ fn noted_report(title: &str, entries: &[&Value], session: bool) -> String {
     }
     let script = if session { "corral audit --script" } else { "corral audit --script --today" };
     out += &format!("\n{}\n", trf!("{} of {} requests that ran without asking had something noted. Their code: {script}",
-                                   "{} de {} peticiones que corrieron sin preguntar tuvieron algo anotado. Su código: {script}", shown.len(), unasked.len()));
-    out += &format!("{}\n", tr("Noted is what Corral reads in the code by name; the agent's summary should say why each choice was made.",
-                              "Lo anotado es lo que Corral lee en el código por nombre; el resumen del agente debería decir por qué se tomó cada decisión."));
+                                   "{} de {} peticiones que corrieron sin preguntar tuvieron algo anotado. Su código: {script}", with_noted, unasked.len()));
+    out += &format!("{}\n", tr("Noted is what Corral reads in the code by name; the agent's summary should say why each choice was made. Warnings, files and random numbers are what the session and the folder measured.",
+                              "Lo anotado es lo que Corral lee en el código por nombre; el resumen del agente debería decir por qué se tomó cada decisión. Las advertencias, los archivos y los números aleatorios son lo que midieron la sesión y la carpeta."));
     out
 }
 
@@ -375,10 +450,12 @@ fn changes_text(today: bool) -> String {
     let mut out = if let Some(s) = &c.session {
         let lang = if session_lang(s) == "python" { "Python" } else { "R" };
         let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
-        trf!("What agents changed in the data in this {lang} session ({cwd})", "Lo que los agentes cambiaron en los datos en esta sesión de {lang} ({cwd})")
+        trf!("What agents changed in the data and the project's files in this {lang} session ({cwd})",
+             "Lo que los agentes cambiaron en los datos y los archivos del proyecto en esta sesión de {lang} ({cwd})")
     } else {
         let day = &c.day;
-        let mut title = trf!("What agents changed in the data today ({day}), in every console", "Lo que los agentes cambiaron en los datos hoy ({day}), en todas las consolas");
+        let mut title = trf!("What agents changed in the data and the project's files today ({day}), in every console",
+                             "Lo que los agentes cambiaron en los datos y los archivos del proyecto hoy ({day}), en todas las consolas");
         if !today && c.here.is_some() {
             title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
         }
@@ -386,13 +463,14 @@ fn changes_text(today: bool) -> String {
     };
     out += "\n";
     let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
-    let changed: Vec<&&Value> = ran.iter().filter(|e| !change_lines(e).is_empty()).collect();
+    let lines = |e: &Value| change_lines(e).into_iter().chain(file_lines(e)).collect::<Vec<_>>();
+    let changed: Vec<&&Value> = ran.iter().filter(|e| !lines(e).is_empty()).collect();
     if changed.is_empty() {
         // A request that timed out, or one from before this was measured, has nothing
         // recorded: that isn't proof its data stayed the same.
         out += &format!("\n{}\n", if ran.is_empty() { tr("No agent requests ran.", "No corrió ninguna petición de agentes.") }
-                       else { tr("No shape changes were recorded for their requests.",
-                                 "No se registraron cambios de forma en sus peticiones.") });
+                       else { tr("No changes of shape or files were recorded for their requests.",
+                                 "No se registraron cambios de forma ni de archivos en sus peticiones.") });
         return out;
     }
     for e in &changed {
@@ -400,15 +478,15 @@ fn changes_text(today: bool) -> String {
         let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
         let how = if was_asked(e) { tr("approved by you", "aprobada por ti") } else { tr("ran without asking", "corrió sin preguntar") };
         out += &format!("\n{}\n", one_line(&format!("{time} · {pane} · {how}")));
-        for line in change_lines(e) {
+        for line in lines(e) {
             out += &format!("  {line}\n");
         }
     }
     let script = if c.session.is_some() { "corral audit --script" } else { "corral audit --script --today" };
-    out += &format!("\n{}\n", trf!("{} of {} requests recorded shape changes. Their code: {script}",
-                                   "{} de {} peticiones registraron cambios de forma. Su código: {script}", changed.len(), ran.len()));
-    out += &format!("{}\n", tr("Only shapes are measured: a value changed in place, in an object of the same shape, doesn't show here.",
-                              "Solo se mide la forma: un valor cambiado en el lugar, en un objeto de la misma forma, no aparece aquí."));
+    out += &format!("\n{}\n", trf!("{} of {} requests recorded changes. Their code: {script}",
+                                   "{} de {} peticiones registraron cambios. Su código: {script}", changed.len(), ran.len()));
+    out += &format!("{}\n", tr("Only shapes are measured: a value changed in place, in an object of the same shape, doesn't show here. Files are those in the session's folder that changed while the request ran, yours included; `corral audit --json` has each one's SHA-256.",
+                              "Solo se mide la forma: un valor cambiado en el lugar, en un objeto de la misma forma, no aparece aquí. Los archivos son los de la carpeta de la sesión que cambiaron mientras corría la petición, también los tuyos; `corral audit --json` tiene el SHA-256 de cada uno."));
     out
 }
 
@@ -443,6 +521,11 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         out += &format!("# {}\n", trf!("{timed_out} the agent stopped waiting for aren't here: they may have run in part, or not at all.",
                                        "{timed_out} que el agente dejó de esperar no están aquí: pueden haber corrido en parte, o nada."));
     }
+    // What it ran with, for running it again: the versions the session saw.
+    let seen = packages(&mine.iter().map(|e| **e).collect::<Vec<_>>());
+    if !seen.is_empty() {
+        out += &format!("# {}\n", one_line(&trf!("Packages in use: {}", "Paquetes en uso: {}", seen.join(", "))));
+    }
     if other > 0 {
         let (name, flag) = if lang == "r" { ("Python", "python") } else { ("R", "r") };
         out += &format!("# {}\n", trf!("{other} {name} requests aren't here: corral audit --script --lang {flag}",
@@ -474,7 +557,7 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
         // One comment line, whatever the reasons hold.
         let head = one_line(&format!("{} · {pane} · {how}", time(e)));
-        let changes: String = change_lines(e).iter().map(|l| format!("#   {l}\n")).collect();
+        let changes: String = measured_lines(e).iter().map(|l| format!("#   {l}\n")).collect();
         let code = e.get("code").str().unwrap_or("");
         out += &format!("\n# {head}\n{changes}{code}{}", if code.ends_with('\n') { "" } else { "\n" });
     }
@@ -619,6 +702,30 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     if changed > 0 {
         out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
                      "{changed} cambiaron la forma de los datos (filas, columnas, nuevos o eliminados): corral audit --changes\n");
+    }
+    let wrote: Vec<&&Value> = entries.iter().filter(|e| executed(e) && !e.get("files").arr().is_empty()).collect();
+    if !wrote.is_empty() {
+        let n: f64 = wrote.iter().map(|e| e.get("files").arr().len() as f64 + e.get("files_more").num().unwrap_or(0.0)).sum();
+        out += &trf!("{} wrote, changed or removed files in the project ({} files): corral audit --changes\n",
+                     "{} escribieron, cambiaron o borraron archivos del proyecto ({} archivos): corral audit --changes\n", wrote.len(), n as u64);
+    }
+    let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some()).count();
+    if unlisted > 0 {
+        out += &trf!("{unlisted} ran where the project's files couldn't be listed (too many, or unreadable): what they wrote isn't known\n",
+                     "{unlisted} corrieron donde no se pudieron listar los archivos del proyecto (demasiados, o ilegibles): no se sabe qué escribieron\n");
+    }
+    let warned = entries.iter().filter(|e| executed(e) && !e.get("warnings").arr().is_empty()).count();
+    if warned > 0 {
+        out += &trf!("{warned} gave warnings: corral audit --noted\n", "{warned} dieron advertencias: corral audit --noted\n");
+    }
+    let unseeded = entries.iter().filter(|e| executed(e) && e.get("random").str() == Some("unseeded")).count();
+    if unseeded > 0 {
+        out += &trf!("{unseeded} drew random numbers with no seed set in the session, so they won't come out the same again: corral audit --noted\n",
+                     "{unseeded} usaron números aleatorios sin semilla fijada en la sesión, así que no saldrán igual otra vez: corral audit --noted\n");
+    }
+    let seen = packages(entries);
+    if !seen.is_empty() {
+        out += &trf!("Packages in use: {}\n", "Paquetes en uso: {}\n", seen.join(", "));
     }
     // The models fitted and the tests run, each with how many requests did it: how many
     // were tried for one question is part of judging what they found.

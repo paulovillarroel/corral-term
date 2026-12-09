@@ -729,6 +729,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // If the console only gets to it after the agent gave up, it must not run.
     std::fs::write(edir.join(format!("{rid}.deadline")), format!("{}", now() + o.timeout)).map_err(|e| e.to_string())?;
     let before = plots_json(&sid, "state");
+    // The project's files as the request finds them, to tell what it wrote (crate::files).
+    let listed = cwd.as_deref().map(|c| (c.to_path_buf(), crate::files::list(c)));
     let started = SystemTime::now();
     let call = if o.lang == "python" { format!("_corral_eval(\"{rid}\")") } else { format!(".corral_eval(\"{rid}\")") };
     herdr::send_text(&pane, &format!("{call}\r"))
@@ -812,7 +814,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let sql = sql_results(&result);
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
-        for w in result.get("warnings").arr() {
+        // R gives its warnings after the request, outside its output; Python shows them in
+        // it, so there they would come twice.
+        let after_output = if o.lang == "python" { &[][..] } else { result.get("warnings").arr() };
+        for w in after_output {
             if let Some(w) = w.str() {
                 text += &format!("\n{}", trf!("[corral] warning: {w}", "[corral] advertencia: {w}"));
             }
@@ -855,16 +860,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     println!("{shown}");
     let changes = data_changes(&result);
-    if result.get("status").str() != Some("expired") {
-        for line in agent_notes(&o.noted, changes.as_ref()) {
-            println!("{line}");
-        }
-    }
     let status = result.get("status").str().unwrap_or("ok").to_string();
     let mut entry = audit_entry(&o, &code, access, output_mode, "ran");
     entry.set("status", status.as_str().into());
-    if let Some(changes) = changes {
-        entry.set("changes", changes);
+    if let Some(changes) = &changes {
+        entry.set("changes", changes.clone());
+    }
+    if status != "expired" {
+        file_facts(&mut entry, listed.as_ref());
+        for (k, v) in runtime_facts(&result) {
+            entry.set(k, v);
+        }
+        for line in agent_notes(&o.noted, changes.as_ref(), &entry) {
+            println!("{line}");
+        }
     }
     entry.set("printed_chars", (output.chars().count() as f64).into());
     entry.set("returned_chars", (shown.chars().count() as f64).into());
@@ -943,16 +952,75 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// What the agent hears after its request, besides its output: what Corral noted for the
-/// user's review (files written, rows dropped, a model fitted) and how the tables that
-/// were there before changed shape. It would otherwise reach the user only in the audit
-/// log, and the agent's summary would depend on its remembering each one. Only names and
-/// shapes, never values, so restricted output gets it too.
-fn agent_notes(noted: &[String], changes: Option<&Value>) -> Vec<String> {
+/// user's review (files written, rows dropped, a model fitted), how the tables that were
+/// there before changed shape, the project's files it wrote, and random numbers drawn with
+/// no seed set. It would otherwise reach the user only in the audit log, and the agent's
+/// summary would depend on its remembering each one. Only names, shapes and sizes, never
+/// values, so restricted output gets it too.
+fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<String> {
     let mut out: Vec<String> = noted.iter()
         .map(|n| trf!("[corral] noted for the user's review: {n}", "[corral] anotado para la revisión del usuario: {n}"))
         .collect();
     if let Some(c) = changes {
         out.extend(audit::changes_for_agent(c).into_iter().map(|l| trf!("[corral] data: {l}", "[corral] datos: {l}")));
+    }
+    out.extend(audit::file_lines(entry).into_iter().map(|l| trf!("[corral] file: {l}", "[corral] archivo: {l}")));
+    if entry.get("random").str() == Some("unseeded") {
+        out.push(tr("[corral] it drew random numbers with no seed set in this session: its result won't come out the same when run again",
+                    "[corral] usó números aleatorios sin una semilla fijada en esta sesión: su resultado no saldrá igual al correrlo de nuevo").into());
+    }
+    out
+}
+
+/// The project's files the request wrote, changed or removed (crate::files), into its
+/// audit entry: `files` and the `folder` they are in, `files_more` past the first 50; or
+/// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing.
+fn file_facts(entry: &mut Value, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) {
+    let Some((root, before)) = listed else { return };
+    match before.as_ref().map_err(String::clone).and_then(|b| crate::files::list(root).map(|a| crate::files::changes(root, b, &a))) {
+        Ok((items, more)) => {
+            if !items.is_empty() {
+                entry.set("folder", root.to_string_lossy().as_ref().into());
+                entry.set("files", Value::Arr(items));
+            }
+            if more > 0 {
+                entry.set("files_more", (more as f64).into());
+            }
+        }
+        Err(why) => entry.set("files_unmeasured", why.into()),
+    }
+}
+
+/// What the session measured while the request ran, checked again here since the file
+/// comes from the session: its warnings (at most 20, each up to 300 characters), whether
+/// it drew random numbers with a seed set in the session or without one ("seeded",
+/// "unseeded"), and the packages it saw loaded for the first time, with their versions
+/// (and R's or Python's own, the first time), as "name version".
+fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    let clip = |s: &str, n: usize| -> String {
+        let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.chars().count() > n { one.chars().take(n - 1).collect::<String>() + "…" } else { one }
+    };
+    let warnings: Vec<Value> = result.get("warnings").arr().iter().filter_map(|w| w.str()).filter(|w| !w.trim().is_empty())
+        .take(20).map(|w| clip(w, 300).into()).collect();
+    if !warnings.is_empty() {
+        out.push(("warnings", Value::Arr(warnings)));
+    }
+    if let Some(r @ ("seeded" | "unseeded")) = result.get("random").str() {
+        out.push(("random", r.into()));
+    }
+    let (names, versions) = (result.get("loaded").get("name").arr(), result.get("loaded").get("version").arr());
+    let fine = |s: &str, n: usize| !s.is_empty() && s.chars().count() <= n
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | ' '));
+    if names.len() == versions.len() {
+        let loaded: Vec<Value> = names.iter().zip(versions).take(500).filter_map(|(n, v)| {
+            let (n, v) = (n.str()?, v.str()?);
+            (fine(n, 100) && !n.contains(' ') && fine(v, 40)).then(|| format!("{n} {v}").into())
+        }).collect();
+        if !loaded.is_empty() {
+            out.push(("loaded", Value::Arr(loaded)));
+        }
     }
     out
 }
@@ -1120,7 +1188,7 @@ mod tests {
             "cols_after": [8,       4,          2,      null]}}"#).unwrap();
         let noted = vec!["drops, invents or samples data, which can bias the analysis: drop_na".to_string(),
                          "fits a model or runs a statistical test: lm".to_string()];
-        let lines = agent_notes(&noted, data_changes(&result).as_ref());
+        let lines = agent_notes(&noted, data_changes(&result).as_ref(), &Value::obj());
         assert_eq!(lines, [
             p("[corral] noted for the user's review: drops, invents or samples data, which can bias the analysis: drop_na",
               "[corral] anotado para la revisión del usuario: drops, invents or samples data, which can bias the analysis: drop_na"),
@@ -1130,7 +1198,34 @@ mod tests {
             p("[corral] data: tmp: removed (it was 500 × 3)", "[corral] datos: tmp: eliminado (era 500 × 3)"),
         ]);
         // Nothing noted and nothing changed: nothing more than the output.
-        assert!(agent_notes(&[], None).is_empty());
+        assert!(agent_notes(&[], None, &Value::obj()).is_empty());
+        // The files it wrote and an unseeded draw, from its audit entry.
+        let entry = json::parse(r#"{"files":[{"path":"out/t1.csv","change":"new","size":12345}],"random":"unseeded"}"#).unwrap();
+        let lines = agent_notes(&[], None, &entry);
+        assert_eq!(lines[0], p("[corral] file: out/t1.csv: new, 13 KB", "[corral] archivo: out/t1.csv: nuevo, 13 KB"));
+        assert!(lines[1].contains(p("no seed set in this session", "sin una semilla fijada en esta sesión").as_str()), "{lines:?}");
+        assert_eq!(lines.len(), 2);
+    }
+
+    /// What the session measured goes to the audit log checked: warnings clipped to one
+    /// line, the random marks it knows, and packages as "name version" when well formed.
+    #[test]
+    fn runtime_facts_are_kept_only_when_well_formed() {
+        let long = "x".repeat(400);
+        let result = json::parse(&format!(r#"{{"warnings":["NAs introduced
+by coercion", "", "{long}"],
+            "random":"unseeded",
+            "loaded":{{"name":["R","dplyr","bad name","x;rm"],"version":["4.6.1","1.1.4","1.0","1"]}}}}"#)).unwrap();
+        let facts: std::collections::BTreeMap<&str, Value> = runtime_facts(&result).into_iter().collect();
+        let warnings = facts["warnings"].arr();
+        assert_eq!(warnings[0].str(), Some("NAs introduced by coercion"));
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[1].str().unwrap().chars().count(), 300);
+        assert_eq!(facts["random"].str(), Some("unseeded"));
+        let loaded: Vec<&str> = facts["loaded"].arr().iter().filter_map(|v| v.str()).collect();
+        assert_eq!(loaded, ["R 4.6.1", "dplyr 1.1.4"]);
+        let odd = json::parse(r#"{"random":"maybe","loaded":{"name":["a"],"version":[]}}"#).unwrap();
+        assert!(runtime_facts(&odd).is_empty());
     }
 
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
@@ -1152,8 +1247,8 @@ mod tests {
         assert_eq!(split_answer("share").0, "share");
     }
 
-    use super::{access_from, agent_notes, approval_from, data_changes, json, prints_something, split_answer, sql_audit, sql_lines, sql_results,
-                waiting_notice, Approval, Value, NOTE_MAX};
+    use super::{access_from, agent_notes, approval_from, data_changes, json, prints_something, runtime_facts, split_answer, sql_audit, sql_lines,
+                sql_results, waiting_notice, Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
