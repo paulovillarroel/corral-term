@@ -1,0 +1,468 @@
+//! `corral approve`: your decision that a script's results may go out, held to the files
+//! it was made on, and `corral approve --status`: whether it still holds.
+//!
+//! Only a run `corral verify` found verified can be approved, and only while the files it
+//! wrote are in the project as the run made them and the project hasn't changed since the
+//! run: what you approve is what was verified. The approval keeps the SHA-256 of every
+//! file in the project (the script, the files it writes, and the rest, which it may read),
+//! so it holds only while they stay as they were; a later verification that didn't pass
+//! voids it too. Files that change on their own without being part of the analysis (R's
+//! history and saved workspace, which a script run from scratch doesn't load, the
+//! system's folder files, editors' lock files) aren't held.
+//!
+//! You approve: in a terminal, `corral approve SCRIPT`; in the palette, at the end of a
+//! verification that can be approved. An agent can only ask: its `corral approve` opens a
+//! popup with what the verification found, and nothing is approved without your yes.
+//! Approvals are kept in state_dir/verify/approved-<id>.json, one per decision, and each
+//! goes in the audit log.
+
+use crate::env;
+use crate::files::{self, Listing};
+use crate::i18n::tr;
+use crate::json::{obj, Value};
+use std::path::{Path, PathBuf};
+
+fn usage() -> &'static str {
+    tr("usage: corral approve [SCRIPT] [--note TEXT] [--root FOLDER] | corral approve --status [SCRIPT] [--json]",
+       "uso: corral approve [SCRIPT] [--note TEXTO] [--root CARPETA] | corral approve --status [SCRIPT] [--json]")
+}
+
+/// Files that change without being part of the analysis, never held by an approval:
+/// R's history and saved workspace (Rscript doesn't load .RData), the system's folder
+/// files, and editors' lock and swap files.
+fn noise(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, ".Rhistory" | ".RData" | ".DS_Store" | "Thumbs.db" | "desktop.ini")
+        || name.starts_with(".~lock.") || name.starts_with("~$")
+        || name.ends_with(".swp") || name.ends_with(".swo") || name.ends_with('~')
+}
+
+fn held(listing: Listing) -> Listing {
+    listing.into_iter().filter(|(p, _)| !noise(p)).collect()
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if env::wants_help(args) {
+        println!("{}", usage());
+        return Ok(());
+    }
+    let (mut given, mut note, mut root, mut status, mut json, mut popup) = (Vec::new(), None::<String>, None::<PathBuf>, false, false, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--status" => status = true,
+            "--json" => json = true,
+            "--popup" => popup = true,
+            "--note" => note = Some(rest.next().ok_or(usage())?.clone()),
+            "--root" => root = Some(PathBuf::from(rest.next().ok_or(usage())?)),
+            o if o.starts_with("--") => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
+            f => given.push(f.to_string()),
+        }
+    }
+    if given.len() > 1 || (json && !status) {
+        return Err(usage().into());
+    }
+    if status {
+        // From the palette there is no terminal to print to: a popup has one.
+        if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
+            return crate::vars::open_popup("approvals", &[]);
+        }
+        let script = given.first().map(|g| crate::verify::script_file(Some(g), false)).transpose()?;
+        let (all, place) = statuses(script.as_deref(), root.as_deref())?;
+        if json {
+            println!("{}", Value::Arr(all.iter().map(|s| s.json()).collect()).to_json_pretty(2));
+        } else {
+            print!("{}", status_text(&all, &place));
+        }
+        if popup {
+            println!("\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return Ok(());
+        }
+        if all.is_empty() || all.iter().any(|s| !s.holds()) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let agent = crate::theme::agent_caller();
+    let script = crate::verify::script_file(given.first(), !agent)?;
+    let root = crate::verify::project_root(&script, root.as_deref())?;
+    let rel = crate::verify::shown_path(&script, &root);
+    let receipt = last_receipt(&root, &rel).ok_or_else(|| trf!(
+        "{rel} hasn't been verified: corral verify {rel} first", "{rel} no se ha verificado: primero corral verify {rel}"))?;
+    approvable(&receipt, &root)?;
+    let asked_by = if agent {
+        ask_user(&receipt)?;
+        // The popup can wait minutes: what was approved must still be what was verified.
+        approvable(&receipt, &root)?;
+        "agent"
+    } else {
+        "you"
+    };
+    let approval = record(&receipt, &root, asked_by, note.as_deref())?;
+    let files = approval.get("files").get("path").arr().len();
+    let outputs = approval.get("outputs").arr().len();
+    let line = trf!(
+        "{rel}: approved to go out. It holds the script, the {outputs} file(s) it writes and the project's other {} file(s) as they are now; corral approve --status says whether it still holds.",
+        "{rel}: aprobado para salir. Queda atado al script, a los {outputs} archivo(s) que escribe y a los otros {} archivo(s) del proyecto tal como están ahora; corral approve --status dice si sigue valiendo.",
+        files.saturating_sub(outputs + 1));
+    println!("{}{line}", if agent { "[corral] " } else { "" });
+    Ok(())
+}
+
+/// The latest receipt for `script` (its path from `root`) in that project, if any. Receipts
+/// are named by their id, which sorts in time order: read newest first, up to the first
+/// that matches, not all of them.
+pub(crate) fn last_receipt(root: &Path, script: &str) -> Option<Value> {
+    let root = root.display().to_string();
+    let mut names = json_files(false);
+    names.sort();
+    names.into_iter().rev().map(|p| env::read_json(&p))
+        .find(|r| r.get("receipt").num().is_some() && r.get("root").str() == Some(&root) && r.get("script").str() == Some(script))
+}
+
+/// The JSON files in the verify folder: the approvals, or the receipts.
+fn json_files(approvals: bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(crate::verify::verify_dir()) else { return Vec::new() };
+    entries.flatten().map(|e| e.path()).filter(|p| {
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        n.ends_with(".json") && n.starts_with("approved-") == approvals
+    }).collect()
+}
+
+/// Whether a receipt can be approved now: it was verified, every file the run wrote is in
+/// the project as the run made it, and the project is as it was when the run started.
+/// Err says why not, and what to do.
+pub(crate) fn approvable(receipt: &Value, root: &Path) -> Result<(), String> {
+    let rel = receipt.get("script").str().unwrap_or("");
+    let time = receipt.get("time").str().unwrap_or("");
+    if receipt.get("status").str() != Some("verified") {
+        let status = receipt.get("status").str().unwrap_or("");
+        let why = receipt.get("why").str().map(|w| format!(": {w}")).unwrap_or_default();
+        return Err(trf!("{rel}: its last verification ({time}) wasn't verified ({status}{why}); only a verified run can be approved",
+                        "{rel}: su última verificación ({time}) no quedó verificada ({status}{why}); solo se aprueba una corrida verificada"));
+    }
+    let missing: Vec<&str> = receipt.get("outputs").arr().iter().filter(|o| o.get("project").str() != Some("same"))
+        .filter_map(|o| o.get("path").str()).collect();
+    if !missing.is_empty() {
+        return Err(trf!("{rel}: the project doesn't have {} as the run made them: run the script in the project, then verify it again",
+                        "{rel}: el proyecto no tiene {} como los hizo la corrida: corre el script en el proyecto y vuelve a verificarlo",
+                        shown_list(&missing)));
+    }
+    let then = receipt_listing(receipt);
+    let now = held(files::list(root).map_err(|e| format!("{}: {e}", root.display()))?);
+    let changed = differences(&then, &now, |_, _| false);
+    if !changed.is_empty() {
+        let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
+        return Err(trf!("{rel}: the project changed since its verification at {time} ({}): verify it again",
+                        "{rel}: el proyecto cambió desde su verificación de las {time} ({}): vuelve a verificarlo", shown_list(&paths)));
+    }
+    Ok(())
+}
+
+/// The project's files as a receipt lists them, those an approval holds.
+fn receipt_listing(receipt: &Value) -> Listing {
+    let f = receipt.get("project_files");
+    let (paths, sizes, times) = (f.get("path").arr(), f.get("size").arr(), f.get("mtime").arr());
+    held(paths.iter().zip(sizes).zip(times).filter_map(|((p, s), t)| {
+        Some((p.str()?.to_string(), (s.num()? as u64, t.str()?.parse().ok()?)))
+    }).collect())
+}
+
+/// What differs between two listings: each path changed, new or removed, in order. A file
+/// whose size or time changed counts unless `same(path, now)` says its content is the same.
+fn differences(then: &Listing, now: &Listing, same: impl Fn(&str, &(u64, u128)) -> bool) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for (p, n) in now {
+        match then.get(p) {
+            None => out.push((p.clone(), "new")),
+            Some(t) if t != n && !same(p, n) => out.push((p.clone(), "changed")),
+            _ => {}
+        }
+    }
+    out.extend(then.keys().filter(|p| !now.contains_key(*p)).map(|p| (p.clone(), "removed")));
+    out.sort();
+    out
+}
+
+fn shown_list(paths: &[&str]) -> String {
+    let mut s = paths.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+    if paths.len() > 5 {
+        s += &trf!(" and {} more", " y {} más", paths.len() - 5);
+    }
+    s
+}
+
+/// An agent's request: the popup shows the user what the verification found, and only
+/// their yes approves it. Err, after printing what the agent hears, when they don't.
+fn ask_user(receipt: &Value) -> Result<(), String> {
+    let name = receipt.get("script").str().unwrap_or("").to_string();
+    let mut body = crate::verify::report(receipt, false, None).join("\n");
+    body += &format!("\n\n{}", tr(
+        "Approving it holds the script, the files it writes and the project's other files as they are now: if any of them changes, the approval no longer holds.",
+        "Aprobarlo lo deja atado al script, a los archivos que escribe y a los otros archivos del proyecto tal como están ahora: si alguno cambia, la aprobación deja de valer."));
+    let lang = receipt.get("lang").str().unwrap_or("r");
+    match crate::eval::approve_release(&name, &body, lang) {
+        Ok(crate::eval::Approval::Refused(note)) => {
+            println!("{}", tr("[corral] the user didn't approve it to go out.", "[corral] el usuario no lo aprobó para salir."));
+            if let Some(n) = &note {
+                println!("[corral] \"{n}\"");
+            }
+            audit_line("not approved", receipt, note.as_deref());
+            std::process::exit(3);
+        }
+        Ok(_) => Ok(()),
+        Err(e) => {
+            println!("[corral] {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// Approves a receipt that approvable() let through: every project file it holds, with its
+/// SHA-256, saved as an approval and in the audit log. `asked_by`: "you" or "agent".
+pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<&str>) -> Result<Value, String> {
+    let listing = held(files::list(root).map_err(|e| format!("{}: {e}", root.display()))?);
+    // About 400 MB a second: a large project takes a while, and says so.
+    let bytes: u64 = listing.values().map(|(s, _)| s).sum();
+    if bytes > 500_000_000 {
+        eprintln!("{}", trf!("Reading the project's {} to take each file's SHA-256…", "Leyendo los {} del proyecto para sacar el SHA-256 de cada archivo…",
+                             crate::audit::size_text(bytes)));
+    }
+    let mut hashes = Vec::with_capacity(listing.len());
+    for p in listing.keys() {
+        let h = files::sha256_file(&root.join(p)).ok_or_else(|| trf!("couldn't read {p}", "no pude leer {p}"))?;
+        hashes.push(Value::from(h));
+    }
+    let (y, mo, d, h, mi, s) = env::local_now();
+    let id = crate::verify::sortable_id((y, mo, d, h, mi, s));
+    let file = crate::verify::verify_dir().join(format!("approved-{id}.json"));
+    let mut a = obj(vec![
+        ("approval", 1.0.into()),
+        ("id", id.as_str().into()),
+        ("time", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}").into()),
+        ("script", receipt.get("script").clone()),
+        ("root", root.display().to_string().into()),
+        ("lang", receipt.get("lang").clone()),
+        ("receipt", receipt.get("id").clone()),
+        ("receipt_file", receipt.get("receipt_file").clone()),
+        ("script_sha256", receipt.get("script_sha256").clone()),
+        ("outputs", Value::Arr(receipt.get("outputs").arr().iter().filter_map(|o| o.get("path").str().map(Value::from)).collect())),
+        ("asked_by", asked_by.into()),
+        ("user", std::env::var("USER").ok().map(Value::from).unwrap_or(Value::Null)),
+        ("approval_file", file.display().to_string().into()),
+        ("files", obj(vec![
+            ("path", Value::Arr(listing.keys().map(|p| Value::from(p.as_str())).collect())),
+            ("size", Value::Arr(listing.values().map(|(s, _)| Value::from(*s as f64)).collect())),
+            ("mtime", Value::Arr(listing.values().map(|(_, t)| Value::from(t.to_string())).collect())),
+            ("sha256", Value::Arr(hashes)),
+        ])),
+    ]);
+    if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
+        a.set("note", n.trim().into());
+    }
+    let _ = std::fs::create_dir_all(crate::verify::verify_dir());
+    env::write_private(&file, a.to_json_pretty(2).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    audit_line("approved", &a, note);
+    Ok(a)
+}
+
+fn audit_line(decision: &str, about: &Value, note: Option<&str>) {
+    let mut e = obj(vec![
+        ("decision", decision.into()),
+        ("lang", "approve".into()),
+        ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
+        ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
+        ("file", format!("{}/{}", about.get("root").str().unwrap_or(""), about.get("script").str().unwrap_or("")).into()),
+        ("receipt", about.get("receipt_file").clone()),
+    ]);
+    if let Some(a) = about.get("approval_file").str() {
+        e.set("approval", a.into());
+    }
+    if let Some(n) = note {
+        e.set("note", n.into());
+    }
+    crate::audit::record(e);
+}
+
+/// Whether an approval still holds, and if not, why.
+pub(crate) struct Status {
+    approval: Value,
+    changed: Vec<(String, &'static str)>,
+    /// A verification after the approval that didn't pass: its time and result.
+    later: Option<(String, String)>,
+}
+
+impl Status {
+    fn holds(&self) -> bool {
+        self.changed.is_empty() && self.later.is_none()
+    }
+
+    fn json(&self) -> Value {
+        let a = &self.approval;
+        let mut v = obj(vec![
+            ("script", a.get("script").clone()),
+            ("root", a.get("root").clone()),
+            ("approved", a.get("time").clone()),
+            ("holds", self.holds().into()),
+            ("changed", Value::Arr(self.changed.iter().map(|(p, c)| obj(vec![("path", p.as_str().into()), ("change", (*c).into())])).collect())),
+            ("approval_file", a.get("approval_file").clone()),
+        ]);
+        if let Some((time, status)) = &self.later {
+            v.set("later_verification", obj(vec![("time", time.as_str().into()), ("status", status.as_str().into())]));
+        }
+        v
+    }
+}
+
+/// Each script's latest approval in a project (one script's, when given), with whether it
+/// still holds: the project's files compared with the approval's, by size and time first
+/// and by SHA-256 when those changed, and any later verification that didn't pass. Without
+/// a script or a folder: the current folder's, else the console's. Also the place looked at.
+fn statuses(script: Option<&Path>, root: Option<&Path>) -> Result<(Vec<Status>, String), String> {
+    if let Some(s) = script {
+        let r = crate::verify::project_root(s, root)?;
+        let rel = crate::verify::shown_path(s, &r);
+        return Ok((approvals_in(&r, Some(&rel)), s.display().to_string()));
+    }
+    if let Some(r) = root {
+        let r = std::fs::canonicalize(r).map_err(|e| format!("{}: {e}", r.display()))?;
+        return Ok((approvals_in(&r, None), crate::profile::short(&r)));
+    }
+    let here = std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok());
+    let console = crate::console::pick_session().and_then(|s| s.get("started_in").str().or(s.get("cwd").str()).map(PathBuf::from))
+        .and_then(|d| std::fs::canonicalize(d).ok());
+    let mut first = None;
+    for base in here.into_iter().chain(console) {
+        let found = approvals_in(&base, None);
+        if !found.is_empty() {
+            return Ok((found, crate::profile::short(&base)));
+        }
+        first.get_or_insert(base);
+    }
+    Ok((Vec::new(), first.map(|b| crate::profile::short(&b)).unwrap_or_default()))
+}
+
+/// The latest approval of each script in projects at, inside or around `base` (of `rel`
+/// alone, in `base` itself, when given), each checked.
+fn approvals_in(base: &Path, rel: Option<&str>) -> Vec<Status> {
+    let mut latest: std::collections::BTreeMap<(String, String), Value> = std::collections::BTreeMap::new();
+    for a in json_files(true).iter().map(|p| env::read_json(p)) {
+        let (Some(r), Some(s)) = (a.get("root").str(), a.get("script").str()) else { continue };
+        let inside = Path::new(r) == base || Path::new(r).starts_with(base) || base.starts_with(r);
+        if !inside || rel.is_some_and(|rel| rel != s || Path::new(r) != base) {
+            continue;
+        }
+        let key = (r.to_string(), s.to_string());
+        if latest.get(&key).is_none_or(|b| b.get("id").str() < a.get("id").str()) {
+            latest.insert(key, a);
+        }
+    }
+    latest.into_values().map(check).collect()
+}
+
+fn check(approval: Value) -> Status {
+    let root = PathBuf::from(approval.get("root").str().unwrap_or(""));
+    let f = approval.get("files");
+    let (paths, sizes, times, hashes) = (f.get("path").arr(), f.get("size").arr(), f.get("mtime").arr(), f.get("sha256").arr());
+    let mut then = Listing::new();
+    let mut sha = std::collections::HashMap::new();
+    for (((p, s), t), h) in paths.iter().zip(sizes).zip(times).zip(hashes) {
+        if let (Some(p), Some(s), Some(t), Some(h)) = (p.str(), s.num(), t.str().and_then(|t| t.parse().ok()), h.str()) {
+            then.insert(p.to_string(), (s as u64, t));
+            sha.insert(p.to_string(), h.to_string());
+        }
+    }
+    let changed = match files::list(&root) {
+        Ok(now) => differences(&then, &held(now), |p, _| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str)),
+        Err(_) => vec![(root.display().to_string(), "removed")],
+    };
+    let later = last_receipt(&root, approval.get("script").str().unwrap_or(""))
+        .filter(|r| r.get("id").str() > approval.get("receipt").str() && r.get("status").str() != Some("verified"))
+        .map(|r| (r.get("time").str().unwrap_or("").to_string(), r.get("status").str().unwrap_or("").to_string()));
+    Status { approval, changed, later }
+}
+
+fn status_text(all: &[Status], place: &str) -> String {
+    if all.is_empty() {
+        return trf!("Nothing approved to go out in {place}. Verify a script (corral verify) and approve it (corral approve).\n",
+                    "Nada aprobado para salir en {place}. Verifica un script (corral verify) y apruébalo (corral approve).\n");
+    }
+    let mut out = String::new();
+    for s in all {
+        let a = &s.approval;
+        let name = a.get("script").str().unwrap_or("");
+        let time = a.get("time").str().unwrap_or("");
+        let who = if a.get("asked_by").str() == Some("agent") { tr("by you, at an agent's request", "por ti, a pedido de un agente") } else { tr("by you", "por ti") };
+        let files = a.get("files").get("path").arr().len();
+        if s.holds() {
+            out += &trf!("{name}: approved {time} {who}; it still holds: the project's {files} file(s), the script among them, are as they were.\n",
+                         "{name}: aprobado el {time} {who}; sigue valiendo: los {files} archivo(s) del proyecto, el script entre ellos, están como estaban.\n");
+        } else {
+            out += &trf!("{name}: approved {time} {who}, but it no longer holds:\n", "{name}: aprobado el {time} {who}, pero ya no vale:\n");
+            for (p, c) in s.changed.iter().take(10) {
+                out += &match *c {
+                    "new" => trf!("  {p}: new since the approval\n", "  {p}: nuevo desde la aprobación\n"),
+                    "removed" => trf!("  {p}: gone since the approval\n", "  {p}: ya no está desde la aprobación\n"),
+                    _ => trf!("  {p}: changed since the approval\n", "  {p}: cambió desde la aprobación\n"),
+                };
+            }
+            if s.changed.len() > 10 {
+                out += &trf!("  …and {} more\n", "  …y {} más\n", s.changed.len() - 10);
+            }
+            if let Some((t, st)) = &s.later {
+                out += &trf!("  verified again at {t}, after the approval: {st}\n", "  verificado de nuevo el {t}, después de la aprobación: {st}\n");
+            }
+            out += &trf!("  Verify it again (corral verify {name}) and approve it.\n", "  Vuelve a verificarlo (corral verify {name}) y apruébalo.\n");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Files that change without being part of the analysis aren't held.
+    #[test]
+    fn noise_isnt_held() {
+        for p in [".Rhistory", "sub/.RData", ".DS_Store", "~$book.xlsx", "notes.txt~", ".~lock.data.csv#", "a.R.swp"] {
+            assert!(noise(p), "{p}");
+        }
+        for p in ["data/raw.csv", "analysis.R", "results/table1.csv", "renv.lock"] {
+            assert!(!noise(p), "{p}");
+        }
+    }
+
+    /// New, removed and changed files are told apart; a file touched with the same content
+    /// doesn't count.
+    #[test]
+    fn differences_are_new_changed_or_removed() {
+        let then: Listing = [("a", (1, 1)), ("b", (1, 1)), ("c", (1, 1)), ("t", (1, 1))].map(|(p, v)| (p.to_string(), v)).into_iter().collect();
+        let now: Listing = [("a", (1, 1)), ("b", (2, 2)), ("d", (1, 1)), ("t", (1, 9))].map(|(p, v)| (p.to_string(), v)).into_iter().collect();
+        let got = differences(&then, &now, |p, _| p == "t");
+        assert_eq!(got, [("b".to_string(), "changed"), ("c".to_string(), "removed"), ("d".to_string(), "new")]);
+    }
+
+    /// A receipt that wasn't verified, or whose files aren't in the project, can't be approved.
+    #[test]
+    fn only_a_verified_run_whose_files_are_there_is_approvable() {
+        let d = std::env::temp_dir().join(format!("corral-approved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.R"), "x").unwrap();
+        let listing = files::list(&d).unwrap();
+        let (p, (s, t)) = listing.iter().next().unwrap();
+        let receipt = |status: &str, project: &str| crate::json::parse(&format!(
+            r#"{{"status":"{status}","script":"a.R","time":"t","outputs":[{{"path":"o.csv","project":"{project}"}}],
+                "project_files":{{"path":["{p}"],"size":[{s}],"mtime":["{t}"]}}}}"#)).unwrap();
+        assert!(approvable(&receipt("differs", "same"), &d).is_err());
+        assert!(approvable(&receipt("verified", "absent"), &d).unwrap_err().contains("o.csv"));
+        assert!(approvable(&receipt("verified", "same"), &d).is_ok());
+        std::fs::write(d.join("new.csv"), "1").unwrap();
+        assert!(approvable(&receipt("verified", "same"), &d).unwrap_err().contains("new.csv"));
+        std::fs::write(d.join(".Rhistory"), "q()").unwrap();
+        std::fs::remove_file(d.join("new.csv")).unwrap();
+        assert!(approvable(&receipt("verified", "same"), &d).is_ok(), "R's history isn't held");
+    }
+}

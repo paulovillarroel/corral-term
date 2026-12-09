@@ -199,6 +199,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let render = r.get("render") == &Value::Bool(true);
     // `corral verify` about to rerun a script in a copy of its project (crate::verify).
     let verify = r.get("verify").str().map(|name| crate::term::visible(name, false).0);
+    // An agent asking you to approve a verified script's results to go out (crate::approved):
+    // the body is what the verification found, not code.
+    let release = r.get("release").str().map(|name| crate::term::visible(name, false).0);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -238,7 +241,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // its text without its colors.
     let lines: Vec<(String, bool)> = body.lines().map(|l| visible(l, reviewing)).collect();
     let hidden = lines.iter().any(|(_, h)| *h);
-    let numbered = !(reviewing || changing);
+    let numbered = !(reviewing || changing || release.is_some());
     let numw = lines.len().to_string().len();
     // The lines cut to the popup's width, with each line's number on its first row.
     let mut rows_for: (usize, Vec<(Option<usize>, String)>) = (usize::MAX, Vec::new());
@@ -310,7 +313,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             });
             let verifying = verify.as_deref().map(|name| trf!("An agent wants to verify {name}: Corral reruns it from scratch",
                                                               "Un agente quiere verificar {name}: Corral lo vuelve a correr desde cero"));
+            let releasing = release.as_deref().map(|name| trf!("An agent asks you to approve {name} to go out",
+                                                                "Un agente te pide aprobar {name} para que salga"));
             let title = match (reviewing, lang) {
+                _ if releasing.is_some() => releasing.as_deref().unwrap_or(""),
                 _ if verifying.is_some() => verifying.as_deref().unwrap_or(""),
                 _ if previewing.is_some() => previewing.as_deref().unwrap_or(""),
                 _ if changing => tr("An agent wants to change a Corral setting", "Un agente quiere cambiar un ajuste de Corral"),
@@ -318,7 +324,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                 (false, _) => tr("An agent wants to run this in your Python console", "Un agente quiere ejecutar esto en tu consola de Python"),
                 (true, _) => tr("Share this result with the agent?", "¿Compartir este resultado con el agente?"),
             };
-            let sub = if verify.is_some() {
+            let sub = if release.is_some() {
+                trf!("from {agent} · what Corral found when it reran the script from scratch; the decision is yours",
+                     "desde {agent} · lo que Corral encontró al volver a correr el script desde cero; la decisión es tuya")
+            } else if verify.is_some() {
                 trf!("from {agent} · in a copy of the project, apart from your consoles: your files don't change",
                      "desde {agent} · en una copia del proyecto, aparte de tus consolas: tus archivos no cambian")
             } else if preview.is_some() && changed {
@@ -373,7 +382,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             } else {
                 String::new()
             };
-            let (yes, no) = if changing {
+            let (yes, no) = if release.is_some() {
+                (tr("approve it", "aprobarlo"), tr("not yet", "todavía no"))
+            } else if changing {
                 (tr("allow it", "permitirlo"), tr("refuse", "rechazarlo"))
             } else if reviewing {
                 (tr("share it", "compartirlo"), tr("keep it to myself", "guardármelo"))

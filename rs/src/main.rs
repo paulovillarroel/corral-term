@@ -4,6 +4,7 @@
 #[macro_use]
 mod i18n;
 mod approve;
+mod approved;
 mod ark;
 mod audit;
 mod console;
@@ -75,6 +76,7 @@ Code and data
   preview      Quarto's preview of a document in the browser, updated when you save (--stop)
   render       the finished document, as Quarto writes it (--to pdf, docx…)
   verify       reruns a script from scratch in a copy of the project, with a receipt
+  approve      approves a verified script's results to go out (--status: whether it still holds)
 
 Setup
   config       reads or changes the settings (language, agent, theme, R console…)
@@ -117,6 +119,7 @@ Código y datos
   preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
   render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
   verify       vuelve a correr un script desde cero en una copia del proyecto, con un recibo
+  approve      aprueba que salgan los resultados de un script verificado (--status: si sigue valiendo)
 
 Instalación y ajustes
   config       lee o cambia la configuración (idioma, agente, tema, consola de R…)
@@ -192,6 +195,7 @@ fn main() {
         Some("_preview") => quarto::serve(rest),
         Some("render") => quarto::render(rest),
         Some("verify") => verify::run(rest),
+        Some("approve") => approved::run(rest),
         Some("_verify") => verify::popup(rest),
         Some("_render") => quarto::render_popup(rest),
         Some("mirador") => plots::cmd_mirador(rest),
