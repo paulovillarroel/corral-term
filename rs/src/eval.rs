@@ -976,19 +976,28 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<
 
 /// The project's files the request wrote, changed or removed (crate::files), as fields of
 /// its audit entry: `files` and the `folder` they are in, `files_more` past the first 50; or
-/// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing.
-/// `listed`: the folder and its listing before the request; it is listed again here.
+/// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing:
+/// "partial" when some folders in it couldn't be read, with how many (`folders_unread`,
+/// not their names). `listed`: the folder and its listing before the request; it is listed
+/// again here.
 fn file_facts(listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
     let Some((root, before)) = listed else { return Vec::new() };
     let mut out = Vec::new();
-    match before.as_ref().map_err(String::clone).and_then(|b| crate::files::list(root).map(|a| crate::files::changes(root, b, &a))) {
-        Ok((items, more)) => {
+    let measured = before.as_ref().map_err(String::clone).and_then(|b| {
+        crate::files::list(root).map(|a| (crate::files::changes(root, b, &a), crate::files::unread(b, &a)))
+    });
+    match measured {
+        Ok(((items, more), unread)) => {
             if !items.is_empty() {
                 out.push(("folder", root.to_string_lossy().as_ref().into()));
                 out.push(("files", Value::Arr(items)));
             }
             if more > 0 {
                 out.push(("files_more", (more as f64).into()));
+            }
+            if unread > 0 {
+                out.push(("files_unmeasured", "partial".into()));
+                out.push(("folders_unread", (unread as f64).into()));
             }
         }
         Err(why) => out.push(("files_unmeasured", why.into())),
@@ -1262,6 +1271,36 @@ by coercion", "", "{long}"],
         let failed = (d.clone(), Err("too many files".to_string()));
         assert_eq!(file_facts(Some(&failed)), [("files_unmeasured", Value::from("too many files"))]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A folder in the project that can't be read makes the listing partial, with how many,
+    /// never their names; what could be read is still listed.
+    #[test]
+    fn a_folder_that_cant_be_read_makes_the_listing_partial() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("corral-eval-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("private")).unwrap();
+        std::fs::write(d.join("private/raw.csv"), "1").unwrap();
+        let listed = (d.clone(), crate::files::list(&d));
+        std::fs::set_permissions(d.join("private"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(d.join("private")).is_ok(); // as root
+        std::fs::write(d.join("out.csv"), "abc").unwrap();
+        let facts = file_facts(Some(&listed));
+        std::fs::set_permissions(d.join("private"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        if readable {
+            return;
+        }
+        let mut entry = Value::obj();
+        for (k, v) in facts {
+            entry.set(k, v);
+        }
+        assert_eq!(entry.get("files_unmeasured").str(), Some("partial"));
+        assert_eq!(entry.get("folders_unread").num(), Some(1.0));
+        let paths: Vec<&str> = entry.get("files").arr().iter().filter_map(|f| f.get("path").str()).collect();
+        assert_eq!(paths, ["out.csv"]);
+        assert!(!entry.to_json().contains("private"), "{}", entry.to_json());
     }
 
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
