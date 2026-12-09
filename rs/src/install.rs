@@ -241,7 +241,7 @@ fn codex_dir() -> PathBuf {
 
 /// Where Corral's start hook goes (`corral context --agent-start`, SessionStart): the
 /// files the agents installed (or whose folder is there) read their hooks from. opencode
-/// has no hook at the start of a session; its skill is what tells it.
+/// has no hook at the start of a session: a plugin does it there (opencode_plugin).
 fn hook_places() -> Vec<(PathBuf, &'static str)> {
     let mut places = Vec::new();
     if which("claude").is_some() || claude_dir().is_dir() {
@@ -254,6 +254,16 @@ fn hook_places() -> Vec<(PathBuf, &'static str)> {
         places.push((gemini_dir().join("settings.json"), "Gemini CLI"));
     }
     places
+}
+
+fn opencode_dir() -> PathBuf {
+    theme::config_home().join("opencode")
+}
+
+/// Where Corral's opencode plugin is linked, when opencode or its folder is there: one
+/// of the plugins opencode loads by itself, from its own folder in Corral's copy.
+fn opencode_plugin() -> Option<PathBuf> {
+    (which("opencode").is_some() || opencode_dir().is_dir()).then(|| opencode_dir().join("plugins/corral.js"))
 }
 
 // ----------------------------------------------------------------------- output
@@ -791,7 +801,11 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         }
     }
     out.push(check("optional", State::Ok, tr("Skill for agents", "Skill para agentes"), trf!("goes in {places}", "la dejo en {places}"), &[]));
-    let hooked = and_list(&hook_places().iter().map(|(_, agent)| *agent).collect::<Vec<_>>());
+    let mut agents: Vec<&str> = hook_places().iter().map(|(_, agent)| *agent).collect();
+    if opencode_plugin().is_some() {
+        agents.push("opencode");
+    }
+    let hooked = and_list(&agents);
     if !hooked.is_empty() {
         out.push(check("optional", State::Ok, tr("Start hook for agents", "Hook de inicio para agentes"),
                        trf!("goes in {hooked}: started in a workspace with Corral, they hear that its consoles are there",
@@ -2326,6 +2340,31 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     done.set("hooks_created", Value::Arr(created));
 }
 
+/// Corral's start hook in opencode: its plugin, linked into opencode's plugins folder.
+/// opencode has no hook at a session's start, so the plugin asks `corral context
+/// --agent-start` at its first request and adds the answer to its system prompt. A file
+/// of yours with that name is left alone.
+fn opencode_hook(dest: &Path) {
+    let Some(at) = opencode_plugin() else { return };
+    let src = dest.join("opencode/plugins/corral.js");
+    match link_opencode_plugin(&src, &at) {
+        Some(Ok(())) => step(&trf!("opencode: told at its start when Corral is open (a plugin in {})",
+                                   "opencode: avisado al arrancar cuando Corral está abierto (un plugin en {})", short(&at)), State::Ok),
+        Some(Err(e)) => step(&e, State::Warn),
+        None => step(&trf!("opencode: left {} alone, a file of yours; to tell it when Corral is open, link it to {}",
+                           "opencode: no toqué {}, un archivo tuyo; para avisarle cuando Corral está abierto, enlázalo a {}",
+                           short(&at), short(&src)), State::Warn),
+    }
+}
+
+/// Link Corral's opencode plugin `src` at `at` when nothing is there or a link of
+/// Corral's is (from this copy or another); None leaves a file of yours alone.
+fn link_opencode_plugin(src: &Path, at: &Path) -> Option<Result<(), String>> {
+    let ours = std::fs::symlink_metadata(at).is_err()
+        || (at.is_symlink() && std::fs::read_link(at).is_ok_and(|t| t.ends_with("opencode/plugins/corral.js")));
+    ours.then(|| link(src, at))
+}
+
 /// Take Corral's start hook out of each agent's file it went in; a file Corral created
 /// for it, left empty, goes.
 fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
@@ -3029,6 +3068,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     fresh(&dest, &mut done, &mut saved);
     skill(&dest);
     agent_hooks(&before, &mut done, &mut saved);
+    opencode_hook(&dest);
     ask_agent(&before, &mut done);
     let path_in_rc = path_step(&mut saved);
     theme::apply();
@@ -3630,7 +3670,7 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     }
     remove_agent_hooks(&done, &mut saved);
     let _ = std::fs::remove_file(fresh_dir().join("themes/corral.json"));
-    for at in [bin().join("corral"), fresh_dir().join("plugins/corral.ts"), claude_dir().join("skills").join(SKILL),
+    for at in [bin().join("corral"), fresh_dir().join("plugins/corral.ts"), opencode_dir().join("plugins/corral.js"), claude_dir().join("skills").join(SKILL),
                env::home().join(".agents/skills").join(SKILL), gemini_dir().join("skills").join(SKILL)].into_iter().chain(old_skill_links()) {
         if points_into(&at, &dest) && std::fs::remove_file(&at).is_ok() {
             step(&short(&at), State::Ok);
@@ -3683,6 +3723,7 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
 /// up to your home folder: a link makes any of them that is missing.
 fn file_folders() -> Vec<PathBuf> {
     let files = [fresh_dir().join("config.json"), fresh_dir().join("plugins/corral.ts"), fresh_dir().join("themes/corral.json"),
+                 opencode_dir().join("plugins/corral.js"),
                  env::home().join(".agents/skills").join(SKILL), claude_dir().join("skills").join(SKILL), gemini_dir().join("skills").join(SKILL)];
     let mut dirs: Vec<PathBuf> = Vec::new();
     for f in files {
@@ -4386,6 +4427,28 @@ mod tests {
         remove_empty(&[dir.join(".agents"), theirs.clone(), ours.clone()]);
         assert!(!dir.join(".agents").exists(), "an empty folder of Corral's stayed");
         assert!(theirs.join("their-skill").is_dir(), "a folder with something of yours went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Corral's opencode plugin goes in where nothing is, replaces a link of an earlier
+    /// copy of Corral's, and leaves a file of yours with its name alone.
+    #[test]
+    fn the_opencode_plugin_never_replaces_yours() {
+        let dir = std::env::temp_dir().join(format!("corral-test-opencode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, old) = (dir.join("new/opencode/plugins/corral.js"), dir.join("old/opencode/plugins/corral.js"));
+        for f in [&src, &old] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "export const CorralStartHook = async () => ({});\n").unwrap();
+        }
+        let at = dir.join("config/opencode/plugins/corral.js");
+        assert_eq!(link_opencode_plugin(&old, &at), Some(Ok(())));
+        assert_eq!(link_opencode_plugin(&src, &at), Some(Ok(())));
+        assert_eq!(std::fs::read_link(&at).unwrap(), src, "the earlier copy's link stayed");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, "// mine\n").unwrap();
+        assert_eq!(link_opencode_plugin(&src, &at), None);
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "// mine\n", "a file of yours changed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

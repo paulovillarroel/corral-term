@@ -5,8 +5,9 @@
 //! herdr's list of panes: it starts no console and asks nothing over the network.
 //! `--json` is for agents; without it, the same in words (the palette shows it).
 //! `--agent-start` is what an agent's start hook runs (the installer adds one to Claude
-//! Code, Codex and Gemini CLI): inside a herdr workspace with Corral's panes, a few lines
-//! that tell the agent so, in the JSON their SessionStart hooks read; elsewhere nothing.
+//! Code, Codex and Gemini CLI, and a plugin in opencode that reads the same JSON): inside
+//! a herdr workspace with Corral's panes, a few lines that tell the agent so, in the JSON
+//! their SessionStart hooks read; elsewhere nothing.
 //! The agent's own context shows it the folder, not herdr's variables, so without this
 //! it can't tell that the user's live session is next to it.
 
@@ -176,7 +177,7 @@ fn agent_start() -> Option<String> {
 }
 
 /// The JSON a SessionStart hook prints to add text to the agent's context: Claude Code,
-/// Codex and Gemini CLI read the same shape.
+/// Codex and Gemini CLI read the same shape, and so does Corral's opencode plugin.
 fn hook_output(text: &str) -> String {
     obj(vec![("hookSpecificOutput", obj(vec![("hookEventName", "SessionStart".into()), ("additionalContext", text.into())]))]).to_json()
 }
