@@ -17,7 +17,7 @@
 //! the audit log keeps its entries (audit_days), and each goes in the audit log.
 
 use crate::env;
-use crate::files::{self, Listing};
+use crate::files;
 use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::path::{Path, PathBuf};
@@ -37,8 +37,21 @@ fn noise(path: &str) -> bool {
         || name.ends_with(".swp") || name.ends_with(".swo") || name.ends_with('~')
 }
 
+/// The files an approval holds, by path: their size and time.
+type Listing = std::collections::BTreeMap<String, (u64, u128)>;
+
 fn held(listing: Listing) -> Listing {
     listing.into_iter().filter(|(p, _)| !noise(p)).collect()
+}
+
+/// The project's files, listed whole as a verification lists them, or why they weren't:
+/// a folder that can't be read holds files an approval couldn't hold.
+fn project_files(root: &Path) -> Result<Listing, String> {
+    crate::verify::list_whole(root).map(|l| l.files).map_err(|e| match e.strip_prefix("unread: ") {
+        Some(folders) => trf!("folders in {} couldn't be read ({folders}), and an approval can't hold files it can't read",
+                              "no se pudieron leer carpetas de {} ({folders}), y una aprobación no puede atar archivos que no lee", root.display()),
+        None => format!("{}: {e}", root.display()),
+    })
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -152,7 +165,7 @@ pub(crate) fn approvable(receipt: &Value, root: &Path) -> Result<(), String> {
                         shown_list(&missing)));
     }
     let then = receipt_listing(receipt);
-    let now = held(files::list(root).map_err(|e| format!("{}: {e}", root.display()))?);
+    let now = held(project_files(root)?);
     let changed = differences(&then, &now, |_, _| false);
     if !changed.is_empty() {
         let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
@@ -224,7 +237,7 @@ fn ask_user(receipt: &Value) -> Result<(), String> {
 /// Approves a receipt that approvable() let through: every project file it holds, with its
 /// SHA-256, saved as an approval and in the audit log. `asked_by`: "you" or "agent".
 pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<&str>) -> Result<Value, String> {
-    let listing = held(files::list(root).map_err(|e| format!("{}: {e}", root.display()))?);
+    let listing = held(project_files(root)?);
     // About 400 MB a second: a large project takes a while, and says so.
     let bytes: u64 = listing.values().map(|(s, _)| s).sum();
     if bytes > 500_000_000 {
@@ -375,8 +388,8 @@ fn check(approval: Value) -> Status {
             sha.insert(p.to_string(), h.to_string());
         }
     }
-    let changed = match files::list(&root) {
-        Ok(now) => differences(&then, &held(now), |p, _| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str)),
+    let changed = match crate::verify::list_whole(&root) {
+        Ok(now) => differences(&then, &held(now.files), |p, _| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str)),
         Err(_) => vec![(root.display().to_string(), "removed")],
     };
     let later = last_receipt(&root, approval.get("script").str().unwrap_or(""))
@@ -453,7 +466,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("a.R"), "x").unwrap();
-        let listing = files::list(&d).unwrap();
+        let listing = crate::verify::list_whole(&d).unwrap().files;
         let (p, (s, t)) = listing.iter().next().unwrap();
         let receipt = |status: &str, project: &str| crate::json::parse(&format!(
             r#"{{"status":"{status}","script":"a.R","time":"t","outputs":[{{"path":"o.csv","project":"{project}"}}],

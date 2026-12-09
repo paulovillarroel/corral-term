@@ -548,7 +548,7 @@ fn round(x: f64) -> f64 {
 /// A verification lists a folder whole, however long that takes up to LIST_LIMIT: it is a
 /// step you wait for, not a request's 50 ms (files::BUDGET). A folder in it that can't be
 /// read is an error ("unread: " and the first few): what isn't read can't be compared.
-fn list_whole(dir: &Path) -> Result<Listing, String> {
+pub(crate) fn list_whole(dir: &Path) -> Result<Listing, String> {
     let listing = files::list(dir, LIST_LIMIT)?;
     if listing.unread.is_empty() {
         return Ok(listing);
