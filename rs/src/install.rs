@@ -308,6 +308,25 @@ fn short(p: &Path) -> String {
 
 // ----------------------------------------------------------------------- small helpers
 
+/// Quarto in the checklist: Corral uses yours for the preview and the render of documents
+/// and doesn't install it, so without it the checklist says so and where to read how;
+/// a document's chunks still run in the consoles. `found`: the version of the one on the
+/// PATH (empty when it doesn't say), None when there is none.
+fn quarto_check(found: Option<String>) -> Check {
+    match found {
+        Some(v) => {
+            let v = if v.is_empty() { String::new() } else { format!("{v}, ") };
+            check("optional", State::Ok, "Quarto", trf!("{v}documents' preview and render (corral preview, corral render)",
+                                                         "{v}vista previa y render de documentos (corral preview, corral render)"), &[])
+        }
+        None => check("optional", State::Warn, "Quarto",
+                      tr("without Quarto, a document's chunks run in the consoles, but it has no preview or render",
+                         "sin Quarto, los chunks de un documento corren en las consolas, pero no hay vista previa ni render"),
+                      &[tr("Corral uses Quarto but doesn't install it; how to install it:", "Corral usa Quarto pero no lo instala; cómo instalarlo:"),
+                        "  https://corral-term.dev/docs/quarto.html#install"]),
+    }
+}
+
 fn which(name: &str) -> Option<PathBuf> {
     env::which(name).or_else(|| Some(bin().join(name)).filter(|p| p.is_file()))
 }
@@ -738,6 +757,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
                            &[tr("chafa draws the plots inside the terminal (ctrl+b f); install it:", "chafa dibuja los gráficos dentro de la terminal (ctrl+b f); instálalo:"), &cmd]));
         }
     }
+    out.push(quarto_check(which("quarto").map(|q| version_of(&q, "--version"))));
     let places = and_list(&skill_places().iter().map(|(_, shown)| *shown).collect::<Vec<_>>());
     // The agent the layout opens: the one chosen, else the first one installed.
     let agent = tr("Agent", "Agente");
@@ -4039,6 +4059,19 @@ pub fn cmd_update_check() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Quarto in the checklist: with it, its version and what it does; without it, a
+    /// warning among the optional ones with where to read how to install it, never a
+    /// blocking one, since Corral doesn't install it.
+    #[test]
+    fn the_checklist_says_whether_quarto_is_there() {
+        let there = super::quarto_check(Some("1.11.9".into()));
+        assert!(there.state == super::State::Ok && there.group == "optional" && there.detail.starts_with("1.11.9, ") && there.fix.is_empty(), "{}", there.detail);
+        assert!(!super::quarto_check(Some(String::new())).detail.starts_with(','));
+        let missing = super::quarto_check(None);
+        assert!(missing.state == super::State::Warn && missing.group == "optional", "{}", missing.detail);
+        assert_eq!(missing.fix.last().map(String::as_str), Some("  https://corral-term.dev/docs/quarto.html#install"));
+    }
+
     use super::*;
 
     const HOOK: &str = "/home/u/.local/bin/corral context --agent-start 2>/dev/null || true";
