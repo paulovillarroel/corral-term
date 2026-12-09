@@ -573,7 +573,7 @@ fn conditions(q: &HashMap<String, String>, cols: &Value) -> Result<Vec<(String, 
         Some(name) => {
             // The page got Inf, -Inf and NaN as text (nonfinite_as_text): numbers again.
             let ty = cols.arr().iter().find(|c| c.get("name").str() == Some(name)).and_then(|c| c.get("type").str()).unwrap_or("");
-            table::equal_condition(name, &table::text_as_nonfinite(f.get("value"), ty))
+            table::equal_condition(name, ty, &table::text_as_nonfinite(f.get("value"), ty))
         }
         None => {
             let text = f.get("text").str().unwrap_or("").trim().to_string();
