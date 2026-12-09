@@ -141,7 +141,9 @@
     <pre><code>mpg &gt; 20 &amp; cyl == 6
 region %in% c("a", "b")
 !is.na(x)
+is.finite(x)
 region LIKE 'nor%'</code></pre>
+    <p><code>Inf</code>, <code>-Inf</code> and <code>NaN</code> show as R shows them, and a filter takes them as R does: <code>x == Inf</code>, <code>x == -Inf</code>, <code>is.nan(x)</code>, <code>is.infinite(x)</code>, <code>is.finite(x)</code>. When sorting, DuckDB puts <code>NaN</code> above every number.</p>
     <p>Filters add up, with each other and with the search, and the top line says which ones are active and how many rows are left. If a filter has an error, it isn't applied, and DuckDB says why.</p>
 
     <h3>Tables in Mirador</h3>
