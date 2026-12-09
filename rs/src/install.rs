@@ -2344,13 +2344,14 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
 /// opencode has no hook at a session's start, so the plugin asks `corral context
 /// --agent-start` at its first request and adds the answer to its system prompt. A file
 /// of yours with that name is left alone.
-fn opencode_hook(dest: &Path, done: &mut Value) {
+fn opencode_hook(dest: &Path, before: &Value, done: &mut Value) {
+    // Where it went before, for uninstall to find it even if XDG_CONFIG_HOME changed since.
+    done.set("opencode_plugins", opencode_places(before, None));
     let Some(at) = opencode_plugin() else { return };
     let src = dest.join("opencode/plugins/corral.js");
     match link_opencode_plugin(&src, &at) {
         Some(Ok(())) => {
-            // Where it went, for uninstall to find it even if XDG_CONFIG_HOME changes by then.
-            done.set("opencode_plugin", at.to_string_lossy().as_ref().into());
+            done.set("opencode_plugins", opencode_places(before, Some(&at)));
             step(&trf!("opencode: told at its start when Corral is open (a plugin in {})",
                                    "opencode: avisado al arrancar cuando Corral está abierto (un plugin en {})", short(&at)), State::Ok)
         }
@@ -2359,6 +2360,20 @@ fn opencode_hook(dest: &Path, done: &mut Value) {
                            "opencode: no toqué {}, un archivo tuyo; para avisarle cuando Corral está abierto, enlázalo a {}",
                            short(&at), short(&src)), State::Warn),
     }
+}
+
+/// Where Corral's opencode plugin is linked, for the install record: the places an
+/// earlier install recorded that still hold a link of Corral's, and `now` if it was just
+/// linked there. Uninstall takes the link out of each.
+fn opencode_places(before: &Value, now: Option<&Path>) -> Value {
+    let mut out: Vec<String> = before.get("opencode_plugins").arr().iter().filter_map(|p| p.str())
+        .filter(|p| is_corral_opencode_link(Path::new(p))).map(String::from).collect();
+    if let Some(at) = now.map(|a| a.to_string_lossy().to_string()) {
+        if !out.contains(&at) {
+            out.push(at);
+        }
+    }
+    Value::Arr(out.into_iter().map(Value::from).collect())
 }
 
 /// Link Corral's opencode plugin `src` at `at` when nothing is there or a link of
@@ -3077,7 +3092,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     fresh(&dest, &mut done, &mut saved);
     skill(&dest);
     agent_hooks(&before, &mut done, &mut saved);
-    opencode_hook(&dest, &mut done);
+    opencode_hook(&dest, &before, &mut done);
     ask_agent(&before, &mut done);
     let path_in_rc = path_step(&mut saved);
     theme::apply();
@@ -3679,8 +3694,8 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     }
     remove_agent_hooks(&done, &mut saved);
     let _ = std::fs::remove_file(fresh_dir().join("themes/corral.json"));
-    // Where install put the plugin, and where it would go now.
-    let recorded = done.get("opencode_plugin").str().map(PathBuf::from);
+    // Where installs put the plugin, and where it would go now.
+    let recorded: Vec<PathBuf> = done.get("opencode_plugins").arr().iter().filter_map(|p| p.str().map(PathBuf::from)).collect();
     for at in recorded.into_iter().chain([opencode_dir().join("plugins/corral.js")]) {
         if is_corral_opencode_link(&at) && std::fs::remove_file(&at).is_ok() {
             step(&short(&at), State::Ok);
@@ -4474,6 +4489,18 @@ mod tests {
         symlink(dir.join("mine/plugin.js"), &at).unwrap();
         assert!(!is_corral_opencode_link(&at));
         assert_eq!(link_opencode_plugin(&src, &at), None);
+        // Installed under one config folder, then another: both stay in the record while
+        // they hold Corral's link, so uninstall finds both; one that no longer does drops out.
+        let other = dir.join("other/opencode/plugins/corral.js");
+        assert_eq!(link_opencode_plugin(&src, &other), Some(Ok(())));
+        let first = json::obj(vec![("opencode_plugins", opencode_places(&Value::obj(), Some(&other)))]);
+        let next = dir.join("config2/opencode/plugins/corral.js");
+        assert_eq!(link_opencode_plugin(&src, &next), Some(Ok(())));
+        let places = opencode_places(&first, Some(&next));
+        let shown: Vec<&str> = places.arr().iter().filter_map(|p| p.str()).collect();
+        assert_eq!(shown, [other.to_str().unwrap(), next.to_str().unwrap()]);
+        std::fs::remove_file(&other).unwrap();
+        assert_eq!(opencode_places(&json::obj(vec![("opencode_plugins", places)]), None).arr().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
