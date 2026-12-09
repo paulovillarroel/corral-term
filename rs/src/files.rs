@@ -34,6 +34,32 @@ const SLOW: &str = "slow-folders.json";
 /// thousands (renv's library, a virtual environment).
 pub(crate) const SKIP: &[&str] = &[".git", "renv", ".venv", "venv", "node_modules", "__pycache__", ".Rproj.user", ".quarto",
                         ".ipynb_checkpoints", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
+/// The links under `root`, not followed, skipping tools' folders as list() does: each
+/// one's path from `root` and where it points, as written. list() leaves them out; an
+/// approval holds them (crate::approved), since a script reads through them.
+pub(crate) fn links(root: &Path) -> Vec<(String, String)> {
+    let (mut out, mut dirs, mut seen) = (Vec::new(), vec![root.to_path_buf()], 0usize);
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_FILES * 2 {
+                return out;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
+                out.push((path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned(), target));
+            } else if kind.is_dir() && !SKIP.iter().any(|s| entry.file_name() == *s) {
+                dirs.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// A file written that is larger than this keeps its size, not a hash: hashing it would
 /// keep the agent waiting (Corral's SHA-256 reads about 440 MB a second).
 pub(crate) const HASH_MAX: u64 = 64 << 20;

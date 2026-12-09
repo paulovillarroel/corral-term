@@ -127,7 +127,7 @@ pub fn popup(_args: &[String]) -> Result<(), String> {
         println!("{line}");
     }
     // A run that can be approved is approved here, with a key: the decision is yours.
-    if crate::approved::approvable(&receipt, &root).is_ok() {
+    if crate::approved::approvable(&receipt, &root, true).is_ok() {
         println!("\n{}", tr("Type a and Enter to approve it to go out; Enter alone closes this window.",
                             "Escribe a y Enter para aprobarlo para que salga; Enter solo cierra esta ventana."));
         let mut line = String::new();
@@ -340,7 +340,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
     env::make_private(&dir);
     remove_old(&dir);
     let (y, mo, d, h, mi, s) = env::local_now();
-    let id = sortable_id((y, mo, d, h, mi, s));
+    let id = sortable_id();
     let run = dir.join(format!("run-{id}"));
     let copy = run.join("project");
     let rel = shown_path(script, root);
@@ -403,6 +403,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
         }
     };
     receipt.set("project_files", project_record(&project));
+    receipt.set("project_links", links_record(root));
     let started = Instant::now();
     match copy_project(root, &copy) {
         Ok((n, bytes, linked)) => receipt.set("copy", obj(vec![
@@ -522,7 +523,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
 }
 
 /// Why list_whole failed, in words.
-fn listing_why(e: &str) -> String {
+pub(crate) fn listing_why(e: &str) -> String {
     if let Some(folders) = e.strip_prefix("unread: ") {
         trf!("folders it couldn't read: {folders}", "carpetas que no pudo leer: {folders}")
     } else if e == "slow" {
@@ -534,11 +535,46 @@ fn listing_why(e: &str) -> String {
     }
 }
 
-/// An id that sorts in time order, two in the same second too: the date, the time, its
-/// milliseconds and a random suffix.
-pub(crate) fn sortable_id((y, mo, d, h, mi, s): (i32, i32, i32, i32, i32, i32)) -> String {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
-    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{ms:03}{}", env::random_hex(2))
+/// An id that sorts in time order, two in the same second too, and when the clock goes
+/// back an hour as daylight saving time ends: the date and time in UTC, its milliseconds
+/// and a random suffix. Receipts and approvals show the local time apart ("time").
+pub(crate) fn sortable_id() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let (y, mo, d) = civil_from_days(secs.div_euclid(86400));
+    let rem = secs.rem_euclid(86400);
+    format!("{y:04}{mo:02}{d:02}-{:02}{:02}{:02}-{:03}{}", rem / 3600, rem % 3600 / 60, rem % 60, now.subsec_millis(), env::random_hex(2))
+}
+
+/// The Gregorian date of a day counted from 1970-01-01 (crate::audit::days_from_civil's inverse).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The project's links (files::links), each with where it points and, for one to a file,
+/// that file's size and time: what an approval holds them to.
+pub(crate) fn links_record(root: &Path) -> Value {
+    let links = files::links(root);
+    let meta: Vec<Option<(u64, u128)>> = links.iter().map(|(p, _)| file_meta(&root.join(p))).collect();
+    obj(vec![
+        ("path", Value::Arr(links.iter().map(|(p, _)| Value::from(p.as_str())).collect())),
+        ("target", Value::Arr(links.iter().map(|(_, t)| Value::from(t.as_str())).collect())),
+        ("size", Value::Arr(meta.iter().map(|m| m.map(|(s, _)| Value::from(s as f64)).unwrap_or(Value::Null)).collect())),
+        ("mtime", Value::Arr(meta.iter().map(|m| m.map(|(_, t)| Value::from(t.to_string())).unwrap_or(Value::Null)).collect())),
+    ])
+}
+
+/// A file's size and time, through a link; None for anything else (a folder, nothing).
+pub(crate) fn file_meta(path: &Path) -> Option<(u64, u128)> {
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()))
 }
 
 fn round(x: f64) -> f64 {
@@ -1014,6 +1050,18 @@ mod tests {
         assert!(asks("rm(list = ls())", "r").is_empty());
         assert_eq!(asks("download.file('https://x.org/a.csv', 'a.csv')", "r"), ["network"]);
         assert_eq!(asks("unlink(f)", "r"), ["deletes"]);
+    }
+
+    /// Ids sort in UTC: the date from the days since 1970 is the calendar's.
+    #[test]
+    fn ids_are_utc_and_dates_round_trip() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        for (y, m, d) in [(2000, 2, 29), (2026, 4, 5), (2026, 12, 31), (1999, 1, 1)] {
+            assert_eq!(civil_from_days(crate::audit::days_from_civil(y, m, d)), (y, m, d));
+        }
+        let id = sortable_id();
+        assert_eq!(id.len(), "20261209-153000-123abcd".len(), "{id}");
+        assert!(id.as_bytes()[8] == b'-' && id.as_bytes()[15] == b'-', "{id}");
     }
 
     /// verify.R records stopifnot with corral.R's own wrapper, letter for letter.
