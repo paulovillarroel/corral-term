@@ -62,6 +62,9 @@ struct Opts {
     /// in the balanced profile).
     asked: bool,
     why: Vec<String>,
+    /// What the agent says the request does and why (--why): the first line of the approval
+    /// popup, as the agent's words, and kept in the audit log. Its claim, not Corral's.
+    purpose: Option<String>,
     /// The console session it ran in, and when that session started (an id can come back
     /// with a new console), for `corral audit --summary`.
     session: Option<String>,
@@ -69,14 +72,15 @@ struct Opts {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral eval [--lang r|python|sql] [--file FILE] [--timeout S] [--wait-idle S] [--max-chars N] [--check] [--replace] [CODE…]",
-       "uso: corral eval [--lang r|python|sql] [--file ARCHIVO] [--timeout S] [--wait-idle S] [--max-chars N] [--check] [--replace] [CÓDIGO…]")
+    tr("usage: corral eval [--lang r|python|sql] [--file FILE] [--why TEXT] [--timeout S] [--wait-idle S] [--max-chars N] [--check] [--replace] [CODE…]",
+       "uso: corral eval [--lang r|python|sql] [--file ARCHIVO] [--why TEXTO] [--timeout S] [--wait-idle S] [--max-chars N] [--check] [--replace] [CÓDIGO…]")
 }
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(),
-                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), session: None, session_started: None };
+                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), purpose: None, session: None,
+                       session_started: None };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -94,6 +98,7 @@ fn parse(args: &[String]) -> Opts {
             "--" => rest = true,
             "--lang" => o.lang = value("--lang"),
             "--file" => o.file = Some(value("--file")),
+            "--why" => o.purpose = purpose_line(&value("--why")),
             "--timeout" => o.timeout = value("--timeout").parse().unwrap_or(300.0),
             "--wait-idle" => o.wait_idle = value("--wait-idle").parse().unwrap_or(20.0),
             "--max-chars" => o.max_chars = value("--max-chars").parse().unwrap_or(20000),
@@ -116,6 +121,19 @@ fn parse(args: &[String]) -> Opts {
     }
     o
 }
+
+/// The agent's --why as the popup shows it: one line, at most PURPOSE_CHARS characters.
+fn purpose_line(text: &str) -> Option<String> {
+    let line = crate::audit::one_line(text);
+    let line = line.trim();
+    let mut out: String = line.chars().take(PURPOSE_CHARS).collect();
+    if line.chars().count() > PURPOSE_CHARS {
+        out.push('…');
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+const PURPOSE_CHARS: usize = 200;
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
@@ -266,6 +284,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if !o.why.is_empty() {
         e.set("why", list(&o.why));
+    }
+    if let Some(p) = &o.purpose {
+        e.set("purpose", p.as_str().into());
     }
     if let Some(sid) = &o.session {
         e.set("session", sid.as_str().into());
@@ -465,9 +486,13 @@ fn approval_from(answer: &str, offered: bool) -> Approval {
 }
 
 /// Ask before the code runs. `offer`: the kinds of risk the popup's `a` would allow for
-/// the rest of the session (empty: no `a`).
-fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[&str]) -> Result<Approval, String> {
+/// the rest of the session (empty: no `a`); `purpose`: what the agent says it does.
+fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[&str],
+           purpose: Option<&str>) -> Result<Approval, String> {
     let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
+    if let Some(p) = purpose {
+        request.set("purpose", p.into());
+    }
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
@@ -711,7 +736,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if access == "ask" || !why.is_empty() {
         o.asked = true;
         o.why = why.clone();
-        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer) {
+        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer, o.purpose.as_deref()) {
             Ok(Approval::Run) => {}
             Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer, o.session_started) {
                 // The request runs either way (the user said yes); only a saved grant is recorded.
@@ -1432,7 +1457,7 @@ by coercion", "", "{long}"],
     }
 
     use super::{access_from, agent_notes, approval_from, data_changes, file_facts, json, prints_something, runtime_facts, split_answer, sql_audit,
-                sql_lines, sql_results, waiting_notice, Approval, PathBuf, Value, NOTE_MAX};
+                sql_lines, sql_results, waiting_notice, parse, purpose_line, Approval, PathBuf, Value, NOTE_MAX, PURPOSE_CHARS};
 
     #[test]
     fn asks_unless_told_otherwise() {
@@ -1462,6 +1487,19 @@ by coercion", "", "{long}"],
         assert!(waiting_notice("setting", None, None).1.contains(&p("rules", "reglas")));
         assert!(waiting_notice("approve", Some("r"), Some("release")).1.contains(&p("approve a verified script", "aprobar que salgan")));
         assert!(waiting_notice("approve", Some("r"), Some("verify")).1.contains(&p("rerun a script", "volver a correr")));
+    }
+
+    /// The agent's --why is one line, clipped, and nothing when it says nothing.
+    #[test]
+    fn the_agent_s_why_is_one_clipped_line() {
+        assert_eq!(purpose_line("  Builds the panel\nfrom the DB  ").as_deref(), Some("Builds the panel from the DB"));
+        assert_eq!(purpose_line(" \n "), None);
+        let long = purpose_line(&"x".repeat(500)).unwrap();
+        assert_eq!(long.chars().count(), PURPOSE_CHARS + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(purpose_line("a\x1b[2Jb").as_deref(), Some("a␛[2Jb"));
+        let o = parse(&["--why".into(), "Fits the model".into(), "lm(y ~ x)".into()]);
+        assert_eq!((o.purpose.as_deref(), o.code), (Some("Fits the model"), vec!["lm(y ~ x)".to_string()]));
     }
 
     #[test]

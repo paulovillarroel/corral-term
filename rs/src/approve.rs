@@ -224,6 +224,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // Written out like the code: a reason can quote the code (a variable's name), and a
     // control character in it must not move or hide anything on the popup.
     let why = (!why.is_empty()).then(|| visible(&trf!("Asks because it {}", "Pregunta porque {}", why.join("; ")), false).0);
+    // What the agent says the code does and why (corral eval --why): its words, labeled as
+    // such, above Corral's own reason; shown as text, as the code is.
+    let purpose = r.get("purpose").str().map(str::trim).filter(|p| !p.is_empty())
+        .map(|p| visible(&trf!("The agent says: {p}", "Según el agente: {p}"), false).0);
     // What `a` would allow for the rest of the session, when the request offers it.
     let allow = r.get("allow").str().filter(|_| !(reviewing || changing)).map(String::from);
     let plots = r.get("plots").num().unwrap_or(0.0) as usize;
@@ -280,6 +284,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
     // the hidden-character warning too, the code starts that many rows lower.
     const WHY_ROWS: usize = 4;
+    // The agent's words take up to two rows, above the reasons.
+    const PURPOSE_ROWS: usize = 2;
     loop {
         let (cols, rows) = scr.size();
         let w = cols.saturating_sub(4);
@@ -290,7 +296,14 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                 *last = clip(&format!("{last} …"), w);
             }
         }
-        let extra = (why_rows.len() + usize::from(hidden)).max(1) - 1;
+        let mut purpose_rows = purpose.as_ref().map(|t| wrap(t, w.max(1))).unwrap_or_default();
+        if purpose_rows.len() > PURPOSE_ROWS {
+            purpose_rows.truncate(PURPOSE_ROWS);
+            if let Some(last) = purpose_rows.last_mut() {
+                *last = clip(&format!("{last} …"), w);
+            }
+        }
+        let extra = purpose_rows.len() + (why_rows.len() + usize::from(hidden)).max(1) - 1;
         let area = rows.saturating_sub(7 + extra).max(1);
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
         if rows_for.0 != text_w {
@@ -352,6 +365,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             f += &format!("\x1b[2;3H{}{BOLD}{}{RESET}", c.accent, clip(title, w));
             f += &format!("\x1b[3;3H{}{}{RESET}", c.muted, clip(&sub, w));
             let mut line = 4;
+            for row in &purpose_rows {
+                f += &format!("\x1b[{line};3H{}{}{RESET}", c.text, clip(row, w));
+                line += 1;
+            }
             for row in &why_rows {
                 f += &format!("\x1b[{line};3H{}{BOLD}{}{RESET}", c.accent, clip(row, w));
                 line += 1;
