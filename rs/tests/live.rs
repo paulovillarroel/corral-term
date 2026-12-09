@@ -4235,7 +4235,7 @@ JSON
     let out = review();
     let text = said(&out);
     assert_eq!(out.status.code(), Some(1), "concerns: {text}");
-    assert!(text.contains("1 concern(s)") && text.contains("✗ wrong: subset(age > 18) (line 2)"), "{text}");
+    assert!(text.contains(": 1 problem(s).") && text.contains("✗ wrong: subset(age > 18) (line 2)"), "{text}");
     assert!(text.contains("Its check, run by Corral from scratch: failed: min(adults$age) == 18 is not TRUE"), "{text}");
     assert!(text.contains("skipped: not run: it deletes files: unlink") && text.contains("held"), "{text}");
     assert!(live.dir.join("proj/data/raw.csv").is_file());
