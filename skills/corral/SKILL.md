@@ -60,6 +60,8 @@ SELECT region, count(*) AS orders, sum(amount) AS total FROM sales GROUP BY regi
 EOF
 ```
 
+After the first rows you get a line for each result: `[corral] by_region: 4 rows × 3 columns (region VARCHAR, orders DOUBLE, total DOUBLE); fingerprint 31b648910ca45c9c`. The types are the session's, the ones your next query sees. The fingerprint covers every row and doesn't depend on their order: when you report numbers from a query, give its fingerprint, so a check can run the same query and compare. The user's console doesn't show this line.
+
 You get the code echoed (`> ` in R, `>>> ` in Python) followed by what was printed. In R every top-level value prints, messages included, and warnings come after the output as `[corral] warning: ...`. In Python, as in IPython, only the last expression's value prints; use `print()` for the rest.
 
 Exit codes:
