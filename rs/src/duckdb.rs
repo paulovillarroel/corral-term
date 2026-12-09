@@ -39,14 +39,16 @@ impl Session {
     fn start() -> Result<Session, String> {
         let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
         let errors = writer.try_clone().map_err(|e| e.to_string())?;
-        // AI_AGENT is left out: DuckDB 2 changes how it answers when that is set
-        // and stdout isn't a terminal, and Corral reads plain JSON whoever started it.
+        // DuckDB 2 answers in its agent mode when an agent's variable is set (AI_AGENT,
+        // CLAUDECODE, …) and stdout isn't a terminal, and Corral reads plain JSON whoever
+        // started it: DUCKDB_AGENT_MODE=0 turns that mode off, whichever agent it was (an
+        // older DuckDB ignores it, and rejects 2.0's -no-agent).
         // -init /dev/null skips your ~/.duckdbrc: DuckDB says it loads it on stderr, before
         // the first answer, which then isn't JSON, and its settings (.timer, .mode) change
         // what DuckDB prints. Not -no-init: DuckDB 1.4 and 1.5.0 refuse it and exit, and the
         // one on the PATH may be one of those. Corral's own DuckDB, the version it was tested
         // with, else the one on the PATH (env::tool).
-        let mut child = Command::new(env::tool("duckdb")).args(["-json", "-init", "/dev/null"]).env_remove("AI_AGENT")
+        let mut child = Command::new(env::tool("duckdb")).args(["-json", "-init", "/dev/null"]).env("DUCKDB_AGENT_MODE", "0")
             .stdin(Stdio::piped()).stdout(writer).stderr(errors)
             .spawn().map_err(|_| tr("DuckDB isn't installed: corral install brings it", "DuckDB no está instalado: corral install lo trae").to_string())?;
         let input = child.stdin.take().ok_or(tr("DuckDB failed", "DuckDB falló"))?;
