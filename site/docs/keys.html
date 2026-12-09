@@ -165,7 +165,8 @@
     <tr><td><kbd>Ctrl</kbd>+<kbd>Q</kbd></td><td></td><td>Close the editor (the drafts are discarded)</td></tr>
     <tr><td>palette</td><td></td><td>Quarto: preview the document in the editor, in the browser, updated each time you save; and Quarto: stop the preview (<a href="quarto.html#preview">Quarto's preview</a>)</td></tr>
     <tr><td>palette</td><td></td><td>Quarto: render the document in the editor, the finished file in its formats (<a href="quarto.html#render">Rendering</a>)</td></tr>
-    <tr><td>palette</td><td></td><td>Verify: rerun the script in the editor from scratch, in a copy of the project, and compare its files; a run that can be approved offers it at the end (<a href="commands.html#corral-verify">corral verify</a>)</td></tr>
+    <tr><td>palette</td><td></td><td>Verify: rerun the script in the editor from scratch, in a copy of the project, and compare its files; a run that can be approved offers, at the end, a second agent's review (<kbd>r</kbd>) and your approval (<kbd>a</kbd>) (<a href="commands.html#corral-verify">corral verify</a>)</td></tr>
+    <tr><td>palette</td><td></td><td>Review: a second agent, with clean context, reviews the decisions in the script in the editor, as last verified; when the run can be approved, it offers your approval at the end (<a href="commands.html#corral-review">corral review</a>)</td></tr>
     <tr><td>palette</td><td></td><td>Approvals: what you approved to go out, and whether each still holds (<a href="commands.html#corral-approve">corral approve</a>)</td></tr>
     <tr><td>palette</td><td></td><td>HTML: open the file in the editor in the browser; for a <code>.qmd</code> or <code>.Rmd</code>, its rendered HTML (<a href="commands.html#corral-open">corral open</a>)</td></tr>
     <tr><td>palette</td><td></td><td>Git: lazygit, in the folder of the pane you are in, once you install it (<a href="editor.html#lazygit">lazygit</a>)</td></tr>
@@ -298,6 +299,8 @@
     <tr><td>Requests: ask again before <i>overwriting files</i> (allowed for this session)</td><td><code>corral profile --forget</code>; only while the console in view allows something for the rest of its session (<a href="profiles.html#allow-session">allow it for the rest of the session</a>)</td></tr>
     <tr><td>Approvals: a notice when one waits (on your desktop too)</td><td><code>corral config approval_notice on</code>, the default (<a href="profiles.html#notice">when a request waits</a>)</td></tr>
     <tr><td>Approvals: no notice, only the popup</td><td><code>corral config approval_notice off</code></td></tr>
+    <tr><td>Approvals: a second agent reviews a script before an agent asks you to approve it</td><td><code>corral config approval_review on</code>, the default (<a href="commands.html#corral-review">corral review</a>)</td></tr>
+    <tr><td>Approvals: no review before an agent asks, only when you ask for one</td><td><code>corral config approval_review off</code></td></tr>
     <tr><td>Audit: keep the log 30 days</td><td><code>corral config audit_days 30</code></td></tr>
     <tr><td>Audit: keep the log 90 days (the default)</td><td><code>corral config audit_days 90</code></td></tr>
     <tr><td>Audit: keep the log a year</td><td><code>corral config audit_days 365</code></td></tr>
