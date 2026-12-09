@@ -51,6 +51,17 @@ fn usage() -> &'static str {
        "uso: corral review [SCRIPT] [--root CARPETA] [--json]")
 }
 
+/// A sensitive project makes no connections, and a review sends the script to a model: the
+/// project's folder or the script's own, whichever is stricter.
+fn local_only(script: &Path, root: &Path) -> bool {
+    crate::profile::local_only(Some(root)) || crate::profile::local_only(Some(script))
+}
+
+fn sensitive_refusal() -> String {
+    tr("this project is sensitive: Corral makes no connections for it, and a review sends the script to a model; it didn't run",
+       "este proyecto es sensible: Corral no hace conexiones para él, y una revisión envía el script a un modelo; no corrió").into()
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", usage());
@@ -82,9 +93,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let root = crate::verify::project_root(&script, root.as_deref())?;
     let rel = crate::verify::shown_path(&script, &root);
     // A sensitive project makes no connections; a review would send its script out.
-    if crate::profile::local_only(Some(&root)) {
-        return Err(tr("this project is sensitive: Corral makes no connections for it, and a review sends the script to a model; it didn't run",
-                      "este proyecto es sensible: Corral no hace conexiones para él, y una revisión envía el script a un modelo; no corrió").into());
+    if local_only(&script, &root) {
+        return Err(sensitive_refusal());
     }
     let receipt = reviewable(&script, &root, &rel)?;
     // From the palette there is no terminal to print to: a popup has one.
@@ -111,11 +121,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// `corral _review`, in the popup the palette opens: the review of CORRAL_REVIEW_FILE as
 /// last verified, then, when it can be approved, your decision.
 pub fn popup(_args: &[String]) -> Result<(), String> {
+    if crate::theme::agent_caller() {
+        return Err(tr("corral _review is the palette's popup; a review is the user's to start",
+                      "corral _review es la ventana de la paleta; una revisión la inicia el usuario").into());
+    }
     let var = |k: &str| std::env::var(k).map_err(|_| trf!("{k} is missing", "falta {k}"));
     let script = PathBuf::from(var("CORRAL_REVIEW_FILE")?);
     let root = PathBuf::from(var("CORRAL_REVIEW_ROOT")?);
     let lang = crate::verify::lang_of(&script).unwrap_or("r");
-    let wait = match reviewable(&script, &root, &crate::verify::shown_path(&script, &root)) {
+    // As corral review checks it, before anything is read: the popup's variables can name any project.
+    let checked = if local_only(&script, &root) { Err(sensitive_refusal()) } else { Ok(()) };
+    let wait = match checked.and_then(|_| reviewable(&script, &root, &crate::verify::shown_path(&script, &root))) {
         Ok(receipt) => {
             let review = run_and_show(&script, &root, lang, &receipt);
             decide(&script, &root, lang, &receipt, Some(review))
@@ -153,7 +169,7 @@ pub(crate) fn decide(script: &Path, root: &Path, lang: &str, receipt: &Value, mu
         if crate::approved::approvable(receipt, root, true).is_err() {
             return true;
         }
-        let offer = review.is_none() && !crate::profile::local_only(Some(root));
+        let offer = review.is_none() && !local_only(script, root);
         println!("\n{}", if offer {
             tr("Type a and Enter to approve it to go out, or r and Enter for a second agent to review it first; Enter alone closes this window.",
                "Escribe a y Enter para aprobarlo para que salga, o r y Enter para que antes lo revise un segundo agente; Enter solo cierra esta ventana.")
@@ -217,19 +233,21 @@ pub(crate) fn before_approvals() -> bool {
 
 /// When an agent asks you to approve a script, a second agent reviews it first, so the
 /// popup carries its verdict: the agent waits for it, you don't. A verification already
-/// reviewed isn't reviewed again: asking twice costs nothing more. The agent gets what it
-/// found as its rules allow now: with restricted output, no message from a check.
+/// reviewed isn't reviewed again: asking twice costs nothing more, unless it was made under
+/// rules that gave agents full output and now they don't: its text can then hold what a
+/// check or a warning said, so a new one is made under the rules of now. The agent gets
+/// what it found as its rules allow now: with restricted output, no message from a check.
 pub(crate) fn before_approval(script: &Path, root: &Path, receipt: &Value) -> Before {
     if !before_approvals() {
         return Before::Off;
     }
-    if crate::profile::local_only(Some(root)) {
+    if local_only(script, root) {
         return Before::NotRun(tr("the project is sensitive, and Corral makes no connections for it",
                                  "el proyecto es sensible, y Corral no hace conexiones para él").into());
     }
-    let rules = crate::profile::folder_rules(root);
+    let rules = crate::profile::script_rules(script, root);
     let kept = rules.sensitive || rules.output != "full";
-    let review = match last_of(receipt) {
+    let review = match last_of(receipt).filter(|r| !kept || r.get("restricted") == &Value::Bool(true)) {
         Some(r) => {
             println!("{}", tr("[corral] a second agent reviewed this verification already; the user sees that review where they decide:",
                               "[corral] un segundo agente ya revisó esta verificación; el usuario ve esa revisión donde decide:"));
@@ -315,7 +333,7 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     let id = crate::verify::sortable_id();
     let (y, mo, d, h, mi, s) = now;
     let file = dir.join(format!("review-{id}.json"));
-    let rules = crate::profile::folder_rules(root);
+    let rules = crate::profile::script_rules(script, root);
     let restricted = rules.sensitive || rules.output != "full";
     let started = Instant::now();
 
@@ -679,10 +697,12 @@ fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
             c
         }
     };
-    // Nothing tells it Corral is open, so no hook of Corral's adds to its context.
+    // Nothing tells it Corral is open, so no hook of Corral's adds to its context; nor that
+    // it runs under Claude Code, which an agent's request to approve does and which Claude
+    // Code refuses to start inside.
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
-        if (k.starts_with("CORRAL_") && k != "CORRAL_REVIEWER") || k.starts_with("HERDR_") {
+        if (k.starts_with("CORRAL_") && k != "CORRAL_REVIEWER") || k.starts_with("HERDR_") || k == "CLAUDECODE" {
             cmd.env_remove(k.as_ref());
         }
     }
@@ -691,11 +711,16 @@ fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
     let out = std::fs::File::create(&out_file).map_err(|e| e.to_string())?;
     let err = std::fs::File::create(&err_file).map_err(|e| e.to_string())?;
     cmd.current_dir(dir).stdin(Stdio::piped()).stdout(out).stderr(err);
-    let mut child = cmd.spawn().map_err(|e| trf!("the reviewer didn't start: {e}", "el revisor no partió: {e}"))?;
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(brief.as_bytes());
-    }
     let start = Instant::now();
+    let mut child = cmd.spawn().map_err(|e| trf!("the reviewer didn't start: {e}", "el revisor no partió: {e}"))?;
+    // Written apart, so a reviewer that doesn't read its input is still stopped at the
+    // time limit; killed, its input closes and the writing ends.
+    if let Some(mut input) = child.stdin.take() {
+        let brief = brief.to_string();
+        std::thread::spawn(move || {
+            let _ = input.write_all(brief.as_bytes());
+        });
+    }
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
