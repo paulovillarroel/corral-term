@@ -126,20 +126,10 @@ pub fn popup(_args: &[String]) -> Result<(), String> {
     for line in report(&receipt, false, None) {
         println!("{line}");
     }
-    // A run that can be approved is approved here, with a key: the decision is yours.
-    if crate::approved::approvable(&receipt, &root, true).is_ok() {
-        println!("\n{}", tr("Type a and Enter to approve it to go out; Enter alone closes this window.",
-                            "Escribe a y Enter para aprobarlo para que salga; Enter solo cierra esta ventana."));
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        if !line.trim().eq_ignore_ascii_case("a") {
-            return Ok(());
-        }
-        match crate::approved::record(&receipt, &root, "you", None) {
-            Ok(_) => println!("{}", tr("Approved: it holds while the script and the project's files stay as they are now (corral approve --status).",
-                                       "Aprobado: vale mientras el script y los archivos del proyecto sigan como están ahora (corral approve --status).")),
-            Err(e) => println!("{e}"),
-        }
+    // A run that can be approved is approved here, with a key, after a second agent's
+    // review if you want one: the decision is yours.
+    if !crate::review::decide(&script, &root, lang, &receipt, None) {
+        return Ok(());
     }
     println!("\n{}", tr("Enter closes this window.", "Enter cierra esta ventana."));
     let mut line = String::new();

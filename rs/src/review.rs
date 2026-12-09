@@ -21,6 +21,11 @@
 //! The review is kept in state_dir/verify/review-<id>.json (with the brief it was given,
 //! for as long as the audit log keeps its entries), and goes in the audit log. It is
 //! evidence for your decision, not a decision: you still approve (crate::approved).
+//!
+//! It runs when you ask (`corral review`, the palette, or r at the end of a verification
+//! in the palette) and, unless `approval_review` is off, when an agent asks you to approve
+//! a script: the agent waits for it, and its verdict comes in the popup where you decide.
+//! An agent can't start one on its own: a review spends your account's tokens.
 
 use crate::env;
 use crate::i18n::tr;
@@ -51,11 +56,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         println!("{}", usage());
         return Ok(());
     }
-    let (mut given, mut root, mut json) = (Vec::new(), None::<PathBuf>, false);
+    let (mut given, mut root, mut json, mut popup) = (Vec::new(), None::<PathBuf>, false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--json" => json = true,
+            "--popup" => popup = true,
             "--root" => root = Some(PathBuf::from(rest.next().ok_or(usage())?)),
             o if o.starts_with("--") => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
             f => given.push(f.to_string()),
@@ -81,18 +87,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
                       "este proyecto es sensible: Corral no hace conexiones para él, y una revisión envía el script a un modelo; no corrió").into());
     }
     let receipt = reviewable(&script, &root, &rel)?;
-    if !json {
-        println!("{}\n", trf!("A second agent, which never saw the conversation that made it, reviews {rel}…",
-                              "Un segundo agente, que nunca vio la conversación que lo hizo, revisa {rel}…"));
+    // From the palette there is no terminal to print to: a popup has one.
+    if popup && env::in_herdr() {
+        let (s, r) = (script.display().to_string(), root.display().to_string());
+        return crate::vars::open_popup("review-script", &[("CORRAL_REVIEW_FILE", &s), ("CORRAL_REVIEW_ROOT", &r)]);
     }
-    let review = review(&script, &root, lang, &receipt, "you");
-    if json {
+    let review = if json {
+        let review = review(&script, &root, lang, &receipt, "you");
         println!("{}", review.to_json_pretty(2));
+        review
     } else {
-        for line in report(&review) {
-            println!("{line}");
-        }
-    }
+        run_and_show(&script, &root, lang, &receipt)
+    };
     match review.get("outcome").str() {
         Some("no concerns") => Ok(()),
         Some("concerns") => std::process::exit(1),
@@ -102,6 +108,168 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// The script's last receipt, when it can be reviewed: it ran to its end (verified, or
 /// its files differ from the project's) and the script is the one it ran.
+/// `corral _review`, in the popup the palette opens: the review of CORRAL_REVIEW_FILE as
+/// last verified, then, when it can be approved, your decision.
+pub fn popup(_args: &[String]) -> Result<(), String> {
+    let var = |k: &str| std::env::var(k).map_err(|_| trf!("{k} is missing", "falta {k}"));
+    let script = PathBuf::from(var("CORRAL_REVIEW_FILE")?);
+    let root = PathBuf::from(var("CORRAL_REVIEW_ROOT")?);
+    let lang = crate::verify::lang_of(&script).unwrap_or("r");
+    let wait = match reviewable(&script, &root, &crate::verify::shown_path(&script, &root)) {
+        Ok(receipt) => {
+            let review = run_and_show(&script, &root, lang, &receipt);
+            decide(&script, &root, lang, &receipt, Some(review))
+        }
+        Err(e) => {
+            println!("{e}");
+            true
+        }
+    };
+    if wait {
+        println!("\n{}", tr("Enter closes this window.", "Enter cierra esta ventana."));
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    Ok(())
+}
+
+/// A review you started, as it goes: what runs, then what it found.
+fn run_and_show(script: &Path, root: &Path, lang: &str, receipt: &Value) -> Value {
+    let rel = receipt.get("script").str().unwrap_or("");
+    println!("{}\n", trf!("A second agent, which never saw the conversation that made it, reviews {rel}…",
+                          "Un segundo agente, que nunca vio la conversación que lo hizo, revisa {rel}…"));
+    let review = review(script, root, lang, receipt, "you");
+    for line in report(&review) {
+        println!("{line}");
+    }
+    review
+}
+
+/// In a popup, a run that can be approved: a and Enter approves it, r and Enter has a
+/// second agent review it first (when none has yet), Enter alone closes. The approval
+/// names the review. False when Enter alone closed it; true when there is still a window
+/// to close.
+pub(crate) fn decide(script: &Path, root: &Path, lang: &str, receipt: &Value, mut review: Option<Value>) -> bool {
+    loop {
+        if crate::approved::approvable(receipt, root, true).is_err() {
+            return true;
+        }
+        let offer = review.is_none() && !crate::profile::local_only(Some(root));
+        println!("\n{}", if offer {
+            tr("Type a and Enter to approve it to go out, or r and Enter for a second agent to review it first; Enter alone closes this window.",
+               "Escribe a y Enter para aprobarlo para que salga, o r y Enter para que antes lo revise un segundo agente; Enter solo cierra esta ventana.")
+        } else {
+            tr("Type a and Enter to approve it to go out; Enter alone closes this window.",
+               "Escribe a y Enter para aprobarlo para que salga; Enter solo cierra esta ventana.")
+        });
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        match line.trim().to_lowercase().as_str() {
+            "a" => {
+                match crate::approved::record(receipt, root, "you", None, review.as_ref()) {
+                    Ok(_) => println!("{}", tr("Approved: it holds while the script and the project's files stay as they are now (corral approve --status).",
+                                               "Aprobado: vale mientras el script y los archivos del proyecto sigan como están ahora (corral approve --status).")),
+                    Err(e) => println!("{e}"),
+                }
+                return true;
+            }
+            "r" if offer => {
+                println!();
+                review = Some(run_and_show(script, root, lang, receipt));
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// What a review adds to an agent's request to approve a script (crate::approved).
+pub(crate) enum Before {
+    /// `approval_review` is off: no review, and nothing said.
+    Off,
+    /// Why none ran.
+    NotRun(String),
+    /// The review, whatever came of it.
+    Ran(Value),
+}
+
+impl Before {
+    /// Its lines in the popup where you decide.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        match self {
+            Before::Off => Vec::new(),
+            Before::NotRun(why) => vec![trf!("Not reviewed by a second agent: {why}.", "Sin revisión de un segundo agente: {why}.")],
+            Before::Ran(r) => report(r),
+        }
+    }
+
+    pub(crate) fn review(&self) -> Option<&Value> {
+        match self {
+            Before::Ran(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a second agent reviews a script before an agent's request to approve it
+/// reaches you (`corral config approval_review`, on by default).
+pub(crate) fn before_approvals() -> bool {
+    env::config().get("approval_review").str() != Some("off")
+}
+
+/// When an agent asks you to approve a script, a second agent reviews it first, so the
+/// popup carries its verdict: the agent waits for it, you don't. A verification already
+/// reviewed isn't reviewed again: asking twice costs nothing more. The agent gets what it
+/// found as its rules allow now: with restricted output, no message from a check.
+pub(crate) fn before_approval(script: &Path, root: &Path, receipt: &Value) -> Before {
+    if !before_approvals() {
+        return Before::Off;
+    }
+    if crate::profile::local_only(Some(root)) {
+        return Before::NotRun(tr("the project is sensitive, and Corral makes no connections for it",
+                                 "el proyecto es sensible, y Corral no hace conexiones para él").into());
+    }
+    let rules = crate::profile::folder_rules(root);
+    let kept = rules.sensitive || rules.output != "full";
+    let review = match last_of(receipt) {
+        Some(r) => {
+            println!("{}", tr("[corral] a second agent reviewed this verification already; the user sees that review where they decide:",
+                              "[corral] un segundo agente ya revisó esta verificación; el usuario ve esa revisión donde decide:"));
+            r
+        }
+        None => {
+            println!("{}", tr("[corral] a second agent, with clean context, reviews it before the user is asked (about half a minute)…",
+                              "[corral] un segundo agente, con contexto limpio, lo revisa antes de preguntarle al usuario (cerca de medio minuto)…"));
+            let lang = receipt.get("lang").str().or_else(|| crate::verify::lang_of(script)).unwrap_or("r");
+            review(script, root, lang, receipt, "agent")
+        }
+    };
+    for line in report_for(&review, true, kept) {
+        println!("[corral] {line}");
+    }
+    Before::Ran(review)
+}
+
+/// The latest review of a receipt that came to a verdict, if any: an approval you make
+/// yourself names it.
+pub(crate) fn last_of(receipt: &Value) -> Option<Value> {
+    let id = receipt.get("id").str()?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(crate::verify::verify_dir()).ok()?.flatten().map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("review-") && n.ends_with(".json") && !n.ends_with("-run.json")))
+        .collect();
+    files.sort();
+    files.into_iter().rev().map(|p| env::read_json(&p))
+        .find(|r| r.get("receipt").str() == Some(id) && r.get("outcome").str() != Some("couldn't review"))
+}
+
+/// What a review found, counted: problems (wrong) weigh more than doubts.
+pub(crate) fn found(problems: usize, doubts: usize) -> String {
+    match (problems, doubts) {
+        (0, 0) => tr("no concerns", "sin reparos").to_string(),
+        (0, d) => trf!("{d} doubt(s)", "{d} duda(s)"),
+        (p, 0) => trf!("{p} problem(s)", "{p} problema(s)"),
+        (p, d) => trf!("{p} problem(s) and {d} doubt(s)", "{p} problema(s) y {d} duda(s)"),
+    }
+}
+
 pub(crate) fn reviewable(script: &Path, root: &Path, rel: &str) -> Result<Value, String> {
     let receipt = crate::approved::last_receipt(root, rel).ok_or_else(|| trf!(
         "{rel} hasn't been verified: run corral verify first, so the review is of a script that runs from scratch",
@@ -598,6 +766,12 @@ fn audit(r: &Value) {
 
 /// What a review says, line by line, for you.
 pub(crate) fn report(r: &Value) -> Vec<String> {
+    report_for(r, false, false)
+}
+
+/// report, for the agent that asked to approve the script (`agent`): its last line points
+/// to the popup, and with `kept` (its rules don't give it full output) no check's message.
+fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
     let name = r.get("script").str().unwrap_or("");
     let mut out = Vec::new();
     let model = r.get("reviewer").get("model").str().map(|m| format!(" ({m})")).unwrap_or_default();
@@ -609,12 +783,7 @@ pub(crate) fn report(r: &Value) -> Vec<String> {
         "no concerns" => out.push(trf!("{name}: reviewed by a second agent{model}, with no concerns.", "{name}: revisado por un segundo agente{model}, sin reparos.")),
         _ => {
             // A problem the record shows weighs more than a doubt about an assumption.
-            let (p, d) = (r.get("problems").num().unwrap_or(0.0) as usize, r.get("doubts").num().unwrap_or(0.0) as usize);
-            let found = match (p, d) {
-                (0, d) => trf!("{d} doubt(s)", "{d} duda(s)"),
-                (p, 0) => trf!("{p} problem(s)", "{p} problema(s)"),
-                (p, d) => trf!("{p} problem(s) and {d} doubt(s)", "{p} problema(s) y {d} duda(s)"),
-            };
+            let found = found(r.get("problems").num().unwrap_or(0.0) as usize, r.get("doubts").num().unwrap_or(0.0) as usize);
             out.push(trf!("{name}: reviewed by a second agent{model}: {found}.", "{name}: revisado por un segundo agente{model}: {found}."));
         }
     }
@@ -631,7 +800,7 @@ pub(crate) fn report(r: &Value) -> Vec<String> {
         out.push(format!("      {}", d.get("why").str().unwrap_or("")));
         let cid = format!("{:02}", i + 1);
         if let Some(c) = checks.iter().find(|c| c.get("id").str() == Some(cid.as_str())) {
-            let why = c.get("why").str().map(|w| format!(": {w}")).unwrap_or_default();
+            let why = c.get("why").str().filter(|_| !kept).map(|w| format!(": {w}")).unwrap_or_default();
             let result = match c.get("result").str().unwrap_or("") {
                 "held" => tr("held", "se cumplió"),
                 "failed" => tr("failed", "falló"),
@@ -645,9 +814,14 @@ pub(crate) fn report(r: &Value) -> Vec<String> {
         out.push(trf!("Summary: {s}", "Resumen: {s}"));
     }
     let cost = r.get("reviewer").get("cost_usd").num().map(|c| trf!(" and cost USD {c:.2}", " y costó USD {c:.2}")).unwrap_or_default();
-    out.push(trf!("It took {} s{cost}. It's evidence for your decision; you still decide. The review: {}",
-                  "Tardó {} s{cost}. Es evidencia para tu decisión; decides tú. La revisión: {}",
-                  r.get("seconds").num().unwrap_or(0.0), r.get("review_file").str().unwrap_or("")));
+    let (secs, file) = (r.get("seconds").num().unwrap_or(0.0), r.get("review_file").str().unwrap_or(""));
+    out.push(if agent {
+        trf!("It took {secs} s{cost}. The user sees it where they decide. The review: {file}",
+             "Tardó {secs} s{cost}. El usuario la ve donde decide. La revisión: {file}")
+    } else {
+        trf!("It took {secs} s{cost}. It's evidence for your decision; you still decide. The review: {file}",
+             "Tardó {secs} s{cost}. Es evidencia para tu decisión; decides tú. La revisión: {file}")
+    });
     out
 }
 

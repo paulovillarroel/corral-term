@@ -199,6 +199,7 @@ fn main() {
         Some("approve") => approved::run(rest),
         Some("review") => review::run(rest),
         Some("_verify") => verify::popup(rest),
+        Some("_review") => review::popup(rest),
         Some("_render") => quarto::render_popup(rest),
         Some("mirador") => plots::cmd_mirador(rest),
         Some("ark") => setup::cmd_ark(rest),
