@@ -891,6 +891,128 @@ mod tests {
     }
 
     #[test]
+    fn inf_and_nan_in_filters() {
+        assert_eq!(sql("x == Inf"), "x == CAST('Infinity' AS DOUBLE)");
+        assert_eq!(sql("x > -Inf & !is.nan(x)"), "x > -CAST('Infinity' AS DOUBLE) AND NOT isnan(x)");
+        assert_eq!(sql("is.finite(mpg) | is.infinite(cyl)"), "isfinite(mpg) OR isinf(cyl)");
+        assert_eq!(sql("x == NaN"), "x == CAST('NaN' AS DOUBLE)");
+        // A column named Inf is that column.
+        let named = ["Inf".to_string(), "x".to_string()];
+        assert_eq!(translate("Inf > 0", &named), "Inf > 0");
+        assert_eq!(equal_condition("x", &Value::Num(f64::INFINITY)), ("x == Inf".into(), "\"x\" = CAST('Infinity' AS DOUBLE)".into()));
+        assert_eq!(equal_condition("x", &Value::Num(f64::NEG_INFINITY)).0, "x == -Inf");
+        assert_eq!(equal_condition("x", &Value::Num(f64::NAN)), ("is.nan(x)".into(), "isnan(\"x\")".into()));
+        assert_eq!(fmt(&Value::Arr(vec![1.5.into(), f64::INFINITY.into(), Value::Null])), "[1.5,\"Inf\",null]");
+    }
+
+    /// The viewer's own queries (bench's path, and the summary) on a file with NA, Inf,
+    /// -Inf and NaN, which the DuckDB CLI writes in -json as bare Infinity, -Infinity and
+    /// NaN; and what Mirador's page gets from the same rows. Needs the duckdb CLI; without
+    /// it, there is nothing to check.
+    #[test]
+    fn a_table_with_inf_and_nan() {
+        if !env::has_tool("duckdb") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("corral-test-nonfinite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.parquet");
+        let path = file.to_str().unwrap();
+        // R's data.frame(dbl = c(1.5, NA, Inf, -Inf, NaN, 1e300)), with the same in a FLOAT
+        // and a text column whose largest value is the text "inf".
+        duck(&format!("COPY (SELECT i, dbl::DOUBLE AS dbl, flt::FLOAT AS flt, s FROM (VALUES \
+                       (1, '1.5', '1.5', 'a'), (2, NULL, NULL, 'inf'), (3, 'inf', 'inf', 'b'), (4, '-inf', '-inf', 'c'), \
+                       (5, 'nan', 'nan', 'd'), (6, '1e300', '2.5', 'e')) t(i, dbl, flt, s)) TO {}", sql_lit(path))).unwrap();
+
+        let mut v = Viewer::open(path, "t").unwrap();
+        assert_eq!((v.all, v.total), (6, 6));
+        let at = |v: &Viewer, name: &str| v.cols.iter().position(|c| c.name == name).unwrap();
+        let shown = |v: &Viewer, name: &str| -> Vec<String> { v.cache.iter().map(|r| fmt(&r[at(v, name)])).collect() };
+        assert_eq!(shown(&v, "dbl"), ["1.5", "NA", "Inf", "-Inf", "NaN", "1.0000e300"]);
+        assert_eq!(shown(&v, "flt"), ["1.5", "NA", "Inf", "-Inf", "NaN", "2.5"]);
+        assert_eq!(shown(&v, "s"), ["a", "inf", "b", "c", "d", "e"]);
+        let row = v.row_view(2, 200, 20);
+        assert!(row.contains("Inf") && !row.contains("inf"), "{row:?}");
+        assert!(v.row_view(4, 200, 20).contains("NaN"));
+
+        // Sorted by DuckDB: NaN above every number, NA last either way.
+        let (dbl, mut order) = (at(&v, "dbl"), Vec::new());
+        for desc in [false, true] {
+            v.sort = Some((dbl, desc));
+            v.fetch(0).unwrap();
+            order.push(shown(&v, "i"));
+        }
+        assert_eq!(order, [["4", "1", "6", "3", "5", "2"], ["5", "3", "6", "1", "4", "2"]]);
+
+        // Filters: `=` on every cell keeps its one row, and the same written by hand.
+        v.sort = None;
+        v.fetch(0).unwrap();
+        let n = |conditions: &[(String, String)], search: &str| count(&format!("SELECT count(*) AS n FROM {}{}", v.src, where_sql(conditions, search, &v.cols))).unwrap();
+        for name in ["dbl", "flt"] {
+            for r in 0..6 {
+                let cond = equal_condition(name, &v.cache[r][at(&v, name)]);
+                assert_eq!(n(std::slice::from_ref(&cond), ""), 1, "{cond:?}");
+            }
+        }
+        for (filter, rows) in [("dbl == Inf", 1), ("dbl == -Inf", 1), ("is.nan(dbl)", 1), ("is.infinite(flt)", 2), ("is.finite(dbl)", 2),
+                               ("dbl < 0", 1), ("!is.na(flt) & !is.finite(flt)", 3), ("s == \"inf\"", 1)] {
+            assert_eq!(n(&[(filter.into(), translate(filter, &v.cols))], ""), rows, "{filter}");
+        }
+        // The search reads DuckDB's text, inf and nan, as the text column's own "inf".
+        assert_eq!((n(&[], "Inf"), n(&[], "NaN")), (3, 1));
+
+        // Mirador's page gets them as R's text, in JSON a browser reads, and its `=` gives
+        // them back as numbers for the DOUBLE and FLOAT columns only.
+        let page = nonfinite_as_text(duck(&format!("SELECT * FROM {}", v.src)).unwrap()).to_json();
+        assert!(page.contains(r#"{"i":3,"dbl":"Inf","flt":"Inf","s":"b"}"#) && page.contains(r#""dbl":"-Inf""#) && page.contains(r#""dbl":"NaN""#), "{page}");
+        let back = crate::json::parse(&page).unwrap();
+        for (r, name, ty) in [(2, "dbl", "DOUBLE"), (3, "flt", "FLOAT"), (4, "dbl", "DOUBLE"), (1, "s", "VARCHAR")] {
+            let cell = text_as_nonfinite(back.arr()[r].get(name), ty);
+            assert_eq!(n(&[equal_condition(name, &cell)], ""), 1, "{name} {cell:?}");
+        }
+        assert_eq!(text_as_nonfinite(&"Inf".into(), "VARCHAR"), Value::from("Inf"));
+
+        // The summary, SUMMARIZE's or floating_summary's on DuckDB 1.5: R's spelling in the
+        // DOUBLE and FLOAT columns, the text column's "inf" as it is.
+        let sum = summarize(&v.src).unwrap();
+        let get = |name: &str, k: &str| sum.arr().iter().find(|r| r.get("column_name").str() == Some(name)).unwrap().get(k).clone();
+        assert_eq!(sum.arr().iter().map(|r| r.get("column_name").str().unwrap()).collect::<Vec<_>>(), ["i", "dbl", "flt", "s"]);
+        for name in ["dbl", "flt"] {
+            for (k, want) in [("min", "-Inf"), ("max", "NaN"), ("avg", "NaN"), ("std", "NaN"), ("null_percentage", "16.67")] {
+                assert_eq!(get(name, k).str(), Some(want), "{name} {k}");
+            }
+            assert_eq!(get(name, "count").num(), Some(6.0));
+        }
+        assert_eq!((get("s", "max").str(), get("i", "avg").str()), (Some("inf"), Some("3.5")));
+        v.summary();
+        assert!(v.status.is_empty() && matches!(v.mode, Mode::Summary(..)), "{}", v.status);
+
+        // floating_summary gives what SUMMARIZE gives, in its order, on a table it can summarize
+        // (the standard deviation only to its last digits).
+        let file = dir.join("clean.parquet");
+        duck(&format!("COPY (SELECT range AS i, range::DOUBLE * 1.37 AS d, (range * 0.5)::FLOAT AS f, CASE WHEN range % 3 > 0 THEN range / 7 END AS dn, \
+                       'x' || range AS s FROM range(1000)) TO {}", sql_lit(file.to_str().unwrap()))).unwrap();
+        let src = table_source(file.to_str().unwrap());
+        let (theirs, ours) = (duck(&format!("SUMMARIZE SELECT * FROM {src}")).unwrap(), floating_summary(&src).unwrap());
+        assert_eq!(theirs.arr().len(), ours.arr().len());
+        for (a, b) in theirs.arr().iter().zip(ours.arr()) {
+            let keys = |r: &Value| match r { Value::Obj(items) => items.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), _ => Vec::new() };
+            assert_eq!(keys(a), SUMMARY);
+            assert_eq!(keys(b), SUMMARY);
+            for k in SUMMARY {
+                let (x, y) = (a.get(k), b.get(k));
+                if k == "std" && x != y {
+                    let num = |v: &Value| v.str().and_then(|s| s.parse::<f64>().ok()).unwrap();
+                    assert!((num(x) - num(y)).abs() <= 1e-12 * num(x), "{} std: {x:?} {y:?}", a.get("column_name").to_json());
+                } else {
+                    assert_eq!(x, y, "{} {k}", a.get("column_name").to_json());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sql_filters_pass_through() {
         assert_eq!(sql("region LIKE 'nor%' AND mpg BETWEEN 10 AND 20"), "region LIKE 'nor%' AND mpg BETWEEN 10 AND 20");
         assert_eq!(sql("x = NULL"), "x IS NULL");
