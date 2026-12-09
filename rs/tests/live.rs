@@ -3931,13 +3931,15 @@ fn a_refusal_tells_the_agent_why() {
     // The popup itself, in a pane of its own so its screen can be read and typed into.
     let request = live.dir.join("request.json");
     let decision = live.dir.join("request.decision");
-    std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full","why":["writes or moves files"],"decision":"{}"}}"#,
+    std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full","why":["writes or moves files"],
+                                         "purpose":"Saves the cleaned table for the report","decision":"{}"}}"#,
                                      decision.display())).unwrap();
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, &format!("CORRAL_REQUEST={} corral _approve", request.display())]);
-    // Its last row fits the pane: the words get shorter when it's narrow.
-    live.wait_screen(&pane, &["n refuse"]);
+    // Its last row fits the pane: the words get shorter when it's narrow. The agent's
+    // words come first, as its own, then why Corral asks.
+    live.wait_screen(&pane, &["n refuse", "The agent says: Saves the cleaned table for the report", "Asks because it writes or moves files"]);
     std::thread::sleep(Duration::from_millis(700)); // past the popup's guard against stray keys
     live.run("herdr", &["pane", "send-text", &pane, "r"]);
     live.wait_screen(&pane, &["Why"]);
@@ -3950,16 +3952,20 @@ fn a_refusal_tells_the_agent_why() {
     let target = live.dir.join("out.csv");
     std::fs::write(&target, "a\n1\n").unwrap();
     let delete = format!("unlink(\"{}\")", target.display());
-    let (code, text) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&[&delete]));
-        live.answer_popup(&[], &format!("refuse\n{why}"));
-        asking.join().unwrap()
+    let (code, text, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--why", "Removes the old export\nbefore the new one", &delete]));
+        let request = live.answer_popup(&[], &format!("refuse\n{why}"));
+        let (code, text) = asking.join().unwrap();
+        (code, text, request)
     });
     assert_eq!(code, 3, "{text}");
+    // The agent's --why reaches the popup as one line, and the audit log keeps it.
+    assert!(request.contains(r#""purpose":"Removes the old export before the new one""#), "{request}");
     assert!(text.contains("They said why") && text.contains(&format!("\"{why}\"")), "{text}");
     assert!(target.exists(), "the refused delete ran");
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     assert!(audit.contains(&format!(r#""note":"{why}""#)), "{audit}");
+    assert!(audit.contains(r#""purpose":"Removes the old export before the new one""#), "{audit}");
 }
 
 /// What an agent's requests changed in the data, request by request: the rows a filter
