@@ -2045,8 +2045,10 @@ fn sql_runs_in_the_session_in_r_and_python() {
 
 /// An agent's SQL result comes with its columns, their types and a fingerprint of its
 /// rows, the same whatever their order, in R and in Python; the audit log keeps the
-/// fingerprint. Your console prints the rows as always, and a restricted output gets
-/// neither the line nor, in the log, the fingerprint.
+/// fingerprint. Your console prints the rows as always; a result named before a statement
+/// that fails gets its line too. In review, a request with SQL results waits for you even
+/// when its code printed nothing, and a restricted output gets neither the line nor, in
+/// the log, the fingerprint.
 #[test]
 #[ignore]
 fn sql_results_come_with_types_and_a_fingerprint() {
@@ -2074,6 +2076,9 @@ fn sql_results_come_with_types_and_a_fingerprint() {
     // Other rows, another fingerprint; corral_sql() in the agent's R code gets the line too.
     let (_, text) = live.eval(&["--lang", "r", "sales$amount[1] <- 11; corral_sql('SELECT region, sum(amount) AS total FROM sales GROUP BY region')"]);
     assert_ne!(fingerprint(&text, "sql_result"), fp, "{text}");
+    let (code, text) = live.eval(&["--lang", "sql", "-- name: kept\nSELECT 1 AS n;\nSELECT * FROM missing_table"]);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("missing_table") && text.contains("[corral] kept: 1 row × 1 column (n INTEGER)"), "{text}");
     // The console printed the rows, and nothing of this.
     let eval_dir = live.session_dir("r").unwrap().join("eval");
     for f in std::fs::read_dir(&eval_dir).unwrap().flatten().map(|d| d.path()).filter(|p| p.extension().is_some_and(|x| x == "out")) {
@@ -2090,6 +2095,23 @@ fn sql_results_come_with_types_and_a_fingerprint() {
     let fp = fingerprint(&text, "by_city");
     let (_, text) = live.eval(&["--lang", "sql", "-- name: by_city\nSELECT city, sum(km) AS km FROM trips GROUP BY city ORDER BY city DESC"]);
     assert_eq!(fingerprint(&text, "by_city"), fp, "{text}");
+    let (code, text) = live.eval(&["--lang", "sql", "-- name: kept\nSELECT 1 AS n;\nSELECT * FROM missing_table"]);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("missing_table") && text.contains("[corral] kept: 1 row × 1 column (n INTEGER)"), "{text}");
+
+    // Review: code that prints nothing still shows you its SQL results first, and a
+    // result you keep gives the agent no fingerprint.
+    live.link_plugin();
+    live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
+    let quiet = "import contextlib, io\nwith contextlib.redirect_stdout(io.StringIO()):\n    corral_sql('SELECT city, sum(km) AS km FROM trips GROUP BY city')";
+    let (code, text) = std::thread::scope(|s| {
+        let asked = s.spawn(|| live.eval(&["--lang", "python", quiet]));
+        let request = live.answer_popup(&[], "keep");
+        assert!(request.contains(&fp), "{request}");
+        asked.join().unwrap()
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains(&fp) && !text.contains("fingerprint"), "{text}");
 
     // Restricted output: the agent gets no line, and the log no fingerprint.
     live.config(r#"{"agents":"on","agent_output":"structure","update_check":"off"}"#);
