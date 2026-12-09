@@ -2375,6 +2375,20 @@ fn rss_mb(pid: i64) -> f64 {
         .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
 }
 
+/// The most resident memory a process has had since `reset_peak`, in MB: the kernel's
+/// high-water mark, which moves only when the process sets a new high, whenever it is
+/// read. A peak it can't read fails here instead of passing as 0 MB.
+fn peak_mb(pid: i64) -> f64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_else(|e| panic!("/proc/{pid}/status: {e}"));
+    status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.split_whitespace().next()?.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("no VmHWM in /proc/{pid}/status")) / 1024.0
+}
+
+/// Start the high-water mark over from what the process holds now.
+fn reset_peak(pid: i64) {
+    std::fs::write(format!("/proc/{pid}/clear_refs"), "5").unwrap_or_else(|e| panic!("reset the peak of {pid}: {e}"));
+}
+
 /// Children of `pid` that ended and nobody collected.
 fn zombies_of(pid: i64) -> usize {
     std::fs::read_dir("/proc").unwrap().flatten()
@@ -2760,6 +2774,8 @@ fn checkpoints_cost_report() {
         fork_cost.push((r[1].0 - r[0].0, r[3].0 - r[2].0));
     }
     assert_eq!(live.eval(&["rm(b); invisible(gc())"]).0, 0);
+    // From here on, R's highest memory is the long session's, not the 1.5 GB table's.
+    reset_peak(pid);
 
     // A long session: the same 200 commands four times, checkpoints off, on,
     // off, on. One in five changes a 1-million-row table.
@@ -2783,12 +2799,14 @@ fn checkpoints_cost_report() {
     // Then 1,000 more with checkpoints on: memory every 200 commands should level off.
     live.config(r#"{"agents":"on"}"#);
     let mut samples = vec![rss_mb(pid)];
+    let mut highs = vec![peak_mb(pid)];
     let mut more = Vec::new();
     for i in 0..1000 {
         let code = match i % 5 { 0 => "d$x <- d$x + 1", 1 => "s <- summary(d$x)", _ => "invisible(nrow(d))" };
         more.push(timing.after(&live, &[code]));
         if i % 200 == 199 {
             samples.push(rss_mb(pid));
+            highs.push(peak_mb(pid));
         }
     }
     let (dir, index) = live.checkpoint("r");
@@ -2808,11 +2826,17 @@ fn checkpoints_cost_report() {
     let (m, _, p90) = stats(&mut more);
     let (p99, max) = tail(&more);
     println!("    1,000 more, the wait: median {m:.2} ms, p90 {p90:.2} ms, p99 {p99:.2} ms, max {max:.2} ms");
-    println!("    1,000 more with checkpoints on, R every 200: {}", samples.iter().map(|m| format!("{m:.0}")).collect::<Vec<_>>().join(" -> "));
+    let mbs = |v: &[f64]| v.iter().map(|m| format!("{m:.0}")).collect::<Vec<_>>().join(" -> ");
+    println!("    1,000 more with checkpoints on, R every 200: {}", mbs(&samples));
+    println!("    1,000 more, R's highest so far every 200: {}", mbs(&highs));
     println!("    checkpoint on disk {:.0} MB; the objects, serialized: {serialized:.0} MB", folder_mb(&dir));
-    // R hands memory back now and then, so it goes up and down: no new highs is what counts.
-    let peak = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);
-    assert!(peak(&samples[3..]) <= peak(&samples[..3]) + 60.0, "memory kept growing: {samples:?}");
+    // R hands memory back to the system at moments nobody controls, so a reading of
+    // its memory lands anywhere under the session's ceiling, and a flat ceiling looked
+    // like growth whenever the first readings landed low. The highest it has reached,
+    // the long session's four phases included, moves only when R sets a new high: a
+    // ceiling stops it, a leak keeps pushing it up. After the first 200 of these
+    // commands, it should barely move.
+    assert!(highs[5] <= highs[1] + 60.0, "memory kept growing, R's highest every 200 commands: {}", mbs(&highs));
 
     for (nothing, change) in &fork_cost {
         assert!(*nothing < 1.0, "a command that changes nothing waited {nothing:.2} ms more");
