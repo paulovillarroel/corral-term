@@ -847,13 +847,43 @@ def sets_seed(code: str) -> bool:
 # without. A function the request defines keeps telling, in later requests; asserts in a
 # module it imports or a script it runs aren't rewritten.
 
-_checking: list | None = None
+class _Checked:
+    """The asserts a request ran: the first 100, then how many more held and failed, and
+    the last one that failed, since an unhandled failure ends the request."""
+
+    MAX = 100
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, bool]] = []
+        self.more = [0, 0]
+        self.last_failed: str | None = None
+
+    def add(self, label: str, ok: bool) -> None:
+        if len(self.rows) < self.MAX:
+            self.rows.append((label, ok))
+            return
+        self.more[0 if ok else 1] += 1
+        if not ok:
+            self.last_failed = label
+
+    def status(self) -> dict | None:
+        rows = self.rows + ([(self.last_failed, False)] if self.last_failed is not None else [])
+        if not rows:
+            return None
+        out: dict = {"label": [r[0] for r in rows], "ok": [r[1] for r in rows]}
+        held, failed = self.more[0], self.more[1] - (self.last_failed is not None)
+        if held or failed:
+            out["more"] = {"held": held, "failed": failed}
+        return out
+
+
+_checking: _Checked | None = None
 
 
 def _corral_check(label: str, ok: bool) -> None:
-    """What a rewritten assert calls: kept only while a request runs, at most 100."""
-    if _checking is not None and len(_checking) < 100:
-        _checking.append((label, ok))
+    """What a rewritten assert calls: kept only while a request runs."""
+    if _checking is not None:
+        _checking.add(label, ok)
 
 
 # On builtins, so a function from an earlier request still finds it after %reset.
@@ -864,7 +894,8 @@ class _Checks(ast.NodeTransformer):
     def visit_Assert(self, node):
         self.generic_visit(node)
         msg = node.msg
-        label = msg.value if isinstance(msg, ast.Constant) and isinstance(msg.value, str) else ast.unparse(node.test)
+        # Its message when it is plain text, else its condition: code, never a value.
+        label = msg.value if isinstance(msg, ast.Constant) and isinstance(msg.value, str) and msg.value.strip() else ast.unparse(node.test)
         tell = lambda ok: ast.Expr(ast.Call(ast.Name("_corral_check", ast.Load()),  # noqa: E731
                                             [ast.Constant(label[:300]), ast.Constant(ok)], []))
         held = ast.Try(body=[node],
@@ -1516,7 +1547,7 @@ def corral_eval(rid: str) -> None:
 
             warnings.showwarning = record
             global _checking
-            _checking = []
+            _checking = _Checked()
             # Rewritten only when it has one: 0.7 ms for 60 lines, nothing without.
             checks = _Checks()
             if "assert" in code:
@@ -1527,8 +1558,9 @@ def corral_eval(rid: str) -> None:
                 warnings.showwarning = show
                 if checks in session.shell.ast_transformers:
                     session.shell.ast_transformers.remove(checks)
-                if _checking:
-                    status["checks"] = {"label": [c[0] for c in _checking], "ok": [c[1] for c in _checking]}
+                checked = _checking.status() if _checking is not None else None
+                if checked:
+                    status["checks"] = checked
                 _checking = None
             error = result.error_before_exec or result.error_in_exec
             if error is not None:

@@ -874,7 +874,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for (k, v) in files.into_iter().chain(runtime_facts(&result)) {
             entry.set(k, v);
         }
-        for line in agent_notes(&o.noted, changes.as_ref(), &entry) {
+        for line in agent_notes(&o.noted, changes.as_ref(), &entry, restricted) {
             println!("{line}");
         }
     }
@@ -960,7 +960,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// no seed set. It would otherwise reach the user only in the audit log, and the agent's
 /// summary would depend on its remembering each one. Only names, shapes and sizes, never
 /// values, so restricted output gets it too.
-fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<String> {
+/// `restricted`: the agent doesn't get the result's values, so not the checks' messages either.
+fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value, restricted: bool) -> Vec<String> {
     let mut out: Vec<String> = noted.iter()
         .map(|n| trf!("[corral] noted for the user's review: {n}", "[corral] anotado para la revisión del usuario: {n}"))
         .collect();
@@ -968,7 +969,7 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<
         out.extend(audit::changes_for_agent(c).into_iter().map(|l| trf!("[corral] data: {l}", "[corral] datos: {l}")));
     }
     out.extend(audit::file_lines(entry).into_iter().map(|l| trf!("[corral] file: {l}", "[corral] archivo: {l}")));
-    out.extend(audit::checks_for_agent(entry));
+    out.extend(audit::checks_for_agent(entry, restricted));
     if entry.get("random").str() == Some("unseeded") {
         out.push(tr("[corral] it drew random numbers with no seed set in this session: its result won't come out the same when run again",
                     "[corral] usó números aleatorios sin una semilla fijada en esta sesión: su resultado no saldrá igual al correrlo de nuevo").into());
@@ -1040,10 +1041,11 @@ fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
         }
     }
     // The checks it ran (stopifnot in R, assert in Python), in order: each one's label,
-    // whether it held and, in R, what it said when it didn't; at most 100.
+    // whether it held and, in R, what it said when it didn't. The session lists the first
+    // 100 and the last that failed after them, and counts the rest (`checks_more`).
     let (labels, held, why) = (result.get("checks").get("label").arr(), result.get("checks").get("ok").arr(), result.get("checks").get("why").arr());
     if labels.len() == held.len() && (why.is_empty() || why.len() == labels.len()) {
-        let checks: Vec<Value> = labels.iter().zip(held).enumerate().take(100).filter_map(|(i, (l, h))| {
+        let checks: Vec<Value> = labels.iter().zip(held).enumerate().take(101).filter_map(|(i, (l, h))| {
             let ok = match h { Value::Bool(b) => *b, _ => return None };
             let label = l.str().filter(|l| !l.trim().is_empty())?;
             let mut c = obj(vec![("check", clip(label, 300).into()), ("ok", ok.into())]);
@@ -1054,6 +1056,11 @@ fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
         }).collect();
         if !checks.is_empty() {
             out.push(("checks", Value::Arr(checks)));
+            let more = result.get("checks").get("more");
+            let count = |k: &str| more.get(k).num().filter(|n| n.is_finite() && *n >= 0.0).map(f64::trunc).unwrap_or(0.0);
+            if count("held") + count("failed") > 0.0 {
+                out.push(("checks_more", obj(vec![("held", count("held").into()), ("failed", count("failed").into())])));
+            }
         }
     }
     out
@@ -1222,7 +1229,7 @@ mod tests {
             "cols_after": [8,       4,          2,      null]}}"#).unwrap();
         let noted = vec!["drops, invents or samples data, which can bias the analysis: drop_na".to_string(),
                          "fits a model or runs a statistical test: lm".to_string()];
-        let lines = agent_notes(&noted, data_changes(&result).as_ref(), &Value::obj());
+        let lines = agent_notes(&noted, data_changes(&result).as_ref(), &Value::obj(), false);
         assert_eq!(lines, [
             p("[corral] noted for the user's review: drops, invents or samples data, which can bias the analysis: drop_na",
               "[corral] anotado para la revisión del usuario: drops, invents or samples data, which can bias the analysis: drop_na"),
@@ -1232,10 +1239,10 @@ mod tests {
             p("[corral] data: tmp: removed (it was 500 × 3)", "[corral] datos: tmp: eliminado (era 500 × 3)"),
         ]);
         // Nothing noted and nothing changed: nothing more than the output.
-        assert!(agent_notes(&[], None, &Value::obj()).is_empty());
+        assert!(agent_notes(&[], None, &Value::obj(), false).is_empty());
         // The files it wrote and an unseeded draw, from its audit entry.
         let entry = json::parse(r#"{"files":[{"path":"out/t1.csv","change":"new","size":12345}],"random":"unseeded"}"#).unwrap();
-        let lines = agent_notes(&[], None, &entry);
+        let lines = agent_notes(&[], None, &entry, false);
         assert_eq!(lines[0], p("[corral] file: out/t1.csv: new, 13 KB", "[corral] archivo: out/t1.csv: nuevo, 13 KB"));
         assert!(lines[1].contains(p("no seed set in this session", "sin una semilla fijada en esta sesión").as_str()), "{lines:?}");
         assert_eq!(lines.len(), 2);
@@ -1272,6 +1279,11 @@ by coercion", "", "{long}"],
         assert_eq!(kept[1].get("why").str(), Some("x > 0 is not TRUE"));
         let uneven = json::parse(r#"{"checks":{"label":["a","b"],"ok":[true]}}"#).unwrap();
         assert!(runtime_facts(&uneven).is_empty());
+        // Past the first 100, the session counts them; a count that isn't one is left out.
+        let more = json::parse(r#"{"checks":{"label":["a"],"ok":[false],"more":{"held":150,"failed":-2}}}"#).unwrap();
+        let facts: std::collections::BTreeMap<&str, Value> = runtime_facts(&more).into_iter().collect();
+        assert_eq!(facts["checks_more"].get("held").num(), Some(150.0));
+        assert_eq!(facts["checks_more"].get("failed").num(), Some(0.0));
     }
 
     /// A project's folder and a session's folder for a test, empty.

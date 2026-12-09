@@ -718,22 +718,45 @@ local({
   # ...), or the conditions) and whether it held. Code keeps calling plain stopifnot, so
   # it runs the same anywhere, with Corral or without. One written base::stopifnot, or a
   # package's own, isn't recorded. Putting it on the search path and taking it off: 0.03 ms.
+  # A request keeps its first 100 checks; past them it counts how many more held and
+  # failed, and keeps the last one that failed: an unhandled failure ends the request.
   checked <- list()
+  checks_more <- c(held = 0L, failed = 0L)
+  last_failed <- NULL
+  keep_check <- function(label, ok, why) {
+    if (length(checked) < 100L) {
+      checked[[length(checked) + 1L]] <<- list(label = label, ok = ok, why = why)
+    } else {
+      checks_more[[if (ok) "held" else "failed"]] <<- checks_more[[if (ok) "held" else "failed"]] + 1L
+      if (!ok) last_failed <<- list(label = label, ok = ok, why = why)
+    }
+  }
+  # The checks a request ran, for its status: the listed ones, and how many more.
+  checks_status <- function() {
+    rows <- c(checked, if (!is.null(last_failed)) list(last_failed))
+    if (!length(rows)) return(NULL)
+    out <- list(label = I(vapply(rows, `[[`, "", "label")), ok = I(vapply(rows, `[[`, NA, "ok")),
+                why = I(vapply(rows, `[[`, "", "why")))
+    more <- checks_more - c(0L, !is.null(last_failed))
+    if (any(more > 0L)) out$more <- list(held = more[[1L]], failed = more[[2L]])
+    out
+  }
   check_env <- new.env()
   check_env$stopifnot <- function(..., exprs, exprObject, local = TRUE) {
     call <- sys.call()
-    args <- as.list(call)[-1L]
+    call[[1L]] <- quote(base::stopifnot)
+    # Given as exprs or exprObject, base's stopifnot calls stopifnot again with the
+    # conditions, which comes back here and is recorded then, once.
+    if (!missing(exprs) || !missing(exprObject)) return(invisible(eval(call, parent.frame())))
+    args <- as.list(sys.call())[-1L]
     nm <- names(args)
     if (is.null(nm)) nm <- rep("", length(args))
-    labels <- vapply(which(!nm %in% c("local", "exprObject")), function(i) {
-      if (nzchar(nm[i]) && nm[i] != "exprs") nm[i] else paste(deparse(args[[i]], width.cutoff = 500L), collapse = " ")
+    labels <- vapply(which(nm != "local"), function(i) {
+      if (nzchar(nm[i])) nm[i] else paste(deparse(args[[i]], width.cutoff = 500L), collapse = " ")
     }, "")
-    call[[1L]] <- quote(base::stopifnot)
     why <- NA_character_
     held <- FALSE
-    on.exit(if (length(checked) < 100L) {
-      checked[[length(checked) + 1L]] <<- list(label = paste(labels, collapse = "; "), ok = held, why = why)
-    })
+    on.exit(keep_check(paste(labels, collapse = "; "), held, why))
     withCallingHandlers(eval(call, parent.frame()), error = function(e) why <<- conditionMessage(e))
     held <- TRUE
     invisible()
@@ -820,10 +843,7 @@ local({
       sql_seen <<- NULL
       if (!isFALSE(rng) && !identical(rng[[1]], rng_state())) status$random <- if (seeded) "seeded" else "unseeded"
       status$loaded <- tryCatch(newly_loaded(), error = function(e) NULL)
-      if (length(checked)) {
-        status$checks <- list(label = I(vapply(checked, `[[`, "", "label")), ok = I(vapply(checked, `[[`, NA, "ok")),
-                              why = I(vapply(checked, `[[`, "", "why")))
-      }
+      status$checks <- checks_status()
       status$finished <- as.numeric(Sys.time())
       if (has_json) write_json_atomic(status, path(".json"))
       else writeLines(status$status, path(".json"))
@@ -850,10 +870,13 @@ local({
     con <- file(path(".out"), open = "wt", encoding = "UTF-8")
     sink(con, split = TRUE)
     checked <<- list()
+    checks_more <<- c(held = 0L, failed = 0L)
+    last_failed <<- NULL
     attach(check_env, name = "corral:checks", warn.conflicts = FALSE)
     on.exit({
-      sink(); close(con)
+      # First, so a close() that fails (the code closed every connection) can't leave it on.
       for (i in 1:3) if ("corral:checks" %in% search()) try(detach("corral:checks"), silent = TRUE)
+      sink(); close(con)
       done()
     }, add = TRUE)
     # On only now that done() turns it off, whatever happens: your own queries never pay for it.

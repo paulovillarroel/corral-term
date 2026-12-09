@@ -157,7 +157,10 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let shown = &lines[lines.len().saturating_sub(last)..];
     if raw {
         for l in shown {
-            println!("{l}");
+            match json::parse(l) {
+                Ok(e) if hide_values(&e) => println!("{}", for_agent(e).to_json()),
+                _ => println!("{l}"),
+            }
         }
         return Ok(());
     }
@@ -348,9 +351,52 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
 }
 
 /// One line for each check an entry's request ran (stopifnot in R, assert in Python),
-/// held or not: "check held: one row per patient", "check failed: x > 0 (x > 0 is not TRUE)".
+/// held or not: "check held: one row per patient", "check failed: x > 0 (x > 0 is not TRUE)";
+/// and one for those past the first 100, which weren't listed.
 fn check_lines(e: &Value) -> Vec<String> {
-    checks_where(e, |_| true)
+    let mut out = checks_where(e, |_| true);
+    let more = e.get("checks_more");
+    let (h, f) = (more.get("held").num().unwrap_or(0.0) as u64, more.get("failed").num().unwrap_or(0.0) as u64);
+    if h + f > 0 {
+        out.push(trf!("and {} more not listed ({h} held, {f} failed)", "y {} más sin listar ({h} cumplidas, {f} fallidas)", h + f));
+    }
+    out
+}
+
+/// Whether an entry's request kept the result's values from the agent: its output was
+/// structure, or review the user kept to themselves.
+fn values_kept(e: &Value) -> bool {
+    match e.get("output").str() {
+        Some("structure") => true,
+        Some("review") => e.get("shared") != &Value::Bool(true),
+        _ => false,
+    }
+}
+
+/// Whether what this run prints about `e` leaves out what its request kept from the agent
+/// (the checks' messages, the warnings' text): when an agent reads the audit, as the skill
+/// has it do with --checks, it mustn't get what its output kept away.
+fn hide_values(e: &Value) -> bool {
+    static AGENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    values_kept(e) && *AGENT.get_or_init(crate::theme::agent_caller)
+}
+
+/// An entry as the agent may read it: without what its request kept from the agent.
+fn for_agent(mut e: Value) -> Value {
+    let checks: Vec<Value> = e.get("checks").arr().iter().map(|c| {
+        let mut c = c.clone();
+        c.remove("why");
+        c
+    }).collect();
+    if !checks.is_empty() {
+        e.set("checks", Value::Arr(checks));
+    }
+    let warnings = e.get("warnings").arr().len();
+    if warnings > 0 {
+        e.remove("warnings");
+        e.set("warnings_not_shown", (warnings as f64).into());
+    }
+    e
 }
 
 /// The lines of an entry's checks that held (`true`) or failed (`false`).
@@ -359,9 +405,10 @@ fn check_lines_that(e: &Value, held: bool) -> Vec<String> {
 }
 
 fn checks_where(e: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
+    let hide = hide_values(e);
     e.get("checks").arr().iter().filter(|c| keep(c)).filter_map(|c| {
         let label = one_line(c.get("check").str()?);
-        Some(match (c.get("ok"), c.get("why").str()) {
+        Some(match (c.get("ok"), c.get("why").str().filter(|_| !hide)) {
             (Value::Bool(true), _) => trf!("check held: {label}", "comprobación cumplida: {label}"),
             (_, Some(why)) if one_line(why) != label => trf!("check failed: {label} ({})", "comprobación fallida: {label} ({})", one_line(why)),
             _ => trf!("check failed: {label}", "comprobación fallida: {label}"),
@@ -369,22 +416,25 @@ fn checks_where(e: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
     }).collect()
 }
 
-/// How many of an entry's checks held and failed.
+/// How many of an entry's checks held and failed, those past the first 100 too.
 fn check_counts(e: &Value) -> (usize, usize) {
     let held = e.get("checks").arr().iter().filter(|c| c.get("ok") == &Value::Bool(true)).count();
-    (held, e.get("checks").arr().len() - held)
+    let more = |k: &str| e.get("checks_more").get(k).num().unwrap_or(0.0) as usize;
+    (held + more("held"), e.get("checks").arr().len() - held + more("failed"))
 }
 
 /// What the agent hears about its request's checks: one line with how many held, and each
-/// one that failed. Labels only, never values, so restricted output gets it too.
-pub(crate) fn checks_for_agent(e: &Value) -> Vec<String> {
+/// one that failed, by its label (code the agent wrote); with `restricted` output, without
+/// what R said when it failed, which can carry the data's values.
+pub(crate) fn checks_for_agent(e: &Value, restricted: bool) -> Vec<String> {
     let (held, failed) = check_counts(e);
     if held + failed == 0 {
         return Vec::new();
     }
     let mut out = vec![trf!("[corral] checks recorded: {held} held, {failed} failed (corral audit --checks)",
                             "[corral] comprobaciones registradas: {held} cumplidas, {failed} fallidas (corral audit --checks)")];
-    out.extend(check_lines_that(e, false).into_iter().map(|l| format!("[corral] {l}")));
+    let failed_lines = if restricted { check_lines_that(&for_agent(e.clone()), false) } else { check_lines_that(e, false) };
+    out.extend(failed_lines.into_iter().map(|l| format!("[corral] {l}")));
     out
 }
 
@@ -393,8 +443,15 @@ pub(crate) fn checks_for_agent(e: &Value) -> Vec<String> {
 /// the session, and a project whose files couldn't be listed, or only in part.
 fn fact_lines(e: &Value) -> Vec<String> {
     let mut out: Vec<String> = check_lines_that(e, false);
-    out.extend(e.get("warnings").arr().iter().filter_map(|w| w.str())
-        .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))));
+    if hide_values(e) {
+        let n = e.get("warnings").arr().len();
+        if n > 0 {
+            out.push(trf!("{n} warning(s), not shown: its output was restricted", "{n} advertencia(s), sin mostrar: su salida era restringida"));
+        }
+    } else {
+        out.extend(e.get("warnings").arr().iter().filter_map(|w| w.str())
+            .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))));
+    }
     if e.get("random").str() == Some("unseeded") {
         out.push(tr("random numbers with no seed set in the session: it won't come out the same when run again",
                     "números aleatorios sin semilla fijada en la sesión: no saldrá igual al correrlo de nuevo").into());
@@ -1006,15 +1063,41 @@ mod tests {
         assert_eq!(check_lines(&e), [p("check held: three rows", "comprobación cumplida: three rows"),
                                      p("check failed: x > 0 (x > 0 is not TRUE)", "comprobación fallida: x > 0 (x > 0 is not TRUE)"),
                                      p("check failed: one row per patient", "comprobación fallida: one row per patient")]);
-        let agent = checks_for_agent(&e);
+        let agent = checks_for_agent(&e, false);
         assert_eq!(agent.len(), 3);
         assert!(agent[0].contains(&p("1 held, 2 failed", "1 cumplidas, 2 fallidas")), "{agent:?}");
+        // With restricted output, the failed ones by their label only: what R said can be values.
+        let kept = checks_for_agent(&e, true);
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|l| !l.contains("is not TRUE")) && kept[1].ends_with("x > 0"), "{kept:?}");
         assert!(fact_lines(&e).iter().all(|l| !l.contains("three rows")) && fact_lines(&e).len() == 2);
         assert_eq!(measured_lines(&e).len(), 3);
-        assert!(checks_for_agent(&json::parse(r#"{"code":"x"}"#).unwrap()).is_empty());
+        assert!(checks_for_agent(&json::parse(r#"{"code":"x"}"#).unwrap(), false).is_empty());
         let d = digest("t", &[&e]);
         assert!(d.contains(&p("Checks the session ran: 1 held, 2 failed: corral audit --checks",
                               "Comprobaciones que corrió la sesión: 1 cumplidas, 2 fallidas: corral audit --checks")), "{d}");
+    }
+
+    /// Past the first 100, the checks are counted: the totals and the reports include them.
+    #[test]
+    fn checks_past_the_first_hundred_are_counted() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = json::parse(r#"{"checks":[{"check":"a","ok":true},{"check":"b","ok":false}],"checks_more":{"held":149,"failed":0}}"#).unwrap();
+        assert_eq!(check_counts(&e), (150, 1));
+        assert_eq!(check_lines(&e).last().unwrap(), &p("and 149 more not listed (149 held, 0 failed)", "y 149 más sin listar (149 cumplidas, 0 fallidas)"));
+        assert!(checks_for_agent(&e, false)[0].contains(&p("150 held, 1 failed", "150 cumplidas, 1 fallidas")));
+    }
+
+    /// What a request kept from the agent stays kept when the agent reads the audit: the
+    /// checks' messages and the warnings' text go, their labels and counts stay.
+    #[test]
+    fn restricted_entries_keep_their_values_from_the_agent() {
+        let e = |output: &str, shared: &str| json::parse(&format!(r#"{{"output":"{output}"{shared},"warnings":["mean is 52817"],
+            "checks":[{{"check":"x > 0","ok":false,"why":"total is 61000"}}]}}"#)).unwrap();
+        assert!(values_kept(&e("structure", "")) && values_kept(&e("review", r#","shared":false"#)));
+        assert!(!values_kept(&e("full", "")) && !values_kept(&e("review", r#","shared":true"#)));
+        let read = for_agent(e("structure", "")).to_json();
+        assert!(!read.contains("52817") && !read.contains("61000") && read.contains("x > 0") && read.contains("\"warnings_not_shown\":1"), "{read}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each
