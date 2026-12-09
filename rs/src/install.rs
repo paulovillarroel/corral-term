@@ -1375,8 +1375,13 @@ fn copy_version(link: &Path, name: &str) -> Option<String> {
 /// A program into ~/.local/bin, whole or not at all: written next to it as
 /// `.<name>.part`, made executable, then renamed into place.
 fn place_in_bin(name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
-    let (exe, part) = (bin().join(name), bin().join(format!(".{name}.part")));
-    let written = std::fs::create_dir_all(bin()).and_then(|_| std::fs::write(&part, data))
+    place_in(&bin(), name, data)
+}
+
+/// place_in_bin, into `dir`.
+fn place_in(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
+    let (exe, part) = (dir.join(name), dir.join(format!(".{name}.part")));
+    let written = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&part, data))
         .and_then(|_| std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)))
         .and_then(|_| std::fs::rename(&part, &exe));
     if written.is_err() {
@@ -1408,6 +1413,19 @@ fn uv_step() {
     }
 }
 
+/// The programs uv's archive brings, in the order they go in: uv last. Its version is what
+/// tells a later install whether to bring them again (uv_step, update_yours), so if uvx
+/// can't go in, uv stays as it was and the next install brings both.
+const UV_PROGRAMS: [&str; 2] = ["uvx", "uv"];
+
+/// Each program into `dir` (place_in), in order, stopping at the first that can't go in.
+fn place_all(dir: &Path, programs: &[(&str, Vec<u8>)]) -> Result<(), String> {
+    for (name, program) in programs {
+        place_in(dir, name, program).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// uv and uvx into ~/.local/bin, from uv's GitHub release and checked against UV's
 /// SHA-256 before anything is written.
 fn bring_uv() -> bool {
@@ -1432,18 +1450,16 @@ fn bring_uv() -> bool {
     };
     // Both out of the archive before either is placed, so a bad archive replaces nothing.
     let mut programs = Vec::new();
-    for name in ["uv", "uvx"] {
+    for name in UV_PROGRAMS {
         let Some(program) = zip::tar_member(&tar, name) else {
             step(&trf!("uv {v}: the download doesn't contain {name}", "uv {v}: lo descargado no trae {name}"), State::Warn);
             return false;
         };
         programs.push((name, program));
     }
-    for (name, program) in programs {
-        if let Err(e) = place_in_bin(name, &program) {
-            step(&format!("{name}: {e}"), State::Warn);
-            return false;
-        }
+    if let Err(e) = place_all(&bin(), &programs) {
+        step(&e, State::Warn);
+        return false;
     }
     mark_uv(&bin().join("uv"), &uv_mark());
     step(&trf!("uv {v} in {}, SHA-256 checked", "uv {v} en {}, SHA-256 comprobado", short(&bin().join("uv"))), State::Ok);
