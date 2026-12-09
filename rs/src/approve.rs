@@ -193,11 +193,12 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let changing = !setting.is_null();
     // Quarto's preview about to run a document's code (crate::quarto): the document's
     // name, and whether a change to it, which anyone may have made, is what asks.
-    let preview = r.get("preview").str().map(String::from);
+    // A file's name as text: a control character in it would act on the terminal.
+    let preview = r.get("preview").str().map(|name| crate::term::visible(name, false).0);
     let changed = r.get("changed") == &Value::Bool(true);
     let render = r.get("render") == &Value::Bool(true);
     // `corral verify` about to rerun a script in a copy of its project (crate::verify).
-    let verify = r.get("verify").str().map(String::from);
+    let verify = r.get("verify").str().map(|name| crate::term::visible(name, false).0);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",

@@ -1,11 +1,12 @@
 # verify.R: how `corral verify` runs an R script (rs/src/verify.rs).
 #
-#   VERIFY_SCRIPT=<script> VERIFY_RESULT=<result.json> Rscript verify.R
+#   R_PROFILE_USER=verify.R VERIFY_RESULT=<result.json> [VERIFY_PROFILE=<.Rprofile>] Rscript <script>
 #
-# By the environment, taken out before the script runs, so its commandArgs() are what
-# `Rscript script.R` gives it.
-# It runs the script as Rscript would, in a fresh R that Corral started in a copy of the
-# project: in the global environment, printing what a line at the top level prints.
+# The profile R reads as it starts, so the script runs as `Rscript script.R` runs it, in a
+# fresh R that Corral started in a copy of the project: its commandArgs() name it, and
+# sys.nframe() is 0 at its top level, as a script that calls main() only then needs. The
+# project's own .Rprofile (VERIFY_PROFILE, renv's activation), never ~/.Rprofile, runs first.
+# The environment variables are taken out before the script runs.
 # Meanwhile it records what corral eval records about an agent's request (r/corral.R):
 #   - each stopifnot() the script calls and whether it held, with the same wrapper as
 #     corral.R's (a Rust test keeps the two the same);
@@ -14,14 +15,20 @@
 #     from wherever it was called (withr's with_seed() too), since this R ends with the
 #     script;
 #   - the packages loaded, with their versions, and R's.
-# It writes them to <result.json> without jsonlite, which a project with renv may lack.
+# It writes them to <result.json> without jsonlite, which a project with renv may lack,
+# as R ends: after the script's last line, a quit() or an error.
 # The JSON has the shape corral.R's request outcome has, so Corral reads it the same way.
-local({
-  script <- Sys.getenv("VERIFY_SCRIPT")
+invisible(local({
   result <- Sys.getenv("VERIFY_RESULT")
-  Sys.unsetenv(c("VERIFY_SCRIPT", "VERIFY_RESULT"))
+  profile <- Sys.getenv("VERIFY_PROFILE")
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
+  # As R reads a profile: in the global environment, an error in it said and R going on.
+  if (nzchar(profile)) {
+    tryCatch(source(profile, local = globalenv()),
+             error = function(e) message("Error in ", basename(profile), ": ", conditionMessage(e)))
+  }
 
   # As corral.R records them (a test checks they match): the first 100, then counted,
   # with the last one that failed.
@@ -112,24 +119,18 @@ local({
     writeLines(paste0("{", paste(fields, collapse = ","), "}"), tmp, useBytes = TRUE)
     file.rename(tmp, result)
   }
-  # A script that calls quit() still leaves its result: written as R ends.
+  # Written as R ends, however it does: Rscript itself says an error and exits with 1.
   reg.finalizer(environment(), function(e) write_result(), onexit = TRUE)
 
   before <- rng_state()
   attach(check_env, name = "corral:checks", warn.conflicts = FALSE)
-  tryCatch(
-    withCallingHandlers(
-      source(script, local = globalenv(), print.eval = TRUE),
-      warning = function(w) if (length(warned) < 20L) warned <<- c(warned, conditionMessage(w))
-    ),
+  # Below every handler the script sets: the warnings it doesn't muffle and the error that
+  # stops it, not the ones it catches.
+  globalCallingHandlers(
+    warning = function(w) if (length(warned) < 20L) warned <<- c(warned, conditionMessage(w)),
     error = function(e) {
       status <<- "error"
       error <<- conditionMessage(e)
-      call <- conditionCall(e)
-      # As Rscript says it, since the run stops here.
-      message("Error", if (!is.null(call)) paste0(" in ", deparse(call, width.cutoff = 60L)[1L]), ": ", conditionMessage(e))
     }
   )
-  write_result()
-  if (status == "error") quit(save = "no", status = 1L)
-})
+}))

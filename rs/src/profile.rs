@@ -212,6 +212,13 @@ pub(crate) fn folder_rules(folder: &Path) -> Rules {
     combine(&env::config(), &[folder.to_path_buf()], false)
 }
 
+/// The rules for a script run with `root` as its project folder: the stricter of the
+/// root's and the script's own, so a root above a sensitive project doesn't loosen them.
+pub(crate) fn script_rules(script: &Path, root: &Path) -> Rules {
+    let script = std::fs::canonicalize(script).unwrap_or_else(|_| script.to_path_buf());
+    combine(&env::config(), &[root.to_path_buf(), script], false)
+}
+
 /// The folder `corral profile --project` means: the one given, else the folder the
 /// console in view started in, else the current one.
 /// The folder the console in view started in, as its session wrote it. None without a console.
