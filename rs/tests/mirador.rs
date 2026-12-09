@@ -236,6 +236,62 @@ fn a_table_with_inf_and_nan() {
     }
 }
 
+/// `=` on a list, a struct and a list with Inf, -Inf, NaN and NA: the cell the page got,
+/// sent back as it is, keeps exactly its row. It kept none, DuckDB's text of the cell
+/// compared with Corral's JSON of it. Needs a DuckDB CLI; without it, nothing to check.
+#[test]
+fn equal_on_a_list_or_a_struct() {
+    let Some(duckdb) = duckdb_under_test() else { return };
+    // DuckDB 1.4 writes NaN as null, in a list too: nothing of the third column to check.
+    let nan = Command::new(&duckdb).args(["-init", "/dev/null", "-json", "-c", "SELECT 'nan'::DOUBLE AS x"])
+        .env_remove("AI_AGENT").output().unwrap();
+    if String::from_utf8_lossy(&nan.stdout).contains("null") {
+        return;
+    }
+    let m = start("nested");
+    let here = format!("127.0.0.1:{}", m.port);
+    let bin = m.home.join(".local/share/corral/tools/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&duckdb, bin.join("duckdb")).unwrap();
+    let file = m.home.join("t.parquet");
+    let made = Command::new(&duckdb).args(["-init", "/dev/null", "-c"])
+        .arg(format!("COPY (SELECT i, l::DOUBLE[] AS l, s::STRUCT(a DOUBLE, b VARCHAR) AS s, li::DOUBLE[] AS li FROM (VALUES \
+                      (1, [1.5, 2], {{'a': 1.5, 'b': 'x'}}, ['1.5', 'inf', 'nan', '-inf']), \
+                      (2, [1.5, 3], {{'a': 2.5, 'b': 'x'}}, ['1.5', 'inf']), \
+                      (3, [], {{'a': NULL, 'b': 'y'}}, ['nan', NULL])) t(i, l, s, li)) TO '{}'", file.display()))
+        .env_remove("AI_AGENT").output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let body = format!(r#"{{"path":"{}"}}"#, file.display());
+    let (code, table) = request_with(m.port, "POST", &here, "/api/tables", Some(&m.token), Some(&body));
+    assert_eq!(code, 200, "{table}");
+    let id = field(&table, "id").expect("the table's id");
+
+    // Each cell as the page gets it, Inf, -Inf and NaN as R's text.
+    let cells = [
+        ("l", [r#"[1.5,2]"#, r#"[1.5,3]"#, r#"[]"#]),
+        ("s", [r#"{"a":1.5,"b":"x"}"#, r#"{"a":2.5,"b":"x"}"#, r#"{"a":null,"b":"y"}"#]),
+        ("li", [r#"[1.5,"Inf","NaN","-Inf"]"#, r#"[1.5,"Inf"]"#, r#"["NaN",null]"#]),
+    ];
+    let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}"), Some(&m.token));
+    assert_eq!(code, 200, "{rows}");
+    for r in 0..3 {
+        let row = format!(r#"{{"i":{},"l":{},"s":{},"li":{}}}"#, r + 1, cells[0].1[r], cells[1].1[r], cells[2].1[r]);
+        assert!(rows.contains(&row), "{row}: {rows}");
+    }
+    // The page's `=` on a cell sends back what it got: {"eq": "li", "value": [1.5, "Inf"]}.
+    for (name, values) in cells {
+        for (r, value) in values.iter().enumerate() {
+            let filters: String = format!(r#"[{{"eq":"{name}","value":{value}}}]"#).bytes().map(|b| format!("%{b:02X}")).collect();
+            let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}&filters={filters}"), Some(&m.token));
+            assert_eq!(code, 200, "{rows}");
+            assert_eq!(field(&rows, "total").as_deref(), Some("1"), "{name} == {value}: {rows}");
+            assert!(rows.contains(&format!(r#""rows":[{{"i":{},"#, r + 1)), "{name} == {value}: {rows}");
+            let label = format!("{name} == {value}").replace('"', "\\\"");
+            assert!(rows.contains(&format!(r#""conditions":["{label}"]"#)), "{label}: {rows}");
+        }
+    }
+}
+
 #[test]
 fn a_session_id_cannot_leave_the_sessions_folder() {
     let m = start("session");
