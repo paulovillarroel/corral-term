@@ -357,6 +357,8 @@ fn fact_lines(e: &Value) -> Vec<String> {
     match e.get("files_unmeasured").str() {
         Some("too many files") => out.push(trf!("the project's files weren't listed: more than {}", "los archivos del proyecto no se listaron: más de {}",
                                                 crate::i18n::thousands(crate::files::MAX_FILES as u64))),
+        Some("slow") => out.push(trf!("the project's files weren't listed: listing them took longer than {} ms", "los archivos del proyecto no se listaron: listarlos tardaba más de {} ms",
+                                      crate::files::BUDGET.as_millis())),
         Some("partial") => {
             let n = e.get("folders_unread").num().unwrap_or(0.0) as u64;
             out.push(trf!("the project's files were listed only in part: {n} folder(s) couldn't be read, and what changed in them isn't known",
@@ -716,8 +718,8 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     }
     let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some_and(|w| w != "partial")).count();
     if unlisted > 0 {
-        out += &trf!("{unlisted} ran where the project's files couldn't be listed (too many, or unreadable): what they wrote isn't known\n",
-                     "{unlisted} corrieron donde no se pudieron listar los archivos del proyecto (demasiados, o ilegibles): no se sabe qué escribieron\n");
+        out += &trf!("{unlisted} ran where the project's files couldn't be listed (too many, too slow to list, or unreadable): what they wrote isn't known\n",
+                     "{unlisted} corrieron donde no se pudieron listar los archivos del proyecto (demasiados, lentos de listar, o ilegibles): no se sabe qué escribieron\n");
     }
     let partial = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str() == Some("partial")).count();
     if partial > 0 {
@@ -889,6 +891,12 @@ mod tests {
         let unlisted = json::parse(r#"{"decision":"ran","lang":"r","code":"x","status":"ok","time":"2026-12-01 10:00:00","files_unmeasured":"too many files"}"#).unwrap();
         let d = digest("t", &[&unlisted]);
         assert!(d.contains(&p("1 ran where the project's files couldn't be listed", "1 corrieron donde no se pudieron listar")) && !d.contains("folders"), "{d}");
+        // Too slow to list (a Windows drive under WSL): not listed, and it says why.
+        let slow = json::parse(r#"{"decision":"ran","lang":"r","code":"x","status":"ok","time":"2026-12-01 10:00:00","files_unmeasured":"slow"}"#).unwrap();
+        assert_eq!(fact_lines(&slow), [p("the project's files weren't listed: listing them took longer than 50 ms",
+                                         "los archivos del proyecto no se listaron: listarlos tardaba más de 50 ms")]);
+        assert!(digest("t", &[&slow]).contains(&p("1 ran where the project's files couldn't be listed (too many, too slow to list, or unreadable)",
+                                                  "1 corrieron donde no se pudieron listar los archivos del proyecto (demasiados, lentos de listar, o ilegibles)")));
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each

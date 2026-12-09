@@ -5,8 +5,10 @@
 //!
 //! Listing reads only names, sizes and modification times: 0.1 to 4.5 ms in the analysis
 //! projects measured (42 to 2,237 files). A folder with more than MAX_FILES (a console
-//! started in the home folder, say) isn't listed, and the log says so: a fact Corral
-//! couldn't check is recorded as such, never as "nothing changed". A file of yours that
+//! started in the home folder, say) isn't listed, nor one that takes longer than BUDGET (a
+//! Windows drive under WSL), and the log says so: a fact Corral couldn't check is recorded
+//! as such, never as "nothing changed". A session doesn't walk a slow folder again
+//! (list_in_session), so it costs at most one walk of BUDGET per session. A file of yours that
 //! changed while the request ran (one you saved in the editor) shows too: it is what
 //! changed in the folder meanwhile, not proof of what the code did. A folder inside it that
 //! can't be read is counted, and nothing under it reads as new or removed: a file there
@@ -16,10 +18,18 @@ use crate::json::{obj, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// More files than this in a project and it isn't listed.
 pub(crate) const MAX_FILES: usize = 20_000;
+/// The longest one listing may take: past it, it stops ("slow") and the request's files
+/// aren't measured. On Linux's own disk a listing takes 0.3 ms for 291 files, 3.1 ms for
+/// 2,237 and 38 ms for 20,000 (site/docs/performance.html); on a Windows drive under WSL
+/// (/mnt/c), about 0.85 ms a file, so a project of 2,000 files there added 3.4 s to each
+/// request, listed before and after it.
+pub(crate) const BUDGET: Duration = Duration::from_millis(50);
+/// The session's record of folders too slow to list (list_in_session), in its folder.
+const SLOW: &str = "slow-folders.json";
 /// Folders of tools, not of the analysis: their files change on their own, and some hold
 /// thousands (renv's library, a virtual environment).
 const SKIP: &[&str] = &[".git", "renv", ".venv", "venv", "node_modules", "__pycache__", ".Rproj.user", ".quarto",
@@ -43,12 +53,17 @@ pub(crate) struct Listing {
 /// The files under `root` (not following links, skipping tools' folders), or why they
 /// weren't listed. A folder under it that can't be read, or whose files can't, is kept in
 /// `unread` and the rest is listed: failing whole would leave such a project unmeasured
-/// for good. `root` itself unreadable: "unreadable".
-pub(crate) fn list(root: &Path) -> Result<Listing, String> {
+/// for good. `root` itself unreadable: "unreadable"; longer than `budget` (BUDGET): "slow".
+pub(crate) fn list(root: &Path, budget: Duration) -> Result<Listing, String> {
+    let end = Instant::now() + budget;
     let mut out = Listing::default();
     let mut dirs = vec![root.to_path_buf()];
     let rel = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().to_string();
+    let mut seen = 0usize;
     while let Some(dir) = dirs.pop() {
+        if Instant::now() >= end {
+            return Err("slow".into());
+        }
         // Whether an error leaves part of this folder unknown: not when what was being read
         // went away meanwhile (then it is gone, as the listing says).
         let failed = |e: std::io::Error| e.kind() != ErrorKind::NotFound;
@@ -56,6 +71,12 @@ pub(crate) fn list(root: &Path) -> Result<Listing, String> {
         match std::fs::read_dir(&dir) {
             Ok(entries) => {
                 for entry in entries {
+                    // Looking at the clock every 16 entries: each one can take a millisecond
+                    // on a slow drive, and on a fast one the clock would cost more than they do.
+                    seen += 1;
+                    if seen % 16 == 0 && Instant::now() >= end {
+                        return Err("slow".into());
+                    }
                     let entry = match entry {
                         Ok(e) => e,
                         Err(e) => {
@@ -101,6 +122,40 @@ pub(crate) fn list(root: &Path) -> Result<Listing, String> {
         }
     }
     Ok(out)
+}
+
+/// list, remembered for a session: a folder that took longer than `budget` to list in it
+/// isn't walked again in that session ("slow" at once), so a slow one costs one walk of
+/// BUDGET per session, not two per request. `dir`: the session's folder; `started`: when
+/// it started, since a new session can take the same folder's name.
+pub(crate) fn list_in_session(dir: &Path, started: Option<f64>, root: &Path, budget: Duration) -> Result<Listing, String> {
+    if slow_folders(dir, started).contains(&root.to_string_lossy().to_string()) {
+        return Err("slow".into());
+    }
+    let listed = list(root, budget);
+    if listed.as_ref().is_err_and(|e| e == "slow") {
+        remember_slow(dir, started, root);
+    }
+    listed
+}
+
+/// Note in the session's folder `dir` that `root` was too slow to list.
+pub(crate) fn remember_slow(dir: &Path, started: Option<f64>, root: &Path) {
+    let mut slow = slow_folders(dir, started);
+    slow.push(root.to_string_lossy().to_string());
+    let started = started.map(Value::from).unwrap_or(Value::Null);
+    let body = obj(vec![("started", started), ("folders", Value::Arr(slow.into_iter().map(Value::from).collect()))]).to_json();
+    let _ = crate::env::write_private(&dir.join(SLOW), body.as_bytes());
+}
+
+/// The folders found too slow to list in the session that started at `started`.
+fn slow_folders(dir: &Path, started: Option<f64>) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(dir.join(SLOW)) else { return Vec::new() };
+    let saved = crate::json::parse(&text).unwrap_or(Value::Null);
+    if saved.get("started").num() != started {
+        return Vec::new();
+    }
+    saved.get("folders").arr().iter().filter_map(|f| f.str().map(String::from)).collect()
 }
 
 /// How many folders couldn't be read in either listing.
@@ -179,13 +234,13 @@ mod tests {
         std::fs::write(d.join("data.csv"), "a,b\n1,2\n").unwrap();
         std::fs::write(d.join("old.txt"), "x").unwrap();
         std::fs::write(d.join("results/t1.csv"), "1").unwrap();
-        let before = list(&d).unwrap();
+        let before = list(&d, BUDGET).unwrap();
         assert!(!before.files.keys().any(|k| k.starts_with("renv")));
         std::fs::write(d.join("results/t1.csv"), "1,2,3").unwrap();
         std::fs::write(d.join("results/t2.csv"), "abc").unwrap();
         std::fs::write(d.join("renv/library/pkg"), "lib").unwrap();
         std::fs::remove_file(d.join("old.txt")).unwrap();
-        let after = list(&d).unwrap();
+        let after = list(&d, BUDGET).unwrap();
         let (items, more) = changes(&d, &before, &after);
         assert_eq!(more, 0);
         let got: Vec<(&str, &str)> = items.iter().map(|i| (i.get("path").str().unwrap(), i.get("change").str().unwrap())).collect();
@@ -210,7 +265,7 @@ mod tests {
         std::fs::write(d.join("notes.txt"), "x").unwrap();
         let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
         let data = d.join("data");
-        let before = list(&d).unwrap();
+        let before = list(&d, BUDGET).unwrap();
         assert!(before.unread.is_empty() && before.files.contains_key("data/raw.csv"), "{before:?}");
         mode(&data, 0o000);
         if std::fs::read_dir(&data).is_ok() {
@@ -220,7 +275,7 @@ mod tests {
             return;
         }
         std::fs::write(d.join("out.csv"), "1").unwrap();
-        let after = list(&d).unwrap();
+        let after = list(&d, BUDGET).unwrap();
         assert_eq!(after.unread, ["data"]);
         let found = |b: &Listing, a: &Listing| -> Vec<(String, String)> {
             changes(&d, b, a).0.iter().map(|i| (i.get("path").str().unwrap().into(), i.get("change").str().unwrap().into())).collect()
@@ -230,21 +285,45 @@ mod tests {
         // Readable again, with a file in it that the listing before couldn't see: not new.
         mode(&data, 0o755);
         std::fs::write(data.join("new.csv"), "2").unwrap();
-        let again = list(&d).unwrap();
+        let again = list(&d, BUDGET).unwrap();
         assert!(again.unread.is_empty());
         assert!(found(&after, &again).is_empty(), "{:?}", found(&after, &again));
         // Its names can be read but not its files (no x): counted too.
         mode(&data, 0o444);
-        let names = list(&d).unwrap();
+        let names = list(&d, BUDGET).unwrap();
         assert_eq!(names.unread, ["data"]);
         assert!(found(&again, &names).is_empty(), "{:?}", found(&again, &names));
         mode(&data, 0o755);
         for m in [0o000, 0o444] {
             mode(&d, m);
-            assert_eq!(list(&d), Err("unreadable".to_string()), "{m:o}");
+            assert_eq!(list(&d, BUDGET), Err("unreadable".to_string()), "{m:o}");
             mode(&d, 0o755);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A listing that takes longer than its budget stops and says so. A session that found a
+    /// folder slow doesn't walk it again; another folder, or a new session, does.
+    #[test]
+    fn a_folder_too_slow_to_list_says_so_and_isnt_walked_again() {
+        let d = dir("slow");
+        let session = dir("slow-session");
+        let other = dir("slow-other");
+        std::fs::write(d.join("a.csv"), "1").unwrap();
+        assert_eq!(list(&d, Duration::ZERO), Err("slow".to_string()));
+        assert!(list(&d, BUDGET).is_ok());
+        let started = Some(1796788727.21152);
+        assert_eq!(list_in_session(&session, started, &d, Duration::ZERO), Err("slow".to_string()));
+        // Remembered, without a walk: gone, the folder would read as unreadable if it were walked.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(list_in_session(&session, started, &d, BUDGET), Err("slow".to_string()));
+        assert!(list_in_session(&session, started, &other, BUDGET).is_ok());
+        assert_eq!(list_in_session(&session, Some(1.0), &d, BUDGET), Err("unreadable".to_string()), "another session walks it");
+        // Another folder found slow is added; the first one stays.
+        remember_slow(&session, started, &other);
+        assert_eq!(slow_folders(&session, started), [d.to_string_lossy(), other.to_string_lossy()]);
+        let _ = std::fs::remove_dir_all(&session);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// A folder with more files than MAX_FILES isn't listed: it says so instead.
@@ -254,8 +333,9 @@ mod tests {
         for i in 0..=MAX_FILES {
             std::fs::write(d.join(format!("{i}")), "").unwrap();
         }
-        assert_eq!(list(&d), Err("too many files".to_string()));
-        assert_eq!(list(&d.join("missing")), Err("unreadable".to_string()));
+        // With time to spare: a slow disk would stop it first.
+        assert_eq!(list(&d, Duration::from_secs(60)), Err("too many files".to_string()));
+        assert_eq!(list(&d.join("missing"), BUDGET), Err("unreadable".to_string()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
