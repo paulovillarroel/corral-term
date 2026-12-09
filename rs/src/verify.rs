@@ -126,6 +126,21 @@ pub fn popup(_args: &[String]) -> Result<(), String> {
     for line in report(&receipt, false, None) {
         println!("{line}");
     }
+    // A run that can be approved is approved here, with a key: the decision is yours.
+    if crate::approved::approvable(&receipt, &root).is_ok() {
+        println!("\n{}", tr("Type a and Enter to approve it to go out; Enter alone closes this window.",
+                            "Escribe a y Enter para aprobarlo para que salga; Enter solo cierra esta ventana."));
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if !line.trim().eq_ignore_ascii_case("a") {
+            return Ok(());
+        }
+        match crate::approved::record(&receipt, &root, "you", None) {
+            Ok(_) => println!("{}", tr("Approved: it holds while the script and the project's files stay as they are now (corral approve --status).",
+                                       "Aprobado: vale mientras el script y los archivos del proyecto sigan como están ahora (corral approve --status).")),
+            Err(e) => println!("{e}"),
+        }
+    }
     println!("\n{}", tr("Enter closes this window.", "Enter cierra esta ventana."));
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
@@ -133,7 +148,7 @@ pub fn popup(_args: &[String]) -> Result<(), String> {
 }
 
 /// The script named, or the one in the editor (saved first when `save`).
-fn script_file(given: Option<&String>, save: bool) -> Result<PathBuf, String> {
+pub(crate) fn script_file(given: Option<&String>, save: bool) -> Result<PathBuf, String> {
     let file = match given {
         Some(f) => std::path::absolute(f).map_err(|e| format!("{f}: {e}"))?,
         None => crate::workspace::editor_file(save)?.ok_or(tr(
@@ -146,7 +161,7 @@ fn script_file(given: Option<&String>, save: bool) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn lang_of(file: &Path) -> Option<&'static str> {
+pub(crate) fn lang_of(file: &Path) -> Option<&'static str> {
     match file.extension()?.to_str()? {
         "R" | "r" => Some("r"),
         "py" => Some("python"),
@@ -159,7 +174,7 @@ fn lang_of(file: &Path) -> Option<&'static str> {
 /// above the script that marks a project (.git, an .Rproj, renv.lock, pyproject.toml,
 /// DESCRIPTION, _quarto.yml, .here), as here() finds it; else the script's own folder.
 /// Never your home folder itself, nor the root.
-fn project_root(script: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn project_root(script: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
     let script = std::fs::canonicalize(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
     let fits = |d: &Path| script.starts_with(d) && d != home && d.parent().is_some();
@@ -186,7 +201,7 @@ fn project_root(script: &Path, given: Option<&Path>) -> Result<PathBuf, String> 
 }
 
 /// The script's path from the project's folder, as the report shows it.
-fn shown_path(script: &Path, root: &Path) -> String {
+pub(crate) fn shown_path(script: &Path, root: &Path) -> String {
     let script = std::fs::canonicalize(script).unwrap_or_else(|_| script.to_path_buf());
     script.strip_prefix(root).map(|p| p.display().to_string()).unwrap_or_else(|_| script.display().to_string())
 }
@@ -311,7 +326,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Where the receipts are, and the copies while they run.
-fn verify_dir() -> PathBuf {
+pub(crate) fn verify_dir() -> PathBuf {
     env::state_dir().join("verify")
 }
 
@@ -325,7 +340,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
     env::make_private(&dir);
     remove_old_runs(&dir);
     let (y, mo, d, h, mi, s) = env::local_now();
-    let id = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{}", env::random_hex(3));
+    let id = sortable_id((y, mo, d, h, mi, s));
     let run = dir.join(format!("run-{id}"));
     let copy = run.join("project");
     let rel = shown_path(script, root);
@@ -517,6 +532,13 @@ fn listing_why(e: &str) -> String {
     } else {
         e.to_string()
     }
+}
+
+/// An id that sorts in time order, two in the same second too: the date, the time, its
+/// milliseconds and a random suffix.
+pub(crate) fn sortable_id((y, mo, d, h, mi, s): (i32, i32, i32, i32, i32, i32)) -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{ms:03}{}", env::random_hex(2))
 }
 
 fn round(x: f64) -> f64 {
@@ -719,7 +741,7 @@ fn outputs(copy: &Path, root: &Path, before: &Listing, after: &Listing) -> Vec<V
 /// files compared with the project's, warnings and random numbers, and, for a run that
 /// failed, its last lines. `agent`: lines for an agent; `kept`: its rules keep results
 /// from it, so it gets no output, warnings or error past its first line.
-fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> {
+pub(crate) fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     let name = r.get("script").str().unwrap_or("");
     // Corral's own words, except an error's message, which can hold values: kept from an

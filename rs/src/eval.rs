@@ -509,6 +509,18 @@ pub(crate) fn approve_verify(name: &str, code: &str, lang: &str, why: &[String])
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
 }
 
+/// The popup for `corral approve` from an agent (crate::approved): it asks the user to
+/// approve a verified script's results to go out; `summary` is what its verification found.
+pub(crate) fn approve_release(name: &str, summary: &str, lang: &str) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let request = obj(vec![("code", summary.into()), ("lang", lang.into()), ("release", name.into())]);
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
+}
+
 /// Review mode: show the user the result before the agent gets it; true to share it.
 /// No answer (or no way to ask) keeps it: the agent gets only the structure.
 fn review(edir: &Path, rid: &str, text: &str, lang: &str, plots: usize) -> bool {

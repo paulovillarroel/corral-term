@@ -76,6 +76,13 @@ title = "Corral: verify the script in the editor, rerun from scratch"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "verify", "--popup"]
 
+# What you approved to go out (corral approve), and whether each approval still holds.
+[[actions]]
+id = "approvals"
+title = "Corral: approvals, and whether each still holds"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "approve", "--status"]
+
 # The HTML in the script editor, or the one rendered from its document, in the browser (corral open --html).
 [[actions]]
 id = "open-html"
@@ -641,6 +648,15 @@ placement = "popup"
 width = "84%"
 height = "76%"
 command = ["../rs/target/release/corral", "_verify"]
+
+# What you approved to go out, and whether it still holds (corral approve --status), in a popup.
+[[panes]]
+id = "approvals"
+title = "Corral: approvals"
+placement = "popup"
+width = "84%"
+height = "70%"
+command = ["../rs/target/release/corral", "approve", "--status", "--popup"]
 
 # Why an action couldn't do what you asked: from the palette or a key nobody reads what it
 # prints, and herdr's toasts are off unless you turned them on. Enter or Esc closes it.
