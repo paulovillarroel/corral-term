@@ -338,7 +338,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
     let dir = verify_dir();
     let _ = std::fs::create_dir_all(&dir);
     env::make_private(&dir);
-    remove_old_runs(&dir);
+    remove_old(&dir);
     let (y, mo, d, h, mi, s) = env::local_now();
     let id = sortable_id((y, mo, d, h, mi, s));
     let run = dir.join(format!("run-{id}"));
@@ -576,15 +576,39 @@ fn project_record(listing: &Listing) -> Value {
     ])
 }
 
-/// Runs left behind by a corral that was stopped: their copies, a day on.
-fn remove_old_runs(dir: &Path) {
+/// What verify keeps goes as the audit log's entries do: receipts, their runs' output
+/// (what the script printed, which can hold the data's values) and approvals to go out,
+/// once older than `audit_days` by the date their id starts with; nothing with
+/// `forever`. A run's copy of the project left by a run cut short goes after a day.
+pub(crate) fn remove_old(dir: &Path) {
+    remove_old_before(dir, crate::audit::cutoff_day());
+}
+
+fn remove_old_before(dir: &Path, cutoff: Option<i64>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(86400));
-        if old && e.file_name().to_string_lossy().starts_with("run-") {
-            let _ = std::fs::remove_dir_all(e.path());
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("run-") {
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(86400));
+            if old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        } else if let Some(cut) = cutoff {
+            if (name.ends_with(".json") || name.ends_with(".log")) && record_day(&name).is_some_and(|d| d < cut) {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
+}
+
+/// The day of a receipt, a run's output or an approval, from the date its id starts with
+/// (YYYYMMDD), in days since 1970-01-01.
+fn record_day(name: &str) -> Option<i64> {
+    let date = name.strip_prefix("approved-").unwrap_or(name).get(..8)?;
+    if !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(crate::audit::days_from_civil(date[..4].parse().ok()?, date[4..6].parse().ok()?, date[6..].parse().ok()?))
 }
 
 /// Copies the project at `root` to `to`: its files, its links as links (to where they
@@ -993,6 +1017,29 @@ mod tests {
     }
 
     /// verify.R records stopifnot with corral.R's own wrapper, letter for letter.
+    /// Receipts, their output and approvals go once older than audit_days, by their id's
+    /// date; with forever, none; anything else in the folder stays.
+    #[test]
+    fn old_records_go_as_the_audit_log_s_do() {
+        let d = std::env::temp_dir().join(format!("corral-verify-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let names = ["20260101-101010-1234ab.json", "20260101-101010-1234ab.log", "approved-20260101-111111-0001cd.json",
+                     "20261201-101010-5678ef.json", "20261201-101010-5678ef.log", "approved-20261201-111111-0002cd.json", "notes.txt", "odd.json"];
+        for n in names {
+            std::fs::write(d.join(n), "{}").unwrap();
+        }
+        remove_old_before(&d, None);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), names.len(), "forever keeps everything");
+        remove_old_before(&d, Some(crate::audit::days_from_civil(2026, 11, 1)));
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["20261201-101010-5678ef.json", "20261201-101010-5678ef.log", "approved-20261201-111111-0002cd.json", "notes.txt", "odd.json"]);
+        assert_eq!(record_day("approved-20261209-000000-1.json"), Some(crate::audit::days_from_civil(2026, 12, 9)));
+        assert_eq!(record_day("run-x"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn verify_r_records_checks_as_corral_r_does() {
         for start in ["  check_env$stopifnot <- function(", "  keep_check <- function("] {

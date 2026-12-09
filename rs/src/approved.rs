@@ -13,8 +13,8 @@
 //! You approve: in a terminal, `corral approve SCRIPT`; in the palette, at the end of a
 //! verification that can be approved. An agent can only ask: its `corral approve` opens a
 //! popup with what the verification found, and nothing is approved without your yes.
-//! Approvals are kept in state_dir/verify/approved-<id>.json, one per decision, and each
-//! goes in the audit log.
+//! Approvals are kept in state_dir/verify/approved-<id>.json, one per decision, as long as
+//! the audit log keeps its entries (audit_days), and each goes in the audit log.
 
 use crate::env;
 use crate::files::{self, Listing};
@@ -62,6 +62,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if given.len() > 1 || (json && !status) {
         return Err(usage().into());
     }
+    // What verify keeps goes after audit_days, here too, not only when a script is verified.
+    crate::verify::remove_old(&crate::verify::verify_dir());
     if status {
         // From the palette there is no terminal to print to: a popup has one.
         if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {

@@ -37,8 +37,16 @@ pub fn keep_days() -> Option<i64> {
     Some(n.filter(|d| *d >= 1).unwrap_or(KEEP_DAYS))
 }
 
+/// The first day the log keeps, in days since 1970-01-01; None when it keeps everything.
+/// What `corral verify` keeps follows it too (crate::verify::remove_old).
+pub(crate) fn cutoff_day() -> Option<i64> {
+    let keep = keep_days()?;
+    let (y, mo, d, ..) = env::local_now();
+    Some(days_from_civil(y as i64, mo as i64, d as i64) - keep)
+}
+
 /// Days since 1970-01-01 of a date in the Gregorian calendar.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = (if y >= 0 { y } else { y - 399 }) / 400;
     let yoe = y - era * 400;
@@ -58,15 +66,13 @@ fn entry_day(line: &str) -> Option<i64> {
 /// Delete the entries older than the days the log keeps. Only the first line is
 /// read when there is nothing to delete, which is almost always.
 pub fn prune() {
-    let Some(keep) = keep_days() else { return };
+    let Some(cutoff) = cutoff_day() else { return };
     let path = file();
     let Ok(f) = std::fs::File::open(&path) else { return };
     let mut first = String::new();
     if BufReader::new(f).read_line(&mut first).is_err() {
         return;
     }
-    let (y, mo, d, ..) = env::local_now();
-    let cutoff = days_from_civil(y as i64, mo as i64, d as i64) - keep;
     if entry_day(&first).is_none_or(|day| day >= cutoff) {
         return;
     }
