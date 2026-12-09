@@ -105,7 +105,7 @@ GROUP BY ALL;</code></pre>
     <table>
     <thead><tr><th>Where</th><th>Which DuckDB</th><th>Who picks the version</th></tr></thead>
     <tbody>
-    <tr><td>The table viewer and Mirador (<code>View()</code>)</td><td>The DuckDB command line, a program of its own that the viewer starts</td><td>Corral: the installer brings 1.5.6 and checks its SHA-256. DuckDB 2.0.1 starts three times slower (22 ms against 8 ms), so the viewer stays on 1.x for now.</td></tr>
+    <tr><td>The table viewer and Mirador (<code>View()</code>)</td><td>The DuckDB command line, a program of its own that the viewer starts</td><td>Corral: the installer brings 2.0.1, DuckDB's long-term release, and checks its SHA-256.</td></tr>
     <tr><td>SQL in R</td><td>The duckdb package, inside your R session</td><td>Your R library: whatever version is installed there; the installer adds the one Posit's package manager had three days earlier, already compiled</td></tr>
     <tr><td>SQL in Python</td><td>The duckdb package, inside your Python session</td><td>uv: the latest, or the version your project pins</td></tr>
     </tbody>

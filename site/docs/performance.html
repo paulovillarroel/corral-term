@@ -143,8 +143,8 @@
 
     <h3 id="view-measured">How it was measured</h3>
     <ul>
-    <li>November 25, 2026, on the same machine, with the script in the repository: <code>Rscript bench/view.R</code> (<a href="https://github.com/paulovillarroel/corral-term/blob/main/bench/view.R">bench/view.R</a>).</li>
-    <li>The sales table in the screenshots: 10,000,000 rows and 7 columns. R 4.6.1, DuckDB 1.5.6. Ten runs with each package, three with CSV.</li>
+    <li>December 9, 2026, on the same machine, while other programs ran on it (which shows in the slowest runs), with the script in the repository: <code>Rscript bench/view.R</code> (<a href="https://github.com/paulovillarroel/corral-term/blob/main/bench/view.R">bench/view.R</a>).</li>
+    <li>The sales table in the screenshots: 10,000,000 rows and 7 columns. R 4.6.1, DuckDB 2.0.1. Ten runs with each package, three with CSV.</li>
     <li>Saving uses the same calls as <code>View()</code>. The first screen is starting DuckDB and the three queries the viewer runs before it draws: the columns, the row count and the first 200 rows. <code>corral _table --bench</code> times them with the viewer's own code. Opening the popup isn't counted, a few milliseconds.</li>
     <li>Each figure is the median, with the fastest and slowest run in brackets. Python's <code>View()</code> wasn't measured.</li>
     </ul>
@@ -153,16 +153,17 @@
     <table>
     <thead><tr><th>What</th><th>nanoparquet 0.5.2</th><th>arrow 25.0.1</th><th>CSV, without either</th></tr></thead>
     <tbody>
-    <tr><td>Saving the table</td><td>1.1 s (1.1–1.4 s)</td><td>1.8 s (1.8–2.9 s)</td><td>13.2 s (12.7–14.1 s)</td></tr>
-    <tr><td>The first screen</td><td>14 ms (14–16 ms)</td><td>14 ms (13–16 ms)</td><td>348 ms (324–399 ms)</td></tr>
-    <tr><td><code>View()</code> in all</td><td>1.2 s (1.1–1.4 s)</td><td>1.8 s (1.8–3.0 s)</td><td>13.6 s (13.0–14.4 s)</td></tr>
-    <tr><td>A page from the middle</td><td>8 ms (7–8 ms)</td><td>15 ms (15–17 ms)</td><td>753 ms (739–753 ms)</td></tr>
-    <tr><td>Sorting every row by a column</td><td>25 ms (24–27 ms)</td><td>35 ms (31–45 ms)</td><td>254 ms (232–280 ms)</td></tr>
+    <tr><td>Saving the table</td><td>1.0 s (0.95–3.8 s)</td><td>1.7 s (1.7–2.7 s)</td><td>12.7 s (12.2–15.6 s)</td></tr>
+    <tr><td>The first screen</td><td>28 ms (27–44 ms)</td><td>35 ms (35–42 ms)</td><td>264 ms (261–275 ms)</td></tr>
+    <tr><td><code>View()</code> in all</td><td>1.0 s (0.98–3.9 s)</td><td>1.7 s (1.7–2.7 s)</td><td>12.9 s (12.5–15.9 s)</td></tr>
+    <tr><td>A page from the middle</td><td>9 ms (8–9 ms)</td><td>17 ms (10–18 ms)</td><td>672 ms (645–696 ms)</td></tr>
+    <tr><td>Sorting every row by a column</td><td>33 ms (30–50 ms)</td><td>36 ms (31–52 ms)</td><td>237 ms (213–253 ms)</td></tr>
     <tr><td>The file</td><td>166 MB</td><td>172 MB</td><td>526 MB</td></tr>
     </tbody>
     </table>
-    <p>Bigger tables, with nanoparquet, measured on November 30, 2026 with Corral 0.3.2 and 0.3.4 one after the other (<code>Rscript bench/view.R 3e7 5 nanoparquet,arrow</code> and <code>1e8 3 nanoparquet</code>), the two within each other's range. With 30 million rows (a 498 MB file, 5.9 GB of R's memory at its peak), saving takes 3.2 s, the first screen 19–20 ms, a page from the middle 16–17 ms and sorting every row 67–68 ms; arrow saves in 5.5–6.1 s. With 100 million rows (1.7 GB, 7.9 GB of R's memory), saving takes 12.7–14.2 s, the first screen 66–76 ms, a page 42–43 ms and a sort 0.4–0.5 s, the medians of three runs, the first of which, before the system had the file in memory, was the slowest. Ten times the rows makes saving ten times longer, and the screens only three to five times: the viewer still reads only what it shows.</p>
-    <p>Until Corral 0.1.17 the viewer started DuckDB for every query, and with DuckDB 1.4.4 the first screen took 30 ms with nanoparquet, a page from the middle 16 ms and a sort 35 ms. DuckDB 2.0.1 starts three times slower than 1.5.6 (22 ms against 8 ms), so Corral stays on 1.x for now.</p>
+    <p>Bigger tables, with nanoparquet, measured on November 30, 2026 with Corral 0.3.2 and 0.3.4 one after the other, on DuckDB 1.5.6 (<code>Rscript bench/view.R 3e7 5 nanoparquet,arrow</code> and <code>1e8 3 nanoparquet</code>), the two within each other's range. With 30 million rows (a 498 MB file, 5.9 GB of R's memory at its peak), saving takes 3.2 s, the first screen 19–20 ms, a page from the middle 16–17 ms and sorting every row 67–68 ms; arrow saves in 5.5–6.1 s. With 100 million rows (1.7 GB, 7.9 GB of R's memory), saving takes 12.7–14.2 s, the first screen 66–76 ms, a page 42–43 ms and a sort 0.4–0.5 s, the medians of three runs, the first of which, before the system had the file in memory, was the slowest. Ten times the rows makes saving ten times longer, and the screens only three to five times: the viewer still reads only what it shows.</p>
+    <p>Until Corral 0.1.17 the viewer started DuckDB for every query, and with DuckDB 1.4.4 the first screen took 30 ms with nanoparquet, a page from the middle 16 ms and a sort 35 ms. Corral 0.1.18 stayed on DuckDB 1.x because 2.0.1 starts three times slower, and it still does (21 ms against 8 ms); as the viewer keeps one DuckDB open, that is paid once per <code>View()</code>, in its first screen. Corral moved to 2.0.1 for its Parquet reader, which has two fixes for reading a crafted file that 1.5.6 lacks, and because 2.0 is DuckDB's long-term release.</p>
+    <p>Both versions measured on December 9, 2026 with <code>bench/view.R</code>, one after the other (for 2.0.1 with ten million rows, the run in the table). With ten million rows from nanoparquet, the first screen takes 28 ms against 14 with 1.5.6, a page from the middle 9 ms against 7 and a sort 33 ms against 25; from arrow, 35 ms against 14, 17 against 14 and 36 against 30; from CSV, about the same. With thirty million rows from nanoparquet, 31 ms against 17, 15 against 14 and 72 against 60; with a hundred million, 55 ms against 48 for the first screen, 51 against 37 for a page, and a sort of every row in 0.2–0.4 s. DuckDB 2.0.1 also uses more memory while the table is open: about 55 MB for the first screen against 35, and up to about 245 MB after sorting ten million rows against 80 (about 290 MB against 95 with thirty million), until it closes, 30 seconds after the last query.</p>
     <p><code>View()</code> uses nanoparquet when it is installed, and arrow when it isn't or for a column nanoparquet can't write, such as <code>POSIXlt</code>. With other tables (<code>bench/writers.R</code>, ten runs each, each one after <code>gc()</code>), nanoparquet was faster: 0.82 s against 1.31 s for 2 million rows of 50 numeric columns, 1.30 s against 4.29 s for 5 million rows of text, and 0.30 s against 0.39 s for 5 million rows of factors, dates and missing values.</p>
 
     <h3 id="view-long-session">In a long session</h3>
