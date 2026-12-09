@@ -238,7 +238,8 @@ fn a_table_with_inf_and_nan() {
 
 /// `=` on a list, a struct and a list with Inf, -Inf, NaN and NA: the cell the page got,
 /// sent back as it is, keeps exactly its row. It kept none, DuckDB's text of the cell
-/// compared with Corral's JSON of it. Needs a DuckDB CLI; without it, nothing to check.
+/// compared with Corral's JSON of it. A map keeps its row when the browser sends back its
+/// number-like keys in ascending order. Needs a DuckDB CLI; without it, nothing to check.
 #[test]
 fn equal_on_a_list_or_a_struct() {
     let Some(duckdb) = duckdb_under_test() else { return };
@@ -255,10 +256,10 @@ fn equal_on_a_list_or_a_struct() {
     std::os::unix::fs::symlink(&duckdb, bin.join("duckdb")).unwrap();
     let file = m.home.join("t.parquet");
     let made = Command::new(&duckdb).args(["-init", "/dev/null", "-c"])
-        .arg(format!("COPY (SELECT i, l::DOUBLE[] AS l, s::STRUCT(a DOUBLE, b VARCHAR) AS s, li::DOUBLE[] AS li FROM (VALUES \
-                      (1, [1.5, 2], {{'a': 1.5, 'b': 'x'}}, ['1.5', 'inf', 'nan', '-inf']), \
-                      (2, [1.5, 3], {{'a': 2.5, 'b': 'x'}}, ['1.5', 'inf']), \
-                      (3, [], {{'a': NULL, 'b': 'y'}}, ['nan', NULL])) t(i, l, s, li)) TO '{}'", file.display()))
+        .arg(format!("COPY (SELECT i, l::DOUBLE[] AS l, s::STRUCT(a DOUBLE, b VARCHAR) AS s, li::DOUBLE[] AS li, m::MAP(INTEGER, VARCHAR) AS m FROM (VALUES \
+                      (1, [1.5, 2], {{'a': 1.5, 'b': 'x'}}, ['1.5', 'inf', 'nan', '-inf'], MAP {{2: 'b', 1: 'a'}}), \
+                      (2, [1.5, 3], {{'a': 2.5, 'b': 'x'}}, ['1.5', 'inf'], MAP {{1: 'a'}}), \
+                      (3, [], {{'a': NULL, 'b': 'y'}}, ['nan', NULL], MAP {{}})) t(i, l, s, li, m)) TO '{}'", file.display()))
         .env_remove("AI_AGENT").output().unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let body = format!(r#"{{"path":"{}"}}"#, file.display());
@@ -271,14 +272,18 @@ fn equal_on_a_list_or_a_struct() {
         ("l", [r#"[1.5,2]"#, r#"[1.5,3]"#, r#"[]"#]),
         ("s", [r#"{"a":1.5,"b":"x"}"#, r#"{"a":2.5,"b":"x"}"#, r#"{"a":null,"b":"y"}"#]),
         ("li", [r#"[1.5,"Inf","NaN","-Inf"]"#, r#"[1.5,"Inf"]"#, r#"["NaN",null]"#]),
+        ("m", [r#"{"2":"b","1":"a"}"#, r#"{"1":"a"}"#, r#"{}"#]),
     ];
     let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}"), Some(&m.token));
     assert_eq!(code, 200, "{rows}");
     for r in 0..3 {
-        let row = format!(r#"{{"i":{},"l":{},"s":{},"li":{}}}"#, r + 1, cells[0].1[r], cells[1].1[r], cells[2].1[r]);
+        let row = format!(r#"{{"i":{},"l":{},"s":{},"li":{},"m":{}}}"#, r + 1, cells[0].1[r], cells[1].1[r], cells[2].1[r], cells[3].1[r]);
         assert!(rows.contains(&row), "{row}: {rows}");
     }
-    // The page's `=` on a cell sends back what it got: {"eq": "li", "value": [1.5, "Inf"]}.
+    // The page's `=` on a cell sends back what it got: {"eq": "li", "value": [1.5, "Inf"]};
+    // the browser puts number-like keys first, in ascending order: {"1":"a","2":"b"}.
+    let mut cells = cells;
+    cells[3].1[0] = r#"{"1":"a","2":"b"}"#;
     for (name, values) in cells {
         for (r, value) in values.iter().enumerate() {
             let filters: String = format!(r#"[{{"eq":"{name}","value":{value}}}]"#).bytes().map(|b| format!("%{b:02X}")).collect();
