@@ -249,6 +249,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("quarto-stop", Group::Editor, "Quarto: stop the preview", "Quarto: detener la vista previa"),
     ("quarto-render", Group::Editor, "Quarto: render the document in the editor (the finished file, in its formats)",
      "Quarto: renderizar el documento del editor (el archivo terminado, en sus formatos)"),
+    ("verify", Group::Editor, "Verify: rerun the script in the editor from scratch, in a copy of the project, and compare its files",
+     "Verificar: volver a correr desde cero el script del editor, en una copia del proyecto, y comparar sus archivos"),
     ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
      "HTML: abrir en el navegador el archivo del editor (de un .qmd o .Rmd, su HTML renderizado)"),
     ("lazygit", Group::Editor, "Git: lazygit, in the folder of the pane you are in", "Git: lazygit, en la carpeta del panel donde estás"),

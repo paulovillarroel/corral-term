@@ -255,7 +255,7 @@ fn in_script(e: &Value) -> bool {
 
 /// Text for one comment line: control characters written out, no line breaks, so nothing
 /// from a folder's name or a reason can step out of the comment into the code.
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     crate::term::visible(&s.replace(['\n', '\r'], " "), false).0
 }
 
@@ -318,7 +318,7 @@ fn change_lines(e: &Value) -> Vec<String> {
 }
 
 /// A size in bytes as people read it: 820 B, 12 KB, 3.4 MB, 1.2 GB.
-fn size_text(n: u64) -> String {
+pub(crate) fn size_text(n: u64) -> String {
     let one = |x: f64, unit: &str| {
         let t = if x < 10.0 { format!("{x:.1}") } else { format!("{x:.0}") };
         format!("{} {unit}", if crate::i18n::es() { t.replace('.', ",") } else { t })
@@ -400,7 +400,7 @@ fn for_agent(mut e: Value) -> Value {
 }
 
 /// The lines of an entry's checks that held (`true`) or failed (`false`).
-fn check_lines_that(e: &Value, held: bool) -> Vec<String> {
+pub(crate) fn check_lines_that(e: &Value, held: bool) -> Vec<String> {
     checks_where(e, |c| (c.get("ok") == &Value::Bool(true)) == held)
 }
 
@@ -417,7 +417,7 @@ fn checks_where(e: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
 }
 
 /// How many of an entry's checks held and failed, those past the first 100 too.
-fn check_counts(e: &Value) -> (usize, usize) {
+pub(crate) fn check_counts(e: &Value) -> (usize, usize) {
     let held = e.get("checks").arr().iter().filter(|c| c.get("ok") == &Value::Bool(true)).count();
     let more = |k: &str| e.get("checks_more").get(k).num().unwrap_or(0.0) as usize;
     (held + more("held"), e.get("checks").arr().len() - held + more("failed"))

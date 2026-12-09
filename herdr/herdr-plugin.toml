@@ -69,6 +69,13 @@ title = "Corral: Quarto render of the document in the editor"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "render", "--popup"]
 
+# The script in the editor rerun from scratch in a copy of its project (corral verify), in a popup.
+[[actions]]
+id = "verify"
+title = "Corral: verify the script in the editor, rerun from scratch"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "verify", "--popup"]
+
 # The HTML in the script editor, or the one rendered from its document, in the browser (corral open --html).
 [[actions]]
 id = "open-html"
@@ -625,6 +632,15 @@ placement = "popup"
 width = "76%"
 height = "70%"
 command = ["../rs/target/release/corral", "_render"]
+
+# A script rerun from scratch (corral verify --popup): its output, then what it found, until Enter.
+[[panes]]
+id = "verify"
+title = "Corral: verify"
+placement = "popup"
+width = "84%"
+height = "76%"
+command = ["../rs/target/release/corral", "_verify"]
 
 # Why an action couldn't do what you asked: from the palette or a key nobody reads what it
 # prints, and herdr's toasts are off unless you turned them on. Enter or Esc closes it.
