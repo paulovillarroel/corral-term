@@ -926,6 +926,12 @@ mod tests {
         if !env::has_tool("duckdb") {
             return;
         }
+        let _one = crate::duckdb::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // DuckDB 1.4 writes NaN as null (and Inf as 1e999, which reads as Inf): its NaN
+        // can't be told from NA, so there is nothing of this to check with it.
+        if duck("SELECT 'nan'::DOUBLE AS x").unwrap().arr()[0].get("x").is_null() {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("corral-test-nonfinite-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("t.parquet");
@@ -1025,6 +1031,7 @@ mod tests {
         if !env::has_tool("duckdb") {
             return;
         }
+        let _one = crate::duckdb::TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("corral-test-controls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("t.parquet");
