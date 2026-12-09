@@ -775,6 +775,16 @@ impl Viewer {
     }
 }
 
+/// The lines message_screen draws: its title, its body and how to close it. The body may
+/// carry text from elsewhere, like a DuckDB error that names the file, so each control
+/// character shows as a space and none reaches the terminal.
+fn message_lines(title: &str, body: &str, c: &Colors) -> Vec<String> {
+    let printable = |s: &str| s.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>();
+    std::iter::once(format!("{}{BOLD}{}{RESET}", c.text, printable(title))).chain(std::iter::once(String::new()))
+        .chain(body.lines().map(|l| format!("{}{}{RESET}", c.muted, printable(l))))
+        .chain([String::new(), format!("{}{}{RESET}", c.dim, tr("q to close", "q para cerrar"))]).collect()
+}
+
 pub fn message_screen(title: &str, body: &str) {
     let Some(scr) = Screen::enter(false) else { return };
     let c = Colors::load();
@@ -783,9 +793,7 @@ pub fn message_screen(title: &str, body: &str) {
         let size = scr.size();
         if size != last {
             last = size;
-            let lines: Vec<String> = std::iter::once(format!("{}{BOLD}{title}{RESET}", c.text)).chain(std::iter::once(String::new()))
-                .chain(body.lines().map(|l| format!("{}{l}{RESET}", c.muted)))
-                .chain([String::new(), format!("{}{}{RESET}", c.dim, tr("q to close", "q para cerrar"))]).collect();
+            let lines = message_lines(title, body, &c);
             let top = size.1.saturating_sub(lines.len()) / 2;
             let mut f = String::from("\x1b[2J");
             for (i, l) in lines.iter().enumerate() {
