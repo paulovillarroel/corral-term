@@ -55,3 +55,7 @@ jobs:
       - name: Counter tests
         if: runner.os == 'Linux'
         run: node --test api/_names.test.js
+
+      # Corral's opencode plugin, with a stand-in for corral.
+      - name: opencode plugin tests
+        run: node --test opencode/corral.test.js
