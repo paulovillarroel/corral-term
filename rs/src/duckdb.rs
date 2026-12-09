@@ -41,8 +41,10 @@ impl Session {
         let errors = writer.try_clone().map_err(|e| e.to_string())?;
         // AI_AGENT is left out: DuckDB 2 changes how it answers when that is set
         // and stdout isn't a terminal, and Corral reads plain JSON whoever started it.
-        // Corral's own DuckDB, the version it was tested with (env::tool).
-        let mut child = Command::new(env::tool("duckdb")).arg("-json").env_remove("AI_AGENT")
+        // -no-init skips your ~/.duckdbrc: DuckDB says it loads it on stderr, before the
+        // first answer, which then isn't JSON, and its settings (.timer, .mode) change
+        // what DuckDB prints. Corral's own DuckDB, the version it was tested with (env::tool).
+        let mut child = Command::new(env::tool("duckdb")).args(["-json", "-no-init"]).env_remove("AI_AGENT")
             .stdin(Stdio::piped()).stdout(writer).stderr(errors)
             .spawn().map_err(|_| tr("DuckDB isn't installed: corral install brings it", "DuckDB no está instalado: corral install lo trae").to_string())?;
         let input = child.stdin.take().ok_or(tr("DuckDB failed", "DuckDB falló"))?;
