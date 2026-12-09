@@ -237,6 +237,22 @@
 <span class="p">$ </span>corral render report.qmd --to pdf</code></pre>
     <p>The finished document, as Quarto writes it: in the formats its header names, or in the one <code>--to</code> names (<code>html</code>, <code>pdf</code>, <code>docx</code>…), next to the document or in the project's output folder. Without a file, it renders the document the script editor shows. It runs where you start it, with Quarto's messages, and fails when Quarto fails; <code>--popup</code>, as the palette and the editor run it, shows them in a popup over herdr. An agent's render follows your security profile as its preview does (exit status 3 when it doesn't run), and with results kept from the agent it says only where the document went. See <a href="quarto.html#render">Rendering the finished document</a>.</p>
 
+    <h3 id="corral-verify">corral verify</h3>
+    <pre><code><span class="p">$ </span>corral verify scripts/analysis.R
+<span class="p">$ </span>corral verify model.py --timeout 1800</code></pre>
+    <p>Reruns an R or Python script from scratch, apart from your session, and keeps a receipt: the evidence that what goes out comes from the script and the project's files, not from objects left in a session or a step run once by hand. Corral copies the project and runs the script there, from the project's folder, in a fresh R or Python: the R and libraries the console uses, with the project's <code>.Rprofile</code> (where renv activates its library) but not <code>~/.Rprofile</code>; for Python, uv with the console's packages. The project is the folder of the console the script is in, or else the nearest folder above it with <code>.git</code>, an <code>.Rproj</code>, <code>renv.lock</code>, <code>pyproject.toml</code>, <code>DESCRIPTION</code>, <code>_quarto.yml</code> or <code>.here</code>, never your home folder; <code>--root</code> names another. <code>.git</code>, <code>renv</code>, <code>.venv</code> and <code>venv</code> are linked into the copy instead of copied, caches are left out, and a link in the project stays a link. None of your files change, and the copy is removed when the run ends.</p>
+    <p>Meanwhile it records what <code>corral eval</code> records about a request: the checks (<code>stopifnot()</code>, <code>assert</code>), warnings, random numbers and seeds, and the packages with their versions. Then it compares each file the script wrote with the project's, by SHA-256, and says one of four things:</p>
+    <table>
+    <thead><tr><th>Result</th><th>Meaning</th><th>Exit code</th></tr></thead>
+    <tbody>
+    <tr><td>verified</td><td>It ran from start to end, every check held, and each file it wrote that the project has is the same there.</td><td>0</td></tr>
+    <tr><td>differs</td><td>It ran from start to end, but files it wrote differ from the project's: what the project has isn't what the script makes now. A PDF, a spreadsheet or an HTML page can hold the time it was written, so it can differ with the same content; the report says so.</td><td>1</td></tr>
+    <tr><td>failed</td><td>An error, a check that failed, or it stopped before its end.</td><td>1</td></tr>
+    <tr><td>unverified</td><td>It didn't run to its end: stopped at the time limit (<code>--timeout</code>, 600 seconds by default), or it couldn't start. A run that didn't end is never counted as passing.</td><td>2</td></tr>
+    </tbody>
+    </table>
+    <p>The receipt is a JSON file in Corral's state folder (<code>~/.local/state/corral/verify/</code>), with the run's output next to it: the script's SHA-256, the project's files when the run started with a digest of them all, how it ran, the checks, each file it wrote with its SHA-256 and how it compares, and the result. Your project is listed again when the run ends: a script that writes there by a full path gets past the copy, and the report names the files that changed. Without a script, it verifies the one the script editor shows; the palette's "Verify: rerun the script in the editor from scratch" shows the run and its result in a popup. An agent's run follows your security profile as a render does: the copy keeps your files from it, so overwriting a file inside the project doesn't ask, but a full path, a deletion, the network or a system command does (exit status 3 when it doesn't run). With results kept from the agent, it hears how it went, the checks and the files, not what the script printed nor an error's message. Each agent's run goes in the audit log with its result.</p>
+
     <h2>Installation and settings</h2>
 
     <h3>corral config</h3>
