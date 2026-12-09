@@ -953,6 +953,10 @@ mod tests {
         assert_eq!(equal_condition("li", "DOUBLE[]", &numbers), want);
         let page = Value::Arr(vec![1.5.into(), "Inf".into(), "NaN".into(), "-Inf".into(), Value::Null]);
         assert_eq!(equal_condition("li", "DOUBLE[]", &text_as_nonfinite(&page, "DOUBLE[]")), want);
+        // A map's entries in any order, as a browser may send them back.
+        let m = obj(vec![("2", "b".into()), ("1", "a".into())]);
+        assert_eq!(equal_condition("m", "MAP(INTEGER, VARCHAR)", &m).1,
+                   r#"list_sort(map_entries("m")) = list_sort(map_entries(CAST(CAST('{"2":"b","1":"a"}' AS JSON) AS MAP(INTEGER, VARCHAR))))"#);
     }
 
     /// The viewer's own queries (bench's path, and the summary) on a file with NA, Inf,
@@ -1104,6 +1108,10 @@ mod tests {
                 assert_eq!(count(&format!("SELECT count(*) AS n FROM {}{}", v.src, where_sql(&[back], "", &v.cols))).unwrap(), 1, "{label}");
             }
         }
+        // A map with its entries in another order, as a browser sends back number-like keys,
+        // is the same map.
+        let reordered = equal_condition("m", &v.cols[at(&v, "m")].ty, &obj(vec![("j", 2.0.into()), ("k", 1.0.into())]));
+        assert_eq!(count(&format!("SELECT count(*) AS n FROM {}{}", v.src, where_sql(&[reordered], "", &v.cols))).unwrap(), 1);
         let label = |name: &str, r: usize| equal_condition(name, &v.cols[at(&v, name)].ty, &cells[r][at(&v, name)]).0;
         if !v14 {
             assert_eq!(label("l", 0), "l == [1.5,2]");
