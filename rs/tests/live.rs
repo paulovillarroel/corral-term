@@ -4261,6 +4261,16 @@ fn an_approval_holds_the_files_it_was_given() {
     // Each decision in the audit log.
     let audit = live.run("corral", &["audit", "--json", "--last", "20"]);
     assert!(audit.contains("\"lang\":\"approve\"") && audit.contains("\"decision\":\"approved\"") && audit.contains("\"decision\":\"not approved\""), "{audit}");
+    // What verify keeps goes after audit_days, by the date in its id: an old receipt and its
+    // output go, today's approval stays.
+    let kept = live.dir.join("state/corral/verify");
+    for n in ["20200101-000000-000aaa.json", "20200101-000000-000aaa.log"] {
+        std::fs::write(kept.join(n), "{}").unwrap();
+    }
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","audit_days":"30"}"#);
+    live.corral(&["approve", "--status"]);
+    assert!(!kept.join("20200101-000000-000aaa.json").exists() && !kept.join("20200101-000000-000aaa.log").exists());
+    assert!(std::fs::read_dir(&kept).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("approved-")), "today's approval stays");
 }
 
 /// The checks an agent's request runs, as the session ran them: each stopifnot() in R and
