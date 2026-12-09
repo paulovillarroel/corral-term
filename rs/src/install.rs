@@ -53,13 +53,13 @@ const DOWNLOADS: [Download; 3] = [
         ("https://github.com/sinelaw/fresh/releases/download/v{v}/fresh-editor-x86_64-apple-darwin.tar.xz",
          "2b810a5be63c00e938193471703a27ace61d4c60060e3ca7dee0566fd5350be4"),
     ]),
-    ("duckdb", "DuckDB", "1.5.6", ("View() tables", "tablas de View()"), [
-        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb_cli-linux-amd64.gz",
-         "cce2687a38681db644c248198b99ecd86170ff47e324c5f33e50c0042f142839"),
-        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb_cli-osx-arm64.gz",
-         "7f19ac71f0a4bde308a247ac556d93ee95c03adc327ec85eeab9113294f11dd5"),
-        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb_cli-osx-amd64.gz",
-         "388ce7e8a96307d040a27709a4c193f455ad1d3bbcd576c118bf1ae8158973e7"),
+    ("duckdb", "DuckDB", "2.0.1", ("View() tables", "tablas de View()"), [
+        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb-cli-linux-amd64.tar.gz",
+         "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"),
+        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb-cli-osx-arm64.tar.gz",
+         "7809dc1ea9215db53f76bdd539e38186c2310b6a3b5800581bf65876048556aa"),
+        ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb-cli-osx-amd64.tar.gz",
+         "f63131b6e1e69ded1a55e0b96f2f1d77658e4cf5b666346487c927820a4d53c5"),
     ]),
     ("air", "Air", "0.13.0", ("R code formatting", "formato del código de R"), [
         ("https://github.com/posit-dev/air/releases/download/{v}/air-x86_64-unknown-linux-gnu.tar.gz",

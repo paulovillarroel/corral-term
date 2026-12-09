@@ -51,10 +51,10 @@ jobs:
       # brings (DOWNLOADS in rs/src/install.rs), checked against its SHA-256.
       - name: DuckDB
         run: |
-          curl -fsSL https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-linux-amd64.gz -o "$RUNNER_TEMP/duckdb.gz"
-          echo "cce2687a38681db644c248198b99ecd86170ff47e324c5f33e50c0042f142839  $RUNNER_TEMP/duckdb.gz" | sha256sum -c -
-          gunzip -c "$RUNNER_TEMP/duckdb.gz" | sudo tee /usr/local/bin/duckdb >/dev/null
-          sudo chmod +x /usr/local/bin/duckdb
+          curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz -o "$RUNNER_TEMP/duckdb.tar.gz"
+          echo "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca  $RUNNER_TEMP/duckdb.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/duckdb.tar.gz" -C "$RUNNER_TEMP" duckdb
+          sudo install -m 755 "$RUNNER_TEMP/duckdb" /usr/local/bin/duckdb
           duckdb --version
 
       # The editor, for the test that runs a Quarto document from its keys: the version
