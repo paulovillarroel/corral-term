@@ -991,28 +991,19 @@ mod tests {
         v.summary();
         assert!(v.status.is_empty() && matches!(v.mode, Mode::Summary(..)), "{}", v.status);
 
-        // floating_summary gives what SUMMARIZE gives, in its order, on a table it can summarize
-        // (the standard deviation only to its last digits).
+        // floating_summary gives what SUMMARIZE gives, field by field and in its order, on a
+        // table both can summarize: its standard deviation is stddev_samp's too, so a column
+        // of 100,000 times 1e16, whose mean avg() rounds, still has none (it had 26,848).
         let file = dir.join("clean.parquet");
         duck(&format!("COPY (SELECT range AS i, range::DOUBLE * 1.37 AS d, (range * 0.5)::FLOAT AS f, CASE WHEN range % 3 > 0 THEN range / 7 END AS dn, \
-                       'x' || range AS s FROM range(1000)) TO {}", sql_lit(file.to_str().unwrap()))).unwrap();
+                       1e16::DOUBLE AS same, 'x' || range AS s FROM range(100000)) TO {}", sql_lit(file.to_str().unwrap()))).unwrap();
         let src = table_source(file.to_str().unwrap());
         let (theirs, ours) = (duck(&format!("SUMMARIZE SELECT * FROM {src}")).unwrap(), floating_summary(&src).unwrap());
-        assert_eq!(theirs.arr().len(), ours.arr().len());
-        for (a, b) in theirs.arr().iter().zip(ours.arr()) {
-            let keys = |r: &Value| match r { Value::Obj(items) => items.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), _ => Vec::new() };
-            assert_eq!(keys(a), SUMMARY);
-            assert_eq!(keys(b), SUMMARY);
-            for k in SUMMARY {
-                let (x, y) = (a.get(k), b.get(k));
-                if k == "std" && x != y {
-                    let num = |v: &Value| v.str().and_then(|s| s.parse::<f64>().ok()).unwrap();
-                    assert!((num(x) - num(y)).abs() <= 1e-12 * num(x), "{} std: {x:?} {y:?}", a.get("column_name").to_json());
-                } else {
-                    assert_eq!(x, y, "{} {k}", a.get("column_name").to_json());
-                }
-            }
-        }
+        assert_eq!(theirs, ours);
+        let keys = |r: &Value| match r { Value::Obj(items) => items.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), _ => Vec::new() };
+        assert!(ours.arr().iter().all(|r| keys(r) == SUMMARY), "{}", ours.to_json());
+        let same = ours.arr().iter().find(|r| r.get("column_name").str() == Some("same")).unwrap();
+        assert_eq!(same.get("std").str(), Some("0.0"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
