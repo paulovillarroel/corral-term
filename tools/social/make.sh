@@ -6,7 +6,14 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
-git fetch -q origin main
+# The refspec gives origin/main to a single-branch clone too, and a shallow clone
+# fetches its whole history, or the commit count and the first date would be wrong.
+main_ref=+refs/heads/main:refs/remotes/origin/main
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  git fetch -q --unshallow origin "$main_ref"
+else
+  git fetch -q origin "$main_ref"
+fi
 # Each list is read before data.js is written, so a failing git or gh stops the run
 # here instead of leaving a data.js with empty lists and a broken image.
 commits=$(git log origin/main --format=%at | sort -n | paste -sd,)
