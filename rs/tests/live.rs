@@ -4263,6 +4263,116 @@ JSON
     assert!(second.contains("- 01: failed (its message is kept") && !second.contains("is not TRUE"), "{second}");
 }
 
+/// An agent asks to approve a script: a second agent reviews it first, and its verdict is in
+/// the popup where the user decides, with each check's message. The agent waits for it, and
+/// hears what it found as its rules allow. The approval names the review, and so does
+/// --status.
+#[test]
+#[ignore]
+fn a_review_comes_before_an_agent_s_request_to_approve() {
+    let live = Live::start_full("review-approve", &[], |proj| {
+        for d in ["data", "results"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+        }
+        std::fs::write(proj.join("study.Rproj"), "").unwrap();
+        std::fs::write(proj.join("data/raw.csv"), "age\n17\n18\n19\n40\n").unwrap();
+        std::fs::write(proj.join("analysis.R"), concat!(
+            "d <- read.csv('data/raw.csv')\n",
+            "adults <- subset(d, age > 18)\n",
+            "write.csv(adults, 'results/adults.csv', row.names = FALSE)\n")).unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let fake = live.dir.join("reviewer.sh");
+    std::fs::write(&fake, r#"cat > /dev/null
+cat <<'JSON'
+{"decisions":[{"decision":"subset(age > 18)","lines":"2","verdict":"wrong","why":"it leaves out those aged 18","check":"stopifnot(min(adults$age) == 18)"}],"summary":"not as it is"}
+JSON
+"#).unwrap();
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let requests = live.dir.join("state/corral/requests");
+    // A request not answered yet: the one this approval opens.
+    let waiting = || std::fs::read_dir(&requests).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".approve.json"))
+        .any(|p| std::fs::read_to_string(&p).ok().and_then(|r| field(&r, "decision")).is_some_and(|d| !Path::new(&d).exists()));
+    let approve_as_agent = |answer: &str| {
+        let corral = corral_under_test();
+        let asking = std::thread::spawn({
+            let mut cmd = live.command(corral.to_str().unwrap());
+            cmd.args(["approve", "analysis.R"]).env("CORRAL_REVIEWER", format!("sh {}", fake.display())).stdin(Stdio::null());
+            move || cmd.output().unwrap()
+        });
+        // The review runs the script again from scratch before the popup opens.
+        let start = std::time::Instant::now();
+        while !asking.is_finished() && !waiting() && start.elapsed() < Duration::from_secs(90) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if asking.is_finished() {
+            let out = asking.join().unwrap();
+            panic!("corral approve ended before asking: {}", said(&out));
+        }
+        let request = live.answer_popup(&[], answer);
+        (asking.join().unwrap(), request)
+    };
+    std::fs::write(live.dir.join("proj/results/adults.csv"), "\"age\"\n19\n40\n").unwrap();
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+
+    // The popup has the review, its check's message among it; the agent hears it too.
+    let (out, request) = approve_as_agent("refuse\nfix the filter");
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(request.contains("analysis.R: verified.") && request.contains("reviewed by a second agent") && request.contains(": 1 problem(s)."), "{request}");
+    assert!(request.contains("✗ wrong: subset(age > 18) (line 2)") && request.contains("min(adults$age) == 18 is not TRUE"), "{request}");
+    let text = said(&out);
+    assert!(text.contains("[corral] a second agent, with clean context, reviews it") && text.contains("[corral] analysis.R: reviewed by a second agent"), "{text}");
+    assert!(text.contains("is not TRUE") && text.contains("The user sees it where they decide") && text.contains("fix the filter"), "{text}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let refused = audit.lines().find(|l| l.contains("\"decision\":\"not approved\"")).unwrap_or("");
+    assert!(refused.contains("\"review\":") && refused.contains("review-"), "{audit}");
+    assert!(audit.contains("\"lang\":\"review\"") && audit.contains("\"asked_by\":\"agent\""), "{audit}");
+
+    // Asked again for the same verification: the same review, not a new one. With output
+    // kept from agents now, the agent hears that the check failed, not R's message; the
+    // user still sees it.
+    let reviews = || std::fs::read_dir(live.dir.join("state/corral/verify")).unwrap().flatten()
+        .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("review-") && n.ends_with(".json") && !n.contains("-run") }).count();
+    assert_eq!(reviews(), 1);
+    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    let (out, request) = approve_as_agent("run");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(request.contains("is not TRUE"), "{request}");
+    let text = said(&out);
+    assert!(text.contains("reviewed this verification already") && reviews() == 1, "{text}");
+    assert!(text.contains("Its check, run by Corral from scratch: failed") && !text.contains("is not TRUE"), "{text}");
+    // The approval names its review, and --status says what it found.
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.success() && said(&out).contains("a second agent reviewed it first: 1 problem(s)"), "{}", said(&out));
+    let out = live.corral(&["approve", "--status", "--json"]);
+    assert!(said(&out).contains("\"review\"") && said(&out).contains("\"outcome\": \"concerns\""), "{}", said(&out));
+
+    // In the palette, at the end of a verification: r and Enter has a second agent review
+    // it, then a and Enter approves it, naming that review.
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    let mut popup = live.command(corral_under_test().to_str().unwrap()).arg("_verify")
+        .env("CORRAL_VERIFY_FILE", proj.join("analysis.R")).env("CORRAL_VERIFY_ROOT", &proj).env("CORRAL_VERIFY_TIMEOUT", "120")
+        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).env("HERDR_PLUGIN_ID", "test")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut popup.stdin.take().unwrap(), b"r\na\n\n").unwrap();
+    let text = said(&popup.wait_with_output().unwrap());
+    assert!(text.contains("or r and Enter for a second agent to review it first") && text.contains("analysis.R: reviewed by a second agent: 1 problem(s)."), "{text}");
+    assert!(text.contains("Type a and Enter to approve it to go out; Enter alone") && text.contains("Approved: it holds"), "{text}");
+    let out = live.corral(&["approve", "--status"]);
+    assert!(said(&out).contains("approved") && said(&out).contains("by you; it still holds") && said(&out).contains("a second agent reviewed it first: 1 problem(s)"), "{}", said(&out));
+
+    // A sensitive project makes no connections: the popup says it wasn't reviewed.
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let proj = std::fs::canonicalize(live.dir.join("proj")).unwrap();
+    live.config(&format!(r#"{{"agents":"balanced","agent_output":"full","update_check":"off","projects":{{"{}":"sensitive"}}}}"#, proj.display()));
+    let (out, request) = approve_as_agent("refuse");
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(request.contains("Not reviewed by a second agent: the project is sensitive"), "{request}");
+}
+
 /// The same in Python: the objects by their shape, each check on its own, an assert that
 /// fails with its message.
 #[test]
@@ -4316,7 +4426,8 @@ fn an_approval_holds_the_files_it_was_given() {
             "write.csv(data.frame(n = nrow(df)), 'results/table1.csv', row.names = FALSE)\n")).unwrap();
     });
     live.link_plugin();
-    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    // No second agent's review here: a_review_comes_before_an_agent_s_request_to_approve has it.
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","approval_review":"off"}"#);
     let proj = live.dir.join("proj");
     let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     let approve_as_agent = |answer: &str| {
@@ -4353,6 +4464,7 @@ fn an_approval_holds_the_files_it_was_given() {
     let (out, request) = approve_as_agent("refuse\nI'll check table 1 first");
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert!(request.contains("\"release\":\"analysis.R\"") && request.contains("analysis.R: verified."), "{request}");
+    assert!(!request.contains("second agent") && !said(&out).contains("second agent"), "{request}");
     assert!(said(&out).contains("didn't approve it") && said(&out).contains("I'll check table 1 first"), "{}", said(&out));
     let out = live.corral(&["approve", "--status"]);
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
