@@ -21,6 +21,7 @@ Messages follow Corral's language: CORRAL_LANG (en or es), else `language` in
 
 from __future__ import annotations
 
+import ast
 import atexit
 import functools
 import inspect
@@ -802,6 +803,53 @@ class Checkpoints:
         return sensitive
 
 
+# ---- facts about each agent's request, for the audit log (corral eval records them)
+#
+# Measured here, so they hold whatever the code called: whether it drew random numbers
+# from Python's or numpy's global generator (their state moved; 0.05 ms to compare; a
+# numpy Generator of its own, default_rng(), isn't seen), whether a seed had been set in
+# this session by then (random.seed, np.random.seed, torch.manual_seed…, by name, in a cell
+# typed here or a request), and the packages imported since the last request, with their
+# versions. The standard library, and what IPython and Corral bring, aren't listed.
+
+SEED_CALLS = {"seed", "manual_seed", "set_seed"}
+NOT_LISTED = {"IPython", "jedi", "parso", "prompt_toolkit", "pygments", "traitlets", "matplotlib_inline",
+              "cloudpickle", "stack_data", "executing", "asttokens", "pure_eval", "wcwidth", "decorator",
+              "pexpect", "ptyprocess", "comm", "corral_py", "corral_mpl", "startup"}
+
+
+def sets_seed(code: str) -> bool:
+    """Whether code calls a function that sets a seed, by its name: read only when the
+    word is there (a 300-line cell takes 4 ms to read, one without it nothing)."""
+    if "seed" not in code:
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):  # IPython's own syntax (%magic): by its text
+        return bool(re.search(r"\b(?:seed|manual_seed|set_seed)\s*\(", code))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+            if name in SEED_CALLS:
+                return True
+    return False
+
+
+def rng_state() -> list:
+    """The state of Python's and, once imported, numpy's global random generators."""
+    import random
+    state = [random.getstate()]
+    np = sys.modules.get("numpy")
+    if np is not None:
+        try:
+            s = np.random.get_state()
+            state.append((s[1].tobytes(), s[2]))
+        except Exception:
+            pass
+    return state
+
+
 class Session:
     def __init__(self, shell) -> None:
         self.shell = shell
@@ -822,8 +870,31 @@ class Session:
         self.plots_rev = None
         self.plots = PlotServer(self)
         self.checkpoints = Checkpoints(self)
+        self.seeded = False
+        # What was imported before your first cell is IPython's and Corral's.
+        self.reported: set[str] | None = None
+        self.machinery = {n.split(".")[0] for n in list(sys.modules)}
         self.write_meta()
         atexit.register(self.close)
+
+    def newly_loaded(self) -> dict | None:
+        """The packages imported since the last request, with their versions, as columns;
+        the first time, Python's own version and everything imported until then."""
+        first = self.reported is None
+        if first:
+            self.reported = set()
+        tops = {n.split(".")[0] for n in list(sys.modules)}
+        std = getattr(sys, "stdlib_module_names", set())
+        new = sorted(n for n in tops - self.reported - NOT_LISTED - std
+                     if not n.startswith("_") and (not first or n not in self.machinery or n in ("numpy", "pandas", "pyarrow", "duckdb", "polars")))
+        self.reported |= set(new)
+        names, versions = (["Python"], [platform.python_version()]) if first else ([], [])
+        for n in new:
+            v = getattr(sys.modules.get(n), "__version__", None)
+            if isinstance(v, str) and v:
+                names.append(n)
+                versions.append(v)
+        return {"name": names, "version": versions} if names else None
 
     # ---- registry
 
@@ -892,6 +963,11 @@ class Session:
     # ---- cells
 
     def before_cell(self, info=None) -> None:
+        if not self.seeded:
+            try:
+                self.seeded = sets_seed(getattr(info, "raw_cell", "") or "")
+            except Exception:
+                pass
         self.rendered.clear()
         self.pages_before = len(self.plots.pages)
 
@@ -1314,6 +1390,7 @@ def corral_eval(rid: str) -> None:
     global _sql_seen
     status = {"status": "ok", "error": None, "warnings": []}
     shapes = None
+    rng = None
 
     def done() -> None:
         if shapes is not None:
@@ -1323,6 +1400,14 @@ def corral_eval(rid: str) -> None:
                     status["changes"] = changes
             except Exception:
                 pass
+        try:
+            if rng is not None and rng != rng_state():
+                status["random"] = "seeded" if session.seeded else "unseeded"
+            loaded = session.newly_loaded()
+            if loaded:
+                status["loaded"] = loaded
+        except Exception:
+            pass
         status["finished"] = time.time()
         write_json_atomic(path(".json"), status)
 
@@ -1341,6 +1426,12 @@ def corral_eval(rid: str) -> None:
         shapes = frame_shapes(session.shell)
     except Exception:
         shapes = None
+    try:
+        rng = rng_state()
+        # A seed set in this request counts from here: the code is read for it before it runs.
+        session.seeded = session.seeded or sets_seed(code)
+    except Exception:
+        rng = None
     print("# corral eval")
     # Control or invisible characters can hide part of the echoed code: corral eval
     # then writes the code out with them shown, and this prints it first.
@@ -1359,7 +1450,19 @@ def corral_eval(rid: str) -> None:
                 cont = i > 0 and (not line.strip() or line[:1] in " \t)]}" or line.lstrip().startswith(
                     ("else", "elif", "except", "finally", "case ")))
                 print(("... " if cont else ">>> ") + line)
-            result = session.shell.run_cell(code, store_history=False)
+            # Its warnings, for the audit log, as Python still shows them.
+            import warnings
+            show = warnings.showwarning
+
+            def record(message, category, filename, lineno, file=None, line=None):
+                status["warnings"].append(f"{category.__name__}: {message}")
+                show(message, category, filename, lineno, file, line)
+
+            warnings.showwarning = record
+            try:
+                result = session.shell.run_cell(code, store_history=False)
+            finally:
+                warnings.showwarning = show
             error = result.error_before_exec or result.error_in_exec
             if error is not None:
                 status["status"] = "error"
