@@ -34,7 +34,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 | Audit log | One line per agent request: code, rules, decision (`ran`, `refused`, `not approved`, `blocked`, `not run`), why it asked, what was noted, the measured facts and the checks; also your verifications and each decision on an approval to go out. | `corral audit --json`, `--noted`, `--checks`, `--changes`, `--script` |
 | Verification | A rerun of a script from scratch in a copy of its project and a fresh R or Python, apart from the user's consoles. Results: `verified`, `differs`, `failed`, `unverified` (never a pass). Exit codes: 0 verified, 1 differs or failed, 2 unverified, 3 not allowed. Judged by the project folder's rules, except what stays in the copy. | `corral verify SCRIPT` |
 | Receipt | What a verification found, in `~/.local/state/corral/verify/<id>.json`: the script's SHA-256, the project's files, each file written with its SHA-256 and how it compares, checks, warnings, seed, packages. | the report `corral verify` prints |
-| Approval to go out | The user's decision that a verified script's results may go out, held to the SHA-256 of every project file. Only the user approves; your `corral approve` asks them in a popup (exit 3: not yet). It no longer holds when a file changes or a later verification fails. | `corral approve SCRIPT`, `corral approve --status --json` |
+| Approval to go out | The user's decision that a verified script's results may go out, held to the SHA-256 of every project file (not tools' folders: `.git`, `renv`, `.venv`…) and to each link's target. Only the user approves; your `corral approve` asks them in a popup (exit 3: not yet). It no longer holds when a file changes or a later verification fails. | `corral approve SCRIPT`, `corral approve --status --json` |
 | Settings | The user's choices in `~/.config/corral/config.json`. `agents`, `agent_output`, `audit_days` and the profiles are the user's controls over you. | `corral config` |
 | Palette | Everything the user can do, with ids `herdr:<action>` and `editor:<action>` and their keys. | `corral keys --json` |
 
@@ -45,7 +45,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 - An agent sends any number of requests; each runs in exactly one session, queued per console.
 - The global settings, the project's profile and the session's mark make one set of rules per session; the rules judge every request, before it runs and again where the session ended up.
 - A request may wait in one approval popup, and is recorded as one audit line, with its measured facts and checks.
-- A script can be verified any number of times; each verification writes one receipt. An approval to go out holds one verified receipt and every project file by its SHA-256; a changed file or a later failed verification voids it until the script is verified and approved again.
+- A script can be verified any number of times; each verification writes one receipt. An approval to go out holds one verified receipt, every project file by its SHA-256 and each link by where it points; a changed file or a later failed verification voids it until the script is verified and approved again.
 - A document holds chunks; a workspace runs at most one preview; an agent's preview or render is judged by the rules of the document's folder, may wait in the approval popup and is recorded in the audit log. A `quarto render` in your own shell is outside the rules.
 
 ## What you can rely on
