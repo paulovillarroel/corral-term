@@ -1,0 +1,4 @@
+# make.sh writes these on every run: the data goes stale within a day, and the
+# images are posted, not kept in the repository.
+data.js
+*.png
