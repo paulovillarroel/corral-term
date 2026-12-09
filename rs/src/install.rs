@@ -331,6 +331,17 @@ fn quarto_check(found: Option<String>) -> Check {
     }
 }
 
+/// What Quarto says to --version, only when it ran and succeeded: one that fails can
+/// still print a dotted number, as with a missing GLIBC_2.34 on an older Linux.
+fn quarto_version(q: &Path) -> String {
+    match output(Command::new(q).arg("--version")) {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).split_whitespace().next()
+            .filter(|v| v.contains('.') && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .unwrap_or("").to_string(),
+        _ => String::new(),
+    }
+}
+
 fn which(name: &str) -> Option<PathBuf> {
     env::which(name).or_else(|| Some(bin().join(name)).filter(|p| p.is_file()))
 }
@@ -762,7 +773,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         }
     }
     // Found as the preview finds it: on the PATH only.
-    out.push(quarto_check(env::which("quarto").map(|q| version_of(&q, "--version"))));
+    out.push(quarto_check(env::which("quarto").map(|q| quarto_version(&q))));
     let places = and_list(&skill_places().iter().map(|(_, shown)| *shown).collect::<Vec<_>>());
     // The agent the layout opens: the one chosen, else the first one installed.
     let agent = tr("Agent", "Agente");
@@ -4076,6 +4087,20 @@ mod tests {
         assert!(broken.state == super::State::Warn && broken.fix.last().is_some_and(|l| l.ends_with("quarto.html#install")), "{}", broken.detail);
         let missing = super::quarto_check(None);
         assert!(missing.state == super::State::Warn && missing.group == "optional", "{}", missing.detail);
+        // Its version only from a --version that worked: a failing one's dotted number isn't one.
+        let dir = std::env::temp_dir().join(format!("corral-quarto-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        assert_eq!(super::quarto_version(&script("good", "echo 1.11.9")), "1.11.9");
+        assert_eq!(super::quarto_version(&script("glibc", "echo \"version 'GLIBC_2.34' not found\" >&2; exit 1")), "");
+        assert_eq!(super::quarto_version(&dir.join("none")), "");
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(missing.fix.last().map(String::as_str), Some("  https://corral-term.dev/docs/quarto.html#install"));
     }
 
