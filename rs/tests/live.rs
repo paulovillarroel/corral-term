@@ -4126,6 +4126,46 @@ fn the_audit_keeps_the_checks_agents_ran() {
     assert!(script.contains("#   check held: x > 0\n") && script.contains("#   check failed: one row per patient\n"), "{script}");
 }
 
+/// Recorded checks at their limits: stopifnot(exprs = ) counts once; past the first 100
+/// the rest are counted and the one that failed is still listed; with restricted output
+/// the agent gets a failed check's label, not what R said about the data, in its answer
+/// and in the audit it reads.
+#[test]
+#[ignore]
+fn recorded_checks_keep_the_failure_and_what_output_keeps() {
+    let live = Live::start("checklimits");
+    live.link_plugin();
+    let (code, text) = live.eval(&["stopifnot(exprs = {\n  1 + 1 == 2\n  3 > 0\n})"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] checks recorded: 1 held, 0 failed"), "exprs recorded once: {text}");
+
+    let (code, text) = live.eval(&["check <- function(i) stopifnot('in range' = i > 0)\nfor (i in 1:150) check(i)\ncheck(-1)"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("[corral] checks recorded: 150 held, 1 failed") && text.contains("[corral] check failed: in range"), "{text}");
+    let py = "def check(i):\n    assert i > 0, 'in range'\nfor i in range(1, 151):\n    check(i)\ncheck(-1)";
+    let (code, text) = live.eval(&["--lang", "python", py]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("[corral] checks recorded: 150 held, 1 failed") && text.contains("[corral] check failed: in range"), "{text}");
+    let checks = live.run("corral", &["audit", "--checks", "--today"]);
+    assert!(checks.contains("and 50 more not listed (50 held, 0 failed)"), "{checks}");
+
+    // all.equal() says how far apart the values are: with restricted output that stays
+    // in the user's console, even for a check the code caught.
+    live.config(r#"{"agent_output":"structure","update_check":"off"}"#);
+    let caught = "totals <- c(99, 1)\ninvisible(try(stopifnot(all.equal(sum(totals), 1300)), silent = TRUE))";
+    let (code, text) = live.eval(&[caught]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] check failed: all.equal(sum(totals), 1300)") && !text.contains("relative difference"), "{text}");
+    let checks = live.run("corral", &["audit", "--checks", "--today"]);
+    assert!(checks.contains("check failed: all.equal(sum(totals), 1300)") && !checks.contains("relative difference"), "{checks}");
+    let raw = live.run("corral", &["audit", "--json", "--last", "1"]);
+    assert!(!raw.contains("relative difference") && raw.contains("all.equal"), "{raw}");
+    // With full output the agent sees the result, and what R said with it.
+    live.config(r#"{"agent_output":"full","update_check":"off"}"#);
+    let (_, text) = live.eval(&[caught]);
+    assert!(text.contains("Mean relative difference"), "{text}");
+}
+
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment
 /// saying how it came to run, and what was refused only counted. --save writes it in the
 /// session's folder, ready to read or rerun.
