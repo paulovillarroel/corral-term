@@ -196,6 +196,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let preview = r.get("preview").str().map(String::from);
     let changed = r.get("changed") == &Value::Bool(true);
     let render = r.get("render") == &Value::Bool(true);
+    // `corral verify` about to rerun a script in a copy of its project (crate::verify).
+    let verify = r.get("verify").str().map(String::from);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -305,14 +307,20 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             } else {
                 trf!("An agent wants to preview {name}: Quarto runs this", "Un agente quiere la vista previa de {name}: Quarto ejecuta esto")
             });
+            let verifying = verify.as_deref().map(|name| trf!("An agent wants to verify {name}: Corral reruns it from scratch",
+                                                              "Un agente quiere verificar {name}: Corral lo vuelve a correr desde cero"));
             let title = match (reviewing, lang) {
+                _ if verifying.is_some() => verifying.as_deref().unwrap_or(""),
                 _ if previewing.is_some() => previewing.as_deref().unwrap_or(""),
                 _ if changing => tr("An agent wants to change a Corral setting", "Un agente quiere cambiar un ajuste de Corral"),
                 (false, "R") => tr("An agent wants to run this in your R console", "Un agente quiere ejecutar esto en tu consola de R"),
                 (false, _) => tr("An agent wants to run this in your Python console", "Un agente quiere ejecutar esto en tu consola de Python"),
                 (true, _) => tr("Share this result with the agent?", "¿Compartir este resultado con el agente?"),
             };
-            let sub = if preview.is_some() && changed {
+            let sub = if verify.is_some() {
+                trf!("from {agent} · in a copy of the project, apart from your consoles: your files don't change",
+                     "desde {agent} · en una copia del proyecto, aparte de tus consolas: tus archivos no cambian")
+            } else if preview.is_some() && changed {
                 tr("whoever saved it, you or an agent · Quarto runs it apart from your consoles, for your browser",
                    "lo haya guardado quien sea, tú o un agente · Quarto lo ejecuta aparte de tus consolas, para tu navegador").to_string()
             } else if preview.is_some() && render {

@@ -32,7 +32,7 @@ pub(crate) const BUDGET: Duration = Duration::from_millis(50);
 const SLOW: &str = "slow-folders.json";
 /// Folders of tools, not of the analysis: their files change on their own, and some hold
 /// thousands (renv's library, a virtual environment).
-const SKIP: &[&str] = &[".git", "renv", ".venv", "venv", "node_modules", "__pycache__", ".Rproj.user", ".quarto",
+pub(crate) const SKIP: &[&str] = &[".git", "renv", ".venv", "venv", "node_modules", "__pycache__", ".Rproj.user", ".quarto",
                         ".ipynb_checkpoints", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 /// A file written that is larger than this keeps its size, not a hash: hashing it would
 /// keep the agent waiting (Corral's SHA-256 reads about 440 MB a second).
@@ -167,6 +167,12 @@ pub(crate) fn unread(before: &Listing, after: &Listing) -> usize {
 /// changed or removed, in path order, with its size and, when written and not too large,
 /// its SHA-256; at most MAX_LISTED, and how many more.
 pub(crate) fn changes(root: &Path, before: &Listing, after: &Listing) -> (Vec<Value>, usize) {
+    changes_up_to(root, before, after, MAX_LISTED, HASH_MAX, HASH_TOTAL)
+}
+
+/// changes(), with its limits given: how many files listed, the largest one hashed and
+/// how much in all. crate::verify hashes every file a run wrote, whatever its size.
+pub(crate) fn changes_up_to(root: &Path, before: &Listing, after: &Listing, listed: usize, hash_max: u64, hash_total: u64) -> (Vec<Value>, usize) {
     // Under a folder that couldn't be read in either listing, a file missing from one of
     // them may still be there: nothing there is new or removed.
     let unread = |path: &str| before.unread.iter().chain(&after.unread).any(|u| Path::new(path).starts_with(u));
@@ -180,13 +186,13 @@ pub(crate) fn changes(root: &Path, before: &Listing, after: &Listing) -> (Vec<Va
     }
     found.extend(before.files.keys().filter(|p| !after.files.contains_key(*p) && !unread(p)).map(|p| (p, "removed")));
     found.sort();
-    let more = found.len().saturating_sub(MAX_LISTED);
+    let more = found.len().saturating_sub(listed);
     let mut hashed = 0u64;
-    let items = found.into_iter().take(MAX_LISTED).map(|(path, change)| {
+    let items = found.into_iter().take(listed).map(|(path, change)| {
         let mut item = obj(vec![("path", path.as_str().into()), ("change", change.into())]);
         if let Some(&(size, _)) = after.files.get(path) {
             item.set("size", (size as f64).into());
-            if size <= HASH_MAX && hashed + size <= HASH_TOTAL {
+            if size <= hash_max && hashed.saturating_add(size) <= hash_total {
                 if let Some(h) = sha256_file(&root.join(path)) {
                     hashed += size;
                     item.set("sha256", h.into());

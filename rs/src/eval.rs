@@ -494,6 +494,21 @@ pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String],
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
 }
 
+/// The approval popup for `corral verify` (crate::verify): an agent wants a script rerun
+/// from scratch, in a copy of its project, apart from the consoles.
+pub(crate) fn approve_verify(name: &str, code: &str, lang: &str, why: &[String]) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("verify", name.into())]);
+    if !why.is_empty() {
+        request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
+}
+
 /// Review mode: show the user the result before the agent gets it; true to share it.
 /// No answer (or no way to ask) keeps it: the agent gets only the structure.
 fn review(edir: &Path, rid: &str, text: &str, lang: &str, plots: usize) -> bool {
@@ -1014,7 +1029,7 @@ fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Resul
 /// it drew random numbers with a seed set in the session or without one ("seeded",
 /// "unseeded"), and the packages it saw loaded for the first time, with their versions
 /// (and R's or Python's own, the first time), as "name version".
-fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
+pub(crate) fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
     let clip = |s: &str, n: usize| -> String {
         let one = s.split_whitespace().collect::<Vec<_>>().join(" ");

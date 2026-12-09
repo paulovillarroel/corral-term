@@ -1,0 +1,866 @@
+//! `corral verify`: reruns an R or Python script from scratch, apart from your session, and
+//! keeps a receipt of what it found. It is the evidence that what goes out (a table, a
+//! model, a report's numbers) comes from the script and the project's files, not from
+//! objects left in a session or steps run once by hand.
+//!
+//! The script runs in a copy of its project (state_dir/verify/run-<id>/project), so none of
+//! your files change, in a fresh R or Python started there: the R and libraries the
+//! console uses, with the project's .Rprofile (where renv activates its library) but not
+//! ~/.Rprofile; for Python, uv with the console's packages, as the console starts. Tools'
+//! folders aren't copied: .git, renv, .venv and venv are linked from the project, so git,
+//! renv's library and the virtual environment work as there; the rest of them (caches) are
+//! left out. A link in the project stays a link. The copy is removed when the run ends.
+//!
+//! r/verify.R and py/verify.py run the script and record what corral eval records about a
+//! request: the checks (stopifnot, assert), the warnings, random numbers and seeds, the
+//! packages. Corral lists the copy before and after, and compares each file the script
+//! wrote with the project's: the same, different, or not there. It lists your project
+//! before and after too: a script that writes there by a full path gets past the copy, and
+//! the receipt says so.
+//!
+//! The receipt (state_dir/verify/<id>.json, the run's output in <id>.log) says it all, with
+//! one of four results:
+//!   verified    it ran to its end, every check held, and each file it wrote that the
+//!               project has is the same there;
+//!   differs     it ran to its end, but files it wrote differ from the project's;
+//!   failed      an error, a check that failed, or it stopped before its end;
+//!   unverified  it didn't run: stopped at the time limit, or it couldn't start.
+//! A run that didn't end is never counted as passing.
+
+use crate::env;
+use crate::files::{self, Listing};
+use crate::i18n::tr;
+use crate::json::{obj, Value};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long a run may take, unless --timeout says otherwise.
+const DEFAULT_TIMEOUT: u64 = 600;
+/// Tools' folders at the project's top linked into the copy: git, renv's library and a
+/// virtual environment, read there as in the project.
+const LINKED: &[&str] = &[".git", "renv", ".venv", "venv"];
+/// Files that can hold the time they were written or random identifiers, so two runs
+/// can differ with the same content.
+const STAMPED: &[&str] = &["pdf", "xlsx", "docx", "pptx", "html", "htm", "svg", "zip", "odt", "ods"];
+/// At most this many files in the report; the receipt has them all.
+const SHOWN: usize = 20;
+
+fn usage() -> &'static str {
+    tr("usage: corral verify [SCRIPT] [--timeout SECONDS] [--root FOLDER]",
+       "uso: corral verify [SCRIPT] [--timeout SEGUNDOS] [--root CARPETA]")
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if env::wants_help(args) {
+        println!("{}", usage());
+        return Ok(());
+    }
+    let (mut given, mut timeout, mut root, mut popup) = (Vec::new(), DEFAULT_TIMEOUT, None::<PathBuf>, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--popup" => popup = true,
+            "--timeout" => timeout = rest.next().and_then(|t| t.parse().ok()).filter(|t| *t > 0).ok_or(usage())?,
+            "--root" => root = Some(PathBuf::from(rest.next().ok_or(usage())?)),
+            o if o.starts_with("--") => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
+            f => given.push(f.to_string()),
+        }
+    }
+    if given.len() > 1 {
+        return Err(usage().into());
+    }
+    // A person's run saves the script in the editor first; an agent's runs it as it is on
+    // disk, without touching what the person hasn't saved.
+    let agent = crate::theme::agent_caller();
+    let script = script_file(given.first(), !agent)?;
+    let lang = lang_of(&script).ok_or_else(|| trf!("{} isn't an R or Python script (.R, .py); a document is rendered with corral render",
+                                                    "{} no es un script de R o Python (.R, .py); un documento se renderiza con corral render",
+                                                    script.display()))?;
+    let root = project_root(&script, root.as_deref())?;
+    let allowed = if agent { Some(agent_may_verify(&script, &root, lang)) } else { None };
+    if popup && env::in_herdr() && !agent {
+        let (s, r, t) = (script.display().to_string(), root.display().to_string(), timeout.to_string());
+        return crate::vars::open_popup("verify", &[("CORRAL_VERIFY_FILE", &s), ("CORRAL_VERIFY_ROOT", &r), ("CORRAL_VERIFY_TIMEOUT", &t)]);
+    }
+    // An agent whose rules keep results from it gets how it went, not what was printed.
+    let rules = crate::profile::folder_rules(&root);
+    let kept = (agent && (rules.sensitive || rules.output != "full")).then_some(if rules.sensitive { "structure" } else { rules.output });
+    if !agent {
+        println!("{}\n", trf!("Corral reruns {} from scratch, in a copy of {}…", "Corral vuelve a correr {} desde cero, en una copia de {}…",
+                              shown_path(&script, &root), crate::profile::short(&root)));
+    }
+    let receipt = verify(&script, &root, lang, timeout, !agent);
+    for line in report(&receipt, agent, kept) {
+        println!("{}{line}", if agent { "[corral] " } else { "" });
+    }
+    if let Some((access, why)) = allowed {
+        audit(&script, &access, &why, &receipt);
+    }
+    match receipt.get("status").str() {
+        Some("verified") => Ok(()),
+        Some("unverified") => std::process::exit(2),
+        _ => std::process::exit(1),
+    }
+}
+
+/// `corral _verify`, in the popup the palette opens: the run of CORRAL_VERIFY_FILE, its
+/// output as it comes, then what it found, until Enter closes it.
+pub fn popup(_args: &[String]) -> Result<(), String> {
+    let var = |k: &str| std::env::var(k).map_err(|_| trf!("{k} is missing", "falta {k}"));
+    let script = PathBuf::from(var("CORRAL_VERIFY_FILE")?);
+    let root = PathBuf::from(var("CORRAL_VERIFY_ROOT")?);
+    let timeout = var("CORRAL_VERIFY_TIMEOUT")?.parse().unwrap_or(DEFAULT_TIMEOUT);
+    let lang = lang_of(&script).unwrap_or("r");
+    println!("{}\n", trf!("Corral reruns {} from scratch, in a copy of {}…", "Corral vuelve a correr {} desde cero, en una copia de {}…",
+                          shown_path(&script, &root), crate::profile::short(&root)));
+    let receipt = verify(&script, &root, lang, timeout, true);
+    println!();
+    for line in report(&receipt, false, None) {
+        println!("{line}");
+    }
+    println!("\n{}", tr("Enter closes this window.", "Enter cierra esta ventana."));
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    Ok(())
+}
+
+/// The script named, or the one in the editor (saved first when `save`).
+fn script_file(given: Option<&String>, save: bool) -> Result<PathBuf, String> {
+    let file = match given {
+        Some(f) => std::path::absolute(f).map_err(|e| format!("{f}: {e}"))?,
+        None => crate::workspace::editor_file(save)?.ok_or(tr(
+            "no script to verify: open it in the script editor, or name it (corral verify analysis.R)",
+            "no hay script que verificar: ábrelo en el editor de scripts, o nómbralo (corral verify analisis.R)"))?,
+    };
+    if !file.is_file() {
+        return Err(trf!("{} doesn't exist (save it first)", "{} no existe (guárdalo primero)", file.display()));
+    }
+    Ok(file)
+}
+
+fn lang_of(file: &Path) -> Option<&'static str> {
+    match file.extension()?.to_str()? {
+        "R" | "r" => Some("r"),
+        "py" => Some("python"),
+        _ => None,
+    }
+}
+
+/// The folder the script runs from, which is copied: the one given; else the folder of
+/// the console the script is in (where the session ran it); else the nearest folder
+/// above the script that marks a project (.git, an .Rproj, renv.lock, pyproject.toml,
+/// DESCRIPTION, _quarto.yml, .here), as here() finds it; else the script's own folder.
+/// Never your home folder itself, nor the root.
+fn project_root(script: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
+    let script = std::fs::canonicalize(script).map_err(|e| format!("{}: {e}", script.display()))?;
+    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
+    let fits = |d: &Path| script.starts_with(d) && d != home && d.parent().is_some();
+    if let Some(g) = given {
+        let g = std::fs::canonicalize(g).map_err(|e| format!("{}: {e}", g.display()))?;
+        return if script.starts_with(&g) { Ok(g) } else {
+            Err(trf!("{} isn't inside {}", "{} no está dentro de {}", script.display(), g.display()))
+        };
+    }
+    let consoles = crate::console::pick_session().into_iter()
+        .filter_map(|s| s.get("started_in").str().or(s.get("cwd").str()).map(PathBuf::from))
+        .filter_map(|d| std::fs::canonicalize(d).ok());
+    if let Some(d) = consoles.into_iter().find(|d| fits(d)) {
+        return Ok(d);
+    }
+    const MARKS: &[&str] = &[".git", "renv.lock", "pyproject.toml", "uv.lock", "DESCRIPTION", "_quarto.yml", ".here"];
+    let marked = |d: &Path| MARKS.iter().any(|m| d.join(m).exists())
+        || std::fs::read_dir(d).map(|it| it.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".Rproj"))).unwrap_or(false);
+    let folder = script.parent().map(Path::to_path_buf).unwrap_or_default();
+    if let Some(d) = folder.ancestors().take_while(|d| fits(d)).find(|d| marked(d)) {
+        return Ok(d.to_path_buf());
+    }
+    Ok(folder)
+}
+
+/// The script's path from the project's folder, as the report shows it.
+fn shown_path(script: &Path, root: &Path) -> String {
+    let script = std::fs::canonicalize(script).unwrap_or_else(|_| script.to_path_buf());
+    script.strip_prefix(root).map(|p| p.display().to_string()).unwrap_or_else(|_| script.display().to_string())
+}
+
+/// An agent's run runs the script's code, so its rules apply as to `corral eval` and to
+/// a render (crate::quarto): on runs it, off refuses, balanced asks only about what is high
+/// risk, and ask (or a sensitive project) always asks. The copy keeps the project's files
+/// from it, but not a full path, the network or system commands, so nothing is left out of
+/// the judging. When they don't let it run, it says why and exits 3; nothing ran.
+/// Otherwise, the rule that let it run and what asked, for the audit log.
+fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<String>) {
+    let rules = crate::profile::folder_rules(root);
+    let access = if rules.sensitive && rules.access != "off" { "ask" } else { rules.access };
+    let code = std::fs::read_to_string(script).unwrap_or_default();
+    let place = crate::risk::Place { folder: Some(root), since: None };
+    let why: Vec<String> = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, &code, place)).0
+        .into_iter().filter(|r| r.asks && !in_the_copy(r)).map(|r| r.text).collect();
+    let entry = |decision: &str, note: Option<&str>| {
+        let mut e = audit_entry(decision, script, access, &why);
+        if let Some(n) = note {
+            e.set("note", n.into());
+        }
+        crate::audit::record(e);
+    };
+    match access {
+        "on" => return (access.into(), Vec::new()),
+        "balanced" if why.is_empty() => return (access.into(), Vec::new()),
+        "off" => {
+            entry("blocked", None);
+            println!("{}", tr("[corral] agents can't run code here (corral config agents off), and verifying runs the script: it didn't run. Ask the user to verify it from the palette.",
+                              "[corral] los agentes no pueden ejecutar código aquí (corral config agents off), y verificar ejecuta el script: no corrió. Pídele al usuario que lo verifique desde la paleta."));
+            std::process::exit(3);
+        }
+        _ => {}
+    }
+    let name = script.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match crate::eval::approve_verify(&name, &code, lang, &why) {
+        Ok(crate::eval::Approval::Refused(note)) => {
+            entry("refused", note.as_deref());
+            match &note {
+                Some(n) => {
+                    println!("{}", tr("[corral] the user refused to let Corral rerun this script: it didn't run. They said why; take it into account:",
+                                      "[corral] el usuario no dejó que Corral volviera a correr este script: no corrió. Dijo por qué; tenlo en cuenta:"));
+                    println!("[corral] \"{n}\"");
+                }
+                None => println!("{}", tr("[corral] the user refused to let Corral rerun this script: it didn't run. Don't ask again unless they ask for it.",
+                                          "[corral] el usuario no dejó que Corral volviera a correr este script: no corrió. No lo vuelvas a pedir salvo que te lo pida.")),
+            }
+            std::process::exit(3);
+        }
+        Ok(_) => {
+            // The popup can wait minutes: a script that changed meanwhile isn't the one approved.
+            if std::fs::read_to_string(script).unwrap_or_default() != code {
+                entry("not approved", Some("changed while the popup waited"));
+                println!("{}", tr("[corral] the script changed while the user was deciding: it didn't run. Run corral verify again.",
+                                  "[corral] el script cambió mientras el usuario decidía: no corrió. Vuelve a correr corral verify."));
+                std::process::exit(3);
+            }
+            (access.into(), why)
+        }
+        Err(e) => {
+            entry("not approved", None);
+            println!("[corral] {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// What asks in a console but stays in the copy here: overwriting files the script names
+/// by a path inside the project (`write.csv → results/table1.csv`), and ending the
+/// session or clearing its objects, which is a run's own R or Python. A full path, a
+/// path with `..` or a deletion whose files Corral can't name still asks.
+fn in_the_copy(r: &crate::risk::Reason) -> bool {
+    let inside = |p: &str| !(p.starts_with('/') || p.starts_with('~') || p.split(['/', '\\']).any(|c| c == ".."));
+    match r.kind {
+        "destroys" => true,
+        "files" => !r.what.is_empty() && r.what.iter().all(|w| w.split_once(" → ").is_some_and(|(_, p)| inside(p))),
+        _ => false,
+    }
+}
+
+fn audit_entry(decision: &str, script: &Path, access: &str, why: &[String]) -> Value {
+    let mut e = obj(vec![
+        ("decision", decision.into()),
+        ("lang", "verify".into()),
+        ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
+        ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
+        ("access", access.into()),
+        ("file", script.display().to_string().into()),
+        ("code", std::fs::read_to_string(script).unwrap_or_default().into()),
+    ]);
+    if !why.is_empty() {
+        e.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+        e.set("asked", true.into());
+    }
+    e
+}
+
+/// The audit line for an agent's run that its rules let run: with the result and receipt.
+fn audit(script: &Path, access: &str, why: &[String], receipt: &Value) {
+    let mut e = audit_entry("allowed", script, access, why);
+    e.set("verified", receipt.get("status").clone());
+    e.set("receipt", receipt.get("receipt_file").clone());
+    crate::audit::record(e);
+}
+
+/// Where the receipts are, and the copies while they run.
+fn verify_dir() -> PathBuf {
+    env::state_dir().join("verify")
+}
+
+/// Reruns `script` from scratch in a copy of `root`, and returns its receipt, also saved.
+/// With `live`, what the script prints shows as it runs.
+fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool) -> Value {
+    let dir = verify_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    env::make_private(&dir);
+    remove_old_runs(&dir);
+    let (y, mo, d, h, mi, s) = env::local_now();
+    let id = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{}", env::random_hex(3));
+    let run = dir.join(format!("run-{id}"));
+    let copy = run.join("project");
+    let rel = shown_path(script, root);
+    let mut receipt = obj(vec![
+        ("receipt", 1.0.into()),
+        ("id", id.as_str().into()),
+        ("time", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}").into()),
+        ("script", rel.as_str().into()),
+        ("root", root.display().to_string().into()),
+        ("lang", lang.into()),
+        ("timeout", (timeout as f64).into()),
+    ]);
+    if let Some(h) = files::sha256_file(script) {
+        receipt.set("script_sha256", h.into());
+    }
+    let receipt_file = dir.join(format!("{id}.json"));
+    let log_file = dir.join(format!("{id}.log"));
+    receipt.set("receipt_file", receipt_file.display().to_string().into());
+    receipt.set("log", log_file.display().to_string().into());
+    let finish = |mut receipt: Value, status: &str, why: Option<String>| {
+        receipt.set("status", status.into());
+        if let Some(w) = why {
+            receipt.set("why", w.into());
+        }
+        let _ = std::fs::remove_dir_all(&run);
+        let _ = env::write_private(&receipt_file, receipt.to_json_pretty(2).as_bytes());
+        receipt
+    };
+
+    // The project as it is: what the copy starts from, and what the run must not change.
+    let project = match files::list(root) {
+        Ok(l) => l,
+        Err(e) => {
+            let why = if e == "too many files" {
+                trf!("the project has more than {} files to copy (corral verify --root FOLDER for a smaller one)",
+                     "el proyecto tiene más de {} archivos que copiar (corral verify --root CARPETA para una más chica)", files::MAX_FILES)
+            } else {
+                trf!("couldn't read {}", "no pude leer {}", root.display())
+            };
+            return finish(receipt, "unverified", Some(why));
+        }
+    };
+    receipt.set("project_files", project_record(&project));
+    let started = Instant::now();
+    match copy_project(root, &copy) {
+        Ok((n, bytes, linked)) => receipt.set("copy", obj(vec![
+            ("files", (n as f64).into()), ("bytes", (bytes as f64).into()),
+            ("seconds", round(started.elapsed().as_secs_f64()).into()),
+            ("linked", Value::Arr(linked.into_iter().map(Value::from).collect())),
+        ])),
+        Err(e) => return finish(receipt, "unverified", Some(trf!("couldn't copy the project: {e}", "no pude copiar el proyecto: {e}"))),
+    }
+    let Ok(before) = files::list(&copy) else {
+        return finish(receipt, "unverified", Some(tr("couldn't list the copy", "no pude listar la copia").into()));
+    };
+    let result = run.join("result.json");
+    let (mut cmd, profile) = match command(lang, &copy.join(&rel), &result, &copy, root, &run) {
+        Ok(c) => c,
+        Err(e) => return finish(receipt, "unverified", Some(e)),
+    };
+    receipt.set("profile", profile.map(Value::from).unwrap_or(Value::Null));
+    let Ok(log) = std::fs::File::create(&log_file) else {
+        return finish(receipt, "unverified", Some(tr("couldn't write the log", "no pude escribir el registro").into()));
+    };
+    let (out, err) = match (log.try_clone(), log.try_clone()) {
+        (Ok(o), Ok(e)) => (o, e),
+        _ => return finish(receipt, "unverified", Some(tr("couldn't write the log", "no pude escribir el registro").into())),
+    };
+    cmd.current_dir(&copy).stdin(Stdio::null()).stdout(out).stderr(err);
+    let ran = Instant::now();
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let what = if lang == "r" { "R" } else { "uv" };
+            return finish(receipt, "unverified", Some(trf!("{what} didn't start: {e}", "{what} no partió: {e}")));
+        }
+    };
+    let (exit, timed_out) = wait_for(child, Duration::from_secs(timeout), &log_file, &run.join("pid"), live);
+    receipt.set("seconds", round(ran.elapsed().as_secs_f64()).into());
+    let started_up = run.join("pid").is_file();
+    if let Some(code) = exit.and_then(|e| e.code()) {
+        receipt.set("exit", (code as f64).into());
+    }
+
+    // What the session measured, read and checked as corral eval reads a request's.
+    let outcome = env::read_json(&result);
+    for (k, v) in crate::eval::runtime_facts(&outcome) {
+        receipt.set(k, v);
+    }
+    if let Some(v) = outcome.get("version").str().filter(|v| v.len() < 40) {
+        receipt.set("version", v.into());
+    }
+    if let Some(e) = outcome.get("error").str() {
+        receipt.set("error", crate::audit::one_line(e).chars().take(500).collect::<String>().into());
+    }
+    // The files it wrote, each compared with the project's.
+    if let Ok(after) = files::list(&copy) {
+        receipt.set("outputs", Value::Arr(outputs(&copy, root, &before, &after)));
+    }
+    // What changed in the project itself meanwhile: a full path in the script, or you.
+    if let Ok(now) = files::list(root) {
+        let (changed, more) = files::changes_up_to(root, &project, &now, 50, 0, 0);
+        if !changed.is_empty() {
+            receipt.set("project_changed", Value::Arr(changed.iter().filter_map(|c| c.get("path").str().map(Value::from)).collect()));
+            if more > 0 {
+                receipt.set("project_changed_more", (more as f64).into());
+            }
+        }
+    }
+
+    let failed_check = receipt.get("checks").arr().iter().find(|c| c.get("ok") == &Value::Bool(false))
+        .and_then(|c| c.get("check").str()).map(String::from);
+    let differ = receipt.get("outputs").arr().iter().filter(|o| o.get("project").str() == Some("differs")).count();
+    let exit_text = || exit.map(|e| e.to_string()).unwrap_or_else(|| tr("no exit status", "sin estado de salida").into());
+    if timed_out {
+        let why = trf!("stopped at the time limit, after {timeout} s (corral verify --timeout SECONDS)",
+                       "detenido al llegar al límite de tiempo, a los {timeout} s (corral verify --timeout SEGUNDOS)");
+        return finish(receipt, "unverified", Some(why));
+    }
+    if outcome.is_null() {
+        if !started_up {
+            let what = if lang == "r" { "R" } else { "Python" };
+            return finish(receipt, "unverified", Some(trf!("{what} didn't start ({}): see the log", "{what} no partió ({}): mira el registro", exit_text())));
+        }
+        return finish(receipt, "failed", Some(trf!("it stopped before its end ({})", "se detuvo antes de terminar ({})", exit_text())));
+    }
+    if let Some(label) = &failed_check {
+        return finish(receipt, "failed", Some(trf!("a check failed: {label}", "una comprobación falló: {label}")));
+    }
+    if outcome.get("status").str() == Some("error") {
+        let why = receipt.get("error").str().map(String::from).unwrap_or_else(exit_text);
+        return finish(receipt, "failed", Some(why));
+    }
+    if exit.is_none_or(|e| !e.success()) {
+        return finish(receipt, "failed", Some(trf!("it ended with an error ({})", "terminó con un error ({})", exit_text())));
+    }
+    if differ > 0 {
+        let of = receipt.get("outputs").arr().len();
+        return finish(receipt, "differs", Some(trf!("files it wrote differ from the project's ({differ} of {of})",
+                                                    "archivos que escribió difieren de los del proyecto ({differ} de {of})")));
+    }
+    finish(receipt, "verified", None)
+}
+
+fn round(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// The project's files when the run started, as columns, with a digest of them all: what a
+/// later approval can be held to.
+fn project_record(listing: &Listing) -> Value {
+    let mut h = crate::sha256::Sha256::new();
+    for (p, (size, time)) in listing {
+        h.update(format!("{p}\0{size}\0{time}\n").as_bytes());
+    }
+    let digest: String = h.finish().iter().map(|b| format!("{b:02x}")).collect();
+    obj(vec![
+        ("files", (listing.len() as f64).into()),
+        ("digest", digest.into()),
+        ("path", Value::Arr(listing.keys().map(|p| Value::from(p.as_str())).collect())),
+        ("size", Value::Arr(listing.values().map(|(s, _)| Value::from(*s as f64)).collect())),
+        ("mtime", Value::Arr(listing.values().map(|(_, t)| Value::from(t.to_string())).collect())),
+    ])
+}
+
+/// Runs left behind by a corral that was stopped: their copies, a day on.
+fn remove_old_runs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(86400));
+        if old && e.file_name().to_string_lossy().starts_with("run-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Copies the project at `root` to `to`: its files, its links as links (to where they
+/// point), and LINKED tools' folders at its top as links; other tools' folders left out.
+/// How many files, how many bytes, and what was linked.
+fn copy_project(root: &Path, to: &Path) -> Result<(usize, u64, Vec<String>), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let (mut n, mut bytes, mut linked) = (0usize, 0u64, Vec::new());
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(rel) = dirs.pop() {
+        let entries = std::fs::read_dir(root.join(&rel)).map_err(|e| format!("{}: {e}", root.join(&rel).display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let (from, dest) = (entry.path(), to.join(&rel).join(&name));
+            let Ok(kind) = entry.file_type() else { continue };
+            let top = rel.as_os_str().is_empty();
+            if top && LINKED.iter().any(|l| name == *l) {
+                std::os::unix::fs::symlink(&from, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                linked.push(name.to_string_lossy().into_owned());
+            } else if kind.is_symlink() {
+                let target = std::fs::read_link(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+                let target = if target.is_absolute() { target } else { from.parent().unwrap_or(root).join(target) };
+                std::os::unix::fs::symlink(std::fs::canonicalize(&target).unwrap_or(target), &dest)
+                    .map_err(|e| format!("{}: {e}", dest.display()))?;
+            } else if kind.is_dir() {
+                if !files::SKIP.iter().any(|s| name == *s) {
+                    std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                    dirs.push(rel.join(&name));
+                }
+            } else if kind.is_file() {
+                bytes += std::fs::copy(&from, &dest).map_err(|e| format!("{}: {e}", from.display()))?;
+                n += 1;
+                if n > files::MAX_FILES {
+                    return Err(trf!("more than {} files", "más de {} archivos", files::MAX_FILES));
+                }
+            }
+        }
+    }
+    Ok((n, bytes, linked))
+}
+
+/// The command that runs the script in the copy, and the R profile it reads, if any.
+fn command(lang: &str, script: &Path, result: &Path, copy: &Path, root: &Path, run: &Path) -> Result<(Command, Option<String>), String> {
+    let repo = env::repo();
+    let mut c;
+    let mut profile = None;
+    if lang == "r" {
+        let rscript = crate::versions::rscript().or_else(|| env::which("Rscript"))
+            .ok_or(tr("R isn't installed (corral versions r)", "R no está instalado (corral versions r)"))?;
+        c = Command::new(rscript);
+        c.arg(repo.join("r/verify.R")).env("VERIFY_SCRIPT", script).env("VERIFY_RESULT", result);
+        // The project's profile (renv's activation), never ~/.Rprofile: code that isn't in
+        // the project doesn't run.
+        let own = copy.join(".Rprofile");
+        let read = if own.is_file() {
+            profile = Some(".Rprofile".to_string());
+            own
+        } else {
+            let empty = run.join("empty.Rprofile");
+            std::fs::write(&empty, "").map_err(|e| e.to_string())?;
+            empty
+        };
+        c.env("R_PROFILE_USER", read);
+    } else {
+        let uv = env::which("uv").ok_or(tr("uv isn't installed: https://docs.astral.sh/uv/", "uv no está instalado: https://docs.astral.sh/uv/"))?;
+        // net: python-console: uv fetches the Python and packages its cache lacks, as the console does
+        c = Command::new(uv);
+        c.args(["run", "--quiet"]).args(crate::versions::uv_python_args(copy));
+        for p in crate::console::PYTHON_PACKAGES {
+            c.args(["--with", p]);
+        }
+        c.arg("python").arg(repo.join("py/verify.py")).arg(script).arg(result);
+        if crate::profile::local_only(Some(root)) {
+            c.env("UV_OFFLINE", "1");
+        }
+    }
+    // Outside Corral: nothing tells the run it is in a console of Corral's or in herdr.
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy();
+        if k.starts_with("CORRAL_") || k.starts_with("HERDR_") || k == "R_PROFILE" {
+            c.env_remove(k.as_ref());
+        }
+    }
+    Ok((c, profile))
+}
+
+/// Waits for the run, up to `limit`: its exit status (None when stopped), and whether it
+/// was stopped at the limit. With `live`, the log shows as it grows. At the limit the
+/// interpreter (its process id in `pid`) and what started it are stopped.
+fn wait_for(mut child: std::process::Child, limit: Duration, log: &Path, pid: &Path, live: bool) -> (Option<ExitStatus>, bool) {
+    let start = Instant::now();
+    let mut shown = 0u64;
+    let show = |shown: &mut u64| {
+        if !live {
+            return;
+        }
+        if let Ok(mut f) = std::fs::File::open(log) {
+            if f.seek(SeekFrom::Start(*shown)).is_ok() {
+                let mut buf = Vec::new();
+                if let Ok(n) = f.read_to_end(&mut buf) {
+                    *shown += n as u64;
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(&buf);
+                    let _ = out.flush();
+                }
+            }
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                show(&mut shown);
+                return (Some(status), false);
+            }
+            Ok(None) => {}
+            Err(_) => return (None, false),
+        }
+        if start.elapsed() >= limit {
+            if let Some(p) = std::fs::read_to_string(pid).ok().and_then(|p| p.trim().parse::<i32>().ok()) {
+                env::kill(p, 9);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            show(&mut shown);
+            return (None, true);
+        }
+        show(&mut shown);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Each file the run wrote, changed or removed in the copy, with its SHA-256, and how it
+/// compares with the project's: the same, differs, absent (the project doesn't have it),
+/// or, for one removed, kept (the project still has it).
+fn outputs(copy: &Path, root: &Path, before: &Listing, after: &Listing) -> Vec<Value> {
+    let (items, _) = files::changes_up_to(copy, before, after, usize::MAX, u64::MAX, u64::MAX);
+    items.into_iter().map(|mut item| {
+        let theirs = root.join(item.get("path").str().unwrap_or(""));
+        let compared = match (item.get("change").str(), item.get("sha256").str()) {
+            (Some("removed"), _) => if theirs.is_file() { "kept" } else { "absent" },
+            _ if !theirs.is_file() => "absent",
+            (_, Some(h)) if files::sha256_file(&theirs).as_deref() == Some(h) => "same",
+            _ => "differs",
+        };
+        item.set("project", compared.into());
+        item
+    }).collect()
+}
+
+/// What a receipt says, line by line: how it went, where and how it ran, the checks, the
+/// files compared with the project's, warnings and random numbers, and, for a run that
+/// failed, its last lines. `agent`: lines for an agent; `kept`: its rules keep results
+/// from it, so it gets no output, warnings or error past its first line.
+fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let name = r.get("script").str().unwrap_or("");
+    // Corral's own words, except an error's message, which can hold values: kept from an
+    // agent whose rules keep results from it, as a render's messages are.
+    let why = r.get("why").str().unwrap_or("");
+    let why = if kept.is_some() && r.get("error").str().is_some_and(|e| e == why) {
+        tr("it ended with an error, whose message your rules keep from you", "terminó con un error, cuyo mensaje tus reglas te ocultan").to_string()
+    } else {
+        why.to_string()
+    };
+    let lang = if r.get("lang").str() == Some("python") { "Python" } else { "R" };
+    let engine = match r.get("version").str() {
+        Some(v) => format!("{lang} {v}"),
+        None => lang.to_string(),
+    };
+    let checked = if r.get("checks").arr().is_empty() {
+        tr("it ran no checks", "no corrió comprobaciones")
+    } else {
+        tr("every check held", "todas las comprobaciones se cumplieron")
+    };
+    let wrote = if r.get("outputs").arr().is_empty() {
+        tr("it wrote no files", "no escribió archivos")
+    } else {
+        tr("the files it wrote that the project has are the same there", "los archivos que escribió que el proyecto tiene son iguales allí")
+    };
+    out.push(match r.get("status").str().unwrap_or("") {
+        "verified" => trf!("{name}: verified. It ran from start to end in a fresh {engine}; {checked}; {wrote}.",
+                           "{name}: verificado. Corrió de principio a fin en un {engine} nuevo; {checked}; {wrote}."),
+        "differs" => trf!(
+            "{name}: it ran from start to end, but {why}: what the project has isn't what the script makes now.",
+            "{name}: corrió de principio a fin, pero {why}: lo que tiene el proyecto no es lo que el script produce hoy."),
+        "failed" => trf!("{name}: failed: {why}.", "{name}: falló: {why}."),
+        _ => trf!("{name}: unverified: {why}. A run that didn't end proves nothing.",
+                  "{name}: sin verificar: {why}. Una corrida que no terminó no prueba nada."),
+    });
+    if let Some(copy) = r.get("copy").get("files").num() {
+        let bytes = crate::audit::size_text(r.get("copy").get("bytes").num().unwrap_or(0.0) as u64);
+        let secs = r.get("copy").get("seconds").num().unwrap_or(0.0);
+        let root = crate::profile::short(Path::new(r.get("root").str().unwrap_or("")));
+        let setup = if lang == "R" {
+            match r.get("profile").str() {
+                Some(_) => tr("with the project's .Rprofile but not ~/.Rprofile", "con el .Rprofile del proyecto pero no ~/.Rprofile"),
+                None => tr("without ~/.Rprofile", "sin ~/.Rprofile"),
+            }
+        } else {
+            tr("with the Python and packages uv gives the console", "con el Python y los paquetes que uv le da a la consola")
+        };
+        let ran = r.get("seconds").num().map(|s| trf!("; it took {s} s", "; tardó {s} s")).unwrap_or_default();
+        out.push(trf!("Ran in a copy of {root} ({} files, {bytes}, copied in {secs} s), {setup}, without your session's objects{ran}.",
+                      "Corrió en una copia de {root} ({} archivos, {bytes}, copiados en {secs} s), {setup}, sin los objetos de tu sesión{ran}.",
+                      copy as u64));
+    }
+    let (held, failed) = crate::audit::check_counts(r);
+    if held + failed > 0 {
+        out.push(trf!("Checks: {held} held, {failed} failed.", "Comprobaciones: {held} cumplidas, {failed} fallidas."));
+        out.extend(crate::audit::check_lines_that(r, false).into_iter().map(|l| format!("  {l}")));
+    }
+    let outputs = r.get("outputs").arr();
+    for o in outputs.iter().take(SHOWN) {
+        let path = o.get("path").str().unwrap_or("");
+        let size = o.get("size").num().map(|s| format!(" ({})", crate::audit::size_text(s as u64))).unwrap_or_default();
+        let stamped = Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| STAMPED.contains(&e.to_ascii_lowercase().as_str()));
+        out.push(match o.get("project").str().unwrap_or("") {
+            "same" => trf!("File {path}{size}: the same as the project's.", "Archivo {path}{size}: igual al del proyecto."),
+            "differs" if stamped => trf!("File {path}{size}: differs from the project's (a file of this kind can hold the time it was written, so it can differ with the same content).",
+                                         "Archivo {path}{size}: difiere del del proyecto (un archivo de este tipo puede guardar la hora en que se escribió, así que puede diferir con el mismo contenido)."),
+            "differs" => trf!("File {path}{size}: differs from the project's.", "Archivo {path}{size}: difiere del del proyecto."),
+            "kept" => trf!("File {path}: removed by the script; the project still has it.", "Archivo {path}: el script lo borró; el proyecto todavía lo tiene."),
+            _ => trf!("File {path}{size}: new; the project doesn't have it.", "Archivo {path}{size}: nuevo; el proyecto no lo tiene."),
+        });
+    }
+    if outputs.len() > SHOWN {
+        out.push(trf!("…and {} more files, in the receipt.", "…y {} archivos más, en el recibo.", outputs.len() - SHOWN));
+    }
+    let changed = r.get("project_changed").arr();
+    if !changed.is_empty() {
+        let list: Vec<&str> = changed.iter().filter_map(|c| c.str()).take(5).collect();
+        out.push(trf!("Your project changed while it ran ({}): a full path in the script writes there, past the copy, or someone saved meanwhile.",
+                      "Tu proyecto cambió mientras corría ({}): una ruta completa en el script escribe allí, saltándose la copia, o alguien guardó mientras tanto.",
+                      list.join(", ")));
+    }
+    let warnings = r.get("warnings").arr();
+    if !warnings.is_empty() {
+        if kept.is_some() {
+            out.push(trf!("{} warning(s), not shown.", "{} advertencia(s), sin mostrar.", warnings.len()));
+        } else {
+            out.extend(warnings.iter().filter_map(|w| w.str()).map(|w| trf!("Warning: {}", "Advertencia: {}", crate::audit::one_line(w))));
+        }
+    }
+    if r.get("random").str() == Some("unseeded") {
+        out.push(tr("It drew random numbers with no seed set first: its results can change from run to run. Set one (set.seed(), np.random.seed() or a seeded generator) before the first draw.",
+                    "Sacó números aleatorios sin fijar antes una semilla: sus resultados pueden cambiar de una corrida a otra. Fija una (set.seed(), np.random.seed() o un generador con semilla) antes del primer sorteo.").into());
+    }
+    if r.get("status").str() == Some("failed") && kept.is_none() && agent {
+        let tail = last_lines(Path::new(r.get("log").str().unwrap_or("")), 15);
+        if !tail.is_empty() {
+            out.push(tr("Its last lines:", "Sus últimas líneas:").into());
+            out.extend(tail.into_iter().map(|l| format!("  {l}")));
+        }
+    }
+    if kept.is_some() {
+        out.push(trf!("Your rules (agent_output {}) keep its output from you; the receipt: {}", "Tus reglas (agent_output {}) te ocultan su salida; el recibo: {}",
+                      kept.unwrap_or(""), r.get("receipt_file").str().unwrap_or("")));
+    } else {
+        out.push(trf!("Receipt: {}", "Recibo: {}", r.get("receipt_file").str().unwrap_or("")));
+    }
+    out
+}
+
+/// The last `n` lines of a file, without colors or control characters.
+fn last_lines(file: &Path, n: usize) -> Vec<String> {
+    let text = std::fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].iter().map(|l| crate::audit::one_line(l)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("corral-verify-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The copy has the project's files and its links, tools' folders linked at the top
+    /// (renv, .git) or left out (caches), and nothing written in it reaches the project.
+    #[test]
+    fn the_copy_has_the_project_and_links_its_tools() {
+        let d = dir("copy");
+        let (root, to) = (d.join("p"), d.join("copy"));
+        for f in ["data/raw.csv", "analysis.R", "renv/activate.R", "results/__pycache__/x.pyc", ".git/HEAD"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink("data/raw.csv", root.join("raw-link.csv")).unwrap();
+        let (n, bytes, mut linked) = copy_project(&root, &to).unwrap();
+        linked.sort();
+        assert_eq!((n, bytes, linked), (2, 2, vec![".git".to_string(), "renv".to_string()]));
+        assert!(to.join("renv").is_symlink() && to.join("renv/activate.R").is_file());
+        assert!(!to.join("results/__pycache__").exists() && to.join("results").is_dir());
+        assert!(to.join("raw-link.csv").is_symlink());
+        assert_eq!(std::fs::read_link(to.join("raw-link.csv")).unwrap(), std::fs::canonicalize(root.join("data/raw.csv")).unwrap());
+        std::fs::write(to.join("data/raw.csv"), "changed").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("data/raw.csv")).unwrap(), "x");
+    }
+
+    /// Each file written is compared with the project's: the same, differs, absent, kept.
+    #[test]
+    fn written_files_are_compared_with_the_project() {
+        let d = dir("outputs");
+        let (root, copy) = (d.join("p"), d.join("copy"));
+        std::fs::create_dir_all(&root).unwrap();
+        for (f, t) in [("same.csv", "1"), ("differs.csv", "1"), ("gone.csv", "1")] {
+            std::fs::write(root.join(f), t).unwrap();
+        }
+        copy_project(&root, &copy).unwrap();
+        let before = files::list(&copy).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(copy.join("same.csv"), "1").unwrap();
+        std::fs::write(copy.join("differs.csv"), "2").unwrap();
+        std::fs::write(copy.join("new.csv"), "3").unwrap();
+        std::fs::remove_file(copy.join("gone.csv")).unwrap();
+        let after = files::list(&copy).unwrap();
+        let got: Vec<(String, String)> = outputs(&copy, &root, &before, &after).iter()
+            .map(|o| (o.get("path").str().unwrap().to_string(), o.get("project").str().unwrap().to_string())).collect();
+        let want = [("differs.csv", "differs"), ("gone.csv", "kept"), ("new.csv", "absent"), ("same.csv", "same")];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    }
+
+    /// The project's folder: a marked one above the script, never the home folder.
+    #[test]
+    fn the_project_is_the_marked_folder_above_the_script() {
+        let d = dir("root");
+        let p = d.join("study");
+        std::fs::create_dir_all(p.join("scripts")).unwrap();
+        std::fs::write(p.join("study.Rproj"), "").unwrap();
+        std::fs::write(p.join("scripts/clean.R"), "1").unwrap();
+        let canon = std::fs::canonicalize(&p).unwrap();
+        // A console elsewhere doesn't count; here(), the .Rproj, does.
+        assert_eq!(project_root(&p.join("scripts/clean.R"), None).unwrap(), canon);
+        assert_eq!(project_root(&p.join("scripts/clean.R"), Some(&p.join("scripts"))).unwrap(), canon.join("scripts"));
+        assert!(project_root(&p.join("scripts/clean.R"), Some(&d.join("elsewhere"))).is_err());
+    }
+
+    /// A failed run's receipt reads as failed, with the check and no output for an agent
+    /// whose rules keep it; one stopped at the limit is unverified, never passed.
+    #[test]
+    fn the_report_says_how_it_went() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let r = crate::json::parse(r#"{"status":"failed","why":"a check failed: one row per patient","script":"a.R","lang":"r","version":"4.6.1",
+            "checks":[{"check":"one row per patient","ok":false}],"warnings":["x is 3"],"receipt_file":"/r.json","log":"/nowhere"}"#).unwrap();
+        let lines = report(&r, true, Some("structure"));
+        assert!(lines[0].contains(&p("a.R: failed: a check failed: one row per patient.", "a.R: falló: una comprobación falló: one row per patient.")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains(&p("1 warning(s), not shown", "1 advertencia(s), sin mostrar"))), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("x is 3")), "{lines:?}");
+        let r = crate::json::parse(r#"{"status":"unverified","why":"stopped at the time limit, after 5 s","script":"a.py","lang":"python","receipt_file":"/r.json"}"#).unwrap();
+        assert!(report(&r, false, None)[0].contains(&p("unverified", "sin verificar")));
+    }
+
+    /// Overwriting a file inside the project stays in the copy and doesn't ask; a full
+    /// path, `..`, the network or a deletion Corral can't place still asks.
+    #[test]
+    fn what_stays_in_the_copy_doesnt_ask() {
+        let place = crate::risk::Place { folder: None, since: None };
+        let asks = |code: &str, lang: &str| -> Vec<String> {
+            crate::risk::chunk_reasons(lang, code, place).into_iter().filter(|r| r.asks && !in_the_copy(r)).map(|r| r.kind.to_string()).collect()
+        };
+        let d = dir("asks");
+        std::fs::write(d.join("t1.csv"), "1").unwrap();
+        let place = crate::risk::Place { folder: Some(&d), since: None };
+        let asks_here = |code: &str| -> Vec<String> {
+            crate::risk::chunk_reasons("r", code, place).into_iter().filter(|r| r.asks && !in_the_copy(r)).map(|r| r.kind.to_string()).collect()
+        };
+        assert!(asks_here("write.csv(df, 't1.csv')").is_empty());
+        assert_eq!(asks_here("write.csv(df, '../t1.csv')").len(), asks_here("write.csv(df, '/etc/t1.csv')").len());
+        assert!(asks("rm(list = ls())", "r").is_empty());
+        assert_eq!(asks("download.file('https://x.org/a.csv', 'a.csv')", "r"), ["network"]);
+        assert_eq!(asks("unlink(f)", "r"), ["deletes"]);
+    }
+
+    /// verify.R records stopifnot with corral.R's own wrapper, letter for letter.
+    #[test]
+    fn verify_r_records_checks_as_corral_r_does() {
+        let wrapper = |file: &str| {
+            let text = std::fs::read_to_string(env::repo().join(file)).unwrap();
+            let start = text.find("  check_env$stopifnot <- function(").unwrap();
+            let end = start + text[start..].find("\n  }\n").unwrap();
+            text[start..end].to_string()
+        };
+        assert_eq!(wrapper("r/verify.R"), wrapper("r/corral.R"));
+    }
+}
