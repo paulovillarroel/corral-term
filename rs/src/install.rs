@@ -2344,12 +2344,16 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
 /// opencode has no hook at a session's start, so the plugin asks `corral context
 /// --agent-start` at its first request and adds the answer to its system prompt. A file
 /// of yours with that name is left alone.
-fn opencode_hook(dest: &Path) {
+fn opencode_hook(dest: &Path, done: &mut Value) {
     let Some(at) = opencode_plugin() else { return };
     let src = dest.join("opencode/plugins/corral.js");
     match link_opencode_plugin(&src, &at) {
-        Some(Ok(())) => step(&trf!("opencode: told at its start when Corral is open (a plugin in {})",
-                                   "opencode: avisado al arrancar cuando Corral está abierto (un plugin en {})", short(&at)), State::Ok),
+        Some(Ok(())) => {
+            // Where it went, for uninstall to find it even if XDG_CONFIG_HOME changes by then.
+            done.set("opencode_plugin", at.to_string_lossy().as_ref().into());
+            step(&trf!("opencode: told at its start when Corral is open (a plugin in {})",
+                                   "opencode: avisado al arrancar cuando Corral está abierto (un plugin en {})", short(&at)), State::Ok)
+        }
         Some(Err(e)) => step(&e, State::Warn),
         None => step(&trf!("opencode: left {} alone, a file of yours; to tell it when Corral is open, link it to {}",
                            "opencode: no toqué {}, un archivo tuyo; para avisarle cuando Corral está abierto, enlázalo a {}",
@@ -2360,9 +2364,14 @@ fn opencode_hook(dest: &Path) {
 /// Link Corral's opencode plugin `src` at `at` when nothing is there or a link of
 /// Corral's is (from this copy or another); None leaves a file of yours alone.
 fn link_opencode_plugin(src: &Path, at: &Path) -> Option<Result<(), String>> {
-    let ours = std::fs::symlink_metadata(at).is_err()
-        || (at.is_symlink() && std::fs::read_link(at).is_ok_and(|t| t.ends_with("opencode/plugins/corral.js")));
-    ours.then(|| link(src, at))
+    (std::fs::symlink_metadata(at).is_err() || is_corral_opencode_link(at)).then(|| link(src, at))
+}
+
+/// Whether `at` is a link Corral made to its opencode plugin: one to a copy of Corral's
+/// `opencode/plugins/corral.js`, even if that copy is gone. Installing replaces only
+/// such a link, and uninstalling takes out only such a link.
+fn is_corral_opencode_link(at: &Path) -> bool {
+    at.is_symlink() && std::fs::read_link(at).is_ok_and(|t| t.ends_with("opencode/plugins/corral.js"))
 }
 
 /// Take Corral's start hook out of each agent's file it went in; a file Corral created
@@ -3068,7 +3077,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     fresh(&dest, &mut done, &mut saved);
     skill(&dest);
     agent_hooks(&before, &mut done, &mut saved);
-    opencode_hook(&dest);
+    opencode_hook(&dest, &mut done);
     ask_agent(&before, &mut done);
     let path_in_rc = path_step(&mut saved);
     theme::apply();
@@ -3670,7 +3679,14 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     }
     remove_agent_hooks(&done, &mut saved);
     let _ = std::fs::remove_file(fresh_dir().join("themes/corral.json"));
-    for at in [bin().join("corral"), fresh_dir().join("plugins/corral.ts"), opencode_dir().join("plugins/corral.js"), claude_dir().join("skills").join(SKILL),
+    // Where install put the plugin, and where it would go now.
+    let recorded = done.get("opencode_plugin").str().map(PathBuf::from);
+    for at in recorded.into_iter().chain([opencode_dir().join("plugins/corral.js")]) {
+        if is_corral_opencode_link(&at) && std::fs::remove_file(&at).is_ok() {
+            step(&short(&at), State::Ok);
+        }
+    }
+    for at in [bin().join("corral"), fresh_dir().join("plugins/corral.ts"), claude_dir().join("skills").join(SKILL),
                env::home().join(".agents/skills").join(SKILL), gemini_dir().join("skills").join(SKILL)].into_iter().chain(old_skill_links()) {
         if points_into(&at, &dest) && std::fs::remove_file(&at).is_ok() {
             step(&short(&at), State::Ok);
@@ -4449,6 +4465,15 @@ mod tests {
         std::fs::write(&at, "// mine\n").unwrap();
         assert_eq!(link_opencode_plugin(&src, &at), None);
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "// mine\n", "a file of yours changed");
+        assert!(!is_corral_opencode_link(&at), "uninstalling would take yours");
+        // A link of Corral's whose copy is gone is still Corral's to take out; one of yours elsewhere isn't.
+        std::fs::remove_file(&at).unwrap();
+        symlink(dir.join("gone/opencode/plugins/corral.js"), &at).unwrap();
+        assert!(is_corral_opencode_link(&at));
+        std::fs::remove_file(&at).unwrap();
+        symlink(dir.join("mine/plugin.js"), &at).unwrap();
+        assert!(!is_corral_opencode_link(&at));
+        assert_eq!(link_opencode_plugin(&src, &at), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
