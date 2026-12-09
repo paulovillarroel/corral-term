@@ -2130,6 +2130,7 @@ mod tests {
 
     #[test]
     fn changing_a_file_from_before_the_session_asks() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         let dir = folder("files");
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data/raw.csv"), "a\n1\n").unwrap();
@@ -2146,7 +2147,8 @@ mod tests {
                              ("r", "readr::write_csv(d, file = here::here(\"data\", \"raw.csv\"))"),
                              ("r", "for (f in c(\"data/raw.csv\", \"data/new.csv\")) write.csv(d, f)")] {
             let (asks, _) = judge(code, lang, place);
-            assert!(asks.iter().any(|a| a.contains("before this session") && a.contains("data/raw.csv")), "{lang}: {code}: {asks:?}");
+            assert!(asks.iter().any(|a| a.contains(&p("before this session", "antes de esta sesión")) && a.contains("data/raw.csv")),
+                    "{lang}: {code}: {asks:?}");
         }
         for (lang, code) in [("r", "write.csv(d, \"data/new.csv\")"), ("r", "file.copy(\"data/raw.csv\", \"backup.csv\")"),
                              ("r", "file.copy(from = \"data/raw.csv\", to = \"backup.csv\")"), ("r", "file.copy(to = \"backup.csv\", from = \"data/raw.csv\")"),
@@ -2248,12 +2250,13 @@ mod tests {
 
     #[test]
     fn reasons_say_what_and_why() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         // What asks comes first; writing new files is only noted.
         let r = reasons("write.csv(a, 'a.csv'); write.csv(b, 'b.csv'); system('ls')", "r");
         assert_eq!(r.len(), 2, "{r:?}");
         assert_eq!((r[0].kind, r[0].asks, r[1].kind, r[1].asks), ("system", true, "files", false));
         assert!(r[0].text.ends_with(": system"), "{r:?}");
-        assert_eq!(r[1].text, "writes files: write.csv", "{r:?}");
+        assert_eq!(r[1].text, p("writes files: write.csv", "escribe archivos: write.csv"), "{r:?}");
         assert!(reasons("summary(fit)", "r").is_empty());
     }
 

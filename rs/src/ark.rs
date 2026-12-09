@@ -1723,13 +1723,15 @@ mod tests {
 
     #[test]
     fn a_crash_says_why_in_words() {
-        assert!(crash_cause(Some(9), None, Some(true)).contains("memory"));
-        assert!(crash_cause(Some(9), None, Some(false)).contains("from outside"));
-        assert!(!crash_cause(Some(9), None, Some(false)).contains("memory"));
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let (memory, outside) = (p("memory", "memoria"), p("from outside", "desde fuera"));
+        assert!(crash_cause(Some(9), None, Some(true)).contains(&memory));
+        assert!(crash_cause(Some(9), None, Some(false)).contains(&outside));
+        assert!(!crash_cause(Some(9), None, Some(false)).contains(&memory));
         let unknown = crash_cause(Some(9), None, None);
-        assert!(unknown.contains("from outside") && unknown.contains("memory"), "{unknown}");
-        assert!(crash_cause(Some(11), None, Some(false)).contains("package"));
-        assert!(crash_cause(None, Some(2), None).contains("code 2"));
+        assert!(unknown.contains(&outside) && unknown.contains(&memory), "{unknown}");
+        assert!(crash_cause(Some(11), None, Some(false)).contains(&p("package", "paquete")));
+        assert!(crash_cause(None, Some(2), None).contains(&p("code 2", "código 2")));
         assert_eq!(first_line("\n  x <- 1\ny <- 2"), "x <- 1…");
         assert_eq!(first_line("summary(m)"), "summary(m)");
         assert_eq!(first_line(&"a".repeat(100)).chars().count(), 81);
