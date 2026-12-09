@@ -1117,14 +1117,15 @@ mod tests {
 
     #[test]
     fn a_waiting_notice_says_what_kind_of_question_and_never_the_code() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         let (title, body) = waiting_notice("approve", Some("python"), None);
-        assert!(title.contains("waiting for you"), "{title}");
-        assert!(body.contains("code in your Python console") && body.contains("herdr"), "{body}");
+        assert!(title.contains(&p("waiting for you", "te espera")), "{title}");
+        assert!(body.contains(&p("code in your Python console", "código en tu consola de Python")) && body.contains("herdr"), "{body}");
         assert!(waiting_notice("approve", Some("sql"), None).1.contains("SQL"));
-        assert!(waiting_notice("approve", Some("r"), Some("preview")).1.contains("Quarto's preview"));
-        assert!(waiting_notice("approve", Some("r"), Some("render")).1.contains("Quarto's render"));
-        assert!(waiting_notice("review", Some("r"), None).1.contains("review"));
-        assert!(waiting_notice("setting", None, None).1.contains("rules"));
+        assert!(waiting_notice("approve", Some("r"), Some("preview")).1.contains(&p("Quarto's preview", "vista previa de Quarto")));
+        assert!(waiting_notice("approve", Some("r"), Some("render")).1.contains(&p("Quarto's render", "render de Quarto")));
+        assert!(waiting_notice("review", Some("r"), None).1.contains(&p("review", "revisión")));
+        assert!(waiting_notice("setting", None, None).1.contains(&p("rules", "reglas")));
     }
 
     #[test]

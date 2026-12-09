@@ -798,6 +798,7 @@ mod tests {
 
     #[test]
     fn the_summary_counts_and_lists_your_decisions() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         let lines = [
             r#"{"decision":"ran","access":"balanced","risk":[],"code":"summary(fit)","status":"ok","time":"2026-11-29 14:02:10"}"#,
             r#"{"decision":"ran","access":"balanced","risk":["writes or moves files: write.csv"],"asked":true,"why":["writes or moves files: write.csv"],"granted":["files"],"code":"write.csv(m, 'm.csv')","status":"ok","time":"2026-11-29 14:31:00"}"#,
@@ -809,15 +810,18 @@ mod tests {
         let entries: Vec<Value> = lines.iter().map(|l| json::parse(l).unwrap()).collect();
         let refs: Vec<&Value> = entries.iter().collect();
         let d = digest("Session", &refs);
-        assert!(d.contains("5 requests, 14:02 to 14:48: 2 ran without asking, 2 approved by you, 1 refused"), "{d}");
-        assert!(d.contains("1 ended in an error"), "{d}");
+        assert!(d.contains(&p("5 requests, 14:02 to 14:48: 2 ran without asking, 2 approved by you, 1 refused",
+                              "5 peticiones, de 14:02 a 14:48: 2 sin preguntar, 2 aprobadas por ti, 1 rechazadas")), "{d}");
+        assert!(d.contains(&p("1 ended in an error", "1 terminaron con error")), "{d}");
         // The refused request also had an allowed kind: it didn't run because of the allowance.
-        assert!(d.contains("14:31  overwriting files") && d.contains("1 request(s) ran without asking because of it"), "{d}");
-        assert!(d.contains("14:31  approved     writes or moves files: write.csv"), "{d}");
-        assert!(d.contains("14:44  refused      deletes files: unlink") && d.contains("unlink('out', …"), "{d}");
-        assert!(d.contains("14:48  approved, error every request asks"), "{d}");
+        assert!(d.contains(&p("14:31  overwriting files", "14:31  sobrescribir archivos"))
+                && d.contains(&p("1 request(s) ran without asking because of it", "1 petición(es) corrieron sin preguntar por eso")), "{d}");
+        assert!(d.contains(&p("14:31  approved     writes or moves files: write.csv", "14:31  aprobada     writes or moves files: write.csv")), "{d}");
+        assert!(d.contains(&p("14:44  refused      deletes files: unlink", "14:44  rechazada    deletes files: unlink"))
+                && d.contains("unlink('out', …"), "{d}");
+        assert!(d.contains(&p("14:48  approved, error every request asks", "14:48  aprobada, con error cada petición pregunta")), "{d}");
         assert!(!d.contains("summary(fit)"), "requests that ran without asking aren't listed: {d}");
-        assert!(digest("Empty", &[]).contains("No agent requests."));
+        assert!(digest("Empty", &[]).contains(&p("No agent requests.", "No hay peticiones de agentes.")));
         // An agent's control characters show written out, never reach the terminal.
         let sneaky = json::parse(r#"{"decision":"refused","asked":true,"why":["deletes files: unlink"],"code":"unlink('x') # \u001b[2J\u001b[1A","time":"2026-11-29 15:00:00"}"#).unwrap();
         let d = digest("Session", &[&sneaky]);
