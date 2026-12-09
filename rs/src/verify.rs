@@ -684,7 +684,10 @@ fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> {
     let (held, failed) = crate::audit::check_counts(r);
     if held + failed > 0 {
         out.push(trf!("Checks: {held} held, {failed} failed.", "Comprobaciones: {held} cumplidas, {failed} fallidas."));
-        out.extend(crate::audit::check_lines_that(r, false).into_iter().map(|l| format!("  {l}")));
+        // What R said about a failed check can carry values: by its label alone when kept.
+        let failed_lines = if kept.is_some() { crate::audit::check_lines_that(&crate::audit::for_agent(r.clone()), false) }
+                           else { crate::audit::check_lines_that(r, false) };
+        out.extend(failed_lines.into_iter().map(|l| format!("  {l}")));
     }
     let outputs = r.get("outputs").arr();
     for o in outputs.iter().take(SHOWN) {
@@ -827,6 +830,12 @@ mod tests {
         assert!(lines[0].contains(&p("a.R: failed: a check failed: one row per patient.", "a.R: falló: una comprobación falló: one row per patient.")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains(&p("1 warning(s), not shown", "1 advertencia(s), sin mostrar"))), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("x is 3")), "{lines:?}");
+        // Kept output: a failed check by its label, without what R said about the data.
+        let r = crate::json::parse(r#"{"status":"failed","why":"a check failed: totals","script":"a.R","lang":"r",
+            "checks":[{"check":"totals","ok":false,"why":"Mean relative difference: 12"}],"checks_more":{"held":120,"failed":0}}"#).unwrap();
+        let kept = report(&r, true, Some("structure")).join("\n");
+        assert!(kept.contains("120 held, 1 failed") && kept.contains("check failed: totals") && !kept.contains("relative"), "{kept}");
+        assert!(report(&r, true, None).join("\n").contains("Mean relative difference: 12"));
         let r = crate::json::parse(r#"{"status":"unverified","why":"stopped at the time limit, after 5 s","script":"a.py","lang":"python","receipt_file":"/r.json"}"#).unwrap();
         assert!(report(&r, false, None)[0].contains(&p("unverified", "sin verificar")));
     }
@@ -855,12 +864,14 @@ mod tests {
     /// verify.R records stopifnot with corral.R's own wrapper, letter for letter.
     #[test]
     fn verify_r_records_checks_as_corral_r_does() {
-        let wrapper = |file: &str| {
-            let text = std::fs::read_to_string(env::repo().join(file)).unwrap();
-            let start = text.find("  check_env$stopifnot <- function(").unwrap();
-            let end = start + text[start..].find("\n  }\n").unwrap();
-            text[start..end].to_string()
-        };
-        assert_eq!(wrapper("r/verify.R"), wrapper("r/corral.R"));
+        for start in ["  check_env$stopifnot <- function(", "  keep_check <- function("] {
+            let block = |file: &str| {
+                let text = std::fs::read_to_string(env::repo().join(file)).unwrap();
+                let at = text.find(start).unwrap_or_else(|| panic!("{start} not in {file}"));
+                let end = at + text[at..].find("\n  }\n").unwrap();
+                text[at..end].to_string()
+            };
+            assert_eq!(block("r/verify.R"), block("r/corral.R"), "{start}");
+        }
     }
 }

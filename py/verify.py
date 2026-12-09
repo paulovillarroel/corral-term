@@ -94,7 +94,7 @@ def main() -> int:
     sys.modules["__main__"] = main_module
     sys.argv = [script]
     sys.path[0] = os.path.dirname(os.path.abspath(script))
-    corral_py._checking = []
+    corral_py._checking = corral_py._Checked()
     exit_code = 0
     try:
         exec(code, main_module.__dict__)
@@ -112,10 +112,10 @@ def main() -> int:
         exit_code = 1
     finally:
         warnings.showwarning = show
-        checks = corral_py._checking or []
+        checks = corral_py._checking.status() if corral_py._checking is not None else None
         corral_py._checking = None
         if checks:
-            status["checks"] = {"label": [c[0] for c in checks], "ok": [c[1] for c in checks]}
+            status["checks"] = checks
         if warned:
             status["warnings"] = warned
         if not seeded[0] and corral_py.sets_seed(text):

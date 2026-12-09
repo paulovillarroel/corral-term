@@ -23,22 +23,35 @@ local({
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
 
+  # As corral.R records them (a test checks they match): the first 100, then counted,
+  # with the last one that failed.
   checked <- list()
+  checks_more <- c(held = 0L, failed = 0L)
+  last_failed <- NULL
+  keep_check <- function(label, ok, why) {
+    if (length(checked) < 100L) {
+      checked[[length(checked) + 1L]] <<- list(label = label, ok = ok, why = why)
+    } else {
+      checks_more[[if (ok) "held" else "failed"]] <<- checks_more[[if (ok) "held" else "failed"]] + 1L
+      if (!ok) last_failed <<- list(label = label, ok = ok, why = why)
+    }
+  }
   check_env <- new.env()
   check_env$stopifnot <- function(..., exprs, exprObject, local = TRUE) {
     call <- sys.call()
-    args <- as.list(call)[-1L]
+    call[[1L]] <- quote(base::stopifnot)
+    # Given as exprs or exprObject, base's stopifnot calls stopifnot again with the
+    # conditions, which comes back here and is recorded then, once.
+    if (!missing(exprs) || !missing(exprObject)) return(invisible(eval(call, parent.frame())))
+    args <- as.list(sys.call())[-1L]
     nm <- names(args)
     if (is.null(nm)) nm <- rep("", length(args))
-    labels <- vapply(which(!nm %in% c("local", "exprObject")), function(i) {
-      if (nzchar(nm[i]) && nm[i] != "exprs") nm[i] else paste(deparse(args[[i]], width.cutoff = 500L), collapse = " ")
+    labels <- vapply(which(nm != "local"), function(i) {
+      if (nzchar(nm[i])) nm[i] else paste(deparse(args[[i]], width.cutoff = 500L), collapse = " ")
     }, "")
-    call[[1L]] <- quote(base::stopifnot)
     why <- NA_character_
     held <- FALSE
-    on.exit(if (length(checked) < 100L) {
-      checked[[length(checked) + 1L]] <<- list(label = paste(labels, collapse = "; "), ok = held, why = why)
-    })
+    on.exit(keep_check(paste(labels, collapse = "; "), held, why))
     withCallingHandlers(eval(call, parent.frame()), error = function(e) why <<- conditionMessage(e))
     held <- TRUE
     invisible()
@@ -81,10 +94,13 @@ local({
     written <<- TRUE
     fields <- c(sprintf("\"status\":%s", str(status)), sprintf("\"version\":%s", str(paste(R.version$major, R.version$minor, sep = "."))))
     if (!is.null(error)) fields <- c(fields, sprintf("\"error\":%s", str(error)))
-    if (length(checked)) {
-      fields <- c(fields, sprintf("\"checks\":{\"label\":%s,\"ok\":%s,\"why\":%s}",
-        arr(str(vapply(checked, `[[`, "", "label"))), arr(ifelse(vapply(checked, `[[`, NA, "ok"), "true", "false")),
-        arr(str(vapply(checked, `[[`, "", "why")))))
+    rows <- c(checked, if (!is.null(last_failed)) list(last_failed))
+    if (length(rows)) {
+      more <- checks_more - c(0L, !is.null(last_failed))
+      fields <- c(fields, sprintf("\"checks\":{\"label\":%s,\"ok\":%s,\"why\":%s%s}",
+        arr(str(vapply(rows, `[[`, "", "label"))), arr(ifelse(vapply(rows, `[[`, NA, "ok"), "true", "false")),
+        arr(str(vapply(rows, `[[`, "", "why"))),
+        if (any(more > 0L)) sprintf(",\"more\":{\"held\":%d,\"failed\":%d}", more[[1L]], more[[2L]]) else ""))
     }
     if (length(warned)) fields <- c(fields, sprintf("\"warnings\":%s", arr(str(warned))))
     if (!identical(before, rng_state())) fields <- c(fields, sprintf("\"random\":%s", str(if (seeded && !drew_first) "seeded" else "unseeded")))

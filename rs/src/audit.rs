@@ -382,7 +382,7 @@ fn hide_values(e: &Value) -> bool {
 }
 
 /// An entry as the agent may read it: without what its request kept from the agent.
-fn for_agent(mut e: Value) -> Value {
+pub(crate) fn for_agent(mut e: Value) -> Value {
     let checks: Vec<Value> = e.get("checks").arr().iter().map(|c| {
         let mut c = c.clone();
         c.remove("why");
