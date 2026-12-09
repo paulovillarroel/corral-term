@@ -4330,18 +4330,22 @@ JSON
     assert!(refused.contains("\"review\":") && refused.contains("review-"), "{audit}");
     assert!(audit.contains("\"lang\":\"review\"") && audit.contains("\"asked_by\":\"agent\""), "{audit}");
 
-    // Asked again for the same verification: the same review, not a new one. With output
-    // kept from agents now, the agent hears that the check failed, not R's message; the
-    // user still sees it.
+    // Asked again for the same verification: the same review, not a new one.
     let reviews = || std::fs::read_dir(live.dir.join("state/corral/verify")).unwrap().flatten()
         .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("review-") && n.ends_with(".json") && !n.contains("-run") }).count();
     assert_eq!(reviews(), 1);
+    let (out, _) = approve_as_agent("refuse");
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(said(&out).contains("reviewed this verification already") && reviews() == 1, "{}", said(&out));
+    // With output kept from agents now, the review made under full output isn't reused (its
+    // text could carry what a check said): a new one is made under the rules of now. The
+    // agent hears that the check failed, not R's message; the user still sees it.
     live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
     let (out, request) = approve_as_agent("run");
     assert!(out.status.success(), "{}", said(&out));
     assert!(request.contains("is not TRUE"), "{request}");
     let text = said(&out);
-    assert!(text.contains("reviewed this verification already") && reviews() == 1, "{text}");
+    assert!(text.contains("reviews it before the user is asked") && reviews() == 2, "{text}");
     assert!(text.contains("Its check, run by Corral from scratch: failed") && !text.contains("is not TRUE"), "{text}");
     // The approval names its review, and --status says what it found.
     let out = live.corral(&["approve", "--status"]);
@@ -4371,6 +4375,14 @@ JSON
     let (out, request) = approve_as_agent("refuse");
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert!(request.contains("Not reviewed by a second agent: the project is sensitive"), "{request}");
+    // Nor does the palette's review popup, whatever project its variables name.
+    let before = reviews();
+    let popup = live.command(corral_under_test().to_str().unwrap()).arg("_review")
+        .env("CORRAL_REVIEW_FILE", proj.join("analysis.R")).env("CORRAL_REVIEW_ROOT", &proj)
+        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).env("HERDR_PLUGIN_ID", "test")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let text = said(&popup.wait_with_output().unwrap());
+    assert!(text.contains("this project is sensitive") && reviews() == before, "{text}");
 }
 
 /// The same in Python: the objects by their shape, each check on its own, an assert that
