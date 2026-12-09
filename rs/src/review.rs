@@ -261,7 +261,9 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         }
         c
     }).collect();
-    let concerns = final_answer.decisions.iter().filter(|d| matches!(d.verdict.as_str(), "doubtful" | "wrong")).count();
+    let count = |v: &str| final_answer.decisions.iter().filter(|d| d.verdict == v).count();
+    let (problems, doubts) = (count("wrong"), count("doubtful"));
+    let concerns = problems + doubts;
     if rounds > 1.0 {
         // What it said before its checks ran: how much they changed is part of the evidence.
         record.set("first_round", Value::Arr(first.decisions.iter().map(|d| obj(vec![
@@ -272,6 +274,8 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     record.set("checks", Value::Arr(checks_out));
     record.set("summary", final_answer.summary.as_str().into());
     record.set("concerns", (concerns as f64).into());
+    record.set("problems", (problems as f64).into());
+    record.set("doubts", (doubts as f64).into());
     record.set("reviewer", obj(vec![
         ("tool", reviewer_name().into()),
         ("model", model.map(Value::from).unwrap_or(Value::Null)),
@@ -288,9 +292,11 @@ You can't run code; Corral runs the checks you propose. Judge each decision for 
 suits the data and the question the script itself states (its comments, titles, names and outputs). The verdicts: \
 wrong, when the decision changes a result or how it reads, and the evidence shows it; doubtful, when it may, and what \
 you have can't settle it; holds, when it suits the question and the data as far as you can see; cannot_tell, when \
-nothing here bears on it. How results are presented, statistics a report could add (a median, a baseline, counts), \
-and general advice are not concerns: leave them out, or say them in the summary. When a check would settle a \
-verdict, propose it. Answer only with the JSON the schema asks for.";
+nothing here bears on it. Call a decision wrong only when the record, or a check Corral ran, shows it. When a verdict \
+rests on something you assume that neither the script nor its data states (a scale, a threshold, a period, what the \
+data covers), it is doubtful at most, and why names the assumption. How results are presented, statistics a report \
+could add (a median, a baseline, counts), and general advice are not concerns: leave them out, or say them in the \
+summary. When a check would settle a verdict, propose it. Answer only with the JSON the schema asks for.";
 
 /// The JSON the reviewer answers in.
 const SCHEMA: &str = r#"{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"decision":{"type":"string"},"lines":{"type":"string"},"verdict":{"type":"string","enum":["holds","doubtful","wrong","cannot_tell"]},"why":{"type":"string"},"check":{"type":"string"}},"required":["decision","verdict","why"]}},"summary":{"type":"string"}},"required":["decisions","summary"]}"#;
@@ -447,8 +453,10 @@ the population, a recode, a join that can duplicate or drop rows, a denominator,
 - lines: where, as \"12\" or \"12-15\"\n\
 - verdict: holds, doubtful, wrong or cannot_tell\n\
 - why: one to three sentences, in {reply}, naming the evidence\n\
-- check (when it would settle the verdict): {check_lang} when the problem is there. It only reads objects and the project's files: \
-no writing files, no network, no installing packages, and no printing of data values. One check per decision, at most {MAX_CHECKS} in all.\n\
+- check (when it would settle the verdict): {check_lang} when the problem is there. It tests a fact the result rests on \
+(a value that should be there, a count that should match, a row that shouldn't repeat), not a threshold you pick. It only reads \
+objects and the project's files: no writing files, no network, no installing packages, and no printing of data values. One check \
+per decision, at most {MAX_CHECKS} in all.\n\
 Then summary: one sentence, in {reply}, on whether the results can go out as they are.\n");
     b
 }
@@ -469,7 +477,8 @@ fn second_round(first: &Answer, results: &[(String, &str, Option<String>)], rest
         b += &format!("- {cid}: {result}{why}\n");
     }
     b += "\nA check that failed is evidence the problem is there; one that held, that it isn't, for what it tested. \
-Give your final verdicts now, in the same JSON, one per decision in the same order, keeping each check you proposed.\n";
+A check that failed only because of a threshold or premise you chose shows no more than that. Give your final \
+verdicts now, in the same JSON, one per decision in the same order, keeping each check you proposed.\n";
     b
 }
 
@@ -599,8 +608,14 @@ pub(crate) fn report(r: &Value) -> Vec<String> {
         }
         "no concerns" => out.push(trf!("{name}: reviewed by a second agent{model}, with no concerns.", "{name}: revisado por un segundo agente{model}, sin reparos.")),
         _ => {
-            let n = r.get("concerns").num().unwrap_or(0.0) as usize;
-            out.push(trf!("{name}: reviewed by a second agent{model}: {n} concern(s).", "{name}: revisado por un segundo agente{model}: {n} reparo(s)."));
+            // A problem the record shows weighs more than a doubt about an assumption.
+            let (p, d) = (r.get("problems").num().unwrap_or(0.0) as usize, r.get("doubts").num().unwrap_or(0.0) as usize);
+            let found = match (p, d) {
+                (0, d) => trf!("{d} doubt(s)", "{d} duda(s)"),
+                (p, 0) => trf!("{p} problem(s)", "{p} problema(s)"),
+                (p, d) => trf!("{p} problem(s) and {d} doubt(s)", "{p} problema(s) y {d} duda(s)"),
+            };
+            out.push(trf!("{name}: reviewed by a second agent{model}: {found}.", "{name}: revisado por un segundo agente{model}: {found}."));
         }
     }
     let checks = r.get("checks").arr();
@@ -688,6 +703,17 @@ mod tests {
         assert!(open.contains("no seed set") && open.contains("out/t.csv (2 KB)") && open.contains("dplyr 1.1.4"), "{open}");
         let kept = brief(code, "r", &receipt, &reasons, &[], true);
         assert!(!kept.contains("patient 0042") && !kept.contains("12.5") && kept.contains("1 warning(s)") && kept.contains("nrow(d) == 3 failed"), "{kept}");
+    }
+
+    #[test]
+    fn the_report_tells_problems_from_doubts() {
+        let r = |p: f64, d: f64| crate::json::parse(&format!(r#"{{"script":"a.R","outcome":"concerns","problems":{p},"doubts":{d},"concerns":{},
+            "decisions":[],"checks":[],"reviewer":{{"model":"m","cost_usd":0.08}},"seconds":21,"review_file":"f"}}"#, p + d)).unwrap();
+        let first = |p, d| report(&r(p, d))[0].clone();
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert!(first(1.0, 0.0).ends_with(&p(": 1 problem(s).", ": 1 problema(s).")), "{}", first(1.0, 0.0));
+        assert!(first(0.0, 2.0).ends_with(&p(": 2 doubt(s).", ": 2 duda(s).")), "{}", first(0.0, 2.0));
+        assert!(first(1.0, 1.0).ends_with(&p(": 1 problem(s) and 1 doubt(s).", ": 1 problema(s) y 1 duda(s).")), "{}", first(1.0, 1.0));
     }
 
     #[test]
