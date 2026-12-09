@@ -255,22 +255,31 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
 // ------------------------------------------------------------- models and tests
 
 /// R calls that fit a model with no formula to tell them by: learners, clustering,
-/// dimension reduction, time series, Bayesian samplers.
+/// dimension reduction, time series, Bayesian samplers. And the usual regression fitters,
+/// which take a formula, but not always one written in the call: lm(f, d) in a loop over
+/// candidate formulas is how models get compared.
 const R_MODELS: &[&str] = &["randomForest", "ranger", "xgboost", "xgb.train", "lgb.train", "lightgbm", "glmnet", "cv.glmnet", "svm",
                             "naiveBayes", "knn", "kmeans", "hclust", "pam", "clara", "dbscan", "hdbscan", "prcomp", "princomp",
                             "factanal", "umap", "Rtsne", "arima", "Arima", "auto.arima", "ets", "HoltWinters", "prophet", "fit",
-                            "fit_resamples", "tune_grid", "last_fit", "stan", "ulam", "quap", "rdrobust", "rma"];
+                            "fit_resamples", "tune_grid", "last_fit", "stan", "ulam", "quap", "rdrobust", "rma",
+                            "lm", "glm", "glm.nb", "lmer", "glmer", "glmmTMB", "lme", "gls", "coxph", "survreg", "gam", "bam",
+                            "polr", "multinom", "clm", "betareg", "zeroinfl", "hurdle", "rlm", "rq", "nls", "brm", "stan_glm",
+                            "lm_robust", "feols", "ivreg", "plm", "geeglm", "rpart"];
 /// R calls that test a hypothesis or compare models, besides those named *.test,
 /// *_test or *Test.
 const R_TESTS: &[&str] = &["anova", "Anova", "aov", "TukeyHSD", "coeftest", "lrtest", "waldtest", "glht"];
 /// R calls that take a two-sided formula without fitting a model: they draw, tabulate,
-/// reshape, describe a model's terms, or hold formulas for later.
+/// reshape, recode (case_when(x > 0 ~ "pos")), describe a model's terms, label a table's
+/// columns (gtsummary's and gt's `age ~ "Age"`), or hold formulas for later.
 const R_FORMULA_NOT_MODELS: &[&str] = &["aggregate", "boxplot", "plot", "stripchart", "dotchart", "xtabs", "ftable", "split", "unsplit",
                                         "model.frame", "model.matrix", "terms", "formula", "as.formula", "all.vars", "reformulate",
                                         "dcast", "acast", "recast", "summaryBy", "xyplot", "bwplot", "dotplot", "barchart",
                                         "stripplot", "densityplot", "histogram", "levelplot", "coplot", "interaction.plot",
                                         "spineplot", "cdplot", "mosaicplot", "assocplot", "sunflowerplot", "pairs", "lines",
-                                        "points", "text", "geom_smooth", "stat_smooth", "recipe", "list", "alist", "c"];
+                                        "points", "text", "geom_smooth", "stat_smooth", "facet_grid", "facet_wrap", "recipe",
+                                        "list", "alist", "c", "case_when", "case_match", "summary", "tbl_summary", "tbl_svysummary",
+                                        "tbl_cross", "tbl_continuous", "tbl_regression", "modify_header", "modify_footnote",
+                                        "modify_spanning_header", "cols_label", "cols_width"];
 /// Tests of a model's or a sample's assumptions: evidence for one, not one more test of
 /// the question (R and Python).
 const DIAGNOSTIC_TESTS: &[&str] = &["shapiro.test", "shapiro_test", "bartlett.test", "fligner.test", "var.test", "leveneTest",
@@ -2187,6 +2196,16 @@ mod tests {
         assert_eq!(models("nls(formula = y ~ a * exp(b * x), data = d, start = list(a = 1, b = 0.1))", "r"), ["nls"]);
         assert!(models("ggplot(d, aes(x, y)) + facet_wrap(~ g) + geom_smooth(formula = y ~ x)\nxtabs(~ a + b, d)\n\
                         aggregate(y ~ g, d, mean)\nboxplot(y ~ g, d)", "r").is_empty());
+        // Recoding, faceting and labelling a table take two-sided formulas too, and fit nothing.
+        assert!(models("d <- mutate(d, g = dplyr::case_when(x > 0 ~ 'pos', TRUE ~ 'neg'), h = case_match(k, 'a' ~ 1))\n\
+                        ggplot(d, aes(x, y)) + facet_grid(sex ~ arm) + facet_grid(. ~ arm)\n\
+                        gtsummary::tbl_summary(d, by = arm, type = all_continuous() ~ 'continuous2', label = age ~ 'Age')\n\
+                        Hmisc::summary(y ~ g, d)", "r").is_empty());
+        // The usual fitters count also when the formula is in a variable, as in a loop over candidates.
+        assert_eq!(models("fits <- lapply(forms, function(f) lm(f, data = d))", "r"), ["lm"]);
+        assert_eq!(models("m <- glm(as.formula(paste('y ~', x)), binomial, d)", "r"), ["glm"]);
+        // A model's table counts its fit once, where it was fitted, not again where it's shown.
+        assert_eq!(models("fit <- glm(y ~ age, binomial, d)\ngtsummary::tbl_regression(fit, label = age ~ 'Age')", "r"), ["glm"]);
         // Tests of assumptions are evidence for a model, not one more test; nor is a power calculation.
         assert!(models("shapiro.test(resid(fit))\ncar::leveneTest(y ~ g, d)\nsurvival::cox.zph(fit)\npower.t.test(n = 20, delta = 1)", "r").is_empty());
         // In a string or a comment: nothing.
