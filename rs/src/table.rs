@@ -542,7 +542,16 @@ pub(crate) fn equal_condition(name: &str, ty: &str, cell: &Value) -> (String, St
         // is DOUBLE or FLOAT, and leaves them as they are in a VARCHAR.
         Value::Arr(_) | Value::Obj(_) => {
             let json = nonfinite_as_text(cell.clone()).to_json();
-            (format!("{name} == {json}"), format!("{} = CAST(CAST({} AS JSON) AS {ty})", sql_ident(name), sql_lit(&json)))
+            let value = format!("CAST(CAST({} AS JSON) AS {ty})", sql_lit(&json));
+            // A map's entries in any order. DuckDB compares maps entry by entry, in order,
+            // and a browser puts number-like keys first and in ascending order: Mirador's
+            // page gets {"2":…,"1":…} and sends back {"1":…,"2":…}.
+            let sql = if ty.starts_with("MAP(") {
+                format!("list_sort(map_entries({})) = list_sort(map_entries({value}))", sql_ident(name))
+            } else {
+                format!("{} = {value}", sql_ident(name))
+            };
+            (format!("{name} == {json}"), sql)
         }
     }
 }
