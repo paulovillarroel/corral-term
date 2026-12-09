@@ -98,8 +98,9 @@ for (case in cases) for (run in seq_len(times)) {
     case = case, run = run, planted = planted, outcome = review$outcome %||% "", found_first = found_first, found = found,
     concerns = review$concerns %||% NA, wrong = sum(vapply(final, function(d) identical(d$verdict, "wrong"), NA)),
     cost_usd = review$reviewer$cost_usd %||% NA, seconds = review$seconds %||% NA)
+  reviewed <- (review$outcome %||% "") %in% c("concerns", "no concerns")
   cat(sprintf("%-18s %-14s %s  %d concern(s)  USD %.3f  %.0f s\n", case, review$outcome %||% "",
-              if (planted) (if (found) "found" else "MISSED") else "(no error)",
+              if (!reviewed) "(not scored)" else if (planted) (if (found) "found" else "MISSED") else "(no error)",
               as.integer(review$concerns %||% 0L), review$reviewer$cost_usd %||% NA, review$seconds %||% NA))
   notes <- c(notes, sprintf("\n## %s (run %d): %s\n", case, run, review$outcome %||% ""),
              vapply(final, function(d) sprintf("- %s: %s (line %s): %s", d$verdict, d$decision, d$lines %||% "", d$why), ""),
@@ -110,8 +111,16 @@ results <- do.call(rbind, rows)
 utils::write.csv(results, file.path(out, "results.csv"), row.names = FALSE)
 writeLines(notes, file.path(out, "reviews.md"))
 
-p <- results[results$planted & results$outcome != "not verified", ]
-k <- results[!results$planted & results$outcome != "not verified", ]
+# Only reviews that came to a verdict are scored: one that couldn't run is neither a miss
+# nor a clean case without false alarms.
+scored <- results$outcome %in% c("concerns", "no concerns")
+p <- results[results$planted & scored, ]
+k <- results[!results$planted & scored, ]
+unscored <- results[!scored, ]
+if (nrow(unscored)) {
+  cat(sprintf("\nNot scored: %d review(s) that came to no verdict (%s).\n", nrow(unscored),
+              paste(sprintf("%s: %s", unscored$case, unscored$outcome), collapse = "; ")))
+}
 cat(sprintf("\nErrors found: %d of %d before its checks ran, %d of %d after.\n",
             sum(p$found_first, na.rm = TRUE), nrow(p), sum(p$found, na.rm = TRUE), nrow(p)))
 cat(sprintf("False alarms: %d of %d cases without an error had a concern; %d called a decision wrong.\n",
