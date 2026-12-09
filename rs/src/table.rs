@@ -7,7 +7,7 @@ use crate::env;
 use crate::i18n::{thousands, tr};
 use crate::json::{obj, Value};
 use crate::mirador::{duck, sql_ident, sql_lit, table_source};
-use crate::term::{clip, out, width, Screen};
+use crate::term::{out, width, Screen};
 use crate::vars::{message_screen, Colors};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -29,6 +29,14 @@ impl AsRef<str> for Col {
     fn as_ref(&self) -> &str {
         &self.name
     }
+}
+
+/// term::clip with every control character as a space. All the viewer writes from the
+/// table goes through it (cells, column names and types, filters with their values,
+/// DuckDB's errors): an escape sequence there would reach the terminal and change what
+/// it shows, or its title.
+fn clip(s: &str, w: usize) -> String {
+    crate::term::clip(&s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>(), w)
 }
 
 fn numeric(ty: &str) -> bool {
