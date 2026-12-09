@@ -332,11 +332,12 @@ fn quarto_check(found: Option<String>) -> Check {
 }
 
 /// What Quarto says to --version, only when it ran and succeeded: one that fails can
-/// still print a dotted number, as with a missing GLIBC_2.34 on an older Linux.
+/// still print a dotted number, as with a missing GLIBC_2.34 on an older Linux. Its first
+/// word as it says it, build metadata included (1.11.9+local, from a packager).
 fn quarto_version(q: &Path) -> String {
     match output(Command::new(q).arg("--version")) {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).split_whitespace().next()
-            .filter(|v| v.contains('.') && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.'))
             .unwrap_or("").to_string(),
         _ => String::new(),
     }
@@ -4098,6 +4099,7 @@ mod tests {
             p
         };
         assert_eq!(super::quarto_version(&script("good", "echo 1.11.9")), "1.11.9");
+        assert_eq!(super::quarto_version(&script("packaged", "echo 1.11.9+local")), "1.11.9+local");
         assert_eq!(super::quarto_version(&script("glibc", "echo \"version 'GLIBC_2.34' not found\" >&2; exit 1")), "");
         assert_eq!(super::quarto_version(&dir.join("none")), "");
         let _ = std::fs::remove_dir_all(&dir);
