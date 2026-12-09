@@ -105,12 +105,14 @@ mod tests {
 
     #[test]
     fn formats_with_captured_names() {
-        std::env::set_var("CORRAL_LANG", "en");
+        // In the language the tests run in: setting CORRAL_LANG here would switch it
+        // for every test running alongside.
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         let n = 3;
-        assert_eq!(trf!("{n} rows", "{n} filas"), "3 rows");
-        assert_eq!(trf!("{} of {}", "{} de {}", 1, 2), "1 of 2");
-        assert_eq!(tr("Close", "Cerrar"), "Close");
-        assert_eq!(thousands(10_000_000), "10,000,000");
+        assert_eq!(trf!("{n} rows", "{n} filas"), p("3 rows", "3 filas"));
+        assert_eq!(trf!("{} of {}", "{} de {}", 1, 2), p("1 of 2", "1 de 2"));
+        assert_eq!(tr("Close", "Cerrar"), p("Close", "Cerrar"));
+        assert_eq!(thousands(10_000_000), p("10,000,000", "10.000.000"));
         assert_eq!(thousands(999), "999");
     }
 }

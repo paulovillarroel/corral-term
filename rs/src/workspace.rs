@@ -933,9 +933,10 @@ mod tests {
 
     #[test]
     fn fresh_starts_in_corrals_language() {
-        std::env::set_var("CORRAL_LANG", "en");
+        // In the language the tests run in: setting CORRAL_LANG here would switch it
+        // for every test running alongside.
         let line = editor_command("fresh", Path::new("/tmp/a.R"), false);
-        assert!(line.contains("fresh --no-restore --locale en"), "{line}");
+        assert!(line.contains(&format!("fresh --no-restore --locale {}", crate::i18n::lang())), "{line}");
         // A locale the user chose in CORRAL_EDITOR wins, and isn't doubled.
         // Corral's own Fresh, by its full path, quoted when the path has a space.
         for own in ["/home/me/.local/share/corral/tools/bin/fresh", "'/home/my user/.local/share/corral/tools/bin/fresh'"] {

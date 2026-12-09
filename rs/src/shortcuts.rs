@@ -1608,6 +1608,11 @@ mod tests {
         list.iter().filter(|(_, c, _)| !c.is_empty()).map(|(id, c, _)| (id.clone(), *c)).collect()
     }
 
+    /// The text as the UI writes it in the language the tests run in (CORRAL_LANG).
+    fn p(en: &'static str, es: &'static str) -> &'static str {
+        if crate::i18n::es() { es } else { en }
+    }
+
     fn pairs(items: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
         items.iter().map(|(id, c)| (id.to_string(), *c)).collect()
     }
@@ -1620,7 +1625,7 @@ mod tests {
     fn the_palette_marks_what_is_in_effect() {
         let standard = InEffect { global: STANDARD, console: STANDARD, project: None };
         let list = marked(&standard, Some(90), "claude");
-        assert_eq!(on(&list), pairs(&[("profile-standard", "● active"), ("agents-ask", "●"), ("output-full", "●"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
+        assert_eq!(on(&list), pairs(&[("profile-standard", p("● active", "● activo")), ("agents-ask", "●"), ("output-full", "●"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
         // Without a console here, no project entries: their action would have no folder.
         assert!(!list.iter().any(|(id, _, _)| id.starts_with("profile-project")), "{list:?}");
         // Kept forever: no audit entry is in effect; a shell in the agent's pane.
@@ -1635,7 +1640,7 @@ mod tests {
         assert!(!marked(&standard, Some(90), "claude").iter().any(|(id, _, _)| id == "profile-forget"));
         let list = marked_with(&standard, Some(90), "claude", false, &["files".to_string()]);
         let forget = list.iter().find(|(id, _, _)| id == "profile-forget").expect("the entry shows");
-        assert!(forget.2.contains("overwriting files"), "{forget:?}");
+        assert!(forget.2.contains(p("overwriting files", "sobrescribir archivos")), "{forget:?}");
         assert!(on(&list).contains(&("approval-notice-off".into(), "●")) && !on(&list).iter().any(|(id, _)| id == "approval-notice-on"));
     }
 
@@ -1643,8 +1648,8 @@ mod tests {
     fn a_mix_that_is_no_profile_shows_as_custom() {
         let review = mix("ask", "review", "custom");
         let list = marked(&InEffect { global: review, console: review, project: None }, Some(30), "codex");
-        assert_eq!(on(&list), pairs(&[("profile-custom", "● active"), ("agents-ask", "●"), ("output-review", "●"), ("approval-notice-on", "●"), ("audit-30", "●"), ("agent-codex", "●")]));
-        assert!(list[0].2.contains("you review results"), "{:?}", list[0]);
+        assert_eq!(on(&list), pairs(&[("profile-custom", p("● active", "● activo")), ("agents-ask", "●"), ("output-review", "●"), ("approval-notice-on", "●"), ("audit-30", "●"), ("agent-codex", "●")]));
+        assert!(list[0].2.contains(p("you review results", "revisas los resultados")), "{:?}", list[0]);
         assert_eq!(list[1].0, "profile-open");
     }
 
@@ -1652,17 +1657,18 @@ mod tests {
     fn the_console_can_run_by_stricter_rules() {
         // Open globally, sensitive in the console (its project's profile, or its own mark):
         // what it runs by is active, and the global values say they are the global ones.
+        let active = p("● active", "● activo");
         let list = marked(&InEffect { global: OPEN, console: SENSITIVE, project: project(Some("sensitive"), Some("sensitive"), OPEN) }, Some(90), "claude");
-        assert_eq!(on(&list), pairs(&[("profile-open", "● global"), ("profile-sensitive", "● active"), ("profile-project-sensitive", "●"),
-                                      ("agents-ask", "● active"), ("agents-on", "● global"), ("output-full", "● global"),
-                                      ("output-structure", "● active"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
+        assert_eq!(on(&list), pairs(&[("profile-open", "● global"), ("profile-sensitive", active), ("profile-project-sensitive", "●"),
+                                      ("agents-ask", active), ("agents-on", "● global"), ("output-full", "● global"),
+                                      ("output-structure", active), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
         // A standard project under an open global profile: the standard profile is active.
         let list = marked(&InEffect { global: OPEN, console: STANDARD, project: project(Some("standard"), Some("standard"), OPEN) }, Some(90), "claude");
         let profiles: Vec<_> = on(&list).into_iter().filter(|(id, _)| id.starts_with("profile-")).collect();
-        assert_eq!(profiles, pairs(&[("profile-open", "● global"), ("profile-standard", "● active")]));
+        assert_eq!(profiles, pairs(&[("profile-open", "● global"), ("profile-standard", active)]));
         // Two mixes that are no profile: both shown, the console's active.
         let list = marked(&InEffect { global: mix("on", "review", "custom"), console: mix("ask", "review", "custom"), project: None }, Some(90), "claude");
-        assert_eq!(on(&list)[..2], pairs(&[("profile-custom", "● global"), ("profile-custom", "● active")]));
+        assert_eq!(on(&list)[..2], pairs(&[("profile-custom", "● global"), ("profile-custom", active)]));
     }
 
     #[test]
@@ -1671,11 +1677,13 @@ mod tests {
         // Its own profile: removing it says what comes back, the global profile here.
         let own = InEffect { global: STANDARD, console: SENSITIVE, project: project(Some("sensitive"), Some("sensitive"), STANDARD) };
         let list = marked(&own, Some(90), "claude");
-        assert_eq!(find(&list, "profile-project-sensitive").unwrap().2, "Project clinic: sensitive in every session");
-        assert_eq!(find(&list, "profile-project-clear").unwrap().2, "Project clinic: remove its profile (back to standard)");
+        assert_eq!(find(&list, "profile-project-sensitive").unwrap().2, p("Project clinic: sensitive in every session", "Proyecto clinic: sensible en cada sesión"));
+        assert_eq!(find(&list, "profile-project-clear").unwrap().2,
+                   p("Project clinic: remove its profile (back to standard)", "Proyecto clinic: quitar su perfil (vuelve al estándar)"));
         // A folder above is sensitive: removing this one's own leaves that one, not the global.
         let above = InEffect { project: project(Some("standard"), Some("sensitive"), SENSITIVE), ..own };
-        assert_eq!(find(&marked(&above, Some(90), "claude"), "profile-project-clear").unwrap().2, "Project clinic: remove its profile (back to sensitive)");
+        assert_eq!(find(&marked(&above, Some(90), "claude"), "profile-project-clear").unwrap().2,
+                   p("Project clinic: remove its profile (back to sensitive)", "Proyecto clinic: quitar su perfil (vuelve al sensible)"));
         // A folder's name can't send the terminal its own controls.
         let odd = InEffect { project: Some(Project { dir: PathBuf::from("/data/x\x1b[2Jy"), own: None, applies: None, without_own: STANDARD }), ..own };
         let shown = find(&marked(&odd, Some(90), "claude"), "profile-project-sensitive").unwrap().2;
