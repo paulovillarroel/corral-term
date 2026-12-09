@@ -802,12 +802,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         std::process::exit(2);
     }
     let result = std::fs::read_to_string(&result_file).ok().and_then(|t| json::parse(&t).ok()).unwrap_or(Value::obj());
+    let sql = sql_results(&result);
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
         for w in result.get("warnings").arr() {
             if let Some(w) = w.str() {
                 text += &format!("\n{}", trf!("[corral] warning: {w}", "[corral] advertencia: {w}"));
             }
+        }
+        // Not cut with the output, and only in what the agent gets: your console shows
+        // the query's rows as always.
+        if !sql.is_empty() {
+            text += &format!("\n{}", sql_lines(&sql));
         }
         text
     };
@@ -849,6 +855,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     entry.set("returned_chars", (shown.chars().count() as f64).into());
     if output_mode == "review" {
         entry.set("shared", share.into());
+    }
+    // A fingerprint can confirm a guessed value, so it goes only where the values go.
+    if share && !sql.is_empty() {
+        entry.set("sql", sql_audit(&sql));
     }
     if result.get("status").str() == Some("expired") {
         audit::record(entry);
@@ -947,6 +957,65 @@ fn data_changes(result: &Value) -> Option<Value> {
     (!items.is_empty()).then_some(Value::Arr(items))
 }
 
+/// An SQL result of the request, as the console noted it for the agent (sql_note in
+/// corral.R and corral_py.py): its columns with the types a next query sees in the
+/// session, and a fingerprint of its rows that doesn't depend on their order.
+struct SqlResult {
+    name: String,
+    rows: u64,
+    columns: Vec<(String, String)>,
+    fingerprint: String,
+}
+
+/// The SQL results in the request's outcome, checked again here since the file comes
+/// from the session: a name of at most 200 characters, a whole number of rows, a name
+/// and a type for each column, and 16 hex digits; at most 20.
+fn sql_results(result: &Value) -> Vec<SqlResult> {
+    result.get("sql").arr().iter().take(20).filter_map(|r| {
+        let name = r.get("name").str().filter(|n| !n.is_empty() && n.chars().count() <= 200)?;
+        let rows = r.get("rows").num().filter(|x| x.is_finite() && *x >= 0.0 && x.fract() == 0.0)?;
+        let fingerprint = r.get("fingerprint").str().filter(|f| f.len() == 16 && f.chars().all(|c| c.is_ascii_hexdigit()))?;
+        let (names, types) = (r.get("columns").arr(), r.get("types").arr());
+        if names.len() != types.len() {
+            return None;
+        }
+        let columns = names.iter().zip(types).map(|(n, t)| Some((n.str()?.to_string(), t.str()?.to_string()))).collect::<Option<Vec<_>>>()?;
+        Some(SqlResult { name: name.to_string(), rows: rows as u64, columns, fingerprint: fingerprint.to_string() })
+    }).collect()
+}
+
+/// What the agent reads about each SQL result after the output: a line with its size,
+/// its columns and their types (the first 30, a long type cut), and its fingerprint.
+fn sql_lines(results: &[SqlResult]) -> String {
+    results.iter().map(|r| {
+        let n = r.columns.len();
+        let mut cols = r.columns.iter().take(30).map(|(c, t)| {
+            let t = if t.chars().count() > 40 { t.chars().take(39).collect::<String>() + "…" } else { t.clone() };
+            crate::term::visible(&format!("{c} {t}"), true).0
+        }).collect::<Vec<_>>().join(", ");
+        if n > 30 {
+            cols += &trf!(", … and {} more", ", … y {} más", n - 30);
+        }
+        let (name, fp) = (crate::term::visible(&r.name, true).0, &r.fingerprint);
+        let rows = crate::i18n::thousands(r.rows);
+        let rw = if r.rows == 1 { tr("row", "fila") } else { tr("rows", "filas") };
+        let cw = if n == 1 { tr("column", "columna") } else { tr("columns", "columnas") };
+        trf!("[corral] {name}: {rows} {rw} × {n} {cw} ({cols}); fingerprint {fp}",
+             "[corral] {name}: {rows} {rw} × {n} {cw} ({cols}); huella {fp}")
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// The SQL results as the audit log keeps them, for a check that runs the query again:
+/// name, rows, columns and fingerprint.
+fn sql_audit(results: &[SqlResult]) -> Value {
+    Value::Arr(results.iter().map(|r| obj(vec![
+        ("name", r.name.as_str().into()),
+        ("rows", (r.rows as f64).into()),
+        ("columns", (r.columns.len() as f64).into()),
+        ("fingerprint", r.fingerprint.as_str().into()),
+    ])).collect())
+}
+
 #[cfg(test)]
 mod tests {
     /// What a request changed in the data goes to the audit log as the console measured
@@ -972,6 +1041,41 @@ mod tests {
         assert!(data_changes(&json::parse(r#"{"status":"ok","changes":null}"#).unwrap()).is_none());
     }
 
+    /// The SQL results the console noted reach the agent as one line each, after the output:
+    /// rows, columns with their types and the fingerprint, checked like the rest of the file.
+    #[test]
+    fn sql_results_reach_the_agent_checked() {
+        let result = json::parse(r#"{"status":"ok","sql":[
+            {"name":"by_region","rows":4,"columns":["region","total"],"types":["VARCHAR","DOUBLE"],"fingerprint":"bef52eeabc8a4d78"},
+            {"name":"one","rows":1,"columns":["n"],"types":["BIGINT"],"fingerprint":"0000000000000000"},
+            {"name":"short","rows":1,"columns":["n"],"types":["BIGINT"],"fingerprint":"0000"},
+            {"name":"half","rows":1.5,"columns":["n"],"types":["BIGINT"],"fingerprint":"0000000000000000"},
+            {"name":"uneven","rows":1,"columns":["a","b"],"types":["INTEGER"],"fingerprint":"0000000000000000"},
+            {"name":"","rows":1,"columns":["n"],"types":["BIGINT"],"fingerprint":"0000000000000000"},
+            {"name":"odd","rows":2500211,"columns":["a\u001b[31m","f"],"types":["INTEGER","ENUM('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j')"],"fingerprint":"DCC1CCDE50C93FE3"}]}"#).unwrap();
+        let sql = sql_results(&result);
+        let names: Vec<&str> = sql.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["by_region", "one", "odd"]);
+        let lines = sql_lines(&sql);
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("[corral] by_region: 4 ") && lines[0].contains("(region VARCHAR, total DOUBLE)")
+                && lines[0].ends_with(" bef52eeabc8a4d78"), "{}", lines[0]);
+        assert!(lines[1].contains(&format!("1 {} × 1 {} (n BIGINT)", super::tr("row", "fila"), super::tr("column", "columna"))), "{}", lines[1]);
+        // A column's escape sequence is shown, not run, and a long type is cut.
+        assert!(lines[2].contains(&crate::i18n::thousands(2500211)) && !lines[2].contains('\x1b') && lines[2].contains("f ENUM('a', 'b', 'c', 'd', 'e', 'f', 'g',…"), "{}", lines[2]);
+        let many = json::parse(&format!(r#"{{"sql":[{{"name":"wide","rows":0,"columns":[{}],"types":[{}],"fingerprint":"0000000000000000"}}]}}"#,
+            (0..45).map(|i| format!("\"c{i}\"")).collect::<Vec<_>>().join(","), vec!["\"INTEGER\""; 45].join(","))).unwrap();
+        let wide = sql_lines(&sql_results(&many));
+        assert!(wide.contains("c29 INTEGER") && !wide.contains("c30 ") && wide.contains("15"), "{wide}");
+        // The audit log keeps the size and the fingerprint, not the columns.
+        let kept = sql_audit(&sql);
+        assert_eq!(kept.arr()[0].get("fingerprint").str(), Some("bef52eeabc8a4d78"));
+        assert_eq!(kept.arr()[2].get("rows").num(), Some(2500211.0));
+        assert_eq!(kept.arr()[2].get("columns").num(), Some(2.0));
+        assert!(sql_results(&json::parse(r#"{"status":"ok"}"#).unwrap()).is_empty());
+    }
+
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
     #[test]
     fn a_refusal_carries_the_users_note() {
@@ -991,7 +1095,8 @@ mod tests {
         assert_eq!(split_answer("share").0, "share");
     }
 
-    use super::{access_from, approval_from, data_changes, json, prints_something, split_answer, waiting_notice, Approval, Value, NOTE_MAX};
+    use super::{access_from, approval_from, data_changes, json, prints_something, split_answer, sql_audit, sql_lines, sql_results, waiting_notice,
+                Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
