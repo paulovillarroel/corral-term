@@ -18,7 +18,7 @@ fi
 # here instead of leaving a data.js with empty lists and a broken image.
 commits=$(git log origin/main --format=%at | sort -n | paste -sd,)
 prs=$(gh pr list --state merged --limit 5000 --json mergedAt --jq '.[].mergedAt | fromdate' | sort -n | paste -sd,)
-releases=$(gh release list --limit 1000 --json tagName,publishedAt \
+releases=$(gh release list --exclude-drafts --limit 1000 --json tagName,publishedAt \
   --jq 'sort_by(.publishedAt) | map("[\(.publishedAt | fromdate),\"\(.tagName)\"]") | join(",")')
 if [ -z "$commits" ] || [ -z "$releases" ]; then
   echo "No commits or releases came back from git and gh; nothing rendered." >&2
