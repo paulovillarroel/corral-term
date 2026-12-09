@@ -31,6 +31,24 @@ jobs:
       - name: Rust
         run: cargo --version
 
+      # DuckDB's command line, on the PATH, for the tests that query with it and return
+      # early without one (rs/src/duckdb.rs, rs/tests/mirador.rs): the version corral
+      # install brings (DOWNLOADS in rs/src/install.rs), checked against its SHA-256.
+      - name: DuckDB
+        run: |
+          case "$RUNNER_OS" in
+            Linux) build=linux-amd64 sha=cce2687a38681db644c248198b99ecd86170ff47e324c5f33e50c0042f142839 ;;
+            macOS) build=osx-arm64 sha=7f19ac71f0a4bde308a247ac556d93ee95c03adc327ec85eeab9113294f11dd5 ;;
+            *) echo "no DuckDB build for $RUNNER_OS"; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-$build.gz" -o "$RUNNER_TEMP/duckdb.gz"
+          echo "$sha  $RUNNER_TEMP/duckdb.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          gunzip -c "$RUNNER_TEMP/duckdb.gz" > "$RUNNER_TEMP/bin/duckdb"
+          chmod +x "$RUNNER_TEMP/bin/duckdb"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/duckdb" --version
+
       - name: Tests
         run: cargo test --locked --manifest-path rs/Cargo.toml
 
