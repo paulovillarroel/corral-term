@@ -4185,6 +4185,84 @@ fn corral_verify_reruns_a_script_from_scratch() {
     assert!(audit.contains("\"verified\":\"verified\"") && audit.contains("\"decision\":\"refused\""), "{audit}");
 }
 
+/// corral approve: only a verified run whose files are in the project can be approved; an
+/// agent can only ask, in a popup; the approval holds every file of the project by its
+/// SHA-256, and --status says when one changed or a later verification didn't pass.
+#[test]
+#[ignore]
+fn an_approval_holds_the_files_it_was_given() {
+    let live = Live::start_full("approve", &[], |proj| {
+        for d in ["data", "results"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+        }
+        std::fs::write(proj.join("study.Rproj"), "").unwrap();
+        std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n").unwrap();
+        std::fs::write(proj.join("analysis.R"), concat!(
+            "df <- read.csv('data/raw.csv')\n",
+            "stopifnot('three patients' = nrow(df) == 3)\n",
+            "write.csv(data.frame(n = nrow(df)), 'results/table1.csv', row.names = FALSE)\n")).unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let approve_as_agent = |answer: &str| {
+        let corral = corral_under_test();
+        let asking = std::thread::spawn({
+            let mut cmd = live.command(corral.to_str().unwrap());
+            cmd.args(["approve", "analysis.R"]).stdin(Stdio::null());
+            move || cmd.output().unwrap()
+        });
+        // An approval that ends before asking says why, instead of a popup that never came.
+        let start = std::time::Instant::now();
+        while !asking.is_finished() && live.dir.join("state/corral/requests").read_dir().map_or(true, |mut d| d.next().is_none())
+            && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if asking.is_finished() {
+            let out = asking.join().unwrap();
+            panic!("corral approve ended before asking: {}", said(&out));
+        }
+        let request = live.answer_popup(&[], answer);
+        (asking.join().unwrap(), request)
+    };
+
+    // Not verified yet, then verified with a file the project doesn't have: nothing to approve.
+    let out = live.corral(&["approve", "analysis.R"]);
+    assert!(!out.status.success() && said(&out).contains("hasn't been verified"), "{}", said(&out));
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let out = live.corral(&["approve", "analysis.R"]);
+    assert!(!out.status.success() && said(&out).contains("results/table1.csv as the run made them"), "{}", said(&out));
+
+    // Made in the project by the script, and verified: the agent asks, the user says not yet.
+    std::fs::write(proj.join("results/table1.csv"), "\"n\"\n3\n").unwrap();
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let (out, request) = approve_as_agent("refuse\nI'll check table 1 first");
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(request.contains("\"release\":\"analysis.R\"") && request.contains("analysis.R: verified."), "{request}");
+    assert!(said(&out).contains("didn't approve it") && said(&out).contains("I'll check table 1 first"), "{}", said(&out));
+    let out = live.corral(&["approve", "--status"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+
+    // Then yes: approved, and it holds.
+    let (out, _) = approve_as_agent("run");
+    assert!(out.status.success() && said(&out).contains("analysis.R: approved to go out"), "{}", said(&out));
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.success() && said(&out).contains("analysis.R: approved") && said(&out).contains("by you, at an agent's request; it still holds"), "{}", said(&out));
+    // Touched with the same content, or R's history written: it still holds.
+    std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n").unwrap();
+    std::fs::write(proj.join(".Rhistory"), "q()\n").unwrap();
+    assert!(live.corral(&["approve", "--status"]).status.success());
+    // The data changed: it no longer holds, and says what changed.
+    std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n4\n").unwrap();
+    let out = live.corral(&["approve", "--status", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("\"holds\": false") && said(&out).contains("\"path\": \"data/raw.csv\""), "{}", said(&out));
+    // Each decision in the audit log.
+    let audit = live.run("corral", &["audit", "--json", "--last", "20"]);
+    assert!(audit.contains("\"lang\":\"approve\"") && audit.contains("\"decision\":\"approved\"") && audit.contains("\"decision\":\"not approved\""), "{audit}");
+}
+
 /// The checks an agent's request runs, as the session ran them: each stopifnot() in R and
 /// assert in Python, held or failed, with its label; one in a function an earlier request
 /// defined counts too. R's and Python's own messages are unchanged, and nothing of Corral's
