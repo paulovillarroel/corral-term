@@ -4109,6 +4109,12 @@ fn corral_verify_reruns_a_script_from_scratch() {
         std::fs::write(proj.join("scripts/risky.R"), "download.file('https://example.com/a.csv', 'data/a.csv')\n").unwrap();
         std::fs::write(proj.join("scripts/leaks.R"), "df <- read.csv('data/raw.csv')\nstop('top income ', max(df$income))\n").unwrap();
         std::fs::write(proj.join("scripts/slow.R"), "Sys.sleep(30)\n").unwrap();
+        // A script that finds its own folder and calls main() only when run as a script.
+        std::fs::write(proj.join("scripts/main.R"), concat!(
+            "here <- dirname(sub('^--file=', '', grep('^--file=', commandArgs(), value = TRUE)))\n",
+            "main <- function() writeLines(here, 'results/main.txt')\n",
+            "if (sys.nframe() == 0L) main()\n")).unwrap();
+        std::fs::write(proj.join("results/main.txt"), "scripts\n").unwrap();
     });
     live.link_plugin();
     live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
@@ -4133,6 +4139,10 @@ fn corral_verify_reruns_a_script_from_scratch() {
     for field in ["\"status\": \"verified\"", "\"script_sha256\"", "\"project\": \"same\"", "\"digest\"", "\"check\": \"one row per patient\""] {
         assert!(text.contains(field), "{field} not in {text}");
     }
+    // Run as `Rscript scripts/main.R` runs it: commandArgs() names the script and main() runs.
+    let out = live.corral(&["verify", "scripts/main.R"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(said(&out).contains("File results/main.txt (8 B): the same as the project's."), "{}", said(&out));
 
     // Python: a check that fails is a failed run, with the line Python stopped at.
     let out = live.corral(&["verify", "scripts/model.py"]);
