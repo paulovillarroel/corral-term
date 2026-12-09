@@ -54,7 +54,21 @@
 
   <main class="content">
     <h1>Quarto and R Markdown</h1>
-    <p class="intro">A <a href="https://quarto.org">Quarto</a> or R Markdown document works in Corral in two ways. Its chunks run in your live session, the same R and Python consoles you and your agent share, so you build the analysis step by step and see each object and plot as it appears. The document renders apart from that session, with Quarto's preview in the browser, so it comes out the same each time. Corral doesn't install Quarto.</p>
+    <p class="intro">A <a href="https://quarto.org">Quarto</a> or R Markdown document works in Corral in two ways. Its chunks run in your live session, the same R and Python consoles you and your agent share, so you build the analysis step by step and see each object and plot as it appears. The document renders apart from that session, with Quarto's preview in the browser, so it comes out the same each time. Corral doesn't install Quarto: you install it once yourself (<a href="#install">below</a>).</p>
+
+    <h2 id="install">Installing Quarto</h2>
+    <p>Corral works with Quarto but doesn't install it, and the installer doesn't ask about it. Without Quarto, a document's chunks still run in your consoles (<a href="#run">Running chunks</a>); the preview and the render need it. Install it where Corral runs: on Windows, the Linux one inside WSL, where Corral looks for it. The current version is on <a href="https://quarto.org/docs/get-started/">quarto.org</a>; the commands below use 1.11.9.</p>
+    <p><strong>Linux and WSL</strong> (Ubuntu, Debian), with its package, which asks for your password (on ARM, <code>linux-arm64</code>):</p>
+    <pre><code><span class="p">$ </span>VERSION=1.11.9
+<span class="p">$ </span>curl -LO https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.deb
+<span class="p">$ </span>sudo dpkg -i quarto-$VERSION-linux-amd64.deb</code></pre>
+    <p>Or without <code>sudo</code>, in your own folder:</p>
+    <pre><code><span class="p">$ </span>VERSION=1.11.9
+<span class="p">$ </span>curl -L https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.tar.gz | tar -xz -C ~/.local/share
+<span class="p">$ </span>ln -sf ~/.local/share/quarto-$VERSION/bin/quarto ~/.local/bin/quarto</code></pre>
+    <p><strong>macOS</strong>: the installer <code>quarto-1.11.9-macos.pkg</code> from <a href="https://quarto.org/docs/get-started/">quarto.org</a>, or with Homebrew:</p>
+    <pre><code><span class="p">$ </span>brew install --cask quarto</code></pre>
+    <p>Then <code>quarto --version</code> answers, and <code>corral doctor</code> shows it in its Quarto line. To update it, do the same with the new version. Documents with R chunks also need the knitr and rmarkdown packages, and a PDF needs LaTeX (<a href="#needs">What it needs</a>).</p>
 
     <h2 id="two-ways">Running and rendering</h2>
     <table>
@@ -149,7 +163,8 @@ SELECT region, sum(amount) AS total FROM sales GROUP BY region
     <h2 id="needs">What it needs</h2>
     <ul>
     <li>Running chunks needs the consoles, and for <code>{sql}</code> chunks the duckdb and DBI packages in R, which the installer brings, or the Python console's duckdb (<a href="sql.html#needs">SQL</a>).</li>
-    <li>The preview and the render need Quarto, which Corral doesn't install: <a href="https://quarto.org/docs/get-started/">quarto.org</a> has it for Linux, macOS and Windows. <code>corral doctor</code> says whether it is there.</li>
+    <li>The preview and the render need Quarto, which Corral doesn't install (<a href="#install">Installing Quarto</a>). <code>corral doctor</code> says whether it is there.</li>
+    <li>A PDF needs a LaTeX Quarto can use: <code>quarto install tinytex</code>.</li>
     <li>Rendering R needs the knitr and rmarkdown packages in the console's R: <code>install.packages(c("knitr", "rmarkdown"))</code>.</li>
     </ul>
 
