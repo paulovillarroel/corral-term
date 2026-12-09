@@ -4376,6 +4376,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// uv goes in after uvx: when uvx can't, uv keeps its old version, which is what makes
+    /// the next install bring both again.
+    #[test]
+    fn a_uvx_that_cant_go_in_leaves_the_old_uv() {
+        let dir = std::env::temp_dir().join(format!("corral-uv-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("uvx/in-the-way")).unwrap(); // a folder where uvx goes
+        std::fs::write(dir.join("uv"), "old uv").unwrap();
+        let programs: Vec<(&str, Vec<u8>)> = UV_PROGRAMS.iter().map(|n| (*n, format!("new {n}").into_bytes())).collect();
+        assert!(place_all(&dir, &programs).unwrap_err().starts_with("uvx: "));
+        assert_eq!(std::fs::read_to_string(dir.join("uv")).unwrap(), "old uv");
+        assert!(!dir.join(".uvx.part").exists(), "no half-written uvx left behind");
+        std::fs::remove_dir_all(dir.join("uvx")).unwrap();
+        place_all(&dir, &programs).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("uv")).unwrap(), "new uv");
+        assert_eq!(std::fs::read_to_string(dir.join("uvx")).unwrap(), "new uvx");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// uv's own installer's copy (its receipt names the folder) updates itself; a plain uv
     /// in Corral's bin that matches Corral's mark is the one Corral brought; a plain one
     /// without it was placed by hand; anything else is yours.
