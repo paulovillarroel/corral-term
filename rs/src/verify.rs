@@ -848,14 +848,16 @@ mod tests {
         let r = crate::json::parse(r#"{"status":"failed","why":"a check failed: one row per patient","script":"a.R","lang":"r","version":"4.6.1",
             "checks":[{"check":"one row per patient","ok":false}],"warnings":["x is 3"],"receipt_file":"/r.json","log":"/nowhere"}"#).unwrap();
         let lines = report(&r, true, Some("structure"));
-        assert!(lines[0].contains(&p("a.R: failed: a check failed: one row per patient.", "a.R: falló: una comprobación falló: one row per patient.")), "{lines:?}");
+        // The reason is kept as the receipt has it, in the language it was written in.
+        assert!(lines[0].contains(&p("a.R: failed: a check failed: one row per patient.", "a.R: falló: a check failed: one row per patient.")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains(&p("1 warning(s), not shown", "1 advertencia(s), sin mostrar"))), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("x is 3")), "{lines:?}");
         // Kept output: a failed check by its label, without what R said about the data.
         let r = crate::json::parse(r#"{"status":"failed","why":"a check failed: totals","script":"a.R","lang":"r",
             "checks":[{"check":"totals","ok":false,"why":"Mean relative difference: 12"}],"checks_more":{"held":120,"failed":0}}"#).unwrap();
         let kept = report(&r, true, Some("structure")).join("\n");
-        assert!(kept.contains("120 held, 1 failed") && kept.contains("check failed: totals") && !kept.contains("relative"), "{kept}");
+        assert!(kept.contains(&p("120 held, 1 failed", "120 cumplidas, 1 fallidas")) && kept.contains(&p("check failed: totals", "comprobación fallida: totals"))
+                && !kept.contains("relative"), "{kept}");
         assert!(report(&r, true, None).join("\n").contains("Mean relative difference: 12"));
         let r = crate::json::parse(r#"{"status":"unverified","why":"stopped at the time limit, after 5 s","script":"a.py","lang":"python","receipt_file":"/r.json"}"#).unwrap();
         assert!(report(&r, false, None)[0].contains(&p("unverified", "sin verificar")));
