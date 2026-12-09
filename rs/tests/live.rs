@@ -4261,6 +4261,31 @@ fn an_approval_holds_the_files_it_was_given() {
     // Each decision in the audit log.
     let audit = live.run("corral", &["audit", "--json", "--last", "20"]);
     assert!(audit.contains("\"lang\":\"approve\"") && audit.contains("\"decision\":\"approved\"") && audit.contains("\"decision\":\"not approved\""), "{audit}");
+    // A data file linked from elsewhere is held by its content.
+    std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n").unwrap();
+    let shared = live.dir.join("shared.csv");
+    std::fs::write(&shared, "x\n1\n").unwrap();
+    std::os::unix::fs::symlink(&shared, proj.join("data/shared.csv")).unwrap();
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let (out, _) = approve_as_agent("run");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(live.corral(&["approve", "analysis.R", "--status"]).status.success());
+    std::fs::write(&shared, "x\n2\n").unwrap();
+    let out = live.corral(&["approve", "analysis.R", "--status"]);
+    assert!(out.status.code() == Some(1) && said(&out).contains("data/shared.csv: changed"), "{}", said(&out));
+    std::fs::write(&shared, "x\n1\n").unwrap();
+    assert!(live.corral(&["approve", "analysis.R", "--status"]).status.success(), "the same content again");
+    // A later run that didn't pass voids it for good, even once one passes again.
+    std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n4\n").unwrap();
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(1));
+    std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n").unwrap();
+    assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
+    let out = live.corral(&["approve", "analysis.R", "--status"]);
+    assert!(out.status.code() == Some(1) && said(&out).contains("verified again at"), "{}", said(&out));
+    // Deleted since: its status still answers, and it doesn't hold.
+    std::fs::remove_file(proj.join("analysis.R")).unwrap();
+    let out = live.corral(&["approve", "analysis.R", "--status", "--json"]);
+    assert!(out.status.code() == Some(1) && said(&out).contains("\"holds\": false") && said(&out).contains("analysis.R"), "{}", said(&out));
     // What verify keeps goes after audit_days, by the date in its id: an old receipt and its
     // output go, today's approval stays.
     let kept = live.dir.join("state/corral/verify");
