@@ -35,6 +35,12 @@ struct Session {
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
+/// Held by every test that runs DuckDB: they share SESSION, and
+/// one_duckdb_answers_one_query_after_another waits for it to close when idle, which
+/// another test's queries at the same time would keep from happening.
+#[cfg(test)]
+pub(crate) static TESTS: Mutex<()> = Mutex::new(());
+
 impl Session {
     fn start() -> Result<Session, String> {
         let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -150,11 +156,17 @@ mod tests {
         if !env::has_tool("duckdb") {
             return;
         }
+        let _one = TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let first = |v: Value, k: &str| v.arr().first().map(|r| r.get(k).clone()).unwrap_or(Value::Null);
         // Idle, it closes by itself, and the thread watching it ends.
         IDLE_MS.store(300, Ordering::SeqCst);
         assert_eq!(first(query("SELECT 1 AS one").unwrap(), "one").num(), Some(1.0));
-        std::thread::sleep(Duration::from_millis(900));
+        // Within 6 s: when another test started DuckDB first, the thread watching it still
+        // sleeps a sixth of the 30 s it had then.
+        let end = Instant::now() + Duration::from_secs(6);
+        while SESSION.lock().unwrap().is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(SESSION.lock().unwrap().is_none(), "DuckDB still open after being idle");
         IDLE_MS.store(30_000, Ordering::SeqCst);
         assert_eq!(first(query("SELECT 42 AS x").unwrap(), "x").num(), Some(42.0));
