@@ -2043,6 +2043,63 @@ fn sql_runs_in_the_session_in_r_and_python() {
     assert!(text.contains('2'), "{text}");
 }
 
+/// An agent's SQL result comes with its columns, their types and a fingerprint of its
+/// rows, the same whatever their order, in R and in Python; the audit log keeps the
+/// fingerprint. Your console prints the rows as always, and a restricted output gets
+/// neither the line nor, in the log, the fingerprint.
+#[test]
+#[ignore]
+fn sql_results_come_with_types_and_a_fingerprint() {
+    let live = Live::start("sqlprint");
+    let fingerprint = |text: &str, name: &str| -> String {
+        let line = text.lines().find(|l| l.starts_with(&format!("[corral] {name}: "))).unwrap_or_else(|| panic!("no line for {name}:\n{text}"));
+        let fp = line.rsplit(' ').next().unwrap().to_string();
+        assert!(fp.len() == 16 && fp.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
+        fp
+    };
+    let (code, text) = live.eval(&["--lang", "r", "sales <- data.frame(region = c('North', 'South', 'North'), amount = c(10, 20, 5))"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = live.eval(&["--lang", "sql", "SELECT region, sum(amount) AS total FROM sales GROUP BY region ORDER BY region"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] sql_result: 2 rows × 2 columns (region VARCHAR, total DOUBLE); fingerprint "), "{text}");
+    let fp = fingerprint(&text, "sql_result");
+    // The same rows in another order, and next to a named result.
+    let (_, text) = live.eval(&["--lang", "sql", "SELECT region, sum(amount) AS total FROM sales GROUP BY region ORDER BY region DESC"]);
+    assert_eq!(fingerprint(&text, "sql_result"), fp, "{text}");
+    let (_, text) = live.eval(&["--lang", "sql", "-- name: small\nSELECT * FROM sales WHERE amount < 8;\nSELECT region, sum(amount) AS total FROM sales GROUP BY region"]);
+    assert!(text.contains("[corral] small: 1 row × 2 columns (region VARCHAR, amount DOUBLE)"), "{text}");
+    assert_eq!(fingerprint(&text, "sql_result"), fp, "{text}");
+    let audit = String::from_utf8_lossy(&live.corral(&["audit", "--last", "1", "--json"]).stdout).to_string();
+    assert!(audit.contains(&format!(r#""name":"sql_result","rows":2,"columns":2,"fingerprint":"{fp}""#)), "{audit}");
+    // Other rows, another fingerprint; corral_sql() in the agent's R code gets the line too.
+    let (_, text) = live.eval(&["--lang", "r", "sales$amount[1] <- 11; corral_sql('SELECT region, sum(amount) AS total FROM sales GROUP BY region')"]);
+    assert_ne!(fingerprint(&text, "sql_result"), fp, "{text}");
+    // The console printed the rows, and nothing of this.
+    let eval_dir = live.session_dir("r").unwrap().join("eval");
+    for f in std::fs::read_dir(&eval_dir).unwrap().flatten().map(|d| d.path()).filter(|p| p.extension().is_some_and(|x| x == "out")) {
+        let out = std::fs::read_to_string(&f).unwrap();
+        assert!(!out.contains("[corral]") && !out.contains("fingerprint"), "{}:\n{out}", f.display());
+    }
+
+    // Python, once its console is the one in view.
+    let (code, text) = live.eval(&["--lang", "python", "import pyarrow as pa; trips = pa.table({'city': ['Lima', 'Quito', 'Lima'], 'km': [3, 4, 5]})"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = live.eval(&["--lang", "sql", "-- name: by_city\nSELECT city, sum(km) AS km FROM trips GROUP BY city ORDER BY city"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] by_city: 2 rows × 2 columns (city VARCHAR, km "), "{text}");
+    let fp = fingerprint(&text, "by_city");
+    let (_, text) = live.eval(&["--lang", "sql", "-- name: by_city\nSELECT city, sum(km) AS km FROM trips GROUP BY city ORDER BY city DESC"]);
+    assert_eq!(fingerprint(&text, "by_city"), fp, "{text}");
+
+    // Restricted output: the agent gets no line, and the log no fingerprint.
+    live.config(r#"{"agents":"on","agent_output":"structure","update_check":"off"}"#);
+    let (code, text) = live.eval(&["--lang", "sql", "SELECT city, sum(km) AS km FROM trips GROUP BY city"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains(&fp) && !text.contains("fingerprint"), "{text}");
+    let audit = String::from_utf8_lossy(&live.corral(&["audit", "--last", "1", "--json"]).stdout).to_string();
+    assert!(audit.contains(r#""output":"structure""#) && !audit.contains("fingerprint"), "{audit}");
+}
+
 /// One SQL file gives the same results in R and in Python. R splits statements
 /// with its own expression and Python with DuckDB's parser, so the file holds what
 /// could tell them apart: a semicolon in every kind of string, escaped quotes,

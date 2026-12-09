@@ -754,6 +754,8 @@ local({
     shapes <- NULL
     done <- function() {
       if (!is.null(shapes)) status$changes <- tryCatch(shape_changes(shapes, frame_shapes()), error = function(e) NULL)
+      if (length(sql_seen)) status$sql <- sql_seen
+      sql_seen <<- NULL
       status$finished <- as.numeric(Sys.time())
       if (has_json) write_json_atomic(status, path(".json"))
       else writeLines(status$status, path(".json"))
@@ -774,6 +776,7 @@ local({
       cat(paste0("#   ", readLines(path(".shown"), warn = FALSE, encoding = "UTF-8"), "\n"), sep = "")
     }
     shapes <- tryCatch(frame_shapes(), error = function(e) NULL)
+    sql_seen <<- list()
     con <- file(path(".out"), open = "wt", encoding = "UTF-8")
     sink(con, split = TRUE)
     on.exit({ sink(); close(con); done() }, add = TRUE)
@@ -880,6 +883,8 @@ local({
   # that never runs SQL doesn't pay for it.
   sql_db <- NULL
   sql_ours <- character()
+  # The SQL results of the agent's request running now (corral eval); NULL otherwise.
+  sql_seen <- NULL
 
   sql_connection <- function() {
     if (!is.null(sql_db) && DBI::dbIsValid(sql_db)) return(sql_db)
@@ -967,6 +972,27 @@ local({
     paste(trimws(msg, "right"), collapse = "\n")
   }
 
+  # What an agent gets with each SQL result besides its first rows: its columns, with
+  # the types a next query sees in this session, and a fingerprint of all its rows that
+  # doesn't depend on their order, so a check can run the query again and compare. Only
+  # during an agent's request (corral eval), so your own queries never pay for it; DuckDB
+  # reads the data frame in place, 60 ms for 10 million rows. A result DuckDB can't read
+  # (a list column) gets none.
+  sql_note <- function(con, name, x) {
+    if (is.null(sql_seen) || length(sql_seen) >= 20L) return(invisible())
+    view <- "corral__fingerprint"
+    info <- tryCatch({
+      duckdb::duckdb_register(con, view, x, overwrite = TRUE)
+      on.exit(try(duckdb::duckdb_unregister(con, view), silent = TRUE), add = TRUE)
+      cols <- DBI::dbGetQuery(con, paste("DESCRIBE", view))
+      sum <- DBI::dbGetQuery(con, paste0(
+        "SELECT count(*) AS n, format('{:016x}', (coalesce(sum(hash(r)), 0) % 18446744073709551616)::UBIGINT) AS h FROM ", view, " r"))
+      list(name = name, rows = sum$n, columns = I(cols$column_name), types = I(cols$column_type), fingerprint = sum$h)
+    }, error = function(e) NULL)
+    if (!is.null(info)) sql_seen[[length(sql_seen) + 1L]] <<- info
+    invisible()
+  }
+
   # `con`: a DBI connection of the session to run the SQL on instead, as knitr runs a
   # document's {sql connection=db} chunk: its tables, not the session's data frames.
   env$corral_sql <- function(query, name = NULL, con = NULL) {
@@ -977,6 +1003,7 @@ local({
     t0 <- proc.time()[["elapsed"]]
     last <- NULL
     last_name <- NULL
+    kept <- list()
     for (s in statements) {
       if (own) sql_register(con, s)
       # The error is raised out here, so the console's trace shows corral_sql() only.
@@ -984,7 +1011,10 @@ local({
         if (sql_is_query(s)) {
           last <- suppressWarnings(DBI::dbGetQuery(con, s))
           last_name <- sql_name(s)
-          if (!is.null(last_name)) assign(last_name, last, envir = globalenv())
+          if (!is.null(last_name)) {
+            assign(last_name, last, envir = globalenv())
+            kept[[last_name]] <- last
+          }
         } else {
           DBI::dbExecute(con, s)
         }
@@ -1000,6 +1030,9 @@ local({
     }
     target <- if (!is.null(name)) name else if (!is.null(last_name)) last_name else "sql_result"
     assign(target, last, envir = globalenv())
+    kept[[target]] <- last
+    # On a connection of yours, DuckDB may not be loaded at all: Corral's own only.
+    if (own && !is.null(sql_seen)) for (k in names(kept)) sql_note(con, k, kept[[k]])
     print(utils::head(last, 10L))
     rows <- if (nrow(last) == 1L) tr("row", "fila") else tr("rows", "filas")
     cat(sprintf("# %s %s \u00b7 %s \u2192 %s\n", format(nrow(last), big.mark = ","), rows, took, target))

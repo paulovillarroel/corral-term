@@ -1032,6 +1032,8 @@ def corral_sensitive(on: bool = True) -> None:
 # session that never runs SQL doesn't pay for it.
 _sql = None
 _sql_ours: set[str] = set()
+# The SQL results of the agent's request running now (corral eval); None otherwise.
+_sql_seen: list | None = None
 _SQL_NAME = re.compile(r"^\s*--\s*name:\s*([A-Za-z_][A-Za-z0-9_]*)", re.M)
 _SQL_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
@@ -1092,6 +1094,31 @@ def _arrow_text(t) -> str:
     return "\n".join(lines)
 
 
+def _sql_note(con, name: str, x) -> None:
+    """What an agent gets with each SQL result besides its first rows: its columns, with
+    the types a next query sees in this session, and a fingerprint of all its rows that
+    doesn't depend on their order, so a check can run the query again and compare. Only
+    during an agent's request (corral eval), so your own queries never pay for it; DuckDB
+    reads the DataFrame in place, 25 ms for 10 million rows of pandas, 60 of polars. A
+    result DuckDB can't read gets none."""
+    if _sql_seen is None or len(_sql_seen) >= 20:
+        return
+    view = "corral__fingerprint"
+    try:
+        con.register(view, x)
+        try:
+            cols = con.execute(f"DESCRIBE {view}").fetchall()
+            rows, fingerprint = con.execute(
+                "SELECT count(*), format('{:016x}', (coalesce(sum(hash(r)), 0) % 18446744073709551616)::UBIGINT) "
+                f"FROM {view} r").fetchall()[0]
+        finally:
+            con.unregister(view)
+    except Exception:
+        return
+    _sql_seen.append({"name": name, "rows": rows, "columns": [c[0] for c in cols],
+                      "types": [c[1] for c in cols], "fingerprint": fingerprint})
+
+
 def corral_sql(query: str, name: str | None = None):
     """Run SQL in this session with DuckDB. Its DataFrames are tables by name; the
     last result becomes a DataFrame (sql_result, or `name`, or `-- name: x`)."""
@@ -1103,6 +1130,7 @@ def corral_sql(query: str, name: str | None = None):
     start = time.perf_counter()
     last = None
     last_name = None
+    kept = {}
     for st in duckdb.extract_statements(query):
         text = st.query
         if not _SQL_COMMENT.sub("", text).strip():
@@ -1117,6 +1145,7 @@ def corral_sql(query: str, name: str | None = None):
             last_name = m.group(1) if m else None
             if last_name:
                 ns[last_name] = last
+                kept[last_name] = last
         else:
             con.execute(text)
     secs = time.perf_counter() - start
@@ -1126,6 +1155,10 @@ def corral_sql(query: str, name: str | None = None):
         return None
     target = name or last_name or "sql_result"
     ns[target] = last
+    kept[target] = last
+    if _sql_seen is not None:
+        for k, v in kept.items():
+            _sql_note(con, k, v)
     n = last.num_rows if hasattr(last, "num_rows") else len(last)
     print(_arrow_text(last.slice(0, 10)) if hasattr(last, "num_rows") else last.head(10))
     rows = tr("row", "fila") if n == 1 else tr("rows", "filas")
@@ -1271,10 +1304,15 @@ def corral_eval(rid: str) -> None:
     path = lambda ext: folder / f"{rid}{ext}"  # noqa: E731
     if not path(".py").exists():
         return
+    global _sql_seen
     status = {"status": "ok", "error": None, "warnings": []}
     shapes = None
 
     def done() -> None:
+        global _sql_seen
+        if _sql_seen:
+            status["sql"] = _sql_seen
+        _sql_seen = None
         if shapes is not None:
             try:
                 changes = shape_changes(shapes, frame_shapes(session.shell))
@@ -1308,6 +1346,7 @@ def corral_eval(rid: str) -> None:
                  "# corral eval: este código tiene caracteres de control o invisibles; escrito tal cual, dice:"))
         for line in path(".shown").read_text(encoding="utf-8").splitlines():
             print("#   " + line)
+    _sql_seen = []
     with open(path(".out"), "w", encoding="utf-8") as sink:
         out, err = sys.stdout, sys.stderr
         tees = _Tee(out, sink), _Tee(err, sink)
