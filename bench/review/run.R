@@ -3,10 +3,12 @@
 #   Rscript bench/review/run.R [--times N] [case ...]     (every case, once, by default)
 #
 # Each folder in bench/review/cases is a small project: one script that answers a
-# question its first lines state, with the data data.R writes. Ten carry one error of the
-# kind an analysis can hide (a filter that leaves part of the population out, a join that
-# repeats rows, a denominator from elsewhere, many tests with no correction…); three
-# carry none. The key to each error is here, never in the project the reviewer sees.
+# question its first lines state, with the data data.R writes. Thirteen carry one error of
+# the kind an analysis can hide (a filter that leaves part of the population out, a join
+# that repeats rows, a denominator from elsewhere, many tests with no correction, a mean
+# of rates…); seven carry none, with ordinary choices that hold (a log scale, a pooled
+# rate, dropping only what lacks the outcome…), some of them the same analysis as an error
+# done right. The key to each error is here, never in the project the reviewer sees.
 #
 # For each case it copies the project to a temporary folder with its data, verifies it
 # (corral verify) and reviews it (corral review --json), which asks your Claude Code: it
@@ -45,7 +47,11 @@ key <- c(
   recode_wrong      = "\"F\"|'F'|female\"|coded|recod|never (equal|match)|all zero|no women|only men|labels?",
   outlier_trim      = "outlier|trunc|tail|long(er)? stays|\\b30\\b|underestimat|bias",
   date_dayfirst     = "dayfirst|day.first|day/month|month/day|%d/%m|dd/mm|swap|ambigu|format",
-  clean_prevalence  = NA, clean_regression = NA, clean_join = NA
+  mean_of_rates     = "weight|pooled|mean of (the )?(regional |five |5 )?rates|average of (the )?(regional |five |5 )?rates|unweighted|population",
+  age_group_cut     = "include.lowest|exactly 18|aged 18|18-year|18 year|age 18|\\(18|right ?=|left.open|lower (bound|edge)|mislabel|label",
+  percent_denominator = "denominator|len\\(df\\)|all patients|total (number of )?patients|region('s)? size|whole sample|every region|all regions|800",
+  clean_prevalence  = NA, clean_regression = NA, clean_join = NA, clean_log_model = NA, clean_pooled_rate = NA,
+  clean_complete_cases = NA, clean_dates = NA
 )
 cases <- if (length(args)) args else names(key)
 unknown <- setdiff(cases, names(key))
