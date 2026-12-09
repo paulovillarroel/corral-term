@@ -13,8 +13,11 @@
 //! a file, by that file's content; what is inside a linked folder isn't.
 //!
 //! You approve: in a terminal, `corral approve SCRIPT`; in the palette, at the end of a
-//! verification that can be approved. An agent can only ask: its `corral approve` opens a
-//! popup with what the verification found, and nothing is approved without your yes.
+//! verification that can be approved, or of a review. An agent can only ask: its `corral
+//! approve` opens a popup with what the verification found and, unless `approval_review`
+//! is off, what a second agent's review found first (crate::review); nothing is approved
+//! without your yes. An approval names the review it was made with: the agent's, or the
+//! latest of that verification when you approve yourself.
 //! Approvals are kept in state_dir/verify/approved-<id>.json, one per decision, as long as
 //! the audit log keeps its entries (audit_days), and each goes in the audit log.
 
@@ -152,15 +155,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let rules = crate::profile::script_rules(&script, &root);
     let show_why = !agent || !(rules.sensitive || rules.output != "full");
     approvable(&receipt, &root, show_why)?;
-    let asked_by = if agent {
-        ask_user(&receipt)?;
-        // The popup can wait minutes: what was approved must still be what was verified.
+    let (asked_by, review) = if agent {
+        let before = crate::review::before_approval(&script, &root, &receipt);
+        ask_user(&receipt, &before)?;
+        // The review and the popup take minutes: what was approved must still be what was verified.
         approvable(&receipt, &root, show_why)?;
-        "agent"
+        ("agent", before.review().cloned())
     } else {
-        "you"
+        ("you", crate::review::last_of(&receipt))
     };
-    let approval = record(&receipt, &root, asked_by, note.as_deref())?;
+    let approval = record(&receipt, &root, asked_by, note.as_deref(), review.as_ref())?;
     let files = approval.get("files").get("path").arr().len();
     let outputs = approval.get("outputs").arr().len();
     let line = trf!(
@@ -270,9 +274,13 @@ fn shown_list(paths: &[&str]) -> String {
 
 /// An agent's request: the popup shows the user what the verification found, and only
 /// their yes approves it. Err, after printing what the agent hears, when they don't.
-fn ask_user(receipt: &Value) -> Result<(), String> {
+fn ask_user(receipt: &Value, before: &crate::review::Before) -> Result<(), String> {
     let name = receipt.get("script").str().unwrap_or("").to_string();
     let mut body = crate::verify::report(receipt, false, None).join("\n");
+    let review = before.lines();
+    if !review.is_empty() {
+        body += &format!("\n\n{}", review.join("\n"));
+    }
     body += &format!("\n\n{}", tr(
         "Approving it holds the script, the files it writes and the project's other files as they are now: if any of them changes, the approval no longer holds.",
         "Aprobarlo lo deja atado al script, a los archivos que escribe y a los otros archivos del proyecto tal como están ahora: si alguno cambia, la aprobación deja de valer."));
@@ -283,7 +291,11 @@ fn ask_user(receipt: &Value) -> Result<(), String> {
             if let Some(n) = &note {
                 println!("[corral] \"{n}\"");
             }
-            audit_line("not approved", receipt, note.as_deref());
+            let mut about = receipt.clone();
+            if let Some(r) = before.review() {
+                about.set("review", review_of(r));
+            }
+            audit_line("not approved", &about, note.as_deref());
             std::process::exit(3);
         }
         Ok(_) => Ok(()),
@@ -294,9 +306,21 @@ fn ask_user(receipt: &Value) -> Result<(), String> {
     }
 }
 
+/// What an approval keeps of the review it was made with.
+fn review_of(r: &Value) -> Value {
+    obj(vec![
+        ("file", r.get("review_file").clone()),
+        ("outcome", r.get("outcome").clone()),
+        ("problems", r.get("problems").clone()),
+        ("doubts", r.get("doubts").clone()),
+        ("asked_by", r.get("asked_by").clone()),
+    ])
+}
+
 /// Approves a receipt that approvable() let through: every project file it holds, with its
-/// SHA-256, saved as an approval and in the audit log. `asked_by`: "you" or "agent".
-pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<&str>) -> Result<Value, String> {
+/// SHA-256, saved as an approval and in the audit log. `asked_by`: "you" or "agent";
+/// `review`: the second agent's review it was made with, if any.
+pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<&str>, review: Option<&Value>) -> Result<Value, String> {
     let rel = receipt.get("script").str().unwrap_or("");
     // Only the latest verification is approved: a newer one, passed or not, is what holds now.
     if last_receipt(root, rel).as_ref().and_then(|r| r.get("id").str()) != receipt.get("id").str() {
@@ -367,6 +391,9 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
     if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
         a.set("note", n.trim().into());
     }
+    if let Some(r) = review {
+        a.set("review", review_of(r));
+    }
     let _ = std::fs::create_dir_all(crate::verify::verify_dir());
     env::write_private(&file, a.to_json_pretty(2).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     audit_line("approved", &a, note);
@@ -384,6 +411,9 @@ fn audit_line(decision: &str, about: &Value, note: Option<&str>) {
     ]);
     if let Some(a) = about.get("approval_file").str() {
         e.set("approval", a.into());
+    }
+    if let Some(r) = about.get("review").get("file").str() {
+        e.set("review", r.into());
     }
     if let Some(n) = note {
         e.set("note", n.into());
@@ -414,6 +444,9 @@ impl Status {
             ("changed", Value::Arr(self.changed.iter().map(|(p, c)| obj(vec![("path", p.as_str().into()), ("change", (*c).into())])).collect())),
             ("approval_file", a.get("approval_file").clone()),
         ]);
+        if !a.get("review").is_null() {
+            v.set("review", a.get("review").clone());
+        }
         if let Some((time, status)) = &self.later {
             v.set("later_verification", obj(vec![("time", time.as_str().into()), ("status", status.as_str().into())]));
         }
@@ -516,6 +549,20 @@ fn check(approval: Value) -> Status {
     Status { approval, changed, later }
 }
 
+/// The review an approval was made with, in one line, or nothing.
+fn reviewed(a: &Value) -> String {
+    let r = a.get("review");
+    let Some(file) = r.get("file").str() else { return String::new() };
+    let count = |k: &str| r.get(k).num().unwrap_or(0.0) as usize;
+    match r.get("outcome").str() {
+        Some("no concerns") | Some("concerns") => {
+            let found = crate::review::found(count("problems"), count("doubts"));
+            trf!("  a second agent reviewed it first: {found} ({file})\n", "  un segundo agente lo revisó antes: {found} ({file})\n")
+        }
+        _ => trf!("  a second agent couldn't review it ({file})\n", "  un segundo agente no pudo revisarlo ({file})\n"),
+    }
+}
+
 fn status_text(all: &[Status], place: &str) -> String {
     if all.is_empty() {
         return trf!("Nothing approved to go out in {place}. Verify a script (corral verify) and approve it (corral approve).\n",
@@ -531,8 +578,10 @@ fn status_text(all: &[Status], place: &str) -> String {
         if s.holds() {
             out += &trf!("{name}: approved {time} {who}; it still holds: the project's {files} file(s), the script among them, are as they were.\n",
                          "{name}: aprobado el {time} {who}; sigue valiendo: los {files} archivo(s) del proyecto, el script entre ellos, están como estaban.\n");
+            out += &reviewed(a);
         } else {
             out += &trf!("{name}: approved {time} {who}, but it no longer holds:\n", "{name}: aprobado el {time} {who}, pero ya no vale:\n");
+            out += &reviewed(a);
             for (p, c) in s.changed.iter().take(10) {
                 out += &match *c {
                     "new" => trf!("  {p}: new since the approval\n", "  {p}: nuevo desde la aprobación\n"),

@@ -76,6 +76,13 @@ title = "Corral: verify the script in the editor, rerun from scratch"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "verify", "--popup"]
 
+# A second agent's review of the decisions in the script in the editor, as last verified (corral review), in a popup.
+[[actions]]
+id = "review"
+title = "Corral: a second agent reviews the script in the editor"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "review", "--popup"]
+
 # What you approved to go out (corral approve), and whether each approval still holds.
 [[actions]]
 id = "approvals"
@@ -328,6 +335,19 @@ id = "approval-notice-off"
 title = "Corral: no notice when an approval waits, only the popup"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "approval_notice", "off"]
+
+# A second agent's review before an agent's request to approve a script reaches you.
+[[actions]]
+id = "approval-review-on"
+title = "Corral: review a script before an agent asks me to approve it"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "approval_review", "on"]
+
+[[actions]]
+id = "approval-review-off"
+title = "Corral: no review before an agent asks me to approve"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "approval_review", "off"]
 
 [[actions]]
 id = "audit-30"
@@ -648,6 +668,15 @@ placement = "popup"
 width = "84%"
 height = "76%"
 command = ["../rs/target/release/corral", "_verify"]
+
+# A second agent's review of a script (corral review --popup): what it found, then your decision, until Enter.
+[[panes]]
+id = "review-script"
+title = "Corral: review"
+placement = "popup"
+width = "84%"
+height = "76%"
+command = ["../rs/target/release/corral", "_review"]
 
 # What you approved to go out, and whether it still holds (corral approve --status), in a popup.
 [[panes]]

@@ -552,7 +552,7 @@ fn config_usage() -> &'static str {
 /// whether agents hear that the session is there (off, they may work around it unseen).
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
-        "approval_notice" | "agent_hint" => Some(match value { Some("off") => 1, _ => 0 }),
+        "approval_notice" | "agent_hint" | "approval_review" => Some(match value { Some("off") => 1, _ => 0 }),
         // On by name is consent to the weekly count even where the installer never
         // said it: more than the default.
         "telemetry" => Some(match value { Some("off") => 0, None => 1, _ => 2 }),
@@ -584,7 +584,7 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "agent_hint" => "on".into(), "telemetry" => "default".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "agent_hint" | "approval_review" => "on".into(), "telemetry" => "default".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
@@ -656,6 +656,8 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("agent_hint", "on") => m(tr("Agents: told at their start", "Agentes: avisados al arrancar"), tr("An agent started in a workspace with Corral's panes hears that the user's session is there, to run its code with corral eval.", "Un agente que arranca en un workspace con los paneles de Corral sabe que la sesión del usuario está ahí, para ejecutar su código con corral eval.")),
         ("agent_hint", "off") => m(tr("Agents: not told at their start", "Agentes: sin aviso al arrancar"), tr("Only their skill tells agents about Corral; they may run R or Python on their own, outside your console and the audit log.", "Solo su skill les habla de Corral; pueden ejecutar R o Python por su cuenta, fuera de tu consola y del registro de auditoría.")),
         ("approval_notice", "off") => m(tr("Approvals: no notice", "Aprobaciones: sin aviso"), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.")),
+        ("approval_review", "on") => m(tr("Approvals: reviewed first", "Aprobaciones: con revisión antes"), tr("When an agent asks you to approve a script, a second agent with clean context reviews its decisions first, and its verdict comes in the popup. It sends the script, and what its verification measured, to the model your Claude Code uses, and spends your account's tokens (about USD 0.08 a review). Never for a sensitive project.", "Cuando un agente te pide aprobar un script, un segundo agente con contexto limpio revisa antes sus decisiones, y su veredicto llega en la ventana. Envía el script, y lo que midió su verificación, al modelo que usa tu Claude Code, y gasta tokens de tu cuenta (cerca de USD 0,08 por revisión). Nunca en un proyecto sensible.")),
+        ("approval_review", "off") => m(tr("Approvals: no review first", "Aprobaciones: sin revisión antes"), tr("An agent's request to approve a script reaches you with what its verification found, without a second agent's review; corral review and the palette still review one when you ask.", "La petición de un agente para aprobar un script te llega con lo que encontró su verificación, sin la revisión de un segundo agente; corral review y la paleta siguen revisando uno cuando lo pides.")),
         ("telemetry", "on") => m(tr("Anonymous count: on", "Conteo anónimo: activado"), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country), and once a week opening the workspace counts that Corral is in use (version, system, country, how long it has been installed and on how many days it was opened).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país), y una vez por semana, al abrir el espacio de trabajo, Corral cuenta que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días se abrió).")),
         ("telemetry", "off") => m(tr("Anonymous count: off", "Conteo anónimo: desactivado"), tr("Corral sends nothing when it installs, updates or stops, nor when you open the workspace, in any shell.", "Corral no envía nada al instalar, actualizar o detenerse, ni al abrir el espacio de trabajo, en ninguna shell.")),
         _ => None,
@@ -817,7 +819,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
                                          ("images", &["auto", "kitty", "symbols"]), ("mirador_window", &["right", "free"]),
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "off"]),
-                                         ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("agent_hint", &["on", "off"]),
+                                         ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("approval_review", &["on", "off"]), ("agent_hint", &["on", "off"]),
                                          ("editor_buttons", &["on", "off"])];
     if let Some((_, values)) = allowed.iter().find(|(k, _)| k == key) {
         if !values.contains(&value.as_str()) {
@@ -902,6 +904,14 @@ mod harness_tests {
         assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "on"), None);
         assert_eq!(loosens(&cfg(r#"{"approval_notice":"off"}"#), "approval_notice", "off"), None);
         assert!(meaning_of("approval_notice", "off").is_some_and(|(_, body)| body.contains(tr("popup", "ventana"))));
+    }
+
+    /// An agent can't turn off the review that comes before its own requests to approve.
+    #[test]
+    fn turning_the_approval_review_off_is_loosening() {
+        assert_eq!(loosens(&cfg("{}"), "approval_review", "off"), Some(("on".into(), "off".into())));
+        assert_eq!(loosens(&cfg(r#"{"approval_review":"off"}"#), "approval_review", "on"), None);
+        assert!(meaning_of("approval_review", "on").is_some_and(|(_, body)| body.contains("USD")));
     }
 
     /// Turning the anonymous count on sends more than before (the weekly ping): an agent

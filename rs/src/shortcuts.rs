@@ -251,6 +251,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
      "Quarto: renderizar el documento del editor (el archivo terminado, en sus formatos)"),
     ("verify", Group::Editor, "Verify: rerun the script in the editor from scratch, in a copy of the project, and compare its files",
      "Verificar: volver a correr desde cero el script del editor, en una copia del proyecto, y comparar sus archivos"),
+    ("review", Group::Editor, "Review: a second agent, with clean context, reviews the decisions in the script in the editor, as last verified",
+     "Revisar: un segundo agente, con contexto limpio, revisa las decisiones del script del editor, tal como se verificó"),
     ("approvals", Group::Editor, "Approvals: what you approved to go out, and whether each still holds",
      "Aprobaciones: lo que aprobaste para salir, y si cada una sigue valiendo"),
     ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
@@ -296,6 +298,10 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
     ("approval-notice-on", Group::Security, "Approvals: a notice when one waits (on your desktop too)", "Aprobaciones: un aviso cuando una espera (también en tu escritorio)"),
     ("approval-notice-off", Group::Security, "Approvals: no notice, only the popup", "Aprobaciones: sin aviso, solo la ventana"),
+    ("approval-review-on", Group::Security, "Approvals: a second agent reviews a script before an agent asks you to approve it",
+     "Aprobaciones: un segundo agente revisa un script antes de que un agente te pida aprobarlo"),
+    ("approval-review-off", Group::Security, "Approvals: no review before an agent asks, only when you ask for one",
+     "Aprobaciones: sin revisión antes de que un agente pida, solo cuando tú la pides"),
     ("audit-30", Group::Security, "Audit: keep the log 30 days", "Auditoría: guardar el registro 30 días"),
     ("audit-90", Group::Security, "Audit: keep the log 90 days (the default)", "Auditoría: guardar el registro 90 días (lo predeterminado)"),
     ("audit-365", Group::Security, "Audit: keep the log a year", "Auditoría: guardar el registro un año"),
@@ -564,6 +570,17 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows, previous.as_deref());
     mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
     mark_hint(list, env::config().get("agent_hint").str() != Some("off"));
+    mark_review(list, crate::review::before_approvals());
+}
+
+/// Whether a second agent reviews a script before an agent's request to approve it
+/// reaches you (`corral config approval_review`, on by default).
+fn mark_review(list: &mut [Entry], on: bool) {
+    for e in list.iter_mut() {
+        if let Some(v) = e.id.strip_prefix("herdr:approval-review-") {
+            e.current = if (v == "on") == on { "●" } else { "" };
+        }
+    }
 }
 
 /// Whether agents hear at their start that Corral is open (`corral config agent_hint`, on by default).
