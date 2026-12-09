@@ -55,18 +55,22 @@ fn start(name: &str) -> Mirador {
     }
 }
 
-/// Send a raw request; the status code and the body that came back.
+/// Send a raw request; the status code and the body that came back. A POST sends `{}`.
 fn request(port: u16, method: &str, host: &str, path: &str, token: Option<&str>) -> (u16, String) {
+    request_with(port, method, host, path, token, (method == "POST").then_some("{}"))
+}
+
+/// The same, with a JSON body of its own.
+fn request_with(port: u16, method: &str, host: &str, path: &str, token: Option<&str>, body: Option<&str>) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if let Some(t) = token {
         req += &format!("X-Corral-Token: {t}\r\n");
     }
-    if method == "POST" {
-        req += "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
-    } else {
-        req += "\r\n";
+    match body {
+        Some(b) => req += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
+        None => req += "\r\n",
     }
     s.write_all(req.as_bytes()).unwrap();
     let mut reply = String::new();
@@ -143,6 +147,44 @@ fn a_page_that_closes_stops_counting_as_open() {
     assert_eq!(request(port, "POST", &here, "/api/left", Some(token)).0, 200);
     assert!(!active(), "a page that said it was closing still counted");
     drop(waiting);
+}
+
+/// The DuckDB CLI Corral runs here: its own copy, else the one on the PATH.
+fn duckdb_under_test() -> Option<PathBuf> {
+    let data = std::env::var("XDG_DATA_HOME").map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"));
+    let own = data.join("corral/tools/bin/duckdb");
+    if own.is_file() {
+        return Some(own);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("duckdb")).find(|p| p.is_file())
+}
+
+/// A ~/.duckdbrc of yours doesn't reach Corral's DuckDB. The DuckDB CLI read it at start
+/// and said so on stderr ("-- Loading resources from …"), which Corral reads with the
+/// answers, so the first one wasn't JSON and every table failed, whatever the file held.
+/// Needs a DuckDB CLI; without it, there is nothing to check.
+#[test]
+fn a_duckdbrc_of_yours_doesnt_reach_the_tables() {
+    let Some(duckdb) = duckdb_under_test() else { return };
+    let m = start("duckdbrc");
+    let here = format!("127.0.0.1:{}", m.port);
+    // Corral's copy where the installer puts it, and settings that change what DuckDB prints.
+    let bin = m.home.join(".local/share/corral/tools/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&duckdb, bin.join("duckdb")).unwrap();
+    std::fs::write(m.home.join(".duckdbrc"), ".timer on\n.mode box\n.headers off\n").unwrap();
+    let csv = m.home.join("t.csv");
+    std::fs::write(&csv, "id,name\n1,uno\n2,dos\n").unwrap();
+
+    let body = format!(r#"{{"path":"{}"}}"#, csv.display());
+    let (code, table) = request_with(m.port, "POST", &here, "/api/tables", Some(&m.token), Some(&body));
+    assert_eq!(code, 200, "{table}");
+    let id = field(&table, "id").expect("the table's id");
+    let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}"), Some(&m.token));
+    assert_eq!(code, 200, "{rows}");
+    assert_eq!(field(&rows, "total").as_deref(), Some("2"), "{rows}");
+    assert!(rows.contains(r#""name":"uno""#) && rows.contains(r#""name":"dos""#), "{rows}");
 }
 
 #[test]
