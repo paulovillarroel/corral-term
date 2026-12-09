@@ -4081,6 +4081,51 @@ fn the_audit_keeps_what_the_session_measured() {
             && !reviewed.contains("mine.txt") && reviewed.contains(r#""shared":true"#), "{reviewed}");
 }
 
+/// The checks an agent's request runs, as the session ran them: each stopifnot() in R and
+/// assert in Python, held or failed, with its label; one in a function an earlier request
+/// defined counts too. R's and Python's own messages are unchanged, and nothing of Corral's
+/// is left in the session. corral audit --checks lists them, the summary counts them.
+#[test]
+#[ignore]
+fn the_audit_keeps_the_checks_agents_ran() {
+    let live = Live::start("auditchecks");
+    live.link_plugin();
+    let r = "df <- data.frame(id = c(1, 2, 2))\nstopifnot('three rows' = nrow(df) == 3, is.numeric(df$id))\nstopifnot('one row per patient' = !anyDuplicated(df$id))";
+    let (code, text) = live.eval(&[r]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("Error: one row per patient"), "R's own message: {text}");
+    assert!(text.contains("[corral] checks recorded: 1 held, 1 failed (corral audit --checks)"), "{text}");
+    assert!(text.contains("[corral] check failed: one row per patient"), "{text}");
+    assert_eq!(live.eval(&["positive <- function(x) stopifnot(x > 0)"]).0, 0);
+    let (code, text) = live.eval(&["positive(2)\ncat(any(search() == 'corral:checks'), exists('stopifnot', envir = globalenv(), inherits = FALSE), '\\n')"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] checks recorded: 1 held, 0 failed"), "{text}");
+    assert!(text.contains("TRUE FALSE"), "on the search path only while it runs, never among your objects: {text}");
+    // Typed in the console after the request: off the search path again.
+    assert!(live.send(&["--lang", "r", "cat('after:', any(search() == 'corral:checks'), '\\n')"]).status.success());
+    live.wait_screen(&live.console, &["after: FALSE"]);
+
+    let py = "rows = [1, 2, 2]\nassert len(rows) == 3, 'three rows'\nassert len(set(rows)) == len(rows), 'one row per patient'";
+    let (code, text) = live.eval(&["--lang", "python", py]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("AssertionError: one row per patient"), "{text}");
+    assert!(text.contains("[corral] checks recorded: 1 held, 1 failed"), "{text}");
+    assert_eq!(live.eval(&["--lang", "python", "def positive(x):\n    assert x > 0\n    return x"]).0, 0);
+    let (code, text) = live.eval(&["--lang", "python", "positive(3)"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] checks recorded: 1 held, 0 failed"), "{text}");
+
+    let checks = live.run("corral", &["audit", "--checks", "--today"]);
+    for line in ["check held: three rows; is.numeric(df$id)", "check failed: one row per patient", "check held: x > 0",
+                 "check held: three rows", "4 held and 2 failed, in 4 of 6 requests"] {
+        assert!(checks.contains(line), "{line:?} not in:\n{checks}");
+    }
+    let summary = live.run("corral", &["audit", "--summary", "--today"]);
+    assert!(summary.contains("Checks the session ran: 4 held, 2 failed: corral audit --checks"), "{summary}");
+    let script = live.run("corral", &["audit", "--script", "--today", "--lang", "python"]);
+    assert!(script.contains("#   check held: x > 0\n") && script.contains("#   check failed: one row per patient\n"), "{script}");
+}
+
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment
 /// saying how it came to run, and what was refused only counted. --save writes it in the
 /// session's folder, ready to read or rerun.
