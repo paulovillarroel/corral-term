@@ -3983,7 +3983,7 @@ fn the_audit_lists_what_agents_changed_in_the_data() {
     let changes = live.run("corral", &["audit", "--changes"]);
     assert!(changes.contains("sales: new, 10,000 × 2"), "{changes}");
     assert!(changes.contains("sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)"), "{changes}");
-    assert!(changes.contains("2 of 4 requests recorded shape changes") && changes.contains("Their code: corral audit --script\n"), "{changes}");
+    assert!(changes.contains("2 of 4 requests recorded changes") && changes.contains("Their code: corral audit --script\n"), "{changes}");
     let script = live.run("corral", &["audit", "--script"]);
     assert!(script.contains("#   sales: 10,000 → 9,412 rows (-588), 2 → 3 columns (+1)\n"), "{script}");
     // A model fitted is noted, the agent hears it, and the summary counts it.
@@ -4000,6 +4000,66 @@ fn the_audit_lists_what_agents_changed_in_the_data() {
     assert!(today.contains("t: 4 → 2 rows (-2)") && today.contains("tmp: removed (it was 1 × 1)"), "{today}");
     // A day's report points to a day's script.
     assert!(today.contains("corral audit --script --today"), "{today}");
+}
+
+/// What the session and the project's folder measured about each request, in the audit
+/// log: the files it wrote, with their SHA-256; its warnings; random numbers drawn before
+/// a seed was set and after; and the packages in use, with their versions. In R and in
+/// Python; the agent hears the files and an unseeded draw right away.
+#[test]
+#[ignore]
+fn the_audit_keeps_what_the_session_measured() {
+    let live = Live::start("auditfacts");
+    live.link_plugin();
+    let (code, text) = live.eval(&["dir.create('results')\nwrite.csv(data.frame(a = 1:3), 'results/t1.csv', row.names = FALSE)"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] file: results/t1.csv: new, 10 B"), "{text}");
+    let (code, text) = live.eval(&["x <- as.numeric(c('1', 'a'))\nz <- rnorm(3)"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] it drew random numbers with no seed set in this session"), "{text}");
+    let (code, text) = live.eval(&["set.seed(42)\nz <- rnorm(3)"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("no seed set"), "{text}");
+    // Later draws count as seeded: the seed was set in this session.
+    let (code, text) = live.eval(&["w <- sample(10)"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("no seed set"), "{text}");
+
+    let entries: Vec<String> = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap().lines().map(String::from).collect();
+    let wrote = &entries[0];
+    // sha256 of what write.csv wrote: "\"a\"\n1\n2\n3\n".
+    assert!(wrote.contains(r#""path":"results/t1.csv","change":"new","size":10,"sha256":"8635b1e781ed92d224c17f29bc14eef3850cb551b869bcfbd067217887cc54d7""#), "{wrote}");
+    assert!(wrote.contains(r#""loaded":["R "#), "R's version the first time: {wrote}");
+    assert!(entries[1].contains(r#""random":"unseeded""#) && entries[1].contains("coerci"), "{}", entries[1]);
+    assert!(entries[2].contains(r#""random":"seeded""#) && entries[3].contains(r#""random":"seeded""#), "{entries:?}");
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("1 wrote, changed or removed files in the project (1 files): corral audit --changes"), "{summary}");
+    assert!(summary.contains("1 gave warnings: corral audit --noted"), "{summary}");
+    assert!(summary.contains("1 drew random numbers with no seed set in the session"), "{summary}");
+    assert!(summary.contains("Packages in use: R "), "{summary}");
+    let noted = live.run("corral", &["audit", "--noted"]);
+    assert!(noted.contains("warning: ") && noted.contains("random numbers with no seed set in the session"), "{noted}");
+    let changes = live.run("corral", &["audit", "--changes"]);
+    assert!(changes.contains("results/t1.csv: new, 10 B"), "{changes}");
+    let script = live.run("corral", &["audit", "--script"]);
+    assert!(script.contains("# Packages in use: R ") && script.contains("#   results/t1.csv: new, 10 B\n"), "{script}");
+
+    let py = "import random, warnings\nwarnings.warn('careful')\nv = random.random()\nopen('results/py.txt', 'w').write('abc')";
+    let (code, text) = live.eval(&["--lang", "python", py]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("[corral] file: results/py.txt: new, 3 B") && text.contains("no seed set in this session"), "{text}");
+    // Python shows its warning in the output: the agent gets it once.
+    assert!(text.contains("UserWarning: careful") && !text.contains("[corral] warning"), "{text}");
+    let (code, text) = live.eval(&["--lang", "python", "random.seed(1)\nv = random.random()"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("no seed set"), "{text}");
+    let entries: Vec<String> = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap().lines().map(String::from).collect();
+    let py = &entries[4];
+    assert!(py.contains(r#""warnings":["UserWarning: careful"]"#) && py.contains(r#""random":"unseeded""#), "{py}");
+    // sha256("abc")
+    assert!(py.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "{py}");
+    assert!(py.contains(r#""loaded":["Python 3."#), "{py}");
+    assert!(entries[5].contains(r#""random":"seeded""#), "{}", entries[5]);
 }
 
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment
