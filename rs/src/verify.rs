@@ -44,6 +44,8 @@ const LINKED: &[&str] = &[".git", "renv", ".venv", "venv"];
 /// Files that can hold the time they were written or random identifiers, so two runs
 /// can differ with the same content.
 const STAMPED: &[&str] = &["pdf", "xlsx", "docx", "pptx", "html", "htm", "svg", "zip", "odt", "ods"];
+/// The longest a verification waits for a listing of the project or its copy.
+const LIST_LIMIT: Duration = Duration::from_secs(120);
 /// At most this many files in the report; the receipt has them all.
 const SHOWN: usize = 20;
 
@@ -331,12 +333,17 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool) -> V
     };
 
     // The project as it is: what the copy starts from, and what the run must not change.
-    let project = match files::list(root) {
+    let project = match list_whole(root) {
         Ok(l) => l,
         Err(e) => {
             let why = if e == "too many files" {
                 trf!("the project has more than {} files to copy (corral verify --root FOLDER for a smaller one)",
                      "el proyecto tiene más de {} archivos que copiar (corral verify --root CARPETA para una más chica)", files::MAX_FILES)
+            } else if e == "slow" {
+                trf!("listing the project took longer than {} s", "listar el proyecto tardó más de {} s", LIST_LIMIT.as_secs())
+            } else if let Some(folders) = e.strip_prefix("unread: ") {
+                trf!("folders in the project couldn't be read ({folders}), and a verification can't vouch for files it can't read",
+                     "no se pudieron leer carpetas del proyecto ({folders}), y una verificación no puede responder por archivos que no lee")
             } else {
                 trf!("couldn't read {}", "no pude leer {}", root.display())
             };
@@ -353,7 +360,7 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool) -> V
         ])),
         Err(e) => return finish(receipt, "unverified", Some(trf!("couldn't copy the project: {e}", "no pude copiar el proyecto: {e}"))),
     }
-    let Ok(before) = files::list(&copy) else {
+    let Ok(before) = list_whole(&copy) else {
         return finish(receipt, "unverified", Some(tr("couldn't list the copy", "no pude listar la copia").into()));
     };
     let result = run.join("result.json");
@@ -397,11 +404,11 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool) -> V
         receipt.set("error", crate::audit::one_line(e).chars().take(500).collect::<String>().into());
     }
     // The files it wrote, each compared with the project's.
-    if let Ok(after) = files::list(&copy) {
+    if let Ok(after) = list_whole(&copy) {
         receipt.set("outputs", Value::Arr(outputs(&copy, root, &before, &after)));
     }
     // What changed in the project itself meanwhile: a full path in the script, or you.
-    if let Ok(now) = files::list(root) {
+    if let Ok(now) = list_whole(root) {
         let (changed, more) = files::changes_up_to(root, &project, &now, 50, 0, 0);
         if !changed.is_empty() {
             receipt.set("project_changed", Value::Arr(changed.iter().filter_map(|c| c.get("path").str().map(Value::from)).collect()));
@@ -449,9 +456,23 @@ fn round(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
+/// A verification lists a folder whole, however long that takes up to LIST_LIMIT: it is a
+/// step you wait for, not a request's 50 ms (files::BUDGET). A folder in it that can't be
+/// read is an error ("unread: " and the first few): what isn't read can't be compared.
+fn list_whole(dir: &Path) -> Result<Listing, String> {
+    let listing = files::list(dir, LIST_LIMIT)?;
+    if listing.unread.is_empty() {
+        return Ok(listing);
+    }
+    let shown: Vec<&str> = listing.unread.iter().take(3).map(String::as_str).collect();
+    let more = listing.unread.len().saturating_sub(shown.len());
+    Err(format!("unread: {}{}", shown.join(", "), if more > 0 { format!(" +{more}") } else { String::new() }))
+}
+
 /// The project's files when the run started, as columns, with a digest of them all: what a
 /// later approval can be held to.
 fn project_record(listing: &Listing) -> Value {
+    let listing = &listing.files;
     let mut h = crate::sha256::Sha256::new();
     for (p, (size, time)) in listing {
         h.update(format!("{p}\0{size}\0{time}\n").as_bytes());
@@ -791,13 +812,13 @@ mod tests {
             std::fs::write(root.join(f), t).unwrap();
         }
         copy_project(&root, &copy).unwrap();
-        let before = files::list(&copy).unwrap();
+        let before = list_whole(&copy).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(copy.join("same.csv"), "1").unwrap();
         std::fs::write(copy.join("differs.csv"), "2").unwrap();
         std::fs::write(copy.join("new.csv"), "3").unwrap();
         std::fs::remove_file(copy.join("gone.csv")).unwrap();
-        let after = files::list(&copy).unwrap();
+        let after = list_whole(&copy).unwrap();
         let got: Vec<(String, String)> = outputs(&copy, &root, &before, &after).iter()
             .map(|o| (o.get("path").str().unwrap().to_string(), o.get("project").str().unwrap().to_string())).collect();
         let want = [("differs.csv", "differs"), ("gone.csv", "kept"), ("new.csv", "absent"), ("same.csv", "same")];
