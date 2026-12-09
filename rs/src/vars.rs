@@ -1168,6 +1168,20 @@ mod tests {
     use super::*;
     use crate::json;
 
+    /// A message's title and body show each control character as a space: the body may be
+    /// a DuckDB error that names the file, and a file name can carry an escape sequence
+    /// that would set the terminal's title or clear it.
+    #[test]
+    fn a_message_writes_no_control_characters() {
+        let c = Colors::load();
+        let body = "IO Error: No files found that match the pattern \"/tmp/a\x1b]0;owned\x07b\x1b[2J.parquet\"\nsecond\tline";
+        let lines = message_lines("Couldn't\x07 open", body, &c);
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(lines[0], format!("{}{BOLD}Couldn't  open{RESET}", c.text));
+        assert_eq!(lines[2], format!("{}IO Error: No files found that match the pattern \"/tmp/a ]0;owned b [2J.parquet\"{RESET}", c.muted));
+        assert_eq!(lines[3], format!("{}second line{RESET}", c.muted));
+    }
+
     /// A popup opens over herdr's socket with what herdr 0.9.5's CLI sends for `herdr
     /// plugin pane open --plugin corral --entrypoint problem --placement popup --focus
     /// --env …` (taken from its socket), the values as they are: an `=`, spaces, lines.
