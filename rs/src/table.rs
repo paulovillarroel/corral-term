@@ -442,10 +442,11 @@ const SUMMARY: [&str; 12] = ["column_name", "column_type", "min", "max", "approx
 /// written as R writes them (DuckDB gives these statistics as text: inf, -inf, nan, -nan).
 /// DuckDB 1.5 stops the whole summary when a standard deviation isn't a finite number,
 /// as in any column with Inf or NaN ("STDDEV_SAMP is out of range"), where DuckDB 2 says
-/// NaN; then the DOUBLE and FLOAT columns are summarized by floating_summary.
+/// NaN; then, and only for that error, the DOUBLE and FLOAT columns are summarized by
+/// floating_summary.
 pub(crate) fn summarize(src: &str) -> Result<Value, String> {
     let rows = match duck(&format!("SUMMARIZE SELECT * FROM {src}")) {
-        Err(e) if e.contains("Out of Range") => floating_summary(src).map_err(|_| e)?,
+        Err(e) if e.contains("STDDEV_SAMP is out of range") => floating_summary(src).map_err(|_| e)?,
         other => other?,
     };
     Ok(Value::Arr(rows.arr().iter().map(|r| {
@@ -466,9 +467,11 @@ pub(crate) fn summarize(src: &str) -> Result<Value, String> {
 }
 
 /// SUMMARIZE for a table where it fails on DuckDB 1.5: the DOUBLE and FLOAT columns get
-/// the same statistics from one query of their own, with the standard deviation in two
-/// passes, as R's sd() does (the mean, then the squared distances to it), which gives
-/// Inf or NaN instead of an error, as DuckDB 2 does; SUMMARIZE does the other columns.
+/// the same statistics from one query of their own, and SUMMARIZE does the others. The
+/// standard deviation is DuckDB's own (stddev_samp, as SUMMARIZE's) for a column of finite
+/// numbers, and NaN for one with Inf, -Inf or NaN, as DuckDB 2 and R's sd() say. A pass
+/// before tells which columns those are, so that none of their values reaches stddev_samp,
+/// where a 1e300 next to an Inf would still stop it.
 fn floating_summary(src: &str) -> Result<Value, String> {
     let cols: Vec<(String, String)> = duck(&format!("DESCRIBE SELECT * FROM {src}"))?.arr().iter()
         .map(|c| (c.get("column_name").str().unwrap_or("").to_string(), c.get("column_type").str().unwrap_or("").to_string())).collect();
@@ -482,17 +485,18 @@ fn floating_summary(src: &str) -> Result<Value, String> {
     } else {
         Value::Arr(Vec::new())
     };
-    let means: Vec<String> = floats.iter().enumerate().map(|(k, n)| format!("avg({}) AS m{k}", sql_ident(n))).collect();
+    let finite: Vec<String> = floats.iter().enumerate().map(|(k, n)| format!("bool_and(isfinite({})) AS finite{k}", sql_ident(n))).collect();
     let stats: Vec<String> = floats.iter().enumerate().map(|(k, n)| {
         let x = format!("t.{}", sql_ident(n));
         format!("min({x})::VARCHAR AS min{k}, max({x})::VARCHAR AS max{k}, approx_count_distinct({x}) AS approx_unique{k}, \
                  avg({x})::VARCHAR AS avg{k}, \
-                 CASE WHEN count({x}) > 1 THEN sqrt(sum(({x} - m.m{k}) * ({x} - m.m{k})) / (count({x}) - 1))::VARCHAR END AS std{k}, \
+                 CASE WHEN bool_and(m.finite{k}) THEN stddev_samp({x}) FILTER (WHERE m.finite{k}) \
+                      WHEN count({x}) > 1 THEN 'NaN'::DOUBLE END::VARCHAR AS std{k}, \
                  approx_quantile({x}, 0.25)::VARCHAR AS q25{k}, approx_quantile({x}, 0.5)::VARCHAR AS q50{k}, \
                  approx_quantile({x}, 0.75)::VARCHAR AS q75{k}, count(*) AS count{k}, \
                  CASE WHEN count(*) > 0 THEN (100.0 - count({x}) * 100.0 / count(*))::DECIMAL(9,2) END AS null_percentage{k}")
     }).collect();
-    let sql = format!("SELECT {} FROM {src} AS t, (SELECT {} FROM {src}) AS m", stats.join(", "), means.join(", "));
+    let sql = format!("SELECT {} FROM {src} AS t, (SELECT {} FROM {src}) AS m", stats.join(", "), finite.join(", "));
     let all = duck(&sql)?;
     let all = all.arr().first().cloned().unwrap_or(Value::Null);
     Ok(Value::Arr(cols.iter().filter_map(|(name, ty)| match floats.iter().position(|n| *n == name) {
