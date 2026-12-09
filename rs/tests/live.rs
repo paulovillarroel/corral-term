@@ -4060,6 +4060,25 @@ fn the_audit_keeps_what_the_session_measured() {
     assert!(py.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "{py}");
     assert!(py.contains(r#""loaded":["Python 3."#), "{py}");
     assert!(entries[5].contains(r#""random":"seeded""#), "{}", entries[5]);
+
+    // With review, the files are listed and hashed before the popup waits for the user:
+    // what they save while it is open isn't the request's.
+    live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    let (code, text) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["writeLines('abc', 'results/r.txt')\nprint(1)"]));
+        live.wait_popup(&[]);
+        std::fs::write(proj.join("results/r.txt"), "edited").unwrap();
+        std::fs::write(proj.join("mine.txt"), "x").unwrap();
+        live.answer_popup(&[], "share");
+        asking.join().unwrap()
+    });
+    assert_eq!(code, 0, "{text}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let reviewed = audit.lines().last().unwrap();
+    // sha256("abc\n"), what the request wrote.
+    assert!(reviewed.contains(r#""path":"results/r.txt","change":"new","size":4,"sha256":"edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb""#)
+            && !reviewed.contains("mine.txt") && reviewed.contains(r#""shared":true"#), "{reviewed}");
 }
 
 /// The code agents ran in a session, as a script: what ran, in order, each under a comment

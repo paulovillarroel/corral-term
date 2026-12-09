@@ -812,6 +812,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let result = std::fs::read_to_string(&result_file).ok().and_then(|t| json::parse(&t).ok()).unwrap_or(Value::obj());
     let sql = sql_results(&result);
+    // The project's files as the request left them, listed and hashed now: a review popup
+    // can wait minutes for the user, and what they save meanwhile isn't the request's.
+    let files = if result.get("status").str() == Some("expired") { Vec::new() } else { file_facts(listed.as_ref()) };
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
         // R gives its warnings after the request, outside its output; Python shows them in
@@ -867,8 +870,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         entry.set("changes", changes.clone());
     }
     if status != "expired" {
-        file_facts(&mut entry, listed.as_ref());
-        for (k, v) in runtime_facts(&result) {
+        for (k, v) in files.into_iter().chain(runtime_facts(&result)) {
             entry.set(k, v);
         }
         for line in agent_notes(&o.noted, changes.as_ref(), &entry) {
@@ -972,23 +974,26 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<
     out
 }
 
-/// The project's files the request wrote, changed or removed (crate::files), into its
-/// audit entry: `files` and the `folder` they are in, `files_more` past the first 50; or
+/// The project's files the request wrote, changed or removed (crate::files), as fields of
+/// its audit entry: `files` and the `folder` they are in, `files_more` past the first 50; or
 /// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing.
-fn file_facts(entry: &mut Value, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) {
-    let Some((root, before)) = listed else { return };
+/// `listed`: the folder and its listing before the request; it is listed again here.
+fn file_facts(listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
+    let Some((root, before)) = listed else { return Vec::new() };
+    let mut out = Vec::new();
     match before.as_ref().map_err(String::clone).and_then(|b| crate::files::list(root).map(|a| crate::files::changes(root, b, &a))) {
         Ok((items, more)) => {
             if !items.is_empty() {
-                entry.set("folder", root.to_string_lossy().as_ref().into());
-                entry.set("files", Value::Arr(items));
+                out.push(("folder", root.to_string_lossy().as_ref().into()));
+                out.push(("files", Value::Arr(items)));
             }
             if more > 0 {
-                entry.set("files_more", (more as f64).into());
+                out.push(("files_more", (more as f64).into()));
             }
         }
-        Err(why) => entry.set("files_unmeasured", why.into()),
+        Err(why) => out.push(("files_unmeasured", why.into())),
     }
+    out
 }
 
 /// What the session measured while the request ran, checked again here since the file
@@ -1228,6 +1233,37 @@ by coercion", "", "{long}"],
         assert!(runtime_facts(&odd).is_empty());
     }
 
+    /// The project's files are measured when file_facts runs, right after the request's
+    /// result is read: what the user saves later, while a review popup waits, isn't in it,
+    /// and a file the request wrote keeps the hash of what it wrote.
+    #[test]
+    fn file_facts_hold_the_folder_as_the_request_left_it() {
+        let d = std::env::temp_dir().join(format!("corral-eval-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let listed = (d.clone(), crate::files::list(&d));
+        std::fs::write(d.join("t1.csv"), "abc").unwrap();
+        let facts = file_facts(Some(&listed));
+        // The user saves meanwhile: the request's file again, and one of their own.
+        std::fs::write(d.join("t1.csv"), "edited").unwrap();
+        std::fs::write(d.join("mine.txt"), "x").unwrap();
+        let mut entry = Value::obj();
+        for (k, v) in facts {
+            entry.set(k, v);
+        }
+        assert_eq!(entry.get("folder").str(), d.to_str());
+        let files = entry.get("files").arr();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].get("path").str(), Some("t1.csv"));
+        // sha256("abc")
+        assert_eq!(files[0].get("sha256").str(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        // No folder to list: nothing. A listing that failed: why, never nothing.
+        assert!(file_facts(None).is_empty());
+        let failed = (d.clone(), Err("too many files".to_string()));
+        assert_eq!(file_facts(Some(&failed)), [("files_unmeasured", Value::from("too many files"))]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The popup's answer: its word first, and a refusal's note after it, as one clean line.
     #[test]
     fn a_refusal_carries_the_users_note() {
@@ -1247,8 +1283,8 @@ by coercion", "", "{long}"],
         assert_eq!(split_answer("share").0, "share");
     }
 
-    use super::{access_from, agent_notes, approval_from, data_changes, json, prints_something, runtime_facts, split_answer, sql_audit, sql_lines,
-                sql_results, waiting_notice, Approval, Value, NOTE_MAX};
+    use super::{access_from, agent_notes, approval_from, data_changes, file_facts, json, prints_something, runtime_facts, split_answer, sql_audit,
+                sql_lines, sql_results, waiting_notice, Approval, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
