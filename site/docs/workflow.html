@@ -156,7 +156,7 @@
       <li>The project's own pipeline commands, as its docs give them, such as <code>Rscript scripts/build.R</code>.</li>
       <li>Package checks: <code>devtools::test()</code>, <code>R CMD check</code>, <code>pytest</code>.</li>
       <li>Reports. Quarto renders a document apart from the consoles, starting from nothing, so it comes out the same each time; <code>corral preview</code> and <code>corral render</code> still follow your rules (<a href="quarto.html">Quarto and R Markdown</a>).</li>
-      <li>Verifying a result before it goes out. <code>corral verify</code> reruns the script that makes it from scratch, in a copy of the project, and compares each file it writes with the project's (<a href="commands.html#corral-verify">corral verify</a>).</li>
+      <li>Verifying a result before it goes out. <code>corral verify</code> reruns the script that makes it from scratch, in a copy of the project, and compares each file it writes with the project's (<a href="commands.html#corral-verify">corral verify</a>); then you approve it to go out, and the approval holds while those files stay as they were (<a href="commands.html#corral-approve">corral approve</a>).</li>
       <li>Work you want kept apart from your session.</li>
     </ul>
     <p>Reading, checking and exploring what those produce goes back through <code>corral eval</code>, so you see it. When an analysis is ready to keep, its code goes into the project (<code>corral script --save</code> for your draft, <code>corral audit --script --save</code> for what the agents ran), and your team's workflow takes over from there: version control, tests and review (<a href="philosophy.html">Why Corral</a>).</p>
