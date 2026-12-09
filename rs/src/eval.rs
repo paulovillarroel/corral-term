@@ -293,8 +293,12 @@ pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value)
 /// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
 /// for the rest of the session), refuse, share, keep, allow.
 fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<String, NoAnswer> {
-    let quarto = if request.get("render") == &Value::Bool(true) { Some("render") } else { request.get("preview").str().map(|_| "preview") };
-    let notice = waiting_notice(entrypoint, request.get("lang").str(), quarto);
+    let job = if request.get("render") == &Value::Bool(true) {
+        Some("render")
+    } else {
+        ["preview", "release", "verify"].into_iter().find(|k| request.get(k).str().is_some())
+    };
+    let notice = waiting_notice(entrypoint, request.get("lang").str(), job);
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
     let decision = edir.join(format!("{rid}.{entrypoint}.decision"));
     request.set("kind", entrypoint.into());
@@ -372,7 +376,9 @@ pub(crate) fn notices_on() -> bool {
 /// The notice for a question nobody has answered yet: what kind of question, never its
 /// code or its result, which a notification can show on a locked screen.
 /// `quarto`: what Quarto waits to do with a document, preview or render.
-fn waiting_notice(entrypoint: &str, lang: Option<&str>, quarto: Option<&str>) -> (String, String) {
+/// `job`: what the request is when it isn't code for a console: Quarto's render or
+/// preview, an approval to go out (release) or a verification.
+fn waiting_notice(entrypoint: &str, lang: Option<&str>, job: Option<&str>) -> (String, String) {
     let lang = match lang {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -383,9 +389,13 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, quarto: Option<&str>) ->
                        "Un resultado espera tu revisión antes de llegar al agente. Responde en herdr.").to_string(),
         "setting" => tr("It wants to change one of Corral's rules. Answer in herdr.",
                         "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
-        _ if quarto == Some("render") => tr("Quarto's render waits for you before it runs a document's code. Answer in herdr.",
+        _ if job == Some("release") => tr("It asks you to approve a verified script's results to go out. Answer in herdr.",
+                                          "Te pide aprobar que salgan los resultados de un script verificado. Responde en herdr.").to_string(),
+        _ if job == Some("verify") => tr("It wants to rerun a script from scratch, in a copy of the project. Answer in herdr.",
+                                         "Quiere volver a correr un script desde cero, en una copia del proyecto. Responde en herdr.").to_string(),
+        _ if job == Some("render") => tr("Quarto's render waits for you before it runs a document's code. Answer in herdr.",
                                             "El render de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
-        _ if quarto.is_some() => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
+        _ if job == Some("preview") => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
                                     "La vista previa de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
         _ if lang == "SQL" => tr("It wants to run SQL in your session. Answer in herdr.", "Quiere ejecutar SQL en tu sesión. Responde en herdr.").to_string(),
         _ => trf!("It wants to run code in your {lang} console. Answer in herdr.", "Quiere ejecutar código en tu consola de {lang}. Responde en herdr."),
@@ -1450,6 +1460,8 @@ by coercion", "", "{long}"],
         assert!(waiting_notice("approve", Some("r"), Some("render")).1.contains(&p("Quarto's render", "render de Quarto")));
         assert!(waiting_notice("review", Some("r"), None).1.contains(&p("review", "revisión")));
         assert!(waiting_notice("setting", None, None).1.contains(&p("rules", "reglas")));
+        assert!(waiting_notice("approve", Some("r"), Some("release")).1.contains(&p("approve a verified script", "aprobar que salgan")));
+        assert!(waiting_notice("approve", Some("r"), Some("verify")).1.contains(&p("rerun a script", "volver a correr")));
     }
 
     #[test]
