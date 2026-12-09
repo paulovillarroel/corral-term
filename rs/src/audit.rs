@@ -90,15 +90,16 @@ pub fn record(mut entry: Value) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
-       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
+       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
 }
 
-/// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted
-/// [--today]`; `corral _audit --summary`, `--changes` and `--noted` are the palette's popups.
+/// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted|--checks
+/// [--today]`; `corral _audit --summary`, `--changes`, `--noted` and `--checks` are the
+/// palette's popups.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
-    let (mut data, mut noted_only) = (false, false);
+    let (mut data, mut noted_only, mut checks_only) = (false, false, false);
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -108,6 +109,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--summary" => sum = true,
             "--changes" => data = true,
             "--noted" => noted_only = true,
+            "--checks" => checks_only = true,
             "--today" => today = true,
             "--script" => as_script = true,
             "--save" => save = true,
@@ -126,20 +128,21 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         return Err(usage().into());
     }
     if as_script {
-        if sum || raw || data || noted_only {
+        if sum || raw || data || noted_only || checks_only {
             return Err(usage().into());
         }
         return script_command(today, lang.as_deref(), save);
     }
-    if sum || data || noted_only {
-        if [sum, data, noted_only].iter().filter(|x| **x).count() > 1 || raw {
+    if sum || data || noted_only || checks_only {
+        if [sum, data, noted_only, checks_only].iter().filter(|x| **x).count() > 1 || raw {
             return Err(usage().into());
         }
         // From the palette there is no terminal to print to: a popup has one.
         if !popup && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
-            return crate::vars::open_popup(if data { "audit-changes" } else if noted_only { "audit-noted" } else { "audit" }, &[]);
+            let pane = if data { "audit-changes" } else if noted_only { "audit-noted" } else if checks_only { "audit-checks" } else { "audit" };
+            return crate::vars::open_popup(pane, &[]);
         }
-        print!("{}", if data { changes_text(today) } else if noted_only { noted_text(today) } else { summary(today) });
+        print!("{}", if data { changes_text(today) } else if noted_only { noted_text(today) } else if checks_only { checks_text(today) } else { summary(today) });
         if popup {
             println!("\n{}", tr("Press Enter to close.", "Presiona Enter para cerrar."));
             let _ = std::io::stdin().read_line(&mut String::new());
@@ -344,12 +347,54 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
     out
 }
 
+/// One line for each check an entry's request ran (stopifnot in R, assert in Python),
+/// held or not: "check held: one row per patient", "check failed: x > 0 (x > 0 is not TRUE)".
+fn check_lines(e: &Value) -> Vec<String> {
+    checks_where(e, |_| true)
+}
+
+/// The lines of an entry's checks that held (`true`) or failed (`false`).
+fn check_lines_that(e: &Value, held: bool) -> Vec<String> {
+    checks_where(e, |c| (c.get("ok") == &Value::Bool(true)) == held)
+}
+
+fn checks_where(e: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
+    e.get("checks").arr().iter().filter(|c| keep(c)).filter_map(|c| {
+        let label = one_line(c.get("check").str()?);
+        Some(match (c.get("ok"), c.get("why").str()) {
+            (Value::Bool(true), _) => trf!("check held: {label}", "comprobación cumplida: {label}"),
+            (_, Some(why)) if one_line(why) != label => trf!("check failed: {label} ({})", "comprobación fallida: {label} ({})", one_line(why)),
+            _ => trf!("check failed: {label}", "comprobación fallida: {label}"),
+        })
+    }).collect()
+}
+
+/// How many of an entry's checks held and failed.
+fn check_counts(e: &Value) -> (usize, usize) {
+    let held = e.get("checks").arr().iter().filter(|c| c.get("ok") == &Value::Bool(true)).count();
+    (held, e.get("checks").arr().len() - held)
+}
+
+/// What the agent hears about its request's checks: one line with how many held, and each
+/// one that failed. Labels only, never values, so restricted output gets it too.
+pub(crate) fn checks_for_agent(e: &Value) -> Vec<String> {
+    let (held, failed) = check_counts(e);
+    if held + failed == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![trf!("[corral] checks recorded: {held} held, {failed} failed (corral audit --checks)",
+                            "[corral] comprobaciones registradas: {held} cumplidas, {failed} fallidas (corral audit --checks)")];
+    out.extend(check_lines_that(e, false).into_iter().map(|l| format!("[corral] {l}")));
+    out
+}
+
 /// What the session and the folder measured about an entry's request, besides shapes and
-/// files: its warnings, random numbers drawn with no seed set in the session, and a
-/// project whose files couldn't be listed, or only in part.
+/// files: the checks that failed, its warnings, random numbers drawn with no seed set in
+/// the session, and a project whose files couldn't be listed, or only in part.
 fn fact_lines(e: &Value) -> Vec<String> {
-    let mut out: Vec<String> = e.get("warnings").arr().iter().filter_map(|w| w.str())
-        .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))).collect();
+    let mut out: Vec<String> = check_lines_that(e, false);
+    out.extend(e.get("warnings").arr().iter().filter_map(|w| w.str())
+        .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))));
     if e.get("random").str() == Some("unseeded") {
         out.push(tr("random numbers with no seed set in the session: it won't come out the same when run again",
                     "números aleatorios sin semilla fijada en la sesión: no saldrá igual al correrlo de nuevo").into());
@@ -371,9 +416,9 @@ fn fact_lines(e: &Value) -> Vec<String> {
 }
 
 /// Everything measured about an entry's request, for the reports and the script: shape
-/// changes, files, and the session's facts.
+/// changes, files, the checks that held, and the session's facts.
 fn measured_lines(e: &Value) -> Vec<String> {
-    change_lines(e).into_iter().chain(file_lines(e)).chain(fact_lines(e)).collect()
+    change_lines(e).into_iter().chain(file_lines(e)).chain(check_lines_that(e, true)).chain(fact_lines(e)).collect()
 }
 
 /// The packages the session saw in use over `entries`, each "name version" once, in the
@@ -445,6 +490,51 @@ fn noted_report(title: &str, entries: &[&Value], session: bool) -> String {
                                    "{} de {} peticiones que corrieron sin preguntar tuvieron algo anotado. Su código: {script}", with_noted, unasked.len()));
     out += &format!("{}\n", tr("Noted is what Corral reads in the code by name; the agent's summary should say why each choice was made. Warnings, files and random numbers are what the session and the folder measured.",
                               "Lo anotado es lo que Corral lee en el código por nombre; el resumen del agente debería decir por qué se tomó cada decisión. Las advertencias, los archivos y los números aleatorios son lo que midieron la sesión y la carpeta."));
+    out
+}
+
+/// `corral audit --checks`: the checks agents' requests ran, request by request, each held
+/// or failed, for the console in view's session or, with `today` or without one that made
+/// requests, for today's: the record of what was verified, as the session ran it.
+fn checks_text(today: bool) -> String {
+    let c = chosen(today);
+    let mut out = if let Some(s) = &c.session {
+        let lang = if session_lang(s) == "python" { "Python" } else { "R" };
+        let cwd = s.get("cwd").str().map(|c| crate::profile::short(std::path::Path::new(c))).unwrap_or_default();
+        trf!("What agents checked in this {lang} session ({cwd})", "Lo que comprobaron los agentes en esta sesión de {lang} ({cwd})")
+    } else {
+        let day = &c.day;
+        let mut title = trf!("What agents checked today ({day}), in every console", "Lo que comprobaron los agentes hoy ({day}), en todas las consolas");
+        if !today && c.here.is_some() {
+            title = trf!("This session has no agent requests yet. {title}", "Esta sesión todavía no tiene peticiones de agentes. {title}");
+        }
+        title
+    };
+    out += "\n";
+    let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
+    let checked: Vec<&&Value> = ran.iter().filter(|e| !e.get("checks").arr().is_empty()).collect();
+    if checked.is_empty() {
+        out += &format!("\n{}\n", if ran.is_empty() { tr("No agent requests ran.", "No corrió ninguna petición de agentes.") }
+                       else { tr("No checks were recorded for their requests.", "No se registraron comprobaciones en sus peticiones.") });
+    } else {
+        let (mut held, mut failed) = (0, 0);
+        for e in &checked {
+            let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
+            let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+            out += &format!("\n{}\n", one_line(&format!("{time} · {pane}")));
+            for line in check_lines(e) {
+                out += &format!("  {line}\n");
+            }
+            let (h, f) = check_counts(e);
+            held += h;
+            failed += f;
+        }
+        let script = if c.session.is_some() { "corral audit --script" } else { "corral audit --script --today" };
+        out += &format!("\n{}\n", trf!("{held} held and {failed} failed, in {} of {} requests. Their code: {script}",
+                                       "{held} cumplidas y {failed} fallidas, en {} de {} peticiones. Su código: {script}", checked.len(), ran.len()));
+    }
+    out += &format!("{}\n", tr("Recorded as the session ran them: each stopifnot() in R and each assert in Python in an agent's request, with whether it held. A check written another way (if (...) stop(), testthat, pointblank) runs as usual but isn't counted here.",
+                              "Registradas tal como las corrió la sesión: cada stopifnot() en R y cada assert en Python en una petición de un agente, con si se cumplió. Una comprobación escrita de otra forma (if (...) stop(), testthat, pointblank) corre igual pero no se cuenta aquí."));
     out
 }
 
@@ -726,6 +816,11 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{partial} ran where some of the project's folders couldn't be read: what they wrote there isn't known\n",
                      "{partial} corrieron donde algunas carpetas del proyecto no se pudieron leer: no se sabe qué escribieron ahí\n");
     }
+    let (held, failed) = entries.iter().filter(|e| executed(e)).map(|e| check_counts(e)).fold((0, 0), |(a, b), (h, f)| (a + h, b + f));
+    if held + failed > 0 {
+        out += &trf!("Checks the session ran: {held} held, {failed} failed: corral audit --checks\n",
+                     "Comprobaciones que corrió la sesión: {held} cumplidas, {failed} fallidas: corral audit --checks\n");
+    }
     let warned = entries.iter().filter(|e| executed(e) && !e.get("warnings").arr().is_empty()).count();
     if warned > 0 {
         out += &trf!("{warned} gave warnings: corral audit --noted\n", "{warned} dieron advertencias: corral audit --noted\n");
@@ -897,6 +992,29 @@ mod tests {
                                          "los archivos del proyecto no se listaron: listarlos tardaba más de 50 ms")]);
         assert!(digest("t", &[&slow]).contains(&p("1 ran where the project's files couldn't be listed (too many, too slow to list, or unreadable)",
                                                   "1 corrieron donde no se pudieron listar los archivos del proyecto (demasiados, lentos de listar, o ilegibles)")));
+    }
+
+    /// Checks read as one line each, held or failed with what it said; the agent hears how
+    /// many held and each that failed; --noted shows the failed ones, the script both.
+    #[test]
+    fn checks_read_as_held_or_failed() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = json::parse(r#"{"decision":"ran","status":"error","lang":"r","code":"x","time":"2026-12-08 10:00:00","checks":[
+            {"check":"three rows","ok":true},
+            {"check":"x > 0","ok":false,"why":"x > 0 is not TRUE"},
+            {"check":"one row per patient","ok":false,"why":"one row per patient"}]}"#).unwrap();
+        assert_eq!(check_lines(&e), [p("check held: three rows", "comprobación cumplida: three rows"),
+                                     p("check failed: x > 0 (x > 0 is not TRUE)", "comprobación fallida: x > 0 (x > 0 is not TRUE)"),
+                                     p("check failed: one row per patient", "comprobación fallida: one row per patient")]);
+        let agent = checks_for_agent(&e);
+        assert_eq!(agent.len(), 3);
+        assert!(agent[0].contains(&p("1 held, 2 failed", "1 cumplidas, 2 fallidas")), "{agent:?}");
+        assert!(fact_lines(&e).iter().all(|l| !l.contains("three rows")) && fact_lines(&e).len() == 2);
+        assert_eq!(measured_lines(&e).len(), 3);
+        assert!(checks_for_agent(&json::parse(r#"{"code":"x"}"#).unwrap()).is_empty());
+        let d = digest("t", &[&e]);
+        assert!(d.contains(&p("Checks the session ran: 1 held, 2 failed: corral audit --checks",
+                              "Comprobaciones que corrió la sesión: 1 cumplidas, 2 fallidas: corral audit --checks")), "{d}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each

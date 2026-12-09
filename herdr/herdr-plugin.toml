@@ -288,6 +288,13 @@ title = "Corral: what agents did without asking"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--noted"]
 
+# What agents' requests checked (stopifnot, assert), and whether each check held.
+[[actions]]
+id = "audit-checks"
+title = "Corral: what agents checked"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "audit", "--checks"]
+
 # What the approval popup's `a` allowed for the rest of the session, asked again.
 [[actions]]
 id = "profile-forget"
@@ -565,6 +572,15 @@ placement = "popup"
 width = "84%"
 height = "70%"
 command = ["../rs/target/release/corral", "_audit", "--noted"]
+
+# What agents' requests checked, in the console's session.
+[[panes]]
+id = "audit-checks"
+title = "Corral: what agents checked"
+placement = "popup"
+width = "84%"
+height = "70%"
+command = ["../rs/target/release/corral", "_audit", "--checks"]
 
 [[panes]]
 id = "context"

@@ -968,6 +968,7 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<
         out.extend(audit::changes_for_agent(c).into_iter().map(|l| trf!("[corral] data: {l}", "[corral] datos: {l}")));
     }
     out.extend(audit::file_lines(entry).into_iter().map(|l| trf!("[corral] file: {l}", "[corral] archivo: {l}")));
+    out.extend(audit::checks_for_agent(entry));
     if entry.get("random").str() == Some("unseeded") {
         out.push(tr("[corral] it drew random numbers with no seed set in this session: its result won't come out the same when run again",
                     "[corral] usó números aleatorios sin una semilla fijada en esta sesión: su resultado no saldrá igual al correrlo de nuevo").into());
@@ -1008,7 +1009,7 @@ fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Resul
 }
 
 /// What the session measured while the request ran, checked again here since the file
-/// comes from the session: its warnings (at most 20, each up to 300 characters), whether
+/// comes from the session: the checks it ran, its warnings (at most 20, each up to 300 characters), whether
 /// it drew random numbers with a seed set in the session or without one ("seeded",
 /// "unseeded"), and the packages it saw loaded for the first time, with their versions
 /// (and R's or Python's own, the first time), as "name version".
@@ -1036,6 +1037,23 @@ fn runtime_facts(result: &Value) -> Vec<(&'static str, Value)> {
         }).collect();
         if !loaded.is_empty() {
             out.push(("loaded", Value::Arr(loaded)));
+        }
+    }
+    // The checks it ran (stopifnot in R, assert in Python), in order: each one's label,
+    // whether it held and, in R, what it said when it didn't; at most 100.
+    let (labels, held, why) = (result.get("checks").get("label").arr(), result.get("checks").get("ok").arr(), result.get("checks").get("why").arr());
+    if labels.len() == held.len() && (why.is_empty() || why.len() == labels.len()) {
+        let checks: Vec<Value> = labels.iter().zip(held).enumerate().take(100).filter_map(|(i, (l, h))| {
+            let ok = match h { Value::Bool(b) => *b, _ => return None };
+            let label = l.str().filter(|l| !l.trim().is_empty())?;
+            let mut c = obj(vec![("check", clip(label, 300).into()), ("ok", ok.into())]);
+            if let Some(w) = why.get(i).and_then(|w| w.str()).filter(|w| !ok && !w.trim().is_empty()) {
+                c.set("why", clip(w, 300).into());
+            }
+            Some(c)
+        }).collect();
+        if !checks.is_empty() {
+            out.push(("checks", Value::Arr(checks)));
         }
     }
     out
@@ -1242,6 +1260,18 @@ by coercion", "", "{long}"],
         assert_eq!(loaded, ["R 4.6.1", "dplyr 1.1.4"]);
         let odd = json::parse(r#"{"random":"maybe","loaded":{"name":["a"],"version":[]}}"#).unwrap();
         assert!(runtime_facts(&odd).is_empty());
+        // Checks: a label and true or false each, R's message on a failed one; anything else left out.
+        let checks = json::parse(r#"{"checks":{"label":["three rows","x > 0","",  "odd"],
+                                                "ok":   [true,        false,  true, "yes"],
+                                                "why":  ["",          "x > 0 is not TRUE", "", ""]}}"#).unwrap();
+        let facts: std::collections::BTreeMap<&str, Value> = runtime_facts(&checks).into_iter().collect();
+        let kept = facts["checks"].arr();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].get("check").str(), Some("three rows"));
+        assert!(kept[0].get("why").is_null(), "a check that held has no message");
+        assert_eq!(kept[1].get("why").str(), Some("x > 0 is not TRUE"));
+        let uneven = json::parse(r#"{"checks":{"label":["a","b"],"ok":[true]}}"#).unwrap();
+        assert!(runtime_facts(&uneven).is_empty());
     }
 
     /// A project's folder and a session's folder for a test, empty.
