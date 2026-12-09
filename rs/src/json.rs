@@ -207,7 +207,18 @@ fn write_str(s: &str, out: &mut String) {
 // would re-enter i18n::es() while it reads the setting, and hang on its lock
 // when config.json is broken.
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
+    parse_with(text, false)
+}
+
+/// JSON that may also have `Infinity`, `-Infinity` and `NaN` as numbers, as the DuckDB
+/// CLI writes those doubles in `-json` mode (JSON has no way to say them). Only for
+/// DuckDB's answers: everything else is read as plain JSON.
+pub fn parse_nonfinite(text: &str) -> Result<Value, String> {
+    parse_with(text, true)
+}
+
+fn parse_with(text: &str, nonfinite: bool) -> Result<Value, String> {
+    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0, nonfinite };
     let v = p.value()?;
     p.ws();
     if p.i != p.s.len() {
@@ -298,6 +309,8 @@ struct Parser<'a> {
     s: &'a [u8],
     i: usize,
     depth: usize,
+    /// Whether `Infinity`, `-Infinity` and `NaN` are numbers (parse_nonfinite).
+    nonfinite: bool,
 }
 
 impl Parser<'_> {
@@ -328,6 +341,11 @@ impl Parser<'_> {
             Some(b't') => self.literal("true", Value::Bool(true)),
             Some(b'f') => self.literal("false", Value::Bool(false)),
             Some(b'n') => self.literal("null", Value::Null),
+            Some(b'I') if self.nonfinite => self.literal("Infinity", Value::Num(f64::INFINITY)),
+            Some(b'N') if self.nonfinite => self.literal("NaN", Value::Num(f64::NAN)),
+            Some(b'-') if self.nonfinite && self.s[self.i..].starts_with(b"-Infinity") => {
+                self.literal("-Infinity", Value::Num(f64::NEG_INFINITY))
+            }
             Some(_) => self.number(),
         }
     }
