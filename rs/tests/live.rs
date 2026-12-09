@@ -4081,6 +4081,100 @@ fn the_audit_keeps_what_the_session_measured() {
             && !reviewed.contains("mine.txt") && reviewed.contains(r#""shared":true"#), "{reviewed}");
 }
 
+/// corral verify reruns a script from scratch in a copy of its project, and says, with a
+/// receipt, whether it ran to its end, whether its checks held and whether the files it
+/// wrote are the project's; the project itself never changes. An agent's run follows its
+/// rules (a download asks; refused, nothing runs), results kept from it stay kept, and a
+/// run stopped at the time limit is unverified, never passed.
+#[test]
+#[ignore]
+fn corral_verify_reruns_a_script_from_scratch() {
+    let live = Live::start_full("verify", &[], |proj| {
+        for d in ["data", "results", "scripts"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+        }
+        std::fs::write(proj.join("study.Rproj"), "").unwrap();
+        std::fs::write(proj.join("data/raw.csv"), "id,income\n1,52817\n2,40000\n3,61000\n").unwrap();
+        std::fs::write(proj.join("scripts/analysis.R"), concat!(
+            "df <- read.csv('data/raw.csv')\n",
+            "stopifnot('one row per patient' = !anyDuplicated(df$id))\n",
+            "write.csv(data.frame(n = nrow(df)), 'results/table1.csv', row.names = FALSE)\n")).unwrap();
+        // What an earlier session left: a table made from other rows.
+        std::fs::write(proj.join("results/table1.csv"), "\"n\"\n4\n").unwrap();
+        std::fs::write(proj.join("scripts/model.py"), concat!(
+            "import csv\n",
+            "rows = list(csv.DictReader(open('data/raw.csv')))\n",
+            "assert len(rows) == 3, 'three patients'\n",
+            "assert len(rows) > 10, 'enough patients'\n")).unwrap();
+        std::fs::write(proj.join("scripts/risky.R"), "download.file('https://example.com/a.csv', 'data/a.csv')\n").unwrap();
+        std::fs::write(proj.join("scripts/leaks.R"), "df <- read.csv('data/raw.csv')\nstop('top income ', max(df$income))\n").unwrap();
+        std::fs::write(proj.join("scripts/slow.R"), "Sys.sleep(30)\n").unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+
+    // The project's table isn't what the script makes: it differs, and the project keeps its own.
+    let out = live.corral(&["verify", "scripts/analysis.R"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    for line in ["scripts/analysis.R: it ran from start to end, but files it wrote differ from the project's (1 of 1)",
+                 "Checks: 1 held, 0 failed.", "File results/table1.csv (6 B): differs from the project's.", "Receipt: "] {
+        assert!(said(&out).contains(line), "{line:?} not in:\n{}", said(&out));
+    }
+    assert_eq!(std::fs::read_to_string(proj.join("results/table1.csv")).unwrap(), "\"n\"\n4\n", "the project changed");
+    // Made by the script itself, it is verified.
+    std::fs::write(proj.join("results/table1.csv"), "\"n\"\n3\n").unwrap();
+    let out = live.corral(&["verify", "scripts/analysis.R"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(said(&out).contains("scripts/analysis.R: verified.") && said(&out).contains("File results/table1.csv (6 B): the same as the project's."), "{}", said(&out));
+    let receipt = said(&out).split("Receipt: ").nth(1).unwrap().trim().to_string();
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    for field in ["\"status\": \"verified\"", "\"script_sha256\"", "\"project\": \"same\"", "\"digest\"", "\"check\": \"one row per patient\""] {
+        assert!(text.contains(field), "{field} not in {text}");
+    }
+
+    // Python: a check that fails is a failed run, with the line Python stopped at.
+    let out = live.corral(&["verify", "scripts/model.py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    for line in ["scripts/model.py: failed: a check failed: enough patients.", "Checks: 1 held, 1 failed.",
+                 "check failed: enough patients", "AssertionError: enough patients"] {
+        assert!(said(&out).contains(line), "{line:?} not in:\n{}", said(&out));
+    }
+
+    // A download waits for the user; refused, nothing runs.
+    let corral = corral_under_test();
+    let risky = std::thread::spawn({
+        let mut cmd = live.command(corral.to_str().unwrap());
+        cmd.args(["verify", "scripts/risky.R"]).stdin(Stdio::null());
+        move || cmd.output().unwrap()
+    });
+    let request = live.answer_popup(&[], "refuse");
+    assert!(request.contains("\"verify\":\"risky.R\"") && request.contains("download.file"), "{request}");
+    let out = risky.join().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(said(&out).contains("it didn't run") && !proj.join("data/a.csv").exists(), "{}", said(&out));
+
+    // Results kept from the agent: how it went, not what the script said.
+    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    let out = live.corral(&["verify", "scripts/leaks.R"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("scripts/leaks.R: failed") && said(&out).contains("agent_output structure"), "{}", said(&out));
+    assert!(!said(&out).contains("52817") && !said(&out).contains("61000"), "a result reached the agent: {}", said(&out));
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+
+    // Stopped at the time limit: unverified, never passed.
+    let out = live.corral(&["verify", "scripts/slow.R", "--timeout", "2"]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("scripts/slow.R: unverified: stopped at the time limit, after 2 s"), "{}", said(&out));
+    assert!(std::fs::read_dir(live.dir.join("state/corral/verify")).unwrap().flatten()
+        .all(|e| !e.file_name().to_string_lossy().starts_with("run-")), "a copy was left behind");
+
+    // Each run the agent asked for, in the audit log.
+    let audit = live.run("corral", &["audit", "--json", "--last", "20"]);
+    assert!(audit.contains("\"verified\":\"verified\"") && audit.contains("\"decision\":\"refused\""), "{audit}");
+}
+
 /// The checks an agent's request runs, as the session ran them: each stopifnot() in R and
 /// assert in Python, held or failed, with its label; one in a function an earlier request
 /// defined counts too. R's and Python's own messages are unchanged, and nothing of Corral's
