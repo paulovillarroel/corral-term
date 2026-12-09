@@ -116,7 +116,9 @@ fn answer(text: &str) -> Result<Value, String> {
     if t.is_empty() || t == "[{]" {
         Ok(Value::Arr(Vec::new()))
     } else if t.starts_with('[') {
-        json::parse(t)
+        // A DOUBLE or FLOAT that is Inf, -Inf or NaN comes as a bare Infinity, -Infinity
+        // or NaN, which plain JSON doesn't take: read as numbers, they show as R shows them.
+        json::parse_nonfinite(t)
     } else {
         Err(t.to_string())
     }

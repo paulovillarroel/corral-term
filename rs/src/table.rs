@@ -36,11 +36,13 @@ fn numeric(ty: &str) -> bool {
     ["INT", "DOUBLE", "FLOAT", "DECIMAL", "REAL", "NUMERIC"].iter().any(|k| t.contains(k)) && !t.contains("INTERVAL")
 }
 
-/// A cell as text: NA for missing values, numbers without noise.
+/// A cell as text: NA for missing values, Inf, -Inf and NaN as R writes them,
+/// numbers without noise.
 fn fmt(v: &Value) -> String {
     match v {
         Value::Null => "NA".into(),
         Value::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        Value::Num(n) if !n.is_finite() => r_nonfinite(*n).into(),
         Value::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", *n as i64),
         Value::Num(n) if n.abs() >= 1e15 || (n.abs() < 1e-4 && *n != 0.0) => format!("{n:.4e}"),
         Value::Num(n) => {
@@ -48,7 +50,8 @@ fn fmt(v: &Value) -> String {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         }
         Value::Str(s) => s.replace(['\n', '\r', '\t'], " "),
-        other => other.to_json(),
+        // A list or a struct, as JSON; an Inf in it would be written null.
+        other => nonfinite_as_text(other.clone()).to_json(),
     }
 }
 
@@ -246,7 +249,7 @@ impl Viewer {
         let mut f = format!("\x1b[3;2H{}{} {}{RESET}", c.muted, tr("Row", "Fila"), thousands(i as u64 + 1));
         for (n, (col, v)) in self.cols.iter().zip(values.iter()).enumerate().skip(self.top).take(area) {
             let y = TOP + 1 + n - self.top;
-            let value = match v { Value::Num(x) => format!("{x}"), other => fmt(other) };
+            let value = match v { Value::Num(x) if x.is_finite() => format!("{x}"), other => fmt(other) };
             f += &format!("\x1b[{y};3H{}{BOLD}{:<name_w$}{RESET}  {}{}{RESET}  {}{}{RESET}", c.text, clip(&col.name, name_w),
                           if matches!(v, Value::Null) { &c.dim } else { &c.text }, clip(&value, cols.saturating_sub(name_w + 20)),
                           c.dim, clip(&col.ty, 14));
@@ -356,7 +359,7 @@ impl Viewer {
     }
 
     fn summary(&mut self) {
-        match duck(&format!("SUMMARIZE SELECT * FROM {}", self.src)) {
+        match summarize(&self.src) {
             Ok(rows) => {
                 let first = rows.arr().first().cloned().unwrap_or(Value::obj());
                 let names: Vec<String> = match &first { Value::Obj(items) => items.iter().map(|(k, _)| k.clone()).collect(), _ => Vec::new() };
@@ -393,6 +396,115 @@ pub(crate) fn order_sql(name: &str, desc: bool) -> String {
     format!(" ORDER BY {} {} NULLS LAST", sql_ident(name), if desc { "DESC" } else { "ASC" })
 }
 
+/// Inf, -Inf or NaN, as R writes them (`n` isn't a finite number).
+pub(crate) fn r_nonfinite(n: f64) -> &'static str {
+    if n.is_nan() { "NaN" } else if n > 0.0 { "Inf" } else { "-Inf" }
+}
+
+/// Inf, -Inf or NaN as a DuckDB DOUBLE (`n` isn't a finite number).
+fn sql_nonfinite(n: f64) -> &'static str {
+    if n.is_nan() { "CAST('NaN' AS DOUBLE)" } else if n > 0.0 { "CAST('Infinity' AS DOUBLE)" } else { "CAST('-Infinity' AS DOUBLE)" }
+}
+
+/// A column type that can hold Inf, -Inf and NaN.
+pub(crate) fn floating(ty: &str) -> bool {
+    matches!(ty.to_uppercase().as_str(), "DOUBLE" | "FLOAT")
+}
+
+/// Values from DuckDB, with Inf, -Inf and NaN as R's text: JSON has no numbers for them
+/// (Corral's writer makes them null, which would show as NA), so this is how Mirador's
+/// page gets them, and shows them as they come.
+pub(crate) fn nonfinite_as_text(v: Value) -> Value {
+    match v {
+        Value::Num(n) if !n.is_finite() => r_nonfinite(n).into(),
+        Value::Arr(items) => Value::Arr(items.into_iter().map(nonfinite_as_text).collect()),
+        Value::Obj(items) => Value::Obj(items.into_iter().map(|(k, v)| (k, nonfinite_as_text(v))).collect()),
+        other => other,
+    }
+}
+
+/// The other way, for a cell Mirador's page sends back (the `=` key): its "Inf", "-Inf"
+/// or "NaN" from a column of type `ty` is that number again, not a text.
+pub(crate) fn text_as_nonfinite(v: &Value, ty: &str) -> Value {
+    let n = match v.str() {
+        Some("Inf") => f64::INFINITY,
+        Some("-Inf") => f64::NEG_INFINITY,
+        Some("NaN") => f64::NAN,
+        _ => return v.clone(),
+    };
+    if floating(ty) { Value::Num(n) } else { v.clone() }
+}
+
+/// SUMMARIZE's columns, in its order.
+const SUMMARY: [&str; 12] = ["column_name", "column_type", "min", "max", "approx_unique", "avg", "std", "q25", "q50", "q75", "count", "null_percentage"];
+
+/// DuckDB's summary of a table (SUMMARIZE), one row per column, with Inf, -Inf and NaN
+/// written as R writes them (DuckDB gives these statistics as text: inf, -inf, nan, -nan).
+/// DuckDB 1.5 stops the whole summary when a standard deviation isn't a finite number,
+/// as in any column with Inf or NaN ("STDDEV_SAMP is out of range"), where DuckDB 2 says
+/// NaN; then the DOUBLE and FLOAT columns are summarized by floating_summary.
+pub(crate) fn summarize(src: &str) -> Result<Value, String> {
+    let rows = match duck(&format!("SUMMARIZE SELECT * FROM {src}")) {
+        Err(e) if e.contains("Out of Range") => floating_summary(src).map_err(|_| e)?,
+        other => other?,
+    };
+    Ok(Value::Arr(rows.arr().iter().map(|r| {
+        let mut r = r.clone();
+        if floating(r.get("column_type").str().unwrap_or("")) {
+            for k in ["min", "max", "avg", "std", "q25", "q50", "q75"] {
+                let r_text = match r.get(k).str() {
+                    Some("inf") => "Inf",
+                    Some("-inf") => "-Inf",
+                    Some("nan" | "-nan") => "NaN",
+                    _ => continue,
+                };
+                r.set(k, r_text.into());
+            }
+        }
+        r
+    }).collect()))
+}
+
+/// SUMMARIZE for a table where it fails on DuckDB 1.5: the DOUBLE and FLOAT columns get
+/// the same statistics from one query of their own, with the standard deviation in two
+/// passes, as R's sd() does (the mean, then the squared distances to it), which gives
+/// Inf or NaN instead of an error, as DuckDB 2 does; SUMMARIZE does the other columns.
+fn floating_summary(src: &str) -> Result<Value, String> {
+    let cols: Vec<(String, String)> = duck(&format!("DESCRIBE SELECT * FROM {src}"))?.arr().iter()
+        .map(|c| (c.get("column_name").str().unwrap_or("").to_string(), c.get("column_type").str().unwrap_or("").to_string())).collect();
+    let floats: Vec<&String> = cols.iter().filter(|(_, ty)| floating(ty)).map(|(name, _)| name).collect();
+    if floats.is_empty() {
+        return Err(String::new());
+    }
+    let others = if floats.len() < cols.len() {
+        let skip: Vec<String> = floats.iter().map(|n| sql_ident(n)).collect();
+        duck(&format!("SUMMARIZE SELECT * EXCLUDE ({}) FROM {src}", skip.join(", ")))?
+    } else {
+        Value::Arr(Vec::new())
+    };
+    let means: Vec<String> = floats.iter().enumerate().map(|(k, n)| format!("avg({}) AS m{k}", sql_ident(n))).collect();
+    let stats: Vec<String> = floats.iter().enumerate().map(|(k, n)| {
+        let x = format!("t.{}", sql_ident(n));
+        format!("min({x})::VARCHAR AS min{k}, max({x})::VARCHAR AS max{k}, approx_count_distinct({x}) AS approx_unique{k}, \
+                 avg({x})::VARCHAR AS avg{k}, \
+                 CASE WHEN count({x}) > 1 THEN sqrt(sum(({x} - m.m{k}) * ({x} - m.m{k})) / (count({x}) - 1))::VARCHAR END AS std{k}, \
+                 approx_quantile({x}, 0.25)::VARCHAR AS q25{k}, approx_quantile({x}, 0.5)::VARCHAR AS q50{k}, \
+                 approx_quantile({x}, 0.75)::VARCHAR AS q75{k}, count(*) AS count{k}, \
+                 CASE WHEN count(*) > 0 THEN (100.0 - count({x}) * 100.0 / count(*))::DECIMAL(9,2) END AS null_percentage{k}")
+    }).collect();
+    let sql = format!("SELECT {} FROM {src} AS t, (SELECT {} FROM {src}) AS m", stats.join(", "), means.join(", "));
+    let all = duck(&sql)?;
+    let all = all.arr().first().cloned().unwrap_or(Value::Null);
+    Ok(Value::Arr(cols.iter().filter_map(|(name, ty)| match floats.iter().position(|n| *n == name) {
+        Some(k) => Some(Value::Obj(SUMMARY.iter().map(|&s| (s.to_string(), match s {
+            "column_name" => name.as_str().into(),
+            "column_type" => ty.as_str().into(),
+            _ => all.get(&format!("{s}{k}")).clone(),
+        })).collect())),
+        None => others.arr().iter().find(|r| r.get("column_name").str() == Some(name)).cloned(),
+    }).collect()))
+}
+
 /// What DuckDB said about a filter it rejected, as the viewer shows it.
 pub(crate) fn invalid_filter(error: &str) -> String {
     let why = error.lines().next().unwrap_or(error);
@@ -404,6 +516,9 @@ pub(crate) fn invalid_filter(error: &str) -> String {
 pub(crate) fn equal_condition(name: &str, cell: &Value) -> (String, String) {
     match cell {
         Value::Null => (format!("is.na({name})"), format!("{} IS NULL", sql_ident(name))),
+        // R's NaN == NaN is NA, so R asks is.nan(); DuckDB's isnan() is the same.
+        Value::Num(n) if n.is_nan() => (format!("is.nan({name})"), format!("isnan({})", sql_ident(name))),
+        Value::Num(n) if n.is_infinite() => (format!("{name} == {}", fmt(cell)), format!("{} = {}", sql_ident(name), sql_nonfinite(*n))),
         Value::Num(n) => (format!("{name} == {}", fmt(cell)), format!("{} = {n}", sql_ident(name))),
         Value::Bool(b) => (format!("{name} == {}", fmt(cell)), format!("{} = {b}", sql_ident(name))),
         Value::Str(t) => (format!("{name} == \"{t}\""), format!("CAST({} AS VARCHAR) = {}", sql_ident(name), sql_lit(t))),
@@ -423,7 +538,8 @@ fn plain(name: &str) -> bool {
 }
 
 /// A filter written the R way or the SQL way, as DuckDB SQL: `&` `|` `!` `%in% c(...)`,
-/// `is.na(x)`, "text" in double quotes; column names with dots (or `backticks`) get quoted.
+/// `is.na(x)`, `Inf`, `NaN`, `is.nan(x)`, `is.finite(x)`, `is.infinite(x)`, "text" in
+/// double quotes; column names with dots (or `backticks`) get quoted.
 pub(crate) fn translate<C: AsRef<str>>(expr: &str, cols: &[C]) -> String {
     let chars: Vec<char> = expr.chars().collect();
     let mut out = String::new();
@@ -472,9 +588,15 @@ pub(crate) fn translate<C: AsRef<str>>(expr: &str, cols: &[C]) -> String {
         } else if is_word(c) && (i == 0 || !is_word(chars[i - 1])) {
             let end = chars[i..].iter().position(|&x| !is_word(x)).map(|p| i + p).unwrap_or(chars.len());
             let word: String = chars[i..end].iter().collect();
+            let column = cols.iter().any(|col| col.as_ref() == word);
             match word.as_str() {
-                w if cols.iter().any(|col| col.as_ref() == w) && !plain(w) => out += &sql_ident(w),
+                w if column && !plain(w) => out += &sql_ident(w),
                 "NA" | "NULL" => out += "NULL",
+                "Inf" if !column => out += sql_nonfinite(f64::INFINITY),
+                "NaN" if !column => out += sql_nonfinite(f64::NAN),
+                "is.nan" => out += "isnan",
+                "is.finite" => out += "isfinite",
+                "is.infinite" => out += "isinf",
                 _ => out += &word,
             }
             i = end;

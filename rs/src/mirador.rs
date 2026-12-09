@@ -565,14 +565,19 @@ fn schema(app: &Shared, tid: &str) -> Result<Value, String> {
 
 /// The filters a page sends, `filters=[{"text": "mpg > 20"}, {"eq": "region", "value": "North"}]`,
 /// made the way the terminal viewer makes them: (what it shows, its SQL).
-fn conditions(q: &HashMap<String, String>, names: &[String]) -> Result<Vec<(String, String)>, String> {
+fn conditions(q: &HashMap<String, String>, cols: &Value) -> Result<Vec<(String, String)>, String> {
     let Some(raw) = q.get("filters").filter(|s| !s.trim().is_empty()) else { return Ok(Vec::new()) };
     let list = json::parse(raw).map_err(|_| tr("unreadable filters", "filtros ilegibles").to_string())?;
+    let names: Vec<String> = cols.arr().iter().map(|c| c.get("name").str().unwrap_or("").to_string()).collect();
     Ok(list.arr().iter().map(|f| match f.get("eq").str() {
-        Some(name) => table::equal_condition(name, f.get("value")),
+        Some(name) => {
+            // The page got Inf, -Inf and NaN as text (nonfinite_as_text): numbers again.
+            let ty = cols.arr().iter().find(|c| c.get("name").str() == Some(name)).and_then(|c| c.get("type").str()).unwrap_or("");
+            table::equal_condition(name, &table::text_as_nonfinite(f.get("value"), ty))
+        }
         None => {
             let text = f.get("text").str().unwrap_or("").trim().to_string();
-            let sql = if text.is_empty() { "true".to_string() } else { table::translate(&text, names) };
+            let sql = if text.is_empty() { "true".to_string() } else { table::translate(&text, &names) };
             (text, sql)
         }
     }).collect())
@@ -589,7 +594,7 @@ fn rows(app: &Shared, q: &HashMap<String, String>) -> Result<Value, Value> {
     let cols = schema(app, tid).map_err(fail)?;
     let names: Vec<String> = cols.arr().iter().map(|c| c.get("name").str().unwrap_or("").to_string()).collect();
     let src = table_source(table.get("path").str().unwrap_or(""));
-    let conds = conditions(q, &names).map_err(fail)?;
+    let conds = conditions(q, &cols).map_err(fail)?;
     let where_ = table::where_sql(&conds, q.get("q").map(String::as_str).unwrap_or(""), &names);
     let sort = q.get("sort").cloned().unwrap_or_default();
     let order = if names.contains(&sort) { table::order_sql(&sort, q.get("desc").map(String::as_str) == Some("1")) } else { String::new() };
@@ -630,7 +635,7 @@ fn rows(app: &Shared, q: &HashMap<String, String>) -> Result<Value, Value> {
         c.set("ref", table::filter_name(c.get("name").str().unwrap_or("")).into());
         c
     }).collect());
-    reply.extend([("columns", columns), ("rows", rows), ("offset", (offset as f64).into()),
+    reply.extend([("columns", columns), ("rows", table::nonfinite_as_text(rows)), ("offset", (offset as f64).into()),
                   ("conditions", Value::Arr(conds.into_iter().map(|(label, _)| label.into()).collect()))]);
     Ok(obj(reply))
 }
@@ -1044,7 +1049,7 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() ->
         },
         "/api/table/summary" => {
             let t = app.lock().unwrap().table(&arg("id", ""))?;
-            let s = duck(&format!("SUMMARIZE SELECT * FROM {}", table_source(t.get("path").str().unwrap_or(""))))?;
+            let s = table::summarize(&table_source(t.get("path").str().unwrap_or("")))?;
             json_reply(200, &obj(vec![("columns", s)]))
         }
         _ => error(404, tr("not found", "no encontrado")),
