@@ -679,6 +679,37 @@ local({
     invisible()
   }
 
+  # ---- facts about each agent's request, for the audit log (corral eval records them)
+  #
+  # Measured here, so they hold whatever the code called: whether it drew random numbers
+  # (R's generator moved; 0.001 ms to compare), whether a seed had been set in this
+  # session by then (set.seed or withr's seeds, by name, in a command typed here or a
+  # request), and the packages loaded since the last request, with their versions (0.07
+  # ms for 30). R's own packages, and the ones Corral uses to show tables and plots,
+  # aren't listed.
+  seed_calls <- c("set.seed", "with_seed", "local_seed")
+  seeded <- FALSE
+  sets_seed <- function(expr) any(seed_calls %in% all.names(expr))
+  rng_state <- function() {
+    genv <- globalenv()
+    if (exists(".Random.seed", envir = genv, inherits = FALSE)) get(".Random.seed", envir = genv) else NULL
+  }
+  not_listed <- c("base", "compiler", "datasets", "grDevices", "graphics", "grid", "methods", "parallel",
+                  "splines", "stats", "stats4", "tcltk", "tools", "utils",
+                  "jsonlite", "httpgd", "unigd", "nanoparquet", "systemfonts")
+  reported <- character()
+  newly_loaded <- function() {
+    ns <- sort(setdiff(loadedNamespaces(), c(reported, not_listed)))
+    first <- !length(reported)
+    reported <<- c(reported, ns, if (first) "R")
+    v <- vapply(ns, function(p) tryCatch(as.character(getNamespaceVersion(p)), error = function(e) ""), "", USE.NAMES = FALSE)
+    if (first) {
+      ns <- c("R", ns)
+      v <- c(paste(R.version$major, R.version$minor, sep = "."), v)
+    }
+    if (length(ns)) list(name = I(ns), version = I(v))
+  }
+
   if (has_json && !isFALSE(getOption("corral.vars"))) {
     try(restore_checkpoint(), silent = TRUE)
     try(snapshot(), silent = TRUE)
@@ -687,6 +718,7 @@ local({
     timing <- Sys.getenv("CORRAL_TIMING")
     addTaskCallback(function(expr, value, ok, visible) {
       t0 <- Sys.time()
+      if (!seeded) seeded <<- isTRUE(tryCatch(sets_seed(expr), error = function(e) FALSE))
       try(remember_plot(value, ok), silent = TRUE)
       try(snapshot(), silent = TRUE)
       if (nzchar(timing)) cat(sprintf("%.3f\n", 1000 * as.numeric(Sys.time() - t0, units = "secs")), file = timing, append = TRUE)
@@ -752,10 +784,13 @@ local({
     if (!file.exists(path(".R"))) return(invisible())
     status <- list(status = "ok", error = NULL, warnings = list())
     shapes <- NULL
+    rng <- FALSE
     done <- function() {
       if (!is.null(shapes)) status$changes <- tryCatch(shape_changes(shapes, frame_shapes()), error = function(e) NULL)
       if (length(sql_seen)) status$sql <- sql_seen
       sql_seen <<- NULL
+      if (!isFALSE(rng) && !identical(rng[[1]], rng_state())) status$random <- if (seeded) "seeded" else "unseeded"
+      status$loaded <- tryCatch(newly_loaded(), error = function(e) NULL)
       status$finished <- as.numeric(Sys.time())
       if (has_json) write_json_atomic(status, path(".json"))
       else writeLines(status$status, path(".json"))
@@ -776,6 +811,9 @@ local({
       cat(paste0("#   ", readLines(path(".shown"), warn = FALSE, encoding = "UTF-8"), "\n"), sep = "")
     }
     shapes <- tryCatch(frame_shapes(), error = function(e) NULL)
+    rng <- list(rng_state())
+    # A seed set in this request counts from here: the code is read for it before it runs.
+    if (!seeded) seeded <<- isTRUE(tryCatch(sets_seed(parse(path(".R"), encoding = "UTF-8")), error = function(e) FALSE))
     con <- file(path(".out"), open = "wt", encoding = "UTF-8")
     sink(con, split = TRUE)
     on.exit({ sink(); close(con); done() }, add = TRUE)
