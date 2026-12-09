@@ -346,7 +346,7 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
 
 /// What the session and the folder measured about an entry's request, besides shapes and
 /// files: its warnings, random numbers drawn with no seed set in the session, and a
-/// project whose files couldn't be listed.
+/// project whose files couldn't be listed, or only in part.
 fn fact_lines(e: &Value) -> Vec<String> {
     let mut out: Vec<String> = e.get("warnings").arr().iter().filter_map(|w| w.str())
         .map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))).collect();
@@ -357,6 +357,11 @@ fn fact_lines(e: &Value) -> Vec<String> {
     match e.get("files_unmeasured").str() {
         Some("too many files") => out.push(trf!("the project's files weren't listed: more than {}", "los archivos del proyecto no se listaron: más de {}",
                                                 crate::i18n::thousands(crate::files::MAX_FILES as u64))),
+        Some("partial") => {
+            let n = e.get("folders_unread").num().unwrap_or(0.0) as u64;
+            out.push(trf!("the project's files were listed only in part: {n} folder(s) couldn't be read, and what changed in them isn't known",
+                          "los archivos del proyecto se listaron solo en parte: {n} carpeta(s) no se pudieron leer, y no se sabe qué cambió en ellas"));
+        }
         Some(_) => out.push(tr("the project's files couldn't be read", "no se pudieron leer los archivos del proyecto").into()),
         None => {}
     }
@@ -709,10 +714,15 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{} wrote, changed or removed files in the project ({} files): corral audit --changes\n",
                      "{} escribieron, cambiaron o borraron archivos del proyecto ({} archivos): corral audit --changes\n", wrote.len(), n as u64);
     }
-    let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some()).count();
+    let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some_and(|w| w != "partial")).count();
     if unlisted > 0 {
         out += &trf!("{unlisted} ran where the project's files couldn't be listed (too many, or unreadable): what they wrote isn't known\n",
                      "{unlisted} corrieron donde no se pudieron listar los archivos del proyecto (demasiados, o ilegibles): no se sabe qué escribieron\n");
+    }
+    let partial = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str() == Some("partial")).count();
+    if partial > 0 {
+        out += &trf!("{partial} ran where some of the project's folders couldn't be read: what they wrote there isn't known\n",
+                     "{partial} corrieron donde algunas carpetas del proyecto no se pudieron leer: no se sabe qué escribieron ahí\n");
     }
     let warned = entries.iter().filter(|e| executed(e) && !e.get("warnings").arr().is_empty()).count();
     if warned > 0 {
@@ -861,6 +871,24 @@ mod tests {
         assert!(!n.contains("unlink") && !n.contains("summary(d)"), "{n}");
         assert!(n.contains(&p("2 of 3 requests that ran without asking had something noted", "2 de 3 peticiones que corrieron sin preguntar")), "{n}");
         assert!(noted_report("t", &[&plain], true).contains(&p("Nothing was noted for them.", "No se anotó nada para ellas.")));
+    }
+
+    /// A project listed only in part says so, with how many folders couldn't be read; the
+    /// summary counts those requests apart from the ones whose files weren't listed at all.
+    #[test]
+    fn a_partial_listing_says_so() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = json::parse(r#"{"decision":"ran","lang":"r","code":"x","status":"ok","time":"2026-12-01 10:00:00","files_unmeasured":"partial","folders_unread":2,
+            "folder":"/p","files":[{"path":"out.csv","change":"new","size":3}]}"#).unwrap();
+        assert_eq!(fact_lines(&e), [p("the project's files were listed only in part: 2 folder(s) couldn't be read, and what changed in them isn't known",
+                                      "los archivos del proyecto se listaron solo en parte: 2 carpeta(s) no se pudieron leer, y no se sabe qué cambió en ellas")]);
+        assert_eq!(file_lines(&e), [p("out.csv: new, 3 B", "out.csv: nuevo, 3 B")]);
+        let d = digest("t", &[&e]);
+        assert!(d.contains(&p("1 ran where some of the project's folders couldn't be read", "1 corrieron donde algunas carpetas del proyecto no se pudieron leer")), "{d}");
+        assert!(!d.contains(&p("couldn't be listed", "no se pudieron listar")), "{d}");
+        let unlisted = json::parse(r#"{"decision":"ran","lang":"r","code":"x","status":"ok","time":"2026-12-01 10:00:00","files_unmeasured":"too many files"}"#).unwrap();
+        let d = digest("t", &[&unlisted]);
+        assert!(d.contains(&p("1 ran where the project's files couldn't be listed", "1 corrieron donde no se pudieron listar")) && !d.contains("folders"), "{d}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each
