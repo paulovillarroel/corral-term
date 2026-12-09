@@ -36,6 +36,16 @@ test("adds what Corral says to the system prompt, asking once per session", asyn
   assert.deepEqual(await system("s2"), ["opencode's own", "something else"]);
 });
 
+test("asks again after the session is compacted", async () => {
+  writeFileSync(say, told("before"));
+  assert.deepEqual(await system("c1"), ["opencode's own", "before"]);
+  writeFileSync(say, "");
+  assert.deepEqual(await system("c1"), ["opencode's own", "before"]);
+  await hooks.event({ event: { type: "session.compacted", properties: { sessionID: "c1" } } });
+  assert.deepEqual(await system("c1"), ["opencode's own"], "agent_hint off, or Corral closed, after the compaction");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "c1" } } });
+});
+
 test("adds nothing when Corral says nothing, fails or answers something else", async () => {
   for (const [sessionID, answer] of [["quiet", ""], ["failed", "fail"], ["other", "not json"], ["shape", '{"hookSpecificOutput":{}}']]) {
     writeFileSync(say, answer);
