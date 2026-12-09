@@ -726,11 +726,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let text: String = shown.iter().map(|(l, _)| format!("{l}\n")).collect();
         std::fs::write(edir.join(format!("{rid}.shown")), text).map_err(|e| e.to_string())?;
     }
+    // The project's files as the request finds them, to tell what it wrote (crate::files):
+    // listed before the deadline is set, so the time it takes isn't taken from the request's.
+    let listed = cwd.as_deref().map(|c| (c.to_path_buf(), crate::files::list_in_session(&sdir, o.session_started, c, crate::files::BUDGET)));
     // If the console only gets to it after the agent gave up, it must not run.
     std::fs::write(edir.join(format!("{rid}.deadline")), format!("{}", now() + o.timeout)).map_err(|e| e.to_string())?;
     let before = plots_json(&sid, "state");
-    // The project's files as the request finds them, to tell what it wrote (crate::files).
-    let listed = cwd.as_deref().map(|c| (c.to_path_buf(), crate::files::list(c)));
     let started = SystemTime::now();
     let call = if o.lang == "python" { format!("_corral_eval(\"{rid}\")") } else { format!(".corral_eval(\"{rid}\")") };
     herdr::send_text(&pane, &format!("{call}\r"))
@@ -814,7 +815,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let sql = sql_results(&result);
     // The project's files as the request left them, listed and hashed now: a review popup
     // can wait minutes for the user, and what they save meanwhile isn't the request's.
-    let files = if result.get("status").str() == Some("expired") { Vec::new() } else { file_facts(listed.as_ref()) };
+    let files = if result.get("status").str() == Some("expired") { Vec::new() } else { file_facts(&sdir, o.session_started, listed.as_ref()) };
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
         // R gives its warnings after the request, outside its output; Python shows them in
@@ -978,13 +979,14 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value) -> Vec<
 /// its audit entry: `files` and the `folder` they are in, `files_more` past the first 50; or
 /// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing:
 /// "partial" when some folders in it couldn't be read, with how many (`folders_unread`,
-/// not their names). `listed`: the folder and its listing before the request; it is listed
-/// again here.
-fn file_facts(listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
+/// not their names); "slow" when listing it took longer than files::BUDGET, in this request
+/// or an earlier one of the session (`sdir`, started at `started`). `listed`: the folder and
+/// its listing before the request; it is listed again here.
+fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
     let Some((root, before)) = listed else { return Vec::new() };
     let mut out = Vec::new();
     let measured = before.as_ref().map_err(String::clone).and_then(|b| {
-        crate::files::list(root).map(|a| (crate::files::changes(root, b, &a), crate::files::unread(b, &a)))
+        crate::files::list_in_session(sdir, started, root, crate::files::BUDGET).map(|a| (crate::files::changes(root, b, &a), crate::files::unread(b, &a)))
     });
     match measured {
         Ok(((items, more), unread)) => {
@@ -1242,17 +1244,25 @@ by coercion", "", "{long}"],
         assert!(runtime_facts(&odd).is_empty());
     }
 
+    /// A project's folder and a session's folder for a test, empty.
+    fn folders(name: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("corral-eval-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (proj, session) = (base.join("proj"), base.join("session"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&session).unwrap();
+        (proj, session)
+    }
+
     /// The project's files are measured when file_facts runs, right after the request's
     /// result is read: what the user saves later, while a review popup waits, isn't in it,
     /// and a file the request wrote keeps the hash of what it wrote.
     #[test]
     fn file_facts_hold_the_folder_as_the_request_left_it() {
-        let d = std::env::temp_dir().join(format!("corral-eval-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let listed = (d.clone(), crate::files::list(&d));
+        let (d, session) = folders("files");
+        let listed = (d.clone(), crate::files::list(&d, crate::files::BUDGET));
         std::fs::write(d.join("t1.csv"), "abc").unwrap();
-        let facts = file_facts(Some(&listed));
+        let facts = file_facts(&session, None, Some(&listed));
         // The user saves meanwhile: the request's file again, and one of their own.
         std::fs::write(d.join("t1.csv"), "edited").unwrap();
         std::fs::write(d.join("mine.txt"), "x").unwrap();
@@ -1267,10 +1277,31 @@ by coercion", "", "{long}"],
         // sha256("abc")
         assert_eq!(files[0].get("sha256").str(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
         // No folder to list: nothing. A listing that failed: why, never nothing.
-        assert!(file_facts(None).is_empty());
+        assert!(file_facts(&session, None, None).is_empty());
         let failed = (d.clone(), Err("too many files".to_string()));
-        assert_eq!(file_facts(Some(&failed)), [("files_unmeasured", Value::from("too many files"))]);
-        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(file_facts(&session, None, Some(&failed)), [("files_unmeasured", Value::from("too many files"))]);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// A folder too slow to list, before the request or after it, says so; once the session
+    /// found it slow, it isn't listed again for the session's later requests.
+    #[test]
+    fn a_folder_too_slow_to_list_says_so() {
+        let (d, session) = folders("slow");
+        let started = Some(1796788727.21152);
+        let listed = (d.clone(), crate::files::list_in_session(&session, started, &d, crate::files::BUDGET));
+        assert!(listed.1.is_ok());
+        // Found slow when listed after the request.
+        crate::files::remember_slow(&session, started, &d);
+        std::fs::write(d.join("out.csv"), "1").unwrap();
+        assert_eq!(file_facts(&session, started, Some(&listed)), [("files_unmeasured", Value::from("slow"))]);
+        // Slow before it: not listed after it either.
+        let slow = (d.clone(), crate::files::list_in_session(&session, started, &d, crate::files::BUDGET));
+        assert_eq!(file_facts(&session, started, Some(&slow)), [("files_unmeasured", Value::from("slow"))]);
+        // A new session in the same folder lists it again.
+        let fresh = file_facts(&session, Some(1.0), Some(&listed));
+        assert_eq!(fresh[1].1.arr()[0].get("path").str(), Some("out.csv"), "{fresh:?}");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     /// A folder in the project that can't be read makes the listing partial, with how many,
@@ -1278,17 +1309,16 @@ by coercion", "", "{long}"],
     #[test]
     fn a_folder_that_cant_be_read_makes_the_listing_partial() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("corral-eval-partial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let (d, session) = folders("partial");
         std::fs::create_dir_all(d.join("private")).unwrap();
         std::fs::write(d.join("private/raw.csv"), "1").unwrap();
-        let listed = (d.clone(), crate::files::list(&d));
+        let listed = (d.clone(), crate::files::list(&d, crate::files::BUDGET));
         std::fs::set_permissions(d.join("private"), std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable = std::fs::read_dir(d.join("private")).is_ok(); // as root
         std::fs::write(d.join("out.csv"), "abc").unwrap();
-        let facts = file_facts(Some(&listed));
+        let facts = file_facts(&session, None, Some(&listed));
         std::fs::set_permissions(d.join("private"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
         if readable {
             return;
         }
@@ -1323,7 +1353,7 @@ by coercion", "", "{long}"],
     }
 
     use super::{access_from, agent_notes, approval_from, data_changes, file_facts, json, prints_something, runtime_facts, split_answer, sql_audit,
-                sql_lines, sql_results, waiting_notice, Approval, Value, NOTE_MAX};
+                sql_lines, sql_results, waiting_notice, Approval, PathBuf, Value, NOTE_MAX};
 
     #[test]
     fn asks_unless_told_otherwise() {
