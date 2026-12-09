@@ -827,9 +827,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     // Whether the agent gets the result itself: always (full), never (structure), or
     // when the user says so after seeing it (review; nothing to see needs no question).
+    // An SQL result's line is something to see, even when the code printed nothing: a
+    // fingerprint can confirm a guessed value.
     let share = match output_mode {
         "structure" => false,
-        "review" if !prints_something(&output, &code) && result.get("warnings").arr().is_empty() && new_plots == 0 => true,
+        "review" if !prints_something(&output, &code) && result.get("warnings").arr().is_empty() && new_plots == 0 && sql.is_empty() => true,
         "review" => review(&edir, &rid, &full_text, asked_lang(&o), new_plots),
         _ => true,
     };

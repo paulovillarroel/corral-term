@@ -1020,7 +1020,11 @@ local({
         }
         NULL
       }, error = function(e) e)
-      if (!is.null(failed)) stop(sql_error(failed), call. = FALSE)
+      if (!is.null(failed)) {
+        # What earlier statements kept stays in the session, so the agent hears of it.
+        if (own && !is.null(sql_seen)) for (k in names(kept)) sql_note(con, k, kept[[k]])
+        stop(sql_error(failed), call. = FALSE)
+      }
     }
     secs <- proc.time()[["elapsed"]] - t0
     took <- if (secs < 1) sprintf("%.0f ms", secs * 1000) else sprintf("%.1f s", secs)

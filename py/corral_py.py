@@ -1131,23 +1131,30 @@ def corral_sql(query: str, name: str | None = None):
     last = None
     last_name = None
     kept = {}
-    for st in duckdb.extract_statements(query):
-        text = st.query
-        if not _SQL_COMMENT.sub("", text).strip():
-            continue
-        _sql_register(con, ns, text)
-        if st.type.name in _SQL_ROWS:
-            rel = con.sql(text)
-            if rel is None:
+    try:
+        for st in duckdb.extract_statements(query):
+            text = st.query
+            if not _SQL_COMMENT.sub("", text).strip():
                 continue
-            last = _sql_frame(rel)
-            m = _SQL_NAME.search(text)
-            last_name = m.group(1) if m else None
-            if last_name:
-                ns[last_name] = last
-                kept[last_name] = last
-        else:
-            con.execute(text)
+            _sql_register(con, ns, text)
+            if st.type.name in _SQL_ROWS:
+                rel = con.sql(text)
+                if rel is None:
+                    continue
+                last = _sql_frame(rel)
+                m = _SQL_NAME.search(text)
+                last_name = m.group(1) if m else None
+                if last_name:
+                    ns[last_name] = last
+                    kept[last_name] = last
+            else:
+                con.execute(text)
+    except Exception:
+        # What earlier statements kept stays in the session, so the agent hears of it.
+        if _sql_seen is not None:
+            for k, v in kept.items():
+                _sql_note(con, k, v)
+        raise
     secs = time.perf_counter() - start
     took = f"{secs * 1000:.0f} ms" if secs < 1 else f"{secs:.1f} s"
     if last is None:
