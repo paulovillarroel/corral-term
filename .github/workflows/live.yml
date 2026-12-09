@@ -61,8 +61,8 @@ jobs:
       # corral install brings (DOWNLOADS in rs/src/install.rs), checked against its SHA-256.
       - name: Fresh
         run: |
-          curl -fsSL https://github.com/sinelaw/fresh/releases/download/v0.5.9/fresh-editor-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/fresh.tar.gz"
-          echo "97717593ded1f66946d9c598bbf9f2cdf9c53ed2b5d528c92d4e51b8137b3203  $RUNNER_TEMP/fresh.tar.gz" | sha256sum -c -
+          curl -fsSL https://github.com/sinelaw/fresh/releases/download/v0.5.10/fresh-editor-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/fresh.tar.gz"
+          echo "06fb5399e0f9cf3e7591dd1610eb3edc2543d5adbdc383f5195de2658a438838  $RUNNER_TEMP/fresh.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/fresh"
           tar -xzf "$RUNNER_TEMP/fresh.tar.gz" -C "$RUNNER_TEMP/fresh"
           install -m 755 "$(find "$RUNNER_TEMP/fresh" -type f -name fresh | head -n 1)" "$HOME/.local/bin/fresh"
