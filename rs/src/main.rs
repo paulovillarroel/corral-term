@@ -77,6 +77,7 @@ Code and data
   preview      Quarto's preview of a document in the browser, updated when you save (--stop)
   render       the finished document, as Quarto writes it (--to pdf, docx…)
   verify       reruns a script from scratch in a copy of the project, with a receipt
+  review       a second agent, with clean context, reviews a verified script's decisions
   approve      approves a verified script's results to go out (--status: whether it still holds)
 
 Setup
@@ -120,6 +121,7 @@ Código y datos
   preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
   render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
   verify       vuelve a correr un script desde cero en una copia del proyecto, con un recibo
+  review       un segundo agente, con contexto limpio, revisa las decisiones de un script verificado
   approve      aprueba que salgan los resultados de un script verificado (--status: si sigue valiendo)
 
 Instalación y ajustes
