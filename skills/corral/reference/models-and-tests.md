@@ -40,6 +40,10 @@ Every model or statistical test you fit comes with evidence, run in the user's s
 | Survey data | The design's weights, strata and clusters | `survey`, `srvyr` | `samplics` |
 | Meta-analysis | Heterogeneity (I², τ²); publication bias (funnel plot, Egger's test) | `metafor`: `rma()`, `funnel()`, `regtest()` | |
 
+## Recorded checks
+
+Where an assumption reduces to a condition, write it as a labelled check in the request that fits the model, so Corral records whether it held: `stopifnot("model converged" = fit$converged)`, `stopifnot("no expected count under 5" = all(chisq.test(t)$expected >= 5))`, `assert result.mle_retvals["converged"], "model converged"`. Diagnostics that need judgment (a residual plot, a Q-Q plot) stay plots you describe; a test p-value is evidence, not a check to pass.
+
 ## When an assumption fails
 
 Switching to another model or test changes what the results mean: propose it with the evidence (the diagnostic, the plot), its effect and the alternatives, and wait for the user's decision. Don't try methods until one gives the result that was expected.
