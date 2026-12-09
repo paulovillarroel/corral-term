@@ -1015,6 +1015,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Text in a table can't write to the terminal: escape sequences in a cell and in a
+    /// column name show with spaces where their control characters were. The viewer's own
+    /// screens need the duckdb CLI; without it, only clip is checked.
+    #[test]
+    fn control_characters_in_a_table_dont_reach_the_terminal() {
+        assert_eq!(clip("a\x1b[2Jb\x07c\u{9b}d\n", 20), "a [2Jb c d ");
+        assert_eq!(clip("a\x1b[2Jbcdef", 5), "a [2…");
+        if !env::has_tool("duckdb") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("corral-test-controls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.parquet");
+        let path = file.to_str().unwrap();
+        // A cell that would set the terminal's title and clear it, under a name that turns it red.
+        duck(&format!("COPY (SELECT 'x' || chr(27) || ']0;owned' || chr(7) || chr(27) || '[2J' AS {}) TO {}",
+                      sql_ident("n\x1b[31m"), sql_lit(path))).unwrap();
+        let mut v = Viewer::open(path, "t").unwrap();
+        let mut screens = vec![v.grid(200, 20), v.row_view(0, 200, 20)];
+        v.summary();
+        screens.push(v.summary_view(200, 20));
+        for s in &screens {
+            assert!(s.contains("x ]0;owned  [2J") && s.contains("n [31m"), "{s:?}");
+            assert!(!s.contains('\x07') && !s.contains("\x1b]") && !s.contains("\x1b[2J") && !s.contains("\x1b[31m"), "{s:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sql_filters_pass_through() {
         assert_eq!(sql("region LIKE 'nor%' AND mpg BETWEEN 10 AND 20"), "region LIKE 'nor%' AND mpg BETWEEN 10 AND 20");
