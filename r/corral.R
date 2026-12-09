@@ -776,10 +776,11 @@ local({
       cat(paste0("#   ", readLines(path(".shown"), warn = FALSE, encoding = "UTF-8"), "\n"), sep = "")
     }
     shapes <- tryCatch(frame_shapes(), error = function(e) NULL)
-    sql_seen <<- list()
     con <- file(path(".out"), open = "wt", encoding = "UTF-8")
     sink(con, split = TRUE)
     on.exit({ sink(); close(con); done() }, add = TRUE)
+    # On only now that done() turns it off, whatever happens: your own queries never pay for it.
+    sql_seen <<- list()
     tryCatch(
       withCallingHandlers(
         source(path(".R"), echo = TRUE, print.eval = TRUE, local = globalenv(),

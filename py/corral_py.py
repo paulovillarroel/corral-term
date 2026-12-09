@@ -1316,10 +1316,6 @@ def corral_eval(rid: str) -> None:
     shapes = None
 
     def done() -> None:
-        global _sql_seen
-        if _sql_seen:
-            status["sql"] = _sql_seen
-        _sql_seen = None
         if shapes is not None:
             try:
                 changes = shape_changes(shapes, frame_shapes(session.shell))
@@ -1353,12 +1349,12 @@ def corral_eval(rid: str) -> None:
                  "# corral eval: este código tiene caracteres de control o invisibles; escrito tal cual, dice:"))
         for line in path(".shown").read_text(encoding="utf-8").splitlines():
             print("#   " + line)
-    _sql_seen = []
     with open(path(".out"), "w", encoding="utf-8") as sink:
         out, err = sys.stdout, sys.stderr
         tees = _Tee(out, sink), _Tee(err, sink)
         sys.stdout, sys.stderr = tees
         try:
+            _sql_seen = []
             for i, line in enumerate(code.rstrip("\n").splitlines()):
                 cont = i > 0 and (not line.strip() or line[:1] in " \t)]}" or line.lstrip().startswith(
                     ("else", "elif", "except", "finally", "case ")))
@@ -1373,6 +1369,10 @@ def corral_eval(rid: str) -> None:
             sys.stdout, sys.stderr = out, err
             for tee in tees:
                 tee.sink = None
+            # Off whatever happened (Ctrl+C as it starts, say): your own queries never pay for it.
+            if _sql_seen:
+                status["sql"] = _sql_seen
+            _sql_seen = None
     done()
 
 
