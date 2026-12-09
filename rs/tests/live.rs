@@ -2713,8 +2713,14 @@ fn checkpoints_cost_report() {
         }
     }
     let (dir, index) = live.checkpoint("r");
-    let (_, text) = live.eval(&[r#"cat(round(sum(sapply(ls(), function(n) length(serialize(get(n), NULL)))) / 2^20))"#]);
-    let serialized: f64 = text.lines().last().unwrap_or("0").trim().parse().unwrap_or(0.0);
+    // The objects as the checkpoint writes them: saveRDS() without compression is
+    // serialize()'s bytes. On a line of its own, found by its label: corral eval may
+    // print lines after the output (what it noted for the user), and a size it can't
+    // read must fail here, not pass as 0 MB.
+    let (code, text) = live.eval(&[r#"cat("serialized MB:", sum(vapply(ls(), function(n) length(serialize(get(n), NULL)), 0)) / 2^20, "\n")"#]);
+    assert_eq!(code, 0, "{text}");
+    let serialized: f64 = text.lines().find_map(|l| l.strip_prefix("serialized MB: ")?.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no size of the objects in {text:?}"));
     println!("\nLong session, 200 commands in each phase:");
     for (on, rss0, rss1, m, p90, z, p99, max) in &phases {
         println!("    checkpoints {:<3}  R {rss0:.0} -> {rss1:.0} MB  wait median {m:.2} ms, p90 {p90:.2} ms, p99 {p99:.2} ms, max {max:.2} ms  leftover processes {z}",
