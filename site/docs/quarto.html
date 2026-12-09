@@ -66,7 +66,7 @@
     <pre><code><span class="p">$ </span>VERSION=1.11.9
 <span class="p">$ </span>mkdir -p ~/.local/share ~/.local/bin
 <span class="p">$ </span>curl -fL https://github.com/quarto-dev/quarto-cli/releases/download/v$VERSION/quarto-$VERSION-linux-amd64.tar.gz | tar -xz -C ~/.local/share &amp;&amp; ln -sf ~/.local/share/quarto-$VERSION/bin/quarto ~/.local/bin/quarto</code></pre>
-    <p>The link changes only when the download and the unpacking worked, so a failed update leaves the Quarto you had.</p>
+    <p>The link changes only when the download and the unpacking worked, so a failed update leaves the Quarto you had. Corral's installer puts <code>~/.local/bin</code> on your PATH; if <code>quarto</code> isn't found, open a new terminal.</p>
     <p><strong>macOS</strong>: the installer <code>quarto-1.11.9-macos.pkg</code> from <a href="https://quarto.org/docs/get-started/">quarto.org</a>, or with Homebrew:</p>
     <pre><code><span class="p">$ </span>brew install --cask quarto</code></pre>
     <p>Then <code>quarto --version</code> answers, and <code>corral doctor</code> shows it in its Quarto line. To update it, do the same with the new version. Documents with R chunks also need the knitr and rmarkdown packages, and a PDF needs LaTeX (<a href="#needs">What it needs</a>).</p>
