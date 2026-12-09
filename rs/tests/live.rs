@@ -2784,7 +2784,7 @@ fn checkpoints_cost_report() {
     for on in [false, true, false, true] {
         live.config(if on { r#"{"agents":"on"}"# } else { r#"{"agents":"on","checkpoints":"off"}"# });
         std::thread::sleep(Duration::from_secs(1));
-        let rss0 = rss_mb(pid);
+        let (rss0, high0) = (rss_mb(pid), peak_mb(pid));
         let mut waits = Vec::new();
         for i in 0..200 {
             let code = match i % 5 { 0 => "d$x <- d$x + 1", 1 => "s <- summary(d$x)", _ => "invisible(nrow(d))" };
@@ -2794,7 +2794,7 @@ fn checkpoints_cost_report() {
         timing.after(&live, &["invisible(1)"]); // collects the last copy
         let (m, _, p90) = stats(&mut waits);
         let (p99, max) = tail(&waits);
-        phases.push((on, rss0, rss_mb(pid), m, p90, zombies_of(pid), p99, max));
+        phases.push((on, rss0, rss_mb(pid), m, p90, zombies_of(pid), p99, max, high0, peak_mb(pid)));
     }
     // Then 1,000 more with checkpoints on: memory every 200 commands should level off.
     live.config(r#"{"agents":"on"}"#);
@@ -2819,8 +2819,8 @@ fn checkpoints_cost_report() {
     let serialized: f64 = text.lines().find_map(|l| l.strip_prefix("serialized MB: ")?.trim().parse().ok())
         .unwrap_or_else(|| panic!("no size of the objects in {text:?}"));
     println!("\nLong session, 200 commands in each phase:");
-    for (on, rss0, rss1, m, p90, z, p99, max) in &phases {
-        println!("    checkpoints {:<3}  R {rss0:.0} -> {rss1:.0} MB  wait median {m:.2} ms, p90 {p90:.2} ms, p99 {p99:.2} ms, max {max:.2} ms  leftover processes {z}",
+    for (on, rss0, rss1, m, p90, z, p99, max, high0, high1) in &phases {
+        println!("    checkpoints {:<3}  R {rss0:.0} -> {rss1:.0} MB, highest {high0:.0} -> {high1:.0} MB  wait median {m:.2} ms, p90 {p90:.2} ms, p99 {p99:.2} ms, max {max:.2} ms  leftover processes {z}",
                  if *on { "on" } else { "off" });
     }
     let (m, _, p90) = stats(&mut more);
@@ -2844,7 +2844,10 @@ fn checkpoints_cost_report() {
     }
     let (off, on) = (phases[2], phases[3]);
     assert!(on.5 <= 1, "{} copies were never collected", on.5);
-    assert!((on.2 - on.1) <= (off.2 - off.1) + 50.0, "memory grew more with checkpoints on");
+    // The new highs each phase set, for the same reason: a phase with checkpoints off
+    // that ended after R handed memory back would make the next one look like it grew more.
+    assert!((on.9 - on.8) <= (off.9 - off.8) + 50.0, "memory grew more with checkpoints on: R's highest went {:.0} -> {:.0} MB off, {:.0} -> {:.0} MB on",
+            off.8, off.9, on.8, on.9);
     assert!(folder_mb(&dir) <= serialized * 1.1 + 1.0, "the checkpoint holds more than the objects");
     assert!(index.split_whitespace().collect::<String>().contains("\"d\":{"), "the checkpoint lost d");
 }
