@@ -87,7 +87,7 @@ struct Viewer {
 impl Viewer {
     fn open(path: &str, title: &str) -> Result<Viewer, String> {
         let src = table_source(path);
-        let cols: Vec<Col> = duck(&format!("DESCRIBE SELECT * FROM {src}"))?.arr().iter().map(|c| {
+        let cols: Vec<Col> = columns(&src)?.arr().iter().map(|c| {
             let ty = c.get("column_type").str().unwrap_or("").to_string();
             Col { name: c.get("column_name").str().unwrap_or("").to_string(), numeric: numeric(&ty), ty }
         }).collect();
@@ -491,6 +491,13 @@ pub(crate) fn translate<C: AsRef<str>>(expr: &str, cols: &[C]) -> String {
 
 pub(crate) fn count(sql: &str) -> Result<usize, String> {
     Ok(duck(sql)?.arr().first().and_then(|r| r.get("n").num()).unwrap_or(0.0) as usize)
+}
+
+/// The columns of `src`, each with its column_name and column_type. A SELECT over
+/// DESCRIBE, not DESCRIBE alone: DuckDB 1.5.0 and 1.5.1 draw DESCRIBE as a box even
+/// with -json, and the DuckDB on the PATH may be one of those (env::tool).
+pub(crate) fn columns(src: &str) -> Result<Value, String> {
+    duck(&format!("SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM {src})"))
 }
 
 /// `corral _table --bench FILE [COLUMN]`: times the viewer's own steps on FILE,

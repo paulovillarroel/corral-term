@@ -556,7 +556,7 @@ fn schema(app: &Shared, tid: &str) -> Result<Value, String> {
     if let Some(s) = cached {
         return Ok(s);
     }
-    let cols = duck(&format!("DESCRIBE SELECT * FROM {}", table_source(table.get("path").str().unwrap_or(""))))?;
+    let cols = table::columns(&table_source(table.get("path").str().unwrap_or("")))?;
     let s = Value::Arr(cols.arr().iter().map(|c| obj(vec![
         ("name", c.get("column_name").clone()), ("type", c.get("column_type").clone())])).collect());
     app.lock().unwrap().schema.insert(tid.to_string(), s.clone());
