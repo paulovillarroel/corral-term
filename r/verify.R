@@ -14,14 +14,21 @@
 #   - whether it drew random numbers, and whether set.seed() ran before the first draw,
 #     from wherever it was called (withr's with_seed() too), since this R ends with the
 #     script;
-#   - the packages loaded, with their versions, and R's.
+#   - the packages loaded, with their versions, and R's;
+#   - the shape of the objects the script leaves: each one's class, a data frame's rows,
+#     columns and their types, an array's dimensions, a list's length; no values.
+# With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
+# runs after the script ended without an error, on its own, in an R forked for it
+# (parallel's mcparallel), so what one changes (a data.table in place, an environment) no
+# other sees: whether it held (no error, and not FALSE), and R's message if not.
 # It writes them to <result.json> without jsonlite, which a project with renv may lack,
 # as R ends: after the script's last line, a quit() or an error.
 # The JSON has the shape corral.R's request outcome has, so Corral reads it the same way.
 invisible(local({
   result <- Sys.getenv("VERIFY_RESULT")
   profile <- Sys.getenv("VERIFY_PROFILE")
-  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "R_PROFILE_USER"))
+  checks_dir <- Sys.getenv("VERIFY_CHECKS")
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
   # As R reads a profile: in the global environment, an error in it said and R going on.
@@ -95,6 +102,53 @@ invisible(local({
     ifelse(is.na(x), "null", paste0("\"", x, "\""))
   }
   arr <- function(x) paste0("[", paste(x, collapse = ","), "]")
+  num <- function(x) if (length(x) == 1L && is.numeric(x) && is.finite(x)) format(x, scientific = FALSE) else "null"
+  # The objects the script leaves, by their shape alone: the first 50, 60 columns each.
+  shapes <- function() {
+    env <- globalenv()
+    names <- Filter(function(n) !is.function(get(n, envir = env)), sort(ls(env)))
+    one <- function(n) {
+      x <- get(n, envir = env)
+      f <- c(sprintf("\"name\":%s", str(n)), sprintf("\"class\":%s", str(class(x)[1L])))
+      if (is.data.frame(x)) {
+        cols <- utils::head(names(x), 60L)
+        types <- vapply(cols, function(k) class(x[[k]])[1L], "")
+        f <- c(f, sprintf("\"rows\":%s", num(nrow(x))), sprintf("\"cols\":%s", num(ncol(x))),
+               sprintf("\"columns\":%s", arr(sprintf("{\"name\":%s,\"type\":%s}", str(cols), str(types)))))
+      } else if (!is.null(dim(x))) {
+        f <- c(f, sprintf("\"dim\":%s", arr(vapply(dim(x), num, ""))))
+      } else {
+        f <- c(f, sprintf("\"length\":%s", num(length(x))))
+      }
+      paste0("{", paste(f, collapse = ","), "}")
+    }
+    arr(vapply(utils::head(names, 50L), function(n) tryCatch(one(n), error = function(e) sprintf("{\"name\":%s}", str(n))), ""))
+  }
+  # A reviewer's checks, after the script: each on its own, none changing the others' objects.
+  reviewed <- NULL
+  run_checks <- function() {
+    files <- sort(list.files(checks_dir, pattern = "[.]R$", full.names = TRUE))
+    ids <- sub("[.]R$", "", basename(files))
+    ok <- logical(length(files))
+    why <- rep(NA_character_, length(files))
+    once <- function(code) tryCatch({
+      value <- suppressWarnings(eval(parse(text = code, keep.source = FALSE), envir = new.env(parent = globalenv())))
+      if (isFALSE(value)) list(ok = FALSE, why = "it gave FALSE") else list(ok = TRUE, why = NA_character_)
+    }, error = function(e) list(ok = FALSE, why = conditionMessage(e)))
+    forks <- .Platform$OS.type == "unix"
+    for (i in seq_along(files)) {
+      cat("\n# Check ", ids[i], " (corral review)\n", sep = "")
+      code <- readLines(files[i], encoding = "UTF-8", warn = FALSE)
+      res <- if (forks) {
+        job <- parallel::mcparallel(once(code), silent = FALSE)
+        got <- parallel::mccollect(job)[[1L]]
+        if (is.list(got) && is.logical(got$ok)) got else list(ok = FALSE, why = "the check ended its process")
+      } else once(code)
+      ok[i] <- isTRUE(res$ok)
+      why[i] <- if (ok[i]) NA_character_ else as.character(res$why)
+    }
+    reviewed <<- sprintf("{\"id\":%s,\"ok\":%s,\"why\":%s}", arr(str(ids)), arr(ifelse(ok, "true", "false")), arr(str(why)))
+  }
   written <- FALSE
   write_result <- function() {
     if (written) return(invisible())
@@ -115,12 +169,23 @@ invisible(local({
     v <- vapply(ns, function(n) tryCatch(as.character(getNamespaceVersion(n)), error = function(e) ""), "")
     fields <- c(fields, sprintf("\"loaded\":{\"name\":%s,\"version\":%s}", arr(str(c("R", ns))),
                                 arr(str(c(paste(R.version$major, R.version$minor, sep = "."), v)))))
+    objects <- tryCatch(shapes(), error = function(e) NULL)
+    if (!is.null(objects)) fields <- c(fields, sprintf("\"objects\":%s", objects))
+    if (!is.null(reviewed)) fields <- c(fields, sprintf("\"review_checks\":%s", reviewed))
     tmp <- paste0(result, ".tmp")
     writeLines(paste0("{", paste(fields, collapse = ","), "}"), tmp, useBytes = TRUE)
     file.rename(tmp, result)
   }
   # Written as R ends, however it does: Rscript itself says an error and exits with 1.
-  reg.finalizer(environment(), function(e) write_result(), onexit = TRUE)
+  # A reviewer's checks run then, after a script that ended without an error; the script's
+  # own checks are recorded, a reviewer's apart.
+  reg.finalizer(environment(), function(e) {
+    if ("corral:checks" %in% search()) detach("corral:checks")
+    if (status == "ok" && nzchar(checks_dir) && dir.exists(checks_dir)) {
+      tryCatch(run_checks(), error = function(e) message("Error in the review's checks: ", conditionMessage(e)))
+    }
+    write_result()
+  }, onexit = TRUE)
 
   before <- rng_state()
   attach(check_env, name = "corral:checks", warn.conflicts = FALSE)

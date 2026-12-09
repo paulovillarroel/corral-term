@@ -195,7 +195,7 @@ fn json_files(approvals: bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(crate::verify::verify_dir()) else { return Vec::new() };
     entries.flatten().map(|e| e.path()).filter(|p| {
         let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        n.ends_with(".json") && n.starts_with("approved-") == approvals
+        n.ends_with(".json") && !n.starts_with("review-") && n.starts_with("approved-") == approvals
     }).collect()
 }
 
