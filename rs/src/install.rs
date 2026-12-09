@@ -45,13 +45,13 @@ const RENAMED_ACTIONS: [(&str, &str); 4] = [
 type Download = (&'static str, &'static str, &'static str, (&'static str, &'static str), PerSystem);
 
 const DOWNLOADS: [Download; 3] = [
-    ("fresh", "Fresh", "0.5.9", ("script editor", "editor de scripts"), [
+    ("fresh", "Fresh", "0.5.10", ("script editor", "editor de scripts"), [
         ("https://github.com/sinelaw/fresh/releases/download/v{v}/fresh-editor-x86_64-unknown-linux-musl.tar.gz",
-         "97717593ded1f66946d9c598bbf9f2cdf9c53ed2b5d528c92d4e51b8137b3203"),
+         "06fb5399e0f9cf3e7591dd1610eb3edc2543d5adbdc383f5195de2658a438838"),
         ("https://github.com/sinelaw/fresh/releases/download/v{v}/fresh-editor-aarch64-apple-darwin.tar.xz",
-         "aea215709bce0e1db25afe1040ff597e203e38a99a4d4302b9972e6a606a6f71"),
+         "d52c1a5b5792d38c4f7ec5c19422717f979671cfe3d5e053805815ed0a2a3141"),
         ("https://github.com/sinelaw/fresh/releases/download/v{v}/fresh-editor-x86_64-apple-darwin.tar.xz",
-         "9f1ff6bc9e62c5857c92c72f05d551a7604d8131951244e32b1fb28fd90372de"),
+         "2b810a5be63c00e938193471703a27ace61d4c60060e3ca7dee0566fd5350be4"),
     ]),
     ("duckdb", "DuckDB", "1.5.6", ("View() tables", "tablas de View()"), [
         ("https://github.com/duckdb/duckdb/releases/download/v{v}/duckdb_cli-linux-amd64.gz",
