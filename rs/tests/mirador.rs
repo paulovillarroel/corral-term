@@ -187,6 +187,49 @@ fn a_duckdbrc_of_yours_doesnt_reach_the_tables() {
     assert!(rows.contains(r#""name":"uno""#) && rows.contains(r#""name":"dos""#), "{rows}");
 }
 
+/// A table with Inf, -Inf and NaN, which the DuckDB CLI writes in -json as bare Infinity,
+/// -Infinity and NaN: Mirador answered 400 ("JSON: invalid number"). Now its page gets
+/// them as R writes them, `=` on one keeps its row, and the summary answers. Needs a
+/// DuckDB CLI; without it, there is nothing to check.
+#[test]
+fn a_table_with_inf_and_nan() {
+    let Some(duckdb) = duckdb_under_test() else { return };
+    let m = start("nonfinite");
+    let here = format!("127.0.0.1:{}", m.port);
+    let bin = m.home.join(".local/share/corral/tools/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&duckdb, bin.join("duckdb")).unwrap();
+    // R's data.frame(dbl = c(1.5, NA, Inf, -Inf, NaN, 1e300)).
+    let file = m.home.join("t.parquet");
+    let made = Command::new(&duckdb).args(["-init", "/dev/null", "-c"])
+        .arg(format!("COPY (SELECT dbl::DOUBLE AS dbl FROM (VALUES ('1.5'), (NULL), ('inf'), ('-inf'), ('nan'), ('1e300')) t(dbl)) TO '{}'", file.display()))
+        .env_remove("AI_AGENT").output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let body = format!(r#"{{"path":"{}"}}"#, file.display());
+    let (code, table) = request_with(m.port, "POST", &here, "/api/tables", Some(&m.token), Some(&body));
+    assert_eq!(code, 200, "{table}");
+    let id = field(&table, "id").expect("the table's id");
+
+    let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}"), Some(&m.token));
+    assert_eq!(code, 200, "{rows}");
+    // 1e300 goes with all its digits, which a browser reads as 1e300.
+    let page = format!(r#""rows":[{{"dbl":1.5}},{{"dbl":null}},{{"dbl":"Inf"}},{{"dbl":"-Inf"}},{{"dbl":"NaN"}},{{"dbl":1{}}}]"#, "0".repeat(300));
+    assert!(rows.contains(&page), "{rows}");
+    // The page's `=` on a cell sends back what it got: {"eq": "dbl", "value": "Inf"}.
+    for (value, label) in [("\"Inf\"", "dbl == Inf"), ("\"-Inf\"", "dbl == -Inf"), ("\"NaN\"", "is.nan(dbl)"), ("1.5", "dbl == 1.5")] {
+        let filters: String = format!(r#"[{{"eq":"dbl","value":{value}}}]"#).bytes().map(|b| format!("%{b:02X}")).collect();
+        let (code, rows) = request(m.port, "GET", &here, &format!("/api/table/rows?id={id}&filters={filters}"), Some(&m.token));
+        assert_eq!(code, 200, "{rows}");
+        assert_eq!(field(&rows, "total").as_deref(), Some("1"), "{value}: {rows}");
+        assert!(rows.contains(&format!(r#""conditions":["{label}"]"#)), "{rows}");
+    }
+    let (code, summary) = request(m.port, "GET", &here, &format!("/api/table/summary?id={id}"), Some(&m.token));
+    assert_eq!(code, 200, "{summary}");
+    for want in [r#""min":"-Inf""#, r#""max":"NaN""#, r#""avg":"NaN""#, r#""std":"NaN""#, r#""count":6"#, r#""null_percentage":"16.67""#] {
+        assert!(summary.contains(want), "{want}: {summary}");
+    }
+}
+
 #[test]
 fn a_session_id_cannot_leave_the_sessions_folder() {
     let m = start("session");

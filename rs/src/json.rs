@@ -543,6 +543,37 @@ mod tests {
         }
     }
 
+    /// DuckDB's -json answer for a DOUBLE column with NA, Inf, -Inf and NaN (1.5.6 and 2.0.1
+    /// alike): numbers for parse_nonfinite, an error for plain JSON as before.
+    #[test]
+    fn infinity_and_nan_only_where_asked() {
+        let duckdb = r#"[{"dbl":1.5},{"dbl":null},{"dbl":Infinity},{"dbl":-Infinity},{"dbl":NaN},{"dbl":1e300}]"#;
+        let v = parse_nonfinite(duckdb).unwrap();
+        let n: Vec<Option<f64>> = v.arr().iter().map(|r| r.get("dbl").num()).collect();
+        assert_eq!(n.len(), 6);
+        assert_eq!((n[0], n[1], n[2], n[3], n[5]), (Some(1.5), None, Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(1e300)));
+        assert!(n[4].is_some_and(f64::is_nan));
+        assert!(v.arr()[1].get("dbl").is_null());
+        // In lists, structs and at the top, with spaces around, as DuckDB nests them.
+        let nested = parse_nonfinite(r#"[{"l":[1.5, Infinity ,NaN],"st":{"a":-Infinity}}]"#).unwrap();
+        assert_eq!(nested.arr()[0].get("l").arr()[1].num(), Some(f64::INFINITY));
+        assert_eq!(nested.arr()[0].get("st").get("a").num(), Some(f64::NEG_INFINITY));
+        assert_eq!(parse_nonfinite("-Infinity").unwrap().num(), Some(f64::NEG_INFINITY));
+        // Text that says Infinity stays text, and the usual numbers read the same.
+        assert_eq!(parse_nonfinite(r#"["Infinity","NaN",-0.5,2e3]"#).unwrap(),
+                   Value::Arr(vec!["Infinity".into(), "NaN".into(), (-0.5).into(), 2000.0.into()]));
+        // Only those three spellings, whole.
+        for bad in ["Inf", "-Inf", "inf", "nan", "NAN", "infinity", "+Infinity", "Infinit", "-Infinit", "NaNa", "--Infinity",
+                    "[Infinity1]", "-", "[1,NaN,]"] {
+            assert!(parse_nonfinite(bad).is_err(), "{bad:?}");
+        }
+        // Plain JSON, for everything else Corral reads, still says no.
+        assert_eq!(parse(duckdb).unwrap_err(), "JSON: invalid number at position 33");
+        for bad in ["Infinity", "-Infinity", "NaN", "[NaN]"] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn invalid_input_is_an_error() {
         for bad in ["", " ", "{", "[", "[1,]", "[1 2]", "{\"a\" 1}", "{a:1}", "{\"a\":1,}", "\"open", "tru", "nul",
