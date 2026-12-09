@@ -806,11 +806,12 @@ class Checkpoints:
 # ---- facts about each agent's request, for the audit log (corral eval records them)
 #
 # Measured here, so they hold whatever the code called: whether it drew random numbers
-# from Python's or numpy's global generator (their state moved; 0.05 ms to compare; a
-# numpy Generator of its own, default_rng(), isn't seen), whether a seed had been set in
-# this session by then (random.seed, np.random.seed, torch.manual_seed…, by name, in a cell
-# typed here or a request), and the packages imported since the last request, with their
-# versions. The standard library, and what IPython and Corral bring, aren't listed.
+# from Python's or numpy's global generator (their state moved; 0.05 ms to compare, 0.2 ms
+# for the request that imports numpy; a numpy Generator of its own, default_rng(), isn't
+# seen), whether a seed had been set in this session by then (random.seed, np.random.seed,
+# torch.manual_seed…, by name, in a cell typed here or a request), and the packages
+# imported since the last request, with their versions. The standard library, and what
+# IPython and Corral bring, aren't listed.
 
 SEED_CALLS = {"seed", "manual_seed", "set_seed"}
 NOT_LISTED = {"IPython", "jedi", "parso", "prompt_toolkit", "pygments", "traitlets", "matplotlib_inline",
@@ -836,18 +837,37 @@ def sets_seed(code: str) -> bool:
     return False
 
 
-def rng_state() -> list:
-    """The state of Python's and, once imported, numpy's global random generators."""
+def rng_state() -> dict:
+    """The state of Python's and, once imported, numpy's global random generators, by
+    name. numpy's with its cached Gaussian: a draw can take only that one."""
     import random
-    state = [random.getstate()]
+    state = {"random": random.getstate()}
     np = sys.modules.get("numpy")
     if np is not None:
         try:
             s = np.random.get_state()
-            state.append((s[1].tobytes(), s[2]))
+            state["numpy"] = (s[1].tobytes(), s[2], s[3], s[4])
         except Exception:
             pass
     return state
+
+
+def rng_drew(before: dict, after: dict) -> bool:
+    """Whether a request drew random numbers, from two rng_state(): a generator there both
+    times if its state moved. numpy's, imported by the request (pandas imports it), if it
+    is no longer where a RandomState() made now starts: importing seeds the global one the
+    same way, so the import alone isn't a draw, and a draw right after it is. The first
+    word of the key too, since the position comes back after 624 words and the key doesn't."""
+    if any(name in after and after[name] != state for name, state in before.items()):
+        return True
+    if "numpy" in after and "numpy" not in before:
+        try:
+            fresh = sys.modules["numpy"].random.RandomState().get_state()
+            key, pos, has_gauss, _ = after["numpy"]
+            return (key[:fresh[1].itemsize], pos, has_gauss) != (fresh[1][:1].tobytes(), fresh[2], fresh[3])
+        except Exception:
+            return False
+    return False
 
 
 class Session:
@@ -1401,7 +1421,7 @@ def corral_eval(rid: str) -> None:
             except Exception:
                 pass
         try:
-            if rng is not None and rng != rng_state():
+            if rng is not None and rng_drew(rng, rng_state()):
                 status["random"] = "seeded" if session.seeded else "unseeded"
             loaded = session.newly_loaded()
             if loaded:
