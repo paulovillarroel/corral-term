@@ -38,6 +38,7 @@ mod term;
 mod theme;
 mod toml;
 mod vars;
+mod review;
 mod verify;
 mod versions;
 mod workspace;
@@ -196,6 +197,7 @@ fn main() {
         Some("render") => quarto::render(rest),
         Some("verify") => verify::run(rest),
         Some("approve") => approved::run(rest),
+        Some("review") => review::run(rest),
         Some("_verify") => verify::popup(rest),
         Some("_render") => quarto::render_popup(rest),
         Some("mirador") => plots::cmd_mirador(rest),

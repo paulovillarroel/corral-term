@@ -335,6 +335,18 @@ pub(crate) fn verify_dir() -> PathBuf {
 /// `judged`: the code an agent's rules judged (and you approved, if they asked); the run
 /// is of those bytes or of none.
 fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<&str>) -> Value {
+    verify_run(script, root, lang, timeout, live, judged, None)
+}
+
+/// The same run, with a reviewer's checks after the script (crate::review): each (id, code)
+/// runs on its own, and whether it held is in `review_checks`. Its record is saved as
+/// review-<id>-run.json, which is never taken for a receipt.
+pub(crate) fn run_with_checks(script: &Path, root: &Path, lang: &str, timeout: u64, checks: &[(String, String)]) -> Value {
+    verify_run(script, root, lang, timeout, false, None, Some(checks))
+}
+
+fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<&str>,
+              checks: Option<&[(String, String)]>) -> Value {
     let dir = verify_dir();
     let _ = std::fs::create_dir_all(&dir);
     env::make_private(&dir);
@@ -360,8 +372,9 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
     if let Some(h) = &script_sha {
         receipt.set("script_sha256", h.as_str().into());
     }
-    let receipt_file = dir.join(format!("{id}.json"));
-    let log_file = dir.join(format!("{id}.log"));
+    let stem = if checks.is_some() { format!("review-{id}-run") } else { id.clone() };
+    let receipt_file = dir.join(format!("{stem}.json"));
+    let log_file = dir.join(format!("{stem}.log"));
     receipt.set("receipt_file", receipt_file.display().to_string().into());
     receipt.set("log", log_file.display().to_string().into());
     let finish = |mut receipt: Value, status: &str, why: Option<String>| {
@@ -426,6 +439,16 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
         Err(e) => return finish(receipt, "unverified", Some(e)),
     };
     receipt.set("profile", profile.map(Value::from).unwrap_or(Value::Null));
+    if let Some(list) = checks {
+        let folder = run.join("checks");
+        let ext = if lang == "r" { "R" } else { "py" };
+        let written = std::fs::create_dir_all(&folder).is_ok()
+            && list.iter().all(|(id, code)| std::fs::write(folder.join(format!("{id}.{ext}")), code).is_ok());
+        if !written {
+            return finish(receipt, "unverified", Some(tr("couldn't write the checks", "no pude escribir las comprobaciones").into()));
+        }
+        cmd.env("VERIFY_CHECKS", &folder);
+    }
     let Ok(log) = std::fs::File::create(&log_file) else {
         return finish(receipt, "unverified", Some(tr("couldn't write the log", "no pude escribir el registro").into()));
     };
@@ -461,6 +484,13 @@ fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judg
     }
     if let Some(e) = outcome.get("error").str() {
         receipt.set("error", crate::audit::one_line(e).chars().take(500).collect::<String>().into());
+    }
+    let shapes = objects(&outcome);
+    if !shapes.is_empty() {
+        receipt.set("objects", Value::Arr(shapes));
+    }
+    if checks.is_some() {
+        receipt.set("review_checks", Value::Arr(review_checks(&outcome)));
     }
     // The files it wrote, each compared with the project's: without that listing, or the
     // project's, nothing can be said about them, and the run is unverified.
@@ -533,6 +563,52 @@ pub(crate) fn listing_why(e: &str) -> String {
     } else {
         e.to_string()
     }
+}
+
+/// The objects the script left, by their shape, as the run reports them: checked, with no
+/// field but those, and text clipped.
+fn objects(outcome: &Value) -> Vec<Value> {
+    let text = |v: &Value, n: usize| v.str().map(|s| crate::audit::one_line(s).chars().take(n).collect::<String>());
+    let count = |v: &Value| v.num().filter(|n| *n >= 0.0 && n.fract() == 0.0);
+    outcome.get("objects").arr().iter().take(50).filter_map(|o| {
+        let mut item = obj(vec![("name", text(o.get("name"), 80)?.into())]);
+        if let Some(c) = text(o.get("class"), 60) {
+            item.set("class", c.into());
+        }
+        for k in ["rows", "cols", "length"] {
+            if let Some(n) = count(o.get(k)) {
+                item.set(k, n.into());
+            }
+        }
+        let dim: Vec<Value> = o.get("dim").arr().iter().filter_map(count).map(Value::from).collect();
+        if !dim.is_empty() {
+            item.set("dim", Value::Arr(dim));
+        }
+        let cols: Vec<Value> = o.get("columns").arr().iter().take(60).filter_map(|c| {
+            Some(obj(vec![("name", text(c.get("name"), 80)?.into()), ("type", text(c.get("type"), 60).unwrap_or_default().into())]))
+        }).collect();
+        if !cols.is_empty() {
+            item.set("columns", Value::Arr(cols));
+        }
+        Some(item)
+    }).collect()
+}
+
+/// A reviewer's checks as the run found them: each id, whether it held, and why not.
+fn review_checks(outcome: &Value) -> Vec<Value> {
+    let r = outcome.get("review_checks");
+    let (ids, oks, whys) = (r.get("id").arr(), r.get("ok").arr(), r.get("why").arr());
+    if ids.len() != oks.len() {
+        return Vec::new();
+    }
+    ids.iter().zip(oks).enumerate().filter_map(|(i, (id, ok))| {
+        let Value::Bool(ok) = ok else { return None };
+        let mut c = obj(vec![("id", id.str()?.into()), ("ok", (*ok).into())]);
+        if let Some(w) = whys.get(i).and_then(|w| w.str()).filter(|_| !*ok) {
+            c.set("why", crate::audit::one_line(w).chars().take(300).collect::<String>().into());
+        }
+        Some(c)
+    }).collect()
 }
 
 /// An id that sorts in time order, two in the same second too, and when the clock goes
@@ -640,7 +716,7 @@ fn remove_old_before(dir: &Path, cutoff: Option<i64>) {
 /// The day of a receipt, a run's output or an approval, from the date its id starts with
 /// (YYYYMMDD), in days since 1970-01-01.
 fn record_day(name: &str) -> Option<i64> {
-    let date = name.strip_prefix("approved-").unwrap_or(name).get(..8)?;
+    let date = name.strip_prefix("approved-").or_else(|| name.strip_prefix("review-")).unwrap_or(name).get(..8)?;
     if !date.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

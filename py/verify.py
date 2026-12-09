@@ -11,7 +11,12 @@ python sets it. Meanwhile it records what corral eval records about an agent's r
   - its warnings;
   - whether it drew random numbers, and whether a seed was set (before the first draw,
     for Python's random module, which is there before the script);
-  - the packages imported, with their versions, and Python's.
+  - the packages imported, with their versions, and Python's;
+  - the shape of the objects the script leaves: each one's type, a data frame's rows,
+    columns and their types, an array's shape, a collection's length; no values.
+With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
+runs after the script, on its own, in a process forked for it, so what one changes no
+other sees: whether it held (no exception), and its message if not.
 It writes them to <result.json> in the shape corral_py's request outcome has, so Corral
 reads it the same way.
 """
@@ -44,8 +49,84 @@ def loaded() -> dict:
     return {"name": names, "version": versions}
 
 
+def shapes(namespace: dict) -> list:
+    """The objects the script leaves, by their shape alone: the first 50, 60 columns each."""
+    out = []
+    for name in sorted(namespace):
+        v = namespace[name]
+        if name.startswith("_") or isinstance(v, (types.ModuleType, types.FunctionType, type, types.BuiltinFunctionType)):
+            continue
+        if len(out) >= 50:
+            break
+        item = {"name": name, "class": type(v).__name__}
+        try:
+            shape = getattr(v, "shape", None)
+            schema = getattr(v, "schema", None)
+            if hasattr(v, "columns") and hasattr(v, "dtypes") and isinstance(shape, tuple) and len(shape) == 2:
+                cols = list(v.columns)[:60]
+                kinds = dict(schema) if isinstance(schema, dict) or hasattr(schema, "items") else None
+                item["rows"], item["cols"] = int(shape[0]), int(shape[1])
+                item["columns"] = [{"name": str(c), "type": str(kinds[c] if kinds is not None else v.dtypes[c])} for c in cols]
+            elif isinstance(shape, tuple):
+                item["dim"] = [int(d) for d in shape]
+            elif hasattr(v, "__len__"):
+                item["length"] = len(v)
+        except Exception:
+            pass
+        out.append(item)
+    return out
+
+
+def check_once(code: str, name: str, namespace: dict):
+    """One check run: None when it held, else its exception, as a line."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            exec(compile(code, name, "exec"), dict(namespace))
+    except BaseException as e:  # noqa: BLE001 - a check's failure is what it reports
+        return f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+    return None
+
+
+def run_checks(folder: str, namespace: dict) -> dict:
+    """A reviewer's checks, after the script: each on its own, in a forked process, so a
+    list it appends to or a data frame it changes in place is as the script left it for
+    the next one. Where there is no fork, in a copy of the namespace."""
+    files = sorted(f for f in os.listdir(folder) if f.endswith(".py"))
+    ids, oks, whys = [], [], []
+    for f in files:
+        print(f"\n# Check {f[:-3]} (corral review)", flush=True)
+        with open(os.path.join(folder, f), encoding="utf-8") as fh:
+            code = fh.read()
+        if hasattr(os, "fork"):
+            sys.stderr.flush()
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(r)
+                why = check_once(code, f, namespace)
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os.write(w, json.dumps(why).encode("utf-8"))
+                os._exit(0)
+            os.close(w)
+            data = b""
+            while chunk := os.read(r, 65536):
+                data += chunk
+            os.close(r)
+            os.waitpid(pid, 0)
+            why = json.loads(data) if data else "the check ended its process"
+        else:
+            why = check_once(code, f, namespace)
+        ids.append(f[:-3])
+        oks.append(why is None)
+        whys.append(why)
+    return {"id": ids, "ok": oks, "why": whys}
+
+
 def main() -> int:
     script, result = sys.argv[1], sys.argv[2]
+    checks_dir = os.environ.pop("VERIFY_CHECKS", "")
     # So corral verify can stop this Python at its time limit, whatever started it.
     with open(os.path.join(os.path.dirname(result), "pid"), "w") as f:
         f.write(str(os.getpid()))
@@ -123,6 +204,13 @@ def main() -> int:
         if corral_py.rng_drew(before, corral_py.rng_state()):
             status["random"] = "seeded" if seeded[0] and not seeded[1] else "unseeded"
         status["loaded"] = loaded()
+        try:
+            status["objects"] = shapes(main_module.__dict__)
+        except Exception:
+            pass
+        # A reviewer's checks are recorded apart from the script's own.
+        if status["status"] == "ok" and checks_dir and os.path.isdir(checks_dir):
+            status["review_checks"] = run_checks(checks_dir, main_module.__dict__)
         tmp = result + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(status, f)
