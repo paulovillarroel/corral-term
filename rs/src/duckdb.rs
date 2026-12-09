@@ -103,8 +103,15 @@ pub fn query(sql: &str) -> Result<Value, String> {
             }
         }
     };
+    answer(&text)
+}
+
+/// What DuckDB printed for one query, read: its rows, or its error. A query without
+/// rows prints nothing in DuckDB 1.4, `[]` from 1.5.2 on, and `[{]`, which isn't JSON,
+/// in 1.5.0 and 1.5.1; the DuckDB on the PATH may be any of them (env::tool).
+fn answer(text: &str) -> Result<Value, String> {
     let t = text.trim();
-    if t.is_empty() {
+    if t.is_empty() || t == "[{]" {
         Ok(Value::Arr(Vec::new()))
     } else if t.starts_with('[') {
         json::parse(t)
@@ -162,5 +169,20 @@ mod tests {
             let _ = s.child.wait();
         }
         assert_eq!(first(query("SELECT 7 AS y").unwrap(), "y").num(), Some(7.0));
+    }
+
+    /// A query without rows reads as no rows from every DuckDB: nothing (1.4), `[{]`
+    /// (1.5.0 and 1.5.1) or `[]` (1.5.2 on), as each prints it. Needs no DuckDB.
+    #[test]
+    fn no_rows_reads_the_same_from_every_duckdb() {
+        for none in ["", "[{]\n", "[]\n"] {
+            assert!(answer(none).unwrap().arr().is_empty(), "{none:?}");
+        }
+        let rows = answer("[{\"a\":1},\n{\"a\":2}]\n").unwrap();
+        assert_eq!(rows.arr().iter().map(|r| r.get("a").num()).collect::<Vec<_>>(), [Some(1.0), Some(2.0)]);
+        let err = answer("Catalog Error: Table with name nowhere does not exist!\n").unwrap_err();
+        assert!(err.starts_with("Catalog Error") && err.ends_with("exist!"), "{err}");
+        // A broken answer still says so, rather than reading as no rows.
+        assert!(answer("[{\"a\":1}\n").is_err());
     }
 }
