@@ -371,10 +371,11 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     while Instant::now() < end {
         if let Some((home, pane, agent)) = waiting_there.clone().filter(|_| Instant::now() >= look_at) {
             look_at = Instant::now() + LOOK_EVERY;
-            if crate::herdr::workspace_focused(&home) != Some(false) {
+            // Past its time while herdr answered: no popup for a question that is over.
+            if crate::herdr::workspace_focused(&home) != Some(false) && Instant::now() < end {
                 // One try: with another popup up (busy), it waits and looks again, where
                 // you are included, so it never opens over a workspace you went on to.
-                match crate::vars::open_popup(entrypoint, &[("CORRAL_REQUEST", &path.to_string_lossy())]) {
+                match crate::vars::open_popup_once(entrypoint, &[("CORRAL_REQUEST", &path.to_string_lossy())]) {
                     Ok(()) => waiting_there = None,
                     Err(e) if e.to_lowercase().contains("busy") => {}
                     Err(e) => return Err(NoAnswer::Failed(e)),
