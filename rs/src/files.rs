@@ -8,7 +8,9 @@
 //! started in the home folder, say) isn't listed, nor one that takes longer than BUDGET (a
 //! Windows drive under WSL), and the log says so: a fact Corral couldn't check is recorded
 //! as such, never as "nothing changed". A session doesn't walk a slow folder again for
-//! SLOW_FOR (list_in_session), so it costs at most one walk of BUDGET a minute. A file of yours that
+//! SLOW_FOR, twice as long each time it is slow again, up to SLOW_MAX (list_in_session):
+//! one walk of BUDGET a minute at most, and one every half hour for a folder that stays
+//! slow. A file of yours that
 //! changed while the request ran (one you saved in the editor) shows too: it is what
 //! changed in the folder meanwhile, not proof of what the code did. A folder inside it that
 //! can't be read is counted, and nothing under it reads as new or removed: a file there
@@ -35,6 +37,12 @@ const SLOW: &str = "slow-folders.json";
 /// disk busy) in a folder that then lists in milliseconds, and every later request of the
 /// session went unmeasured (2,241 files, found slow at the first request; 9 ms after).
 pub(crate) const SLOW_FOR: Duration = Duration::from_secs(60);
+/// The longest a session waits to walk a slow folder again: SLOW_FOR doubles each time
+/// the folder is slow again (1, 2, 4, 8, 16 minutes, then this), and a walk that lists in
+/// time starts it over. BUDGET is checked between files, so it can't cut one call the
+/// disk holds (a network mount that hangs): the doubling makes a folder like that cost
+/// such a wait less and less often, as it did once a session before SLOW_FOR.
+pub(crate) const SLOW_MAX: Duration = Duration::from_secs(30 * 60);
 /// Folders of tools, not of the analysis: their files change on their own, and some hold
 /// thousands (renv's library, a virtual environment).
 pub(crate) const SKIP: &[&str] = &[".git", "renv", ".venv", "venv", "node_modules", "__pycache__", ".Rproj.user", ".quarto",
@@ -156,17 +164,19 @@ pub(crate) fn list(root: &Path, budget: Duration) -> Result<Listing, String> {
 }
 
 /// list, remembered for a session: a folder that took longer than `budget` to list in it
-/// isn't walked again in that session for SLOW_FOR ("slow" at once), so a slow one costs
-/// one walk of BUDGET a minute, not two per request; after that, it is walked again, and
-/// measured if it lists in time. `dir`: the session's folder; `started`: when it started,
-/// since a new session can take the same folder's name.
+/// isn't walked again in that session for a while ("slow" at once): SLOW_FOR, doubled
+/// each time it is slow again, up to SLOW_MAX (slow_wait). After that it is walked again,
+/// and measured if it lists in time, which starts the wait over. `dir`: the session's
+/// folder; `started`: when it started, since a new session can take the same folder's name.
 pub(crate) fn list_in_session(dir: &Path, started: Option<f64>, root: &Path, budget: Duration) -> Result<Listing, String> {
     if slow_folders(dir, started, now()).contains(&root.to_string_lossy().to_string()) {
         return Err("slow".into());
     }
     let listed = list(root, budget);
-    if listed.as_ref().is_err_and(|e| e == "slow") {
-        remember_slow(dir, started, root);
+    match &listed {
+        Err(e) if e == "slow" => remember_slow(dir, started, root),
+        Ok(_) => forget_slow(dir, started, root),
+        Err(_) => {}
     }
     listed
 }
@@ -176,31 +186,67 @@ pub(crate) fn remember_slow(dir: &Path, started: Option<f64>, root: &Path) {
     remember_slow_at(dir, started, root, now());
 }
 
+/// One folder found slow: its path, when, and how many times in a row.
+struct Slow {
+    path: String,
+    at: f64,
+    times: u32,
+}
+
 fn remember_slow_at(dir: &Path, started: Option<f64>, root: &Path, at: f64) {
-    let root = root.to_string_lossy().to_string();
-    let mut slow: Vec<(String, f64)> = slow_since(dir, started).into_iter().filter(|(f, _)| *f != root).collect();
-    slow.push((root, at));
+    let path = root.to_string_lossy().to_string();
+    let mut slow = slow_since(dir, started);
+    let times = slow.iter().find(|s| s.path == path).map_or(1, |s| s.times.saturating_add(1));
+    slow.retain(|s| s.path != path);
+    slow.push(Slow { path, at, times });
+    write_slow(dir, started, slow);
+}
+
+/// A folder that listed in time: its next slow walk waits SLOW_FOR again. Written only
+/// when there was a record of it, so a folder never found slow costs no write.
+fn forget_slow(dir: &Path, started: Option<f64>, root: &Path) {
+    let path = root.to_string_lossy();
+    let mut slow = slow_since(dir, started);
+    if slow.iter().any(|s| s.path == path) {
+        slow.retain(|s| s.path != path);
+        write_slow(dir, started, slow);
+    }
+}
+
+fn write_slow(dir: &Path, started: Option<f64>, slow: Vec<Slow>) {
     let started = started.map(Value::from).unwrap_or(Value::Null);
-    let folders = slow.into_iter().map(|(f, at)| obj(vec![("path", f.into()), ("at", at.into())])).collect();
+    let folders = slow.into_iter()
+        .map(|s| obj(vec![("path", s.path.into()), ("at", s.at.into()), ("times", f64::from(s.times).into())])).collect();
     let body = obj(vec![("started", started), ("folders", Value::Arr(folders))]).to_json();
     let _ = crate::env::write_private(&dir.join(SLOW), body.as_bytes());
 }
 
-/// The folders found too slow to list in the session that started at `started`, less
-/// than SLOW_FOR before `now`.
-fn slow_folders(dir: &Path, started: Option<f64>, now: f64) -> Vec<String> {
-    slow_since(dir, started).into_iter().filter(|(_, at)| now - at < SLOW_FOR.as_secs_f64()).map(|(f, _)| f).collect()
+/// How long a folder found slow `times` times in a row isn't walked, in seconds.
+fn slow_wait(times: u32) -> f64 {
+    let doubled = SLOW_FOR.as_secs_f64() * 2f64.powi(times.saturating_sub(1).min(16) as i32);
+    doubled.min(SLOW_MAX.as_secs_f64())
 }
 
-/// Each folder the session found too slow to list, with when (seconds since 1970). A
-/// record from before these times (names alone) counts as none: those are walked again.
-fn slow_since(dir: &Path, started: Option<f64>) -> Vec<(String, f64)> {
+/// The folders found too slow to list in the session that started at `started` whose
+/// wait (slow_wait) isn't over at `now`.
+fn slow_folders(dir: &Path, started: Option<f64>, now: f64) -> Vec<String> {
+    slow_since(dir, started).into_iter().filter(|s| now - s.at < slow_wait(s.times)).map(|s| s.path).collect()
+}
+
+/// Each folder the session found too slow to list, with when (seconds since 1970) and how
+/// many times in a row (1 in a record from before that was counted). A record from
+/// before these times (names alone) counts as none: those are walked again.
+fn slow_since(dir: &Path, started: Option<f64>) -> Vec<Slow> {
     let Ok(text) = std::fs::read_to_string(dir.join(SLOW)) else { return Vec::new() };
     let saved = crate::json::parse(&text).unwrap_or(Value::Null);
     if saved.get("started").num() != started {
         return Vec::new();
     }
-    saved.get("folders").arr().iter().filter_map(|f| Some((f.get("path").str()?.to_string(), f.get("at").num()?))).collect()
+    saved.get("folders").arr().iter().filter_map(|f| Some(Slow {
+        path: f.get("path").str()?.to_string(),
+        at: f.get("at").num()?,
+        times: f.get("times").num().map_or(1, |t| t.max(1.0) as u32),
+    })).collect()
 }
 
 fn now() -> f64 {
@@ -381,6 +427,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&other);
     }
 
+    /// Slow again and again, a folder waits twice as long each time, up to SLOW_MAX; a walk
+    /// that lists in time starts the wait over at SLOW_FOR.
+    #[test]
+    fn a_folder_slow_again_waits_twice_as_long() {
+        let d = dir("slow-again");
+        let session = dir("slow-again-session");
+        std::fs::write(d.join("a.csv"), "1").unwrap();
+        let started = Some(1796788727.21152);
+        let (t, minute) = (1796863840.0, SLOW_FOR.as_secs_f64());
+        let waits = |at: f64, times: u32| (slow_folders(&session, started, at + slow_wait(times) - 1.0).len(),
+                                            slow_folders(&session, started, at + slow_wait(times) + 1.0).len());
+        remember_slow_at(&session, started, &d, t);
+        assert_eq!((slow_wait(1), waits(t, 1)), (minute, (1, 0)));
+        remember_slow_at(&session, started, &d, t + minute + 1.0);
+        assert_eq!((slow_wait(2), waits(t + minute + 1.0, 2)), (2.0 * minute, (1, 0)));
+        assert_eq!(slow_since(&session, started)[0].times, 2);
+        assert_eq!([slow_wait(3), slow_wait(5), slow_wait(6), slow_wait(40)], [4.0 * minute, 16.0 * minute, SLOW_MAX.as_secs_f64(), SLOW_MAX.as_secs_f64()]);
+        // In time once (a third slow walk's wait over): forgotten, and the next slow walk
+        // waits a minute again.
+        remember_slow_at(&session, started, &d, now() - slow_wait(3) - 1.0);
+        assert!(list_in_session(&session, started, &d, BUDGET).is_ok());
+        assert!(slow_since(&session, started).is_empty());
+        assert_eq!(list_in_session(&session, started, &d, Duration::ZERO), Err("slow".to_string()));
+        assert_eq!(slow_since(&session, started)[0].times, 1);
+        // A record without a count, from before it was kept, counts as once.
+        std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":[{{"path":"{}","at":{t}}}]}}"#, d.display())).unwrap();
+        assert_eq!(slow_since(&session, started)[0].times, 1);
+        let _ = std::fs::remove_dir_all(&session);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A folder found slow once (the disk's cache cold, the disk busy) is walked again after
     /// SLOW_FOR, and measured when it lists in time; slow again, it waits SLOW_FOR again.
     /// A record from before these times, names alone, holds nothing back.
@@ -396,12 +473,14 @@ mod tests {
         assert_eq!(slow_folders(&session, started, t + wait - 1.0), [d.to_string_lossy()]);
         assert!(slow_folders(&session, started, t + wait + 1.0).is_empty());
         // Past SLOW_FOR, list_in_session walks it again: here it lists in time.
+        let _ = std::fs::remove_file(session.join(SLOW));
         remember_slow_at(&session, started, &d, now() - wait - 1.0);
         assert!(list_in_session(&session, started, &d, BUDGET).is_ok());
         // Slow again, it is noted again from now, once.
         assert_eq!(list_in_session(&session, started, &d, Duration::ZERO), Err("slow".to_string()));
         assert_eq!(slow_since(&session, started).len(), 1);
         assert_eq!(list_in_session(&session, started, &d, BUDGET), Err("slow".to_string()));
+        let _ = std::fs::remove_file(session.join(SLOW));
         // The old record: names alone.
         std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":["{}"]}}"#, d.display())).unwrap();
         assert!(list_in_session(&session, started, &d, BUDGET).is_ok());
