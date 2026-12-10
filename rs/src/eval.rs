@@ -336,14 +336,24 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     }
     let _give_back = GiveBack(path.clone());
     let end = Instant::now() + Duration::from_secs(APPROVAL_SECS);
-    loop {
+    let open = || loop {
         match crate::vars::open_popup(entrypoint, &[("CORRAL_REQUEST", &path.to_string_lossy())]) {
-            Ok(()) => break,
+            Ok(()) => return Ok(()),
             Err(e) if e.to_lowercase().contains("busy") && Instant::now() < end => std::thread::sleep(Duration::from_secs(1)),
             Err(e) if e.to_lowercase().contains("busy") => return Err(NoAnswer::Busy),
             Err(e) => return Err(NoAnswer::Failed(e)),
         }
+    };
+    // herdr's popup is modal for the whole session: it opens over whatever you look at.
+    // A question from an agent in another workspace waits for you to go there, so the
+    // project in view isn't covered by another's question; meanwhile herdr's sidebar names
+    // the agent as needing you, and the notice below tells you. Without notices
+    // (approval_notice off), nothing would, and it opens where you are.
+    let away = away_workspace(&path);
+    if away.is_none() {
+        open()?;
     }
+    let mut look_at = Instant::now() + LOOK_EVERY;
     // Unanswered for a few seconds, the user may be in another window: tell them, once.
     let notice_at = Instant::now() + NOTICE_AFTER;
     let mut noticed = !notices_on();
@@ -356,7 +366,15 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
         }
     }
     let _over = Over(over.clone());
+    let mut waiting_there = away;
     while Instant::now() < end {
+        if let Some(home) = waiting_there.as_deref().filter(|_| Instant::now() >= look_at) {
+            look_at = Instant::now() + LOOK_EVERY;
+            if crate::herdr::workspace_focused(home) != Some(false) {
+                waiting_there = None;
+                open()?;
+            }
+        }
         if let Ok(answer) = std::fs::read_to_string(&decision) {
             return Ok(answer.trim().to_string());
         }
@@ -384,6 +402,27 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     }
     let _ = std::fs::write(&decision, "expired"); // the popup sees it and closes
     Err(NoAnswer::Timeout)
+}
+
+/// How often a question from another workspace looks whether you went there.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// The workspace the agent asking (`corral eval` from its pane) works in, when it isn't
+/// the one in view: the question waits there, with the agent named in herdr's sidebar as
+/// needing you (approve::name_waiting) for the request at `req`. None, and the popup opens
+/// at once, when it is in view, when herdr can't say, without notices, or when herdr sees
+/// no agent in the pane to name.
+fn away_workspace(req: &Path) -> Option<String> {
+    if !notices_on() {
+        return None;
+    }
+    let pane = std::env::var("HERDR_PANE_ID").ok()?;
+    let p = crate::herdr::panes(None).ok()?.into_iter().find(|p| crate::herdr::pane_id(p) == pane)?;
+    let (home, agent) = (p.get("workspace_id").str()?.to_string(), p.get("agent").str()?.to_string());
+    if crate::herdr::workspace_focused(&home) != Some(false) {
+        return None;
+    }
+    crate::approve::name_waiting(req, &pane, &agent).then_some(home)
 }
 
 /// How long a question waits before Corral tells you about it outside its popup: enough

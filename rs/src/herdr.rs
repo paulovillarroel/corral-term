@@ -51,6 +51,16 @@ pub fn panes(workspace: Option<&str>) -> Result<Vec<Value>, String> {
     Ok(call("pane.list", params)?.get("panes").arr().to_vec())
 }
 
+/// Whether `workspace` is the one in view, as herdr says; None when it can't say (herdr
+/// not reached, a workspace that's gone).
+pub fn workspace_focused(workspace: &str) -> Option<bool> {
+    let got = call("workspace.get", obj(vec![("workspace_id", workspace.into())])).ok()?;
+    match got.get("workspace").get("focused") {
+        Value::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
 pub fn tabs(workspace: &str) -> Result<Vec<Value>, String> {
     Ok(call("tab.list", obj(vec![("workspace_id", workspace.into())]))?.get("tabs").arr().to_vec())
 }
