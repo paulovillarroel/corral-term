@@ -463,9 +463,10 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
     if std::fs::create_dir_all(&tmp).is_ok() {
         cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
     }
-    // uv's cache and Pythons where uv puts them, a uv.toml's cache-dir included.
+    // uv's cache and Pythons where uv puts them, your uv.toml's cache-dir included; asked in
+    // the run's temporary folder, so no uv.toml of the project's counts.
     let uv_dirs = match (lang, env::which("uv")) {
-        ("python", Some(uv)) => crate::contain::uv_dirs(&uv, &copy),
+        ("python", Some(uv)) => crate::contain::uv_dirs(&uv, &tmp),
         _ => Vec::new(),
     };
     let own: Vec<&Path> = [run.as_path(), tmp.as_path()].into_iter().chain(uv_dirs.iter().map(PathBuf::as_path)).collect();

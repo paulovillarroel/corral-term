@@ -39,8 +39,9 @@ pub(crate) fn writes_only_in(cmd: &mut Command, allowed: &[PathBuf]) -> (Contain
     imp::writes_only_in(cmd, allowed)
 }
 
-/// Where uv keeps its cache and the Pythons it installs, as it resolves them in `at` (its
-/// variables, and a cache-dir in a uv.toml or pyproject.toml): a Python run writes there.
+/// Where uv keeps its cache and the Pythons it installs, as it resolves them in `at`: its
+/// variables and your own uv.toml (a cache-dir), with `at` a folder of Corral's, so a
+/// project's uv.toml, which could name any folder, opens none. A Python run writes there.
 /// Made when they aren't there yet.
 pub(crate) fn uv_dirs(uv: &Path, at: &Path) -> Vec<PathBuf> {
     ["cache", "python"].iter().filter_map(|what| {
