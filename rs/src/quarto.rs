@@ -787,7 +787,31 @@ extern "C" {
     fn getpgrp() -> i32;
 }
 const SIGINT: i32 = 2;
-const SIG_IGN: usize = 1;
+
+/// Set when this process gets SIGINT while Quarto previews: Ctrl+C in the tab or the
+/// terminal reaches the whole group, Quarto and this process.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupted(_: i32) {
+    // An atomic store and nothing else: safe in a signal handler.
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// From here on, SIGINT doesn't end this process: it notes it, for `stopped_as_asked`.
+/// Programs it starts begin with SIGINT's default, as exec gives a caught signal. The
+/// disposition it replaces comes back.
+fn note_interrupts() -> usize {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe { signal(SIGINT, interrupted as extern "C" fn(i32) as usize) }
+}
+
+/// Whether Quarto's preview ended as you asked, with Ctrl+C: SIGINT reached this process
+/// too (Quarto 1.11 then exits with 1, its "abend"), or Quarto ended as a program SIGINT
+/// stops does.
+fn stopped_as_asked(status: std::process::ExitStatus, interrupted: bool) -> bool {
+    interrupted || status.success() || status.code() == Some(130) || status.signal() == Some(SIGINT)
+}
 
 /// `corral _preview FILE`, in the quarto tab: Quarto's preview of FILE, its messages
 /// shown as they come, and the browser opened on Corral's door to it.
@@ -822,7 +846,7 @@ fn run(file: &Path) -> Result<(), String> {
     let again = tr("corral preview (or the palette, ctrl+b space) starts it again",
                    "corral preview (o la paleta, ctrl+b space) la vuelve a iniciar");
     // Ctrl+C stops it as asked; anything else that ends it is Quarto's error, said above.
-    if status.success() || status.code() == Some(130) || status.signal() == Some(SIGINT) {
+    if stopped_as_asked(status, INTERRUPTED.load(Ordering::SeqCst)) {
         println!("\n{}", trf!("Quarto's preview ended; {again}", "la vista previa de Quarto terminó; {again}"));
         return Ok(());
     }
@@ -843,13 +867,10 @@ fn quarto_until_it_ends(file: &Path, folder: &Path) -> Result<std::process::Exit
     let yours = std::env::var("QUARTO_DENO_EXTRA_OPTIONS").ok();
     cmd.env("QUARTO_DENO_EXTRA_OPTIONS", deno_options(yours.as_deref(), &script)).env("CORRAL_PREVIEW_SOCKET", &socket);
     cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped());
+    // Ctrl+C in the tab stops Quarto, which stays in this group, as the tab's SIGHUP
+    // must reach it too; this one stays to say how it ended.
+    note_interrupts();
     let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
-    // Ctrl+C in the tab stops Quarto; this one stays to say so (after starting Quarto,
-    // so Quarto doesn't inherit it).
-    // SAFETY: setting a signal disposition to "ignore" for this process only.
-    unsafe {
-        signal(SIGINT, SIG_IGN);
-    }
     // Quarto renders again only when Corral asks, after each save your rules let run.
     let ready = Arc::new(AtomicBool::new(false));
     {
@@ -926,10 +947,11 @@ fn open_door(url: &str, socket: &Path, child: &mut Child) -> Result<String, Stri
     Ok(door.address(path))
 }
 
-/// Stop Quarto as Ctrl+C does: SIGINT to this process's group (it ignores SIGINT), Quarto
-/// and what it started (its launcher doesn't exec Deno), when this process leads the
-/// group, as in a tab or a terminal. Else, where other processes may share the group,
-/// Quarto's launcher and every process it started, killed.
+/// Stop Quarto as Ctrl+C does: SIGINT to this process's group (this process only notes
+/// it; the tab says why Corral stopped it), Quarto and what it started (its launcher
+/// doesn't exec Deno), when this process leads the group, as in a tab or a terminal.
+/// Else, where other processes may share the group, Quarto's launcher and every process
+/// it started, killed.
 fn stop_quarto(child: &mut Child, socket: &Path) {
     // SAFETY: getpgrp has no arguments and can't fail.
     let group = unsafe { getpgrp() };
@@ -1159,6 +1181,40 @@ mod tests {
         assert_eq!(args(Job::Preview, None), ["preview", "/p/report.qmd", "--no-browser", "--no-watch-inputs"]);
         assert_eq!(args(Job::Render, None), ["render", "/p/report.qmd"]);
         assert_eq!(args(Job::Render, Some("pdf")), ["render", "/p/report.qmd", "--to", "pdf"]);
+    }
+
+    /// Quarto 1.11 exits with 1 on SIGINT (its abend): a stop you asked for when Ctrl+C
+    /// reached Corral too, Quarto's error when nothing did.
+    #[test]
+    fn ctrl_c_is_a_stop_whatever_quarto_exits_with() {
+        use std::process::ExitStatus;
+        let exited = |code: i32| ExitStatus::from_raw(code << 8);
+        assert!(stopped_as_asked(exited(1), true));
+        assert!(!stopped_as_asked(exited(1), false));
+        assert!(!stopped_as_asked(exited(2), false));
+        assert!(stopped_as_asked(exited(0), false));
+        assert!(stopped_as_asked(exited(130), false));
+        assert!(stopped_as_asked(ExitStatus::from_raw(SIGINT), false));
+        assert!(!stopped_as_asked(ExitStatus::from_raw(9), false));
+    }
+
+    /// SIGINT is noted, and this process goes on.
+    #[test]
+    fn sigint_is_noted_and_this_process_goes_on() {
+        extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        let before = note_interrupts();
+        assert!(!INTERRUPTED.load(Ordering::SeqCst));
+        // SAFETY: SIGINT now runs `interrupted`, which only stores to an atomic.
+        assert_eq!(unsafe { raise(SIGINT) }, 0);
+        let noted = INTERRUPTED.load(Ordering::SeqCst);
+        // SAFETY: the disposition the test process had before, back.
+        unsafe {
+            signal(SIGINT, before);
+        }
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        assert!(noted);
     }
 
     #[test]
