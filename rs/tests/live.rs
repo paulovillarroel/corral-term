@@ -1006,7 +1006,8 @@ fn quarto_preview_is_private_with_quartos_own_server() {
         .stdin(Stdio::null()).stdout(std::fs::File::create(dir.join("tab")).unwrap()).stderr(std::fs::File::create(dir.join("tab-err")).unwrap());
     // A group of its own, as a tab's job is: Ctrl+C (SIGINT to the group) stops it at the end.
     std::os::unix::process::CommandExt::process_group(&mut preview, 0);
-    let mut preview = preview.spawn().unwrap();
+    // Stopped and its folder removed however the test ends, a failed assertion included.
+    let mut preview = Preview { child: preview.spawn().unwrap(), dir: dir.clone() };
     let state = dir.join("state/corral");
     let page_file = || std::fs::read_dir(state.join("open")).ok()
         .and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "html")));
@@ -1041,6 +1042,8 @@ fn quarto_preview_is_private_with_quartos_own_server() {
 
     // The page's WebSocket, which reloads it, gets through.
     let mut ws = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    ws.set_read_timeout(Some(DOOR_TIME)).unwrap();
+    ws.set_write_timeout(Some(DOOR_TIME)).unwrap();
     write!(ws, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
                Sec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:{port}\r\n{cookie}\r\n\r\n").unwrap();
     let mut head = [0u8; 64];
@@ -1052,13 +1055,48 @@ fn quarto_preview_is_private_with_quartos_own_server() {
     wait_for(Duration::from_secs(60), "the render after the save", || door_get(port, "/", &[&cookie]).contains(&format!("Second {marker}")));
 
     // Ctrl+C: Quarto ends, and its folder goes.
-    Command::new("kill").args(["-INT", "--", &format!("-{}", preview.id())]).status().unwrap();
-    wait_for(Duration::from_secs(30), "the preview to end", || preview.try_wait().ok().flatten().is_some());
+    preview.interrupt();
+    wait_for(Duration::from_secs(30), "the preview to end", || preview.child.try_wait().ok().flatten().is_some());
     assert!(!folders[0].exists(), "{} stayed", folders[0].display());
     let tab = std::fs::read_to_string(dir.join("tab")).unwrap();
     assert!(tab.contains(&format!("Browse at http://127.0.0.1:{port}/?token=…")) && !tab.contains(&token), "{tab}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `corral _preview` in a process group of its own, and the folder it works in: dropped,
+/// the group is stopped (Ctrl+C first, then killed), the preview collected and the folder
+/// removed, so a failed assertion leaves no Quarto running.
+struct Preview {
+    child: std::process::Child,
+    dir: PathBuf,
+}
+
+impl Preview {
+    /// Ctrl+C, as a tab's: SIGINT to the whole group.
+    fn interrupt(&self) {
+        let _ = Command::new("kill").args(["-INT", "--", &format!("-{}", self.child.id())]).status();
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.interrupt();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // Whatever of the group is left (Quarto's Deno, after an ended launcher) is killed.
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", self.child.id())])
+            .stderr(Stdio::null()).status();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// How long the tests wait on the door for an answer, so a stalled one fails the test
+/// instead of hanging it.
+const DOOR_TIME: Duration = Duration::from_secs(30);
 
 /// A stand-in for Quarto's preview server where Corral's script puts it: HTTP on the
 /// Unix socket CORRAL_PREVIEW_SOCKET names. Each request's path goes in `renders` and the
@@ -1099,11 +1137,13 @@ fn door_of(url: &str) -> (u16, String) {
 fn door_get(port: u16, path: &str, extra: &[&str]) -> String {
     use std::io::{Read, Write};
     let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the door isn't open");
+    c.set_read_timeout(Some(DOOR_TIME)).unwrap();
+    c.set_write_timeout(Some(DOOR_TIME)).unwrap();
     let host = if extra.iter().any(|h| h.starts_with("Host:")) { String::new() } else { format!("Host: 127.0.0.1:{port}\r\n") };
     let extra: String = extra.iter().map(|h| format!("{h}\r\n")).collect();
     write!(c, "GET {path} HTTP/1.1\r\n{host}{extra}Connection: close\r\n\r\n").unwrap();
     let mut all = Vec::new();
-    c.read_to_end(&mut all).unwrap();
+    c.read_to_end(&mut all).unwrap_or_else(|e| panic!("no whole answer from the door to {path} within {DOOR_TIME:?}: {e}"));
     String::from_utf8_lossy(&all).into_owned()
 }
 

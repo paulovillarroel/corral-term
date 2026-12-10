@@ -19,6 +19,21 @@ fn valid(pid: i64) -> Option<i32> {
     i32::try_from(pid).ok().filter(|&p| p > 0)
 }
 
+/// The processes `pid` started, and the ones they started, as the kernel has them now.
+pub fn descendants(pid: i32) -> Vec<i32> {
+    let parents: Vec<(i32, i32)> = pids().into_iter().filter_map(|p| Some((p, ppid(p)?))).collect();
+    let mut found = vec![pid];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        let children: Vec<i32> = parents.iter().filter(|&&(c, pp)| pp == parent && !found.contains(&c)).map(|&(c, _)| c).collect();
+        found.extend(children);
+        i += 1;
+    }
+    found.remove(0);
+    found
+}
+
 // ----------------------------------------------------------------------- Linux
 
 /// Running, and not a zombie (ended, waiting for its parent to collect it).
@@ -30,6 +45,14 @@ pub fn pid_alive(pid: i64) -> bool {
         Ok(stat) => stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()).is_some_and(|s| s != 'Z' && s != 'X'),
         Err(_) => false,
     }
+}
+
+/// The process that started `pid`, its parent, as the kernel has it now.
+#[cfg(target_os = "linux")]
+pub fn ppid(pid: i32) -> Option<i32> {
+    // "pid (name) S ppid ...": after the name, which may hold spaces.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// The folder process `pid` is in right now, as the kernel has it.
@@ -131,6 +154,15 @@ fn bsd_status(pid: i32) -> Result<u32, Option<i32>> {
         return Err(std::io::Error::last_os_error().raw_os_error());
     }
     Ok(u32::from_ne_bytes([info[4], info[5], info[6], info[7]]))
+}
+
+/// The process that started `pid`, its parent: pbi_ppid in struct proc_bsdinfo (136
+/// bytes: pbi_flags, pbi_status, pbi_xstatus, pbi_pid, then pbi_ppid).
+#[cfg(target_os = "macos")]
+pub fn ppid(pid: i32) -> Option<i32> {
+    const PROC_PIDTBSDINFO: i32 = 3;
+    let mut info = [0u8; 136];
+    pidinfo(pid, PROC_PIDTBSDINFO, &mut info).then(|| i32::from_ne_bytes([info[16], info[17], info[18], info[19]]))
 }
 
 /// The folder process `pid` is in right now, as the kernel has it: struct
@@ -256,6 +288,35 @@ mod tests {
         }
         child.wait().unwrap();
         assert!(!pid_alive(pid));
+    }
+
+    /// A process's parent, and the processes it started and theirs, as the kernel has them.
+    #[test]
+    fn a_process_and_what_it_started() {
+        assert_eq!(ppid(std::process::id() as i32), Some(std::os::unix::process::parent_id() as i32));
+        let mut shell = Command::new("sh").args(["-c", "sleep 30 & sleep 31 & wait"]).stdin(Stdio::null()).spawn().unwrap();
+        let pid = shell.id() as i32;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Each shows as sleep once it has run it (a moment after sh starts it).
+        let sleeping = |found: &[i32]| found.len() == 2 && found.iter().all(|&c| name(c).as_deref() == Some("sleep"));
+        let mut found = descendants(pid);
+        while !sleeping(&found) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            found = descendants(pid);
+        }
+        assert!(sleeping(&found), "{found:?}");
+        assert!(found.iter().all(|&c| ppid(c) == Some(pid)), "{found:?}");
+        assert!(descendants(std::process::id() as i32).contains(&pid));
+        for c in found {
+            unsafe { libc_kill(c, 9) };
+        }
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+    }
+
+    extern "C" {
+        #[link_name = "kill"]
+        fn libc_kill(pid: i32, sig: i32) -> i32;
     }
 
     /// What the kernel says about `pid`, for a failed assertion.
