@@ -344,7 +344,7 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
             Err(e) => return Err(NoAnswer::Failed(e)),
         }
     }
-    // Unanswered for a while, the user may be in another window: tell them, once.
+    // Unanswered for a few seconds, the user may be in another window: tell them, once.
     let notice_at = Instant::now() + NOTICE_AFTER;
     let mut noticed = !notices_on();
     // Set once the question is over, so a notice still on its way doesn't go out after it.
@@ -386,8 +386,10 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     Err(NoAnswer::Timeout)
 }
 
-/// How long a question waits before Corral tells you about it outside its popup.
-const NOTICE_AFTER: Duration = Duration::from_secs(10);
+/// How long a question waits before Corral tells you about it outside its popup: enough
+/// to answer one you saw open without a sound, short enough to reach you in another
+/// window while the agent waits.
+const NOTICE_AFTER: Duration = Duration::from_secs(3);
 
 /// Whether a question that waits gets a notice (`corral config approval_notice`, on by default).
 pub(crate) fn notices_on() -> bool {
