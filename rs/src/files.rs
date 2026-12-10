@@ -178,17 +178,17 @@ pub(crate) fn list_in_session(dir: &Path, started: Option<f64>, root: &Path, bud
     listed
 }
 
-/// What a walk of `root` leaves in the session's record: slow (over the budget, `late`)
-/// counts once more; in time, the folder is forgotten. A listing can be complete and late
-/// (list looks at the clock between files, and the last call can take longer): it is
-/// kept, since every file is in it, but counts as slow, so only a walk in time starts the
-/// wait over.
+/// What a walk of `root` leaves in the session's record: cut short as slow, it counts
+/// once more; in time, the folder is forgotten. A listing can be complete and late (list
+/// looks at the clock between files, and the last call can take longer, `late`): it
+/// leaves the record as it was. Forgetting would start the wait over after a walk that
+/// wasn't in time; counting it would skip the listing after the request, and the request
+/// would go unmeasured with a listing in hand from before it.
 fn note_walk(dir: &Path, started: Option<f64>, root: &Path, listed: &Result<Listing, String>, late: bool) {
     match listed {
         Err(e) if e == "slow" => remember_slow(dir, started, root),
-        Ok(_) if late => remember_slow(dir, started, root),
-        Ok(_) => forget_slow(dir, started, root),
-        Err(_) => {}
+        Ok(_) if !late => forget_slow(dir, started, root),
+        _ => {}
     }
 }
 
@@ -466,13 +466,16 @@ mod tests {
         assert!(slow_since(&session, started).is_empty());
         assert_eq!(list_in_session(&session, started, &d, Duration::ZERO), Err("slow".to_string()));
         assert_eq!(slow_since(&session, started)[0].times, 1);
-        // Complete but late (the last call past the budget): kept, and counted as slow,
-        // not as a walk in time.
+        // Complete but late (the last call past the budget): the record stays as it was,
+        // neither forgotten nor counted again, and none is started.
         let late = list(&d, BUDGET);
+        let record = std::fs::read_to_string(session.join(SLOW)).unwrap();
         note_walk(&session, started, &d, &late, true);
         assert!(late.is_ok());
-        assert_eq!(slow_since(&session, started)[0].times, 2);
+        assert_eq!(std::fs::read_to_string(session.join(SLOW)).unwrap(), record);
         note_walk(&session, started, &d, &late, false);
+        assert!(slow_since(&session, started).is_empty());
+        note_walk(&session, started, &d, &late, true);
         assert!(slow_since(&session, started).is_empty());
         // A record without a count, from before it was kept, counts as once.
         std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":[{{"path":"{}","at":{t}}}]}}"#, d.display())).unwrap();
