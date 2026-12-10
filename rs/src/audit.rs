@@ -859,6 +859,8 @@ fn others_line(entries: &[&Value]) -> String {
 /// The digest of `entries`, oldest first, under `title`.
 fn digest(title: &str, entries: &[&Value]) -> String {
     let mut out = format!("{title}\n");
+    // `corral audit --last N` counts every entry in the log, so its hint below counts them all.
+    let logged = entries.len();
     let (others, requests): (Vec<&Value>, Vec<&Value>) = entries.iter().copied().partition(|e| other_kind(e).is_some());
     let entries: &[&Value] = &requests;
     if entries.is_empty() {
@@ -982,7 +984,7 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &format!("\n{}\n", tr("Your decisions", "Tus decisiones"));
         if asked.len() > SHOWN {
             out += &trf!("  … {} earlier ones: corral audit --last {}\n", "  … {} anteriores: corral audit --last {}\n",
-                         asked.len() - SHOWN, entries.len());
+                         asked.len() - SHOWN, logged);
         }
         for e in asked.iter().skip(asked.len().saturating_sub(SHOWN)) {
             let what = match decision(e).as_str() {
@@ -1162,6 +1164,12 @@ mod tests {
         assert!(d.contains(&p("Besides: 2 requests to rerun a script from scratch (corral verify), 1 approvals of results to go out (corral approve), 1 reviews by a second agent (corral review)",
                               "Además: 2 pedidos de volver a correr un script desde cero (corral verify), 1 aprobaciones de resultados para salir (corral approve), 1 revisiones de un segundo agente (corral review)")), "{d}");
         assert!(!d.contains(&p("didn't run", "no corrieron")) && !d.contains(&p("Your decisions", "Tus decisiones")), "{d}");
+        // The hint to earlier decisions counts every entry, as `corral audit --last` does.
+        let refused = e(r#"{"decision":"refused","access":"ask","lang":"r","code":"x","time":"2026-12-09 21:00:00"}"#);
+        let mut all: Vec<&Value> = std::iter::repeat_n(&refused, 13).collect();
+        all.extend(std::iter::repeat_n(&review, 13));
+        let d = digest("t", &all);
+        assert!(d.contains("corral audit --last 26"), "{d}");
         // Without requests, they still show.
         let d = digest("t", &[&verify]);
         assert!(d.contains(&p("No agent requests.", "No hay peticiones de agentes.")) && d.contains("corral verify"), "{d}");
