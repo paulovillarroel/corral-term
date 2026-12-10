@@ -871,6 +871,11 @@ fn quarto_until_it_ends(file: &Path, folder: &Path) -> Result<std::process::Exit
     // must reach it too; this one stays to say how it ended.
     note_interrupts();
     let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
+    // A Ctrl+C while Quarto was starting may have reached only this process (spawn returns
+    // once Quarto runs, with SIGINT's default): Quarto gets it now.
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        stop_quarto(&mut child, &socket);
+    }
     // Quarto renders again only when Corral asks, after each save your rules let run.
     let ready = Arc::new(AtomicBool::new(false));
     {
