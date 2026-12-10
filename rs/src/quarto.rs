@@ -908,9 +908,15 @@ fn quarto_until_it_ends(file: &Path, folder: &Path) -> Result<std::process::Exit
                         crate::plots::open_app_window(&address);
                     }
                     Err(e) => {
+                        // A Ctrl+C while Quarto was opening its server is a stop, not the
+                        // socket's failure (read before stop_quarto, whose SIGINT this
+                        // process notes too).
+                        let asked = INTERRUPTED.load(Ordering::SeqCst);
                         // Its messages after this are of its stopping.
                         stop_quarto(&mut child, &socket);
-                        failed = Some(e);
+                        if !asked {
+                            failed = Some(e);
+                        }
                         break;
                     }
                 }
