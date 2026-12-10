@@ -145,10 +145,10 @@ pub fn to_ask(agent: &str) -> &'static str {
                        "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --permission-mode, --dangerously-skip-permissions ni una regla allow para todo comando Bash que lo anule"),
         "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, with no approval policy (-a, approval_policy) or --sandbox danger-full-access overriding it",
                       "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin una política de aprobación (-a, approval_policy) ni --sandbox danger-full-access que lo anule"),
-        "gemini" => tr("its default approval mode, with no --yolo, and no shell in --allowed-tools, tools.allowed or a policy that allows every command",
-                       "su modo de aprobación por defecto, sin --yolo, y sin la shell en --allowed-tools, tools.allowed ni una política que permita todo comando"),
-        "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json, under agent.build when a rule for the build agent allows it",
-                         "\"permission\": {\"bash\": \"ask\"} en opencode.json del proyecto, bajo agent.build cuando una regla del agente build lo permite"),
+        "gemini" => tr("its default approval mode, with no --yolo, and no shell in --allowed-tools, tools.allowed, tools.core or a policy that allows every command",
+                       "su modo de aprobación por defecto, sin --yolo, y sin la shell en --allowed-tools, tools.allowed, tools.core ni una política que permita todo comando"),
+        "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json, under agent.build when a rule for the build agent allows it, with no \"autoaccept\" in cli.json's session.permissions",
+                         "\"permission\": {\"bash\": \"ask\"} en opencode.json del proyecto, bajo agent.build cuando una regla del agente build lo permite, sin \"autoaccept\" en session.permissions de cli.json"),
         _ => tr("its permissions set to ask before each shell command", "sus permisos para que pregunte antes de cada comando de shell"),
     }
 }
@@ -1449,7 +1449,7 @@ mod tests {
     #[test]
     fn what_makes_an_agent_ask_names_what_overrides_it() {
         for (agent, parts) in [("claude", &["defaultMode", "--permission-mode", "Bash"][..]), ("codex", &["untrusted", "-a", "danger-full-access"][..]),
-                               ("gemini", &["--yolo", "--allowed-tools", "tools.allowed"][..]), ("opencode", &["\"ask\"", "agent.build"][..])] {
+                               ("gemini", &["--yolo", "--allowed-tools", "tools.allowed", "tools.core"][..]), ("opencode", &["\"ask\"", "agent.build", "autoaccept"][..])] {
             let hint = to_ask(agent);
             assert!(parts.iter().all(|part| hint.contains(part)), "{agent}: {hint}");
         }
