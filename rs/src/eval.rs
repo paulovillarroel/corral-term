@@ -367,12 +367,23 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     }
     let _over = Over(over.clone());
     let mut waiting_there = away;
+    let mut named_at = Instant::now();
     while Instant::now() < end {
-        if let Some(home) = waiting_there.as_deref().filter(|_| Instant::now() >= look_at) {
+        if let Some((home, pane, agent)) = waiting_there.clone().filter(|_| Instant::now() >= look_at) {
             look_at = Instant::now() + LOOK_EVERY;
-            if crate::herdr::workspace_focused(home) != Some(false) {
-                waiting_there = None;
-                open()?;
+            if crate::herdr::workspace_focused(&home) != Some(false) {
+                // One try: with another popup up (busy), it waits and looks again, where
+                // you are included, so it never opens over a workspace you went on to.
+                match crate::vars::open_popup(entrypoint, &[("CORRAL_REQUEST", &path.to_string_lossy())]) {
+                    Ok(()) => waiting_there = None,
+                    Err(e) if e.to_lowercase().contains("busy") => {}
+                    Err(e) => return Err(NoAnswer::Failed(e)),
+                }
+            } else if named_at.elapsed() >= NAME_AGAIN {
+                // Named again now and then: another request from the same pane that ended
+                // took the name back while this one still waits.
+                named_at = Instant::now();
+                let _ = crate::approve::name_waiting(&path, &pane, &agent);
             }
         }
         if let Ok(answer) = std::fs::read_to_string(&decision) {
@@ -406,13 +417,15 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
 
 /// How often a question from another workspace looks whether you went there.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How often it names its agent in the sidebar again while it waits there.
+const NAME_AGAIN: Duration = Duration::from_secs(2);
 
-/// The workspace the agent asking (`corral eval` from its pane) works in, when it isn't
-/// the one in view: the question waits there, with the agent named in herdr's sidebar as
-/// needing you (approve::name_waiting) for the request at `req`. None, and the popup opens
-/// at once, when it is in view, when herdr can't say, without notices, or when herdr sees
-/// no agent in the pane to name.
-fn away_workspace(req: &Path) -> Option<String> {
+/// The workspace the agent asking (`corral eval` from its pane) works in, with the pane
+/// and the agent, when it isn't the one in view: the question waits there, with the
+/// agent named in herdr's sidebar as needing you (approve::name_waiting) for the request
+/// at `req`. None, and the popup opens at once, when it is in view, when herdr can't say,
+/// without notices, or when herdr sees no agent in the pane or didn't take its name.
+fn away_workspace(req: &Path) -> Option<(String, String, String)> {
     if !notices_on() {
         return None;
     }
@@ -422,7 +435,7 @@ fn away_workspace(req: &Path) -> Option<String> {
     if crate::herdr::workspace_focused(&home) != Some(false) {
         return None;
     }
-    crate::approve::name_waiting(req, &pane, &agent).then_some(home)
+    (crate::approve::name_waiting(req, &pane, &agent) == Some(true)).then_some((home, pane, agent))
 }
 
 /// How long a question waits before Corral tells you about it outside its popup: enough
