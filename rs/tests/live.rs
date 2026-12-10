@@ -4055,15 +4055,20 @@ fn a_refusal_tells_the_agent_why() {
     // The popup itself, in a pane of its own so its screen can be read and typed into.
     let request = live.dir.join("request.json");
     let decision = live.dir.join("request.decision");
-    std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full","why":["writes or moves files"],
+    // Corral's reasons take three rows on this narrow pane: with them and the agent's line,
+    // the code must still show above the keys.
+    std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full",
+                                         "why":["writes or moves files","deletes files: unlink (out-old.csv, out-draft.csv)","reaches the network: download.file"],
                                          "purpose":"{purpose}","decision":"{}"}}"#,
                                      decision.display())).unwrap();
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, &format!("CORRAL_REQUEST={} corral _approve", request.display())]);
     // Its last row fits the pane: the words get shorter when it's narrow. The agent's
-    // words come first, as its own, then why Corral asks.
-    live.wait_screen(&pane, &["n refuse", "The agent says: Overwrites out.csv, which the weekly report reads,", "Asks because it writes or moves files"]);
+    // words come first, as its own, then why Corral asks, then the code: on a short pane
+    // the agent's words give way, so the code isn't pushed under the keys.
+    live.wait_screen(&pane, &["n refuse", "The agent says: Overwrites out.csv,", "Asks because it writes or moves files",
+                              "reaches the network: download.file", "1  write.csv(df, \"out.csv\")"]);
     // The agent's line wraps at whole words, and one cut short on a narrow pane ends with
     // " …": a row cut mid-word ("weekl" / "y report") reads worse than the words.
     let screen = live.screen(&pane);

@@ -128,6 +128,20 @@ fn words_in_rows(text: &str, w: usize, max: usize) -> Vec<String> {
     rows
 }
 
+/// The agent's words take up to four rows: a full line (what the code does, and the
+/// risky step with why it is needed) on a narrow popup.
+const PURPOSE_ROWS: usize = 4;
+/// The code rows kept on screen before the agent's words get more than one row.
+const MIN_CODE_ROWS: usize = 3;
+
+/// The rows the agent's words may take on a popup `rows` tall, with Corral's reasons
+/// and warning taking `reasons` rows: what Corral found and the code itself come first,
+/// so the agent's words take what is left, up to four rows and always one. The code
+/// starts below them all and ends three rows above the bottom, where the keys are.
+fn purpose_room(rows: usize, reasons: usize) -> usize {
+    rows.saturating_sub(6 + MIN_CODE_ROWS + reasons).clamp(1, PURPOSE_ROWS)
+}
+
 /// Who asks: the agent herdr sees in that pane, and the pane; or nobody's pane.
 fn who(pane: Option<&str>, agent: Option<&str>) -> String {
     let Some(pane) = pane else { return tr("outside herdr (no pane)", "fuera de herdr (sin panel)").into() };
@@ -314,14 +328,12 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
     // the hidden-character warning too, the code starts that many rows lower.
     const WHY_ROWS: usize = 4;
-    // The agent's words take up to four rows, above the reasons: a full line (what the
-    // code does, and the risky step with why it is needed) on a narrow popup.
-    const PURPOSE_ROWS: usize = 4;
     loop {
         let (cols, rows) = scr.size();
         let w = cols.saturating_sub(4);
         let why_rows = why.as_ref().map(|t| words_in_rows(t, w, WHY_ROWS)).unwrap_or_default();
-        let purpose_rows = purpose.as_ref().map(|t| words_in_rows(t, w, PURPOSE_ROWS)).unwrap_or_default();
+        let room = purpose_room(rows, (why_rows.len() + usize::from(hidden)).max(1));
+        let purpose_rows = purpose.as_ref().map(|t| words_in_rows(t, w, room)).unwrap_or_default();
         let extra = purpose_rows.len() + (why_rows.len() + usize::from(hidden)).max(1) - 1;
         let area = rows.saturating_sub(7 + extra).max(1);
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
@@ -520,6 +532,28 @@ mod tests {
         // A word longer than the row is cut, as nothing else fits.
         assert_eq!(words_in_rows("abcdefghijklmnop", 5, 1), ["abcd…"]);
         assert!(words_in_rows("", 20, 4).iter().all(|r| r.is_empty()));
+    }
+
+    /// The agent's words give way to Corral's reasons and the code: on a short popup they
+    /// shrink, to one row at least, so three rows of code stay on screen above the keys
+    /// whenever the popup has room for them.
+    #[test]
+    fn the_agents_words_leave_room_for_the_code() {
+        assert_eq!(purpose_room(12, 3), 1);
+        assert_eq!(purpose_room(12, 1), 2);
+        assert_eq!(purpose_room(40, 4), PURPOSE_ROWS);
+        assert_eq!(purpose_room(5, 5), 1);
+        for rows in 8..60 {
+            for reasons in 1..=5 {
+                let room = purpose_room(rows, reasons);
+                // As the popup lays it out: code from row 5 + extra to rows - 3.
+                let extra = room + reasons - 1;
+                let area = rows.saturating_sub(7 + extra);
+                if room > 1 {
+                    assert!(area >= MIN_CODE_ROWS, "{rows} rows, {reasons} reasons: {room} for the agent, {area} for the code");
+                }
+            }
+        }
     }
 
     /// What you type about a refusal: text and backspace, never a named key or a control
