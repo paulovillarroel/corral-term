@@ -403,9 +403,14 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_contained_child_writes_only_where_it_may() {
-        let Ok(expected) = available() else {
-            eprintln!("no containment here: skipped");
-            return;
+        let expected = match available() {
+            Ok(how) => how,
+            // On CI's Linux and macOS runners it must be there: a pass is then a real one.
+            Err(why) if std::env::var_os("CI").is_some() => panic!("no containment on CI: {why}"),
+            Err(_) => {
+                eprintln!("no containment here: skipped");
+                return;
+            }
         };
         let base = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-landlock-{}", std::process::id())));
         let (inside, outside) = (base.0.join("inside"), base.0.join("outside"));
