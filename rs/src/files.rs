@@ -172,13 +172,24 @@ pub(crate) fn list_in_session(dir: &Path, started: Option<f64>, root: &Path, bud
     if slow_folders(dir, started, now()).contains(&root.to_string_lossy().to_string()) {
         return Err("slow".into());
     }
+    let start = Instant::now();
     let listed = list(root, budget);
-    match &listed {
+    note_walk(dir, started, root, &listed, start.elapsed() > budget);
+    listed
+}
+
+/// What a walk of `root` leaves in the session's record: slow (over the budget, `late`)
+/// counts once more; in time, the folder is forgotten. A listing can be complete and late
+/// (list looks at the clock between files, and the last call can take longer): it is
+/// kept, since every file is in it, but counts as slow, so only a walk in time starts the
+/// wait over.
+fn note_walk(dir: &Path, started: Option<f64>, root: &Path, listed: &Result<Listing, String>, late: bool) {
+    match listed {
         Err(e) if e == "slow" => remember_slow(dir, started, root),
+        Ok(_) if late => remember_slow(dir, started, root),
         Ok(_) => forget_slow(dir, started, root),
         Err(_) => {}
     }
-    listed
 }
 
 /// Note in the session's folder `dir` that `root` was too slow to list, now.
@@ -199,7 +210,7 @@ fn remember_slow_at(dir: &Path, started: Option<f64>, root: &Path, at: f64) {
     let times = slow.iter().find(|s| s.path == path).map_or(1, |s| s.times.saturating_add(1));
     slow.retain(|s| s.path != path);
     slow.push(Slow { path, at, times });
-    write_slow(dir, started, slow);
+    let _ = write_slow(dir, started, slow);
 }
 
 /// A folder that listed in time: its next slow walk waits SLOW_FOR again. Written only
@@ -209,16 +220,20 @@ fn forget_slow(dir: &Path, started: Option<f64>, root: &Path) {
     let mut slow = slow_since(dir, started);
     if slow.iter().any(|s| s.path == path) {
         slow.retain(|s| s.path != path);
-        write_slow(dir, started, slow);
+        // Not written (the disk full, say): the whole record goes, so an old count doesn't
+        // make the next slow walk wait longer; other folders are walked again sooner.
+        if write_slow(dir, started, slow).is_err() {
+            let _ = std::fs::remove_file(dir.join(SLOW));
+        }
     }
 }
 
-fn write_slow(dir: &Path, started: Option<f64>, slow: Vec<Slow>) {
+fn write_slow(dir: &Path, started: Option<f64>, slow: Vec<Slow>) -> std::io::Result<()> {
     let started = started.map(Value::from).unwrap_or(Value::Null);
     let folders = slow.into_iter()
         .map(|s| obj(vec![("path", s.path.into()), ("at", s.at.into()), ("times", f64::from(s.times).into())])).collect();
     let body = obj(vec![("started", started), ("folders", Value::Arr(folders))]).to_json();
-    let _ = crate::env::write_private(&dir.join(SLOW), body.as_bytes());
+    crate::env::write_private(&dir.join(SLOW), body.as_bytes())
 }
 
 /// How long a folder found slow `times` times in a row isn't walked, in seconds.
@@ -451,6 +466,14 @@ mod tests {
         assert!(slow_since(&session, started).is_empty());
         assert_eq!(list_in_session(&session, started, &d, Duration::ZERO), Err("slow".to_string()));
         assert_eq!(slow_since(&session, started)[0].times, 1);
+        // Complete but late (the last call past the budget): kept, and counted as slow,
+        // not as a walk in time.
+        let late = list(&d, BUDGET);
+        note_walk(&session, started, &d, &late, true);
+        assert!(late.is_ok());
+        assert_eq!(slow_since(&session, started)[0].times, 2);
+        note_walk(&session, started, &d, &late, false);
+        assert!(slow_since(&session, started).is_empty());
         // A record without a count, from before it was kept, counts as once.
         std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":[{{"path":"{}","at":{t}}}]}}"#, d.display())).unwrap();
         assert_eq!(slow_since(&session, started)[0].times, 1);
