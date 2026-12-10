@@ -796,6 +796,97 @@ fn command(lang: &str, script: &Path, result: &Path, copy: &Path, root: &Path) -
     Ok((c, profile))
 }
 
+/// The versions installed now of what a receipt's `loaded` lists (`name version`, R's or
+/// Python's own first), from an R or Python started as a verification starts one in
+/// `root`: R with the project's .Rprofile (renv's library) and never ~/.Rprofile; Python
+/// with uv and the console's packages. A name that isn't installed now has an empty
+/// version. Err when it couldn't ask: no R or uv, or no answer in 30 seconds.
+pub(crate) fn versions_now(lang: &str, root: &Path, then: &[(String, String)]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    const MARK: &str = "corral-version\t";
+    let mut c = if lang == "r" {
+        let rscript = crate::versions::rscript().or_else(|| env::which("Rscript"))
+            .ok_or(tr("R isn't installed (corral versions r)", "R no está instalado (corral versions r)"))?;
+        let mut c = Command::new(rscript);
+        // The project's profile only: R reads none when the file isn't there.
+        c.env("R_PROFILE_USER", root.join(".Rprofile")).arg("-e").arg(
+            "v <- function(p) tryCatch(as.character(utils::packageVersion(p)), error = function(e) ''); \
+             cat(sprintf('corral-version\\tR\\t%s.%s\\n', R.version$major, R.version$minor)); \
+             for (p in commandArgs(trailingOnly = TRUE)) cat(sprintf('corral-version\\t%s\\t%s\\n', p, v(p)))").arg("--args");
+        c
+    } else {
+        let uv = env::which("uv").ok_or(tr("uv isn't installed: https://docs.astral.sh/uv/", "uv no está instalado: https://docs.astral.sh/uv/"))?;
+        // net: python-console: uv fetches the Python and packages its cache lacks, as the console does
+        let mut c = Command::new(uv);
+        c.args(["run", "--quiet"]).args(crate::versions::uv_python_args(root));
+        for p in crate::console::PYTHON_PACKAGES {
+            c.args(["--with", p]);
+        }
+        if crate::profile::local_only(Some(root)) {
+            c.env("UV_OFFLINE", "1");
+        }
+        // The distribution's version, without importing it; a module imported only when
+        // that differs from the receipt's, which took its __version__.
+        c.args(["python", "-I", "-c",
+            "import sys, platform, importlib, importlib.metadata as md\n\
+             print('corral-version\\tPython\\t' + platform.python_version())\n\
+             dists = md.packages_distributions()\n\
+             for arg in sys.argv[1:]:\n\
+             \x20   name, _, then = arg.partition('=')\n\
+             \x20   now = ''\n\
+             \x20   for d in dists.get(name, []):\n\
+             \x20       try:\n\
+             \x20           now = md.version(d)\n\
+             \x20           break\n\
+             \x20       except Exception:\n\
+             \x20           pass\n\
+             \x20   if now != then:\n\
+             \x20       try:\n\
+             \x20           now = str(getattr(importlib.import_module(name), '__version__', '') or now)\n\
+             \x20       except Exception:\n\
+             \x20           pass\n\
+             \x20   print('corral-version\\t%s\\t%s' % (name, now))\n"]);
+        c
+    };
+    for (name, version) in then.iter().filter(|(n, _)| n != "R" && n != "Python") {
+        c.arg(if lang == "r" { name.clone() } else { format!("{name}={version}") });
+    }
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy();
+        if k.starts_with("CORRAL_") || k.starts_with("HERDR_") || k == "R_PROFILE" {
+            c.env_remove(k.as_ref());
+        }
+    }
+    let mut child = c.current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(o) = stdout.as_mut() {
+            let _ = o.read_to_string(&mut text);
+        }
+        text
+    });
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(tr("no answer in 30 seconds", "sin respuesta en 30 segundos").into());
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    let found: std::collections::BTreeMap<String, String> = text.lines().filter_map(|l| l.strip_prefix(MARK))
+        .filter_map(|l| l.split_once('\t')).map(|(n, v)| (n.to_string(), v.trim().to_string())).collect();
+    if found.is_empty() {
+        return Err(if lang == "r" { tr("R didn't answer", "R no respondió") } else { tr("Python didn't answer", "Python no respondió") }.into());
+    }
+    Ok(found)
+}
+
 /// Waits for the run, up to `limit`: its exit status (None when stopped), and whether it
 /// was stopped at the limit. With `live`, the log shows as it grows. At the limit the
 /// interpreter (its process id in `pid`) and what started it are stopped.
