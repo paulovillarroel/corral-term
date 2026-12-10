@@ -256,6 +256,13 @@ impl Live {
         std::fs::write(self.dir.join("config/corral/config.json"), json).unwrap();
     }
 
+    /// The settings in `json`, with a review's test's fake reviewer (reviewer.sh in the
+    /// test's folder) as the reviewer: corral config review_agent, as you would set it.
+    fn config_reviewed(&self, json: &str) {
+        let fake = self.dir.join("reviewer.sh");
+        self.config(&json.replacen('{', &format!("{{\"review_agent\":\"sh {}\",", fake.display()), 1));
+    }
+
     /// The live session's checkpoint folder, and its index once written.
     fn checkpoint(&self, lang: &str) -> (PathBuf, String) {
         let sessions = self.dir.join("state/corral/sessions");
@@ -4574,7 +4581,7 @@ fn a_review_runs_the_reviewer_s_checks_and_keeps_what_it_was_given() {
             "stopifnot('someone left' = nrow(adults) > 0)\n",
             "write.csv(adults, 'results/adults.csv', row.names = FALSE)\n")).unwrap();
     });
-    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
     // The reviewer: keeps each brief it is given, and answers wrong once its checks ran.
     let briefs = live.dir.join("briefs");
     std::fs::create_dir_all(&briefs).unwrap();
@@ -4589,7 +4596,7 @@ JSON
 "#, b = briefs.display())).unwrap();
     let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     let review = || live.command("corral").args(["review", "analysis.R"]).env("HERDR_PLUGIN_ID", "test")
-        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).output().unwrap();
+        .output().unwrap();
     let brief = |n: usize| std::fs::read_to_string(briefs.join(format!("brief-{n}.txt"))).unwrap_or_default();
 
     // Not verified: nothing to review. An agent can't start one.
@@ -4624,7 +4631,7 @@ JSON
     assert!(audit.contains("\"lang\":\"review\"") && audit.contains("\"outcome\":\"concerns\""), "{audit}");
 
     // With output kept from agents, the reviewer hears that a check failed, not R's message.
-    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
     let out = review();
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     let second = brief(4);
@@ -4650,7 +4657,7 @@ fn a_review_comes_before_an_agent_s_request_to_approve() {
             "write.csv(adults, 'results/adults.csv', row.names = FALSE)\n")).unwrap();
     });
     live.link_plugin();
-    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
     let fake = live.dir.join("reviewer.sh");
     std::fs::write(&fake, r#"cat > /dev/null
 cat <<'JSON'
@@ -4667,7 +4674,7 @@ JSON
         let corral = corral_under_test();
         let asking = std::thread::spawn({
             let mut cmd = live.command(corral.to_str().unwrap());
-            cmd.args(["approve", "analysis.R"]).env("CORRAL_REVIEWER", format!("sh {}", fake.display())).stdin(Stdio::null());
+            cmd.args(["approve", "analysis.R"]).stdin(Stdio::null());
             move || cmd.output().unwrap()
         });
         // The review runs the script again from scratch before the popup opens.
@@ -4708,7 +4715,7 @@ JSON
     // With output kept from agents now, the review made under full output isn't reused (its
     // text could carry what a check said): a new one is made under the rules of now. The
     // agent hears that the check failed, not R's message; the user still sees it.
-    live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
     let (out, request) = approve_as_agent("run");
     assert!(out.status.success(), "{}", said(&out));
     assert!(request.contains("is not TRUE"), "{request}");
@@ -4723,15 +4730,15 @@ JSON
 
     // In the palette, at the end of a verification: r and Enter has a second agent review
     // it, then a and Enter approves it, naming that review.
-    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
     let proj = live.dir.join("proj");
     let mut popup = live.command(corral_under_test().to_str().unwrap()).arg("_verify")
         .env("CORRAL_VERIFY_FILE", proj.join("analysis.R")).env("CORRAL_VERIFY_ROOT", &proj).env("CORRAL_VERIFY_TIMEOUT", "120")
-        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).env("HERDR_PLUGIN_ID", "test")
+        .env("HERDR_PLUGIN_ID", "test")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut popup.stdin.take().unwrap(), b"r\na\n\n").unwrap();
     let text = said(&popup.wait_with_output().unwrap());
-    assert!(text.contains("or r and Enter for a second agent to review it first") && text.contains("analysis.R: reviewed by a second agent: 1 problem(s)."), "{text}");
+    assert!(text.contains("or r and Enter for a second agent to review it first") && text.contains("analysis.R: reviewed by a second agent (your command): 1 problem(s)."), "{text}");
     assert!(text.contains("Type a and Enter to approve it to go out; Enter alone") && text.contains("Approved: it holds"), "{text}");
     let out = live.corral(&["approve", "--status"]);
     assert!(said(&out).contains("approved") && said(&out).contains("by you; it still holds") && said(&out).contains("a second agent reviewed it first: 1 problem(s)"), "{}", said(&out));
@@ -4739,7 +4746,7 @@ JSON
     // A sensitive project makes no connections: the popup says it wasn't reviewed.
     assert_eq!(live.corral(&["verify", "analysis.R"]).status.code(), Some(0));
     let proj = std::fs::canonicalize(live.dir.join("proj")).unwrap();
-    live.config(&format!(r#"{{"agents":"balanced","agent_output":"full","update_check":"off","projects":{{"{}":"sensitive"}}}}"#, proj.display()));
+    live.config_reviewed(&format!(r#"{{"agents":"balanced","agent_output":"full","update_check":"off","projects":{{"{}":"sensitive"}}}}"#, proj.display()));
     let (out, request) = approve_as_agent("refuse");
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert!(request.contains("Not reviewed by a second agent: the project is sensitive"), "{request}");
@@ -4747,7 +4754,7 @@ JSON
     let before = reviews();
     let popup = live.command(corral_under_test().to_str().unwrap()).arg("_review")
         .env("CORRAL_REVIEW_FILE", proj.join("analysis.R")).env("CORRAL_REVIEW_ROOT", &proj)
-        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).env("HERDR_PLUGIN_ID", "test")
+        .env("HERDR_PLUGIN_ID", "test")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let text = said(&popup.wait_with_output().unwrap());
     assert!(text.contains("this project is sensitive") && reviews() == before, "{text}");
@@ -4767,7 +4774,7 @@ fn a_review_of_a_python_script_runs_its_checks_too() {
             "assert adults, 'someone left'\n",
             "summary = {'n': len(adults)}\n")).unwrap();
     });
-    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
     let briefs = live.dir.join("briefs");
     std::fs::create_dir_all(&briefs).unwrap();
     let fake = live.dir.join("reviewer.sh");
@@ -4781,7 +4788,7 @@ JSON
     let out = live.command("corral").args(["verify", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
     let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test")
-        .env("CORRAL_REVIEWER", format!("sh {}", fake.display())).output().unwrap();
+        .output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(out.status.code(), Some(1), "{text}");
     let first = std::fs::read_to_string(briefs.join("brief-1.txt")).unwrap();
@@ -4789,6 +4796,65 @@ JSON
     // Each check in a copy of the namespace: the one that appends changes nothing for the next.
     let second = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
     assert!(second.contains("- 01: failed: AssertionError: the youngest adult is 18") && second.contains("- 02: held") && second.contains("- 03: held"), "{second}");
+
+    // Antigravity (agy) as the reviewer: an agent of Corral's in the review's folder, with no
+    // tool but answering, Gemini 4 Neon High unless review_model names another, the brief
+    // as a user's message, every tool denied, and the conversation deleted from agy's
+    // history once it answered. A fake agy keeps what it was given.
+    let calls = live.dir.join("agy-calls");
+    std::fs::create_dir_all(&calls).unwrap();
+    let agy = live.dir.join("bin/agy");
+    std::fs::write(&agy, format!(r#"#!/bin/sh
+n=$(ls {c} | wc -l); d={c}/call-$((n + 1)); mkdir -p "$d"
+printf '%s\n' "$@" > "$d/args"
+if [ "$1" = conversations ]; then exit 0; fi
+cat > "$d/input"; cp .agents/agents/corral-reviewer.md "$d/agent.md"
+cat <<'JSON'
+{{"event":"init","conversation_id":"0a1b2c3d-0000-4000-8000-000000000001","init":{{"model":"gemini-4-neon-high","agent":"corral-reviewer","tools":["finish"]}}}}
+{{"event":"result","result":{{"conversation_id":"0a1b2c3d-0000-4000-8000-000000000001","status":"SUCCESS","structured_output":{{"decisions":[{{"decision":"a > 18","lines":"2","verdict":"doubtful","why":"18 left out"}}],"summary":"s"}},"usage":{{"total_tokens":1234}}}}}}
+JSON
+"#, c = calls.display())).unwrap();
+    std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","review_agent":"agy"}"#);
+    let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("(Antigravity (agy), gemini-4-neon-high; a few minutes)"), "{text}");
+    assert!(text.contains("analysis.py: reviewed by a second agent (agy, gemini-4-neon-high): 1 doubt(s).") && text.contains("used 1,234 tokens"), "{text}");
+    let call = |n: usize, f: &str| std::fs::read_to_string(calls.join(format!("call-{n}/{f}"))).unwrap_or_default();
+    let args = call(1, "args");
+    assert!(args.starts_with("--agent\ncorral-reviewer\n--model\ngemini-4-neon-high\n") && args.contains("--settings\n{\"permissions\":{\"deny\":[\"command(*)\"")
+            && args.contains("--disable-slash-commands\n") && args.ends_with("-p\n\n"), "{args}");
+    assert!(call(1, "input").starts_with("{\"event\":\"user\",\"message\":{\"content\":") && call(1, "input").contains("adults = [a for a in ages if a > 18]"), "{}", call(1, "input"));
+    let agent = call(1, "agent.md");
+    assert!(agent.contains("excludeDefaultComponents: true\ntools: [finish]\n") && agent.contains("You review the decisions in a data analysis script"), "{agent}");
+    assert_eq!(call(2, "args"), "conversations\nclean\n-y\n0a1b2c3d-0000-4000-8000-000000000001\n");
+    // The model you chose, and the audit line names both.
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","review_agent":"agy","review_model":"gemini-4-neon-low"}"#);
+    let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
+    assert!(call(3, "args").starts_with("--agent\ncorral-reviewer\n--model\ngemini-4-neon-low\n"), "{}\n{}", call(3, "args"), String::from_utf8_lossy(&out.stdout));
+    let audit = live.run("corral", &["audit", "--json", "--last", "5"]);
+    assert!(audit.contains("\"reviewer\":\"agy\"") && audit.contains("\"tokens\":1234"), "{audit}");
+
+    // An agent changes the reviewer only with the user's yes, and another reviewer drops
+    // the model chosen for the one before.
+    live.link_plugin();
+    let saved = || std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap().replace([' ', '\n'], "");
+    let mut seen = Vec::new();
+    let mut agent_sets = |value: &str, word: &str| std::thread::scope(|s| {
+        let setting = s.spawn(|| live.command("corral").args(["config", "review_agent", value]).stdin(Stdio::null()).output().unwrap());
+        let found = live.wait_popup(&seen);
+        let request = std::fs::read_to_string(&found).unwrap();
+        std::fs::write(field(&request, "decision").expect("no decision file"), word).unwrap();
+        seen.push(found);
+        (setting.join().unwrap(), request)
+    });
+    let (out, request) = agent_sets("echo '{}'", "refuse");
+    assert!(!out.status.success() && request.contains("review_agent") && request.contains("CORRAL_REVIEW_SCHEMA"), "{request}");
+    assert!(saved().contains("\"review_agent\":\"agy\"") && !saved().contains("echo"), "{}", saved());
+    let (out, _) = agent_sets("claude", "allow");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(saved().contains("\"review_agent\":\"claude\"") && !saved().contains("review_model"), "{}", saved());
 }
 
 #[test]

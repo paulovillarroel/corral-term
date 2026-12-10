@@ -19,7 +19,9 @@ fn sources() -> Vec<(PathBuf, &'static [&'static str])> {
                             // The same programs run through a variable that holds their path.
                             "Command::new(uv", "Command::new(&uv", "Command::new(curl", "Command::new(&curl", "Command::new(gh", "Command::new(&gh",
                             // Claude Code, which sends what it is given to its model.
-                            "Command::new(claude"];
+                            "Command::new(claude",
+                            // Antigravity (agy), which sends what it is given to Google's model.
+                            "Command::new(agy", "Command::new(&agy"];
     const SHELL: &[&str] = &["curl -f", "wget ", "gh attestation", "gh auth status"];
     const R: &[&str] = &["download.file(", "install.packages(", "pak::", "url(\"http", "socketConnection(", "curl::", "httr"];
     const PYTHON: &[&str] = &["urllib.request", "urlopen(", "requests.", "http.client", "socket.socket(", "create_connection(", "pip install"];
