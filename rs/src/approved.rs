@@ -427,6 +427,10 @@ pub(crate) struct Status {
     changed: Vec<(String, &'static str)>,
     /// A verification after the approval that didn't pass: its time and result.
     later: Option<(String, String)>,
+    /// The R or Python and packages its verification ran with, against what is installed
+    /// now: those that changed (name, then, now; now empty when it isn't installed), or
+    /// why they couldn't be compared. None when the receipt lists none.
+    packages: Option<Result<Vec<(String, String, String)>, String>>,
 }
 
 impl Status {
@@ -450,8 +454,39 @@ impl Status {
         if let Some((time, status)) = &self.later {
             v.set("later_verification", obj(vec![("time", time.as_str().into()), ("status", status.as_str().into())]));
         }
+        match &self.packages {
+            Some(Ok(changed)) => v.set("packages_changed", Value::Arr(changed.iter().map(|(n, then, now)| obj(vec![
+                ("name", n.as_str().into()), ("then", then.as_str().into()),
+                ("now", if now.is_empty() { Value::Null } else { now.as_str().into() }),
+            ])).collect())),
+            Some(Err(why)) => v.set("packages_unchecked", why.as_str().into()),
+            None => {}
+        }
         v
     }
+}
+
+/// What a receipt's `loaded` lists, as (name, version): R's or Python's own first.
+fn loaded(receipt: &Value) -> Vec<(String, String)> {
+    receipt.get("loaded").arr().iter().filter_map(|l| l.str()?.split_once(' ')).map(|(n, v)| (n.to_string(), v.to_string())).collect()
+}
+
+/// The R or Python and packages an approval's verification ran with that are another
+/// version now, or no longer installed (crate::verify::versions_now). They don't void
+/// the approval: the results it holds are the same files. A rerun would use these.
+fn packages_since(approval: &Value, root: &Path) -> Option<Result<Vec<(String, String, String)>, String>> {
+    let receipt = env::read_json(Path::new(approval.get("receipt_file").str()?));
+    let then = loaded(&receipt);
+    let lang = approval.get("lang").str().filter(|l| matches!(*l, "r" | "python"))?;
+    if then.is_empty() || !root.is_dir() {
+        return None;
+    }
+    Some(crate::verify::versions_now(lang, root, &then).map(|now| {
+        then.iter().filter_map(|(n, v)| {
+            let found = now.get(n).cloned().unwrap_or_default();
+            (&found != v).then(|| (n.clone(), v.clone(), found))
+        }).collect()
+    }))
 }
 
 /// Each script's latest approval in a project (one script's, when given), with whether it
@@ -546,7 +581,27 @@ fn check(approval: Value) -> Status {
         .filter(|r| r.get("id").str().is_some_and(|id| id > since) && r.get("status").str() != Some("verified"))
         .min_by(|a, b| a.get("id").str().cmp(&b.get("id").str()))
         .map(|r| (r.get("time").str().unwrap_or("").to_string(), r.get("status").str().unwrap_or("").to_string()));
-    Status { approval, changed, later }
+    let packages = packages_since(&approval, &root);
+    Status { approval, changed, later, packages }
+}
+
+/// The packages line of a status, or nothing when they are as they were.
+fn packages_words(s: &Status, name: &str) -> String {
+    match &s.packages {
+        Some(Ok(changed)) if !changed.is_empty() => {
+            let list: Vec<String> = changed.iter().take(10).map(|(n, then, now)| if now.is_empty() {
+                trf!("{n} {then} → not installed", "{n} {then} → no instalado")
+            } else {
+                format!("{n} {then} → {now}")
+            }).collect();
+            let more = if changed.len() > 10 { trf!(" and {} more", " y {} más", changed.len() - 10) } else { String::new() };
+            trf!("  ! the versions it was verified with changed since: {}{more}. The approved results are the same files, but a rerun now uses these: corral verify {name} says whether it still gives them.\n",
+                 "  ! cambiaron las versiones con que se verificó: {}{more}. Los resultados aprobados son los mismos archivos, pero una nueva corrida usa estas: corral verify {name} dice si todavía los da.\n",
+                 list.join(", "))
+        }
+        Some(Err(why)) => trf!("  couldn't compare the packages it was verified with: {why}\n", "  no se pudieron comparar los paquetes con que se verificó: {why}\n"),
+        _ => String::new(),
+    }
 }
 
 /// The review an approval was made with, in one line, or nothing.
@@ -579,6 +634,7 @@ fn status_text(all: &[Status], place: &str) -> String {
             out += &trf!("{name}: approved {time} {who}; it still holds: the project's {files} file(s), the script among them, are as they were.\n",
                          "{name}: aprobado el {time} {who}; sigue valiendo: los {files} archivo(s) del proyecto, el script entre ellos, están como estaban.\n");
             out += &reviewed(a);
+            out += &packages_words(s, name);
         } else {
             out += &trf!("{name}: approved {time} {who}, but it no longer holds:\n", "{name}: aprobado el {time} {who}, pero ya no vale:\n");
             out += &reviewed(a);
@@ -596,6 +652,7 @@ fn status_text(all: &[Status], place: &str) -> String {
             if let Some((t, st)) = &s.later {
                 out += &trf!("  verified again at {t}, after the approval: {st}\n", "  verificado de nuevo el {t}, después de la aprobación: {st}\n");
             }
+            out += &packages_words(s, name);
             out += &trf!("  Verify it again (corral verify {name}) and approve it.\n", "  Vuelve a verificarlo (corral verify {name}) y apruébalo.\n");
         }
     }
@@ -605,6 +662,31 @@ fn status_text(all: &[Status], place: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What it was verified with, against what is installed now: said with a !, and
+    /// the approval still holds; nothing when all is as it was, and why when it couldn't ask.
+    #[test]
+    fn changed_packages_are_said_and_the_approval_holds() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let receipt = crate::json::parse(r#"{"loaded":["R 4.6.1","dplyr 1.2.1","odd"]}"#).unwrap();
+        assert_eq!(loaded(&receipt), vec![("R".to_string(), "4.6.1".to_string()), ("dplyr".to_string(), "1.2.1".to_string())]);
+        let status = |packages| Status { approval: crate::json::parse(r#"{"script":"a.R","time":"t"}"#).unwrap(), changed: Vec::new(), later: None, packages };
+        let s = status(Some(Ok(vec![("dplyr".into(), "1.2.1".into(), "1.2.2".into()), ("arrow".into(), "25.0.1".into(), String::new())])));
+        assert!(s.holds());
+        let words = packages_words(&s, "a.R");
+        assert!(words.starts_with("  !") && words.contains("dplyr 1.2.1 → 1.2.2") && words.contains(&p("arrow 25.0.1 → not installed", "arrow 25.0.1 → no instalado"))
+                && words.contains("corral verify a.R"), "{words}");
+        let json = s.json();
+        assert_eq!(json.get("packages_changed").arr().len(), 2);
+        assert_eq!(json.get("packages_changed").arr()[1].get("now"), &Value::Null);
+        assert_eq!(packages_words(&status(Some(Ok(Vec::new()))), "a.R"), "");
+        assert_eq!(status(Some(Ok(Vec::new()))).json().get("packages_changed").arr().len(), 0, "compared, and nothing changed");
+        assert_eq!(packages_words(&status(None), "a.R"), "");
+        assert!(status(None).json().get("packages_changed").is_null(), "nothing to compare");
+        let unchecked = status(Some(Err("R didn't answer".into())));
+        assert!(packages_words(&unchecked, "a.R").contains("R didn't answer"));
+        assert_eq!(unchecked.json().get("packages_unchecked").str(), Some("R didn't answer"));
+    }
 
     /// Files that change without being part of the analysis aren't held.
     #[test]

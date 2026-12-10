@@ -5002,6 +5002,22 @@ fn an_approval_holds_the_files_it_was_given() {
     assert!(out.status.success() && said(&out).contains("analysis.R: approved to go out"), "{}", said(&out));
     let out = live.corral(&["approve", "--status"]);
     assert!(out.status.success() && said(&out).contains("analysis.R: approved") && said(&out).contains("by you, at an agent's request; it still holds"), "{}", said(&out));
+    assert!(!said(&out).contains("versions it was verified with"), "{}", said(&out));
+    let json = said(&live.corral(&["approve", "--status", "--json"]));
+    assert!(json.contains("\"packages_changed\": []"), "compared with the R installed now: {json}");
+    // Verified with another R than the one installed now: it still holds, and says so.
+    let receipt = std::fs::read_dir(live.dir.join("state/corral/verify")).unwrap().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json") && !p.file_name().unwrap().to_string_lossy().starts_with("approved-"))
+        .max().unwrap();
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    let at = text.find("\"R 4.").expect("the receipt names its R");
+    let end = at + 1 + text[at + 1..].find('"').unwrap();
+    std::fs::write(&receipt, format!("{}\"R 4.0.0{}", &text[..at], &text[end..])).unwrap();
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.success() && said(&out).contains("it still holds")
+            && said(&out).contains("! the versions it was verified with changed since: R 4.0.0 → 4.")
+            && said(&out).contains("corral verify analysis.R says whether it still gives them"), "{}", said(&out));
+    std::fs::write(&receipt, text).unwrap();
     // Touched with the same content, or R's history written: it still holds.
     std::fs::write(proj.join("data/raw.csv"), "id\n1\n2\n3\n").unwrap();
     std::fs::write(proj.join(".Rhistory"), "q()\n").unwrap();
