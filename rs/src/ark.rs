@@ -199,7 +199,13 @@ fn no_private_sockets() -> String {
 /// under a parent nobody else can swap it out of: that parent and every folder above it
 /// belong to us or to root, and others can't write to them unless they are sticky (as
 /// /tmp is). Candidates: $XDG_RUNTIME_DIR, $TMPDIR, /tmp.
-pub(crate) fn short_socket_dir() -> Option<PathBuf> {
+fn short_socket_dir() -> Option<PathBuf> {
+    short_private_dir(|dir| dir.as_os_str().len() + "/kernel:5".len() <= SOCKET_PATH_MAX)
+}
+
+/// short_socket_dir's folder, under the first candidate where its path `fits` what will
+/// go in it (Quarto's preview needs a longer name, and a path its launcher won't split).
+pub(crate) fn short_private_dir(fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let me = crate::os::euid();
     let parents = [std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), Some(std::env::temp_dir()), Some(PathBuf::from("/tmp"))];
@@ -214,7 +220,7 @@ pub(crate) fn short_socket_dir() -> Option<PathBuf> {
             return None;
         }
         let dir = parent.join(format!("corral-{}", env::random_hex(4)));
-        if dir.as_os_str().len() + "/kernel:5".len() > SOCKET_PATH_MAX {
+        if !fits(&dir) {
             return None;
         }
         std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
@@ -1578,6 +1584,18 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The short folder is made only where its path fits what goes in it: one that fits
+    /// nowhere makes none.
+    #[test]
+    fn a_short_folder_fits_what_goes_in_it() {
+        assert!(short_private_dir(|_| false).is_none());
+        let dir = short_private_dir(|d| d.as_os_str().len() < 90).expect("no short folder");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("corral-"));
+        std::fs::remove_dir(&dir).unwrap();
+    }
     use super::*;
 
     /// A socket file nobody listens on, as an Ark that ended leaves. Dropping the listener

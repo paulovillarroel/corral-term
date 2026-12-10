@@ -326,28 +326,26 @@ fn private_folder() -> Result<PathBuf, String> {
     if fits(&dir) && std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok() {
         return Ok(dir);
     }
-    match crate::ark::short_socket_dir() {
-        Some(dir) if fits(&dir) => Ok(dir),
-        other => {
-            if let Some(dir) = other {
-                let _ = std::fs::remove_dir(dir);
-            }
-            Err(tr("couldn't make a private folder for Quarto's preview (Corral's folder has too long a path, and neither the runtime folder nor /tmp would take one); Corral doesn't leave the preview on a port other users could reach",
-                   "no pude crear una carpeta privada para la vista previa de Quarto (la carpeta de Corral tiene una ruta demasiado larga, y ni la carpeta de ejecución ni /tmp aceptaron una); Corral no deja la vista previa en un puerto al que otros usuarios podrían llegar").into())
-        }
-    }
+    crate::ark::short_private_dir(fits).ok_or_else(|| {
+        tr("couldn't make a private folder for Quarto's preview (Corral's folder has too long a path, and neither the runtime folder nor /tmp would take one); Corral doesn't leave the preview on a port other users could reach",
+           "no pude crear una carpeta privada para la vista previa de Quarto (la carpeta de Corral tiene una ruta demasiado larga, y ni la carpeta de ejecución ni /tmp aceptaron una); Corral no deja la vista previa en un puerto al que otros usuarios podrían llegar").into()
+    })
 }
 
 /// Remove the private folders, in Corral's, of previews that ended without removing
-/// theirs (their tab closed while Quarto ran) more than a day ago: nothing answers on
-/// their socket.
+/// theirs (their tab closed while Quarto ran) more than a day ago: their socket is gone,
+/// or nothing listens on it. Any other answer (too many open files, no permission) leaves
+/// the folder: its preview may still run.
 fn sweep_folders(state: &Path) {
+    use std::io::ErrorKind;
     let Ok(entries) = std::fs::read_dir(state) else { return };
     for dir in entries.flatten().map(|e| e.path()) {
         let ours = dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("quarto-")) && dir.is_dir();
         let old = std::fs::metadata(&dir).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > Duration::from_secs(86400));
-        if ours && old && std::os::unix::net::UnixStream::connect(dir.join(SOCKET)).is_err() {
+        let ended = || matches!(std::os::unix::net::UnixStream::connect(dir.join(SOCKET)),
+                                Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound));
+        if ours && old && ended() {
             remove_dir_of(&dir);
         }
     }
@@ -911,14 +909,27 @@ fn open_door(url: &str, socket: &Path, child: &mut Child) -> Result<String, Stri
 
 /// Stop Quarto as Ctrl+C does: SIGINT to this process's group (it ignores SIGINT), Quarto
 /// and what it started (its launcher doesn't exec Deno), when this process leads the
-/// group, as in a tab or a terminal; else Quarto's launcher alone.
+/// group, as in a tab or a terminal. Else, where other processes may share the group,
+/// Quarto's launcher and every process under it, killed.
 fn stop_quarto(child: &mut Child) {
     // SAFETY: getpgrp has no arguments and can't fail.
     let group = unsafe { getpgrp() };
     if group == std::process::id() as i32 {
         env::kill_group(group, SIGINT);
     } else {
-        let _ = child.kill();
+        end_tree(child);
+    }
+}
+
+/// Kill `child` and every process under it: the launcher, Deno, and uv's when uv runs
+/// Quarto. Found first, while they are still the launcher's: once it ends they pass to
+/// another parent.
+fn end_tree(child: &mut Child) {
+    const SIGKILL: i32 = 9;
+    let under = crate::os::descendants(child.id() as i32);
+    let _ = child.kill();
+    for pid in under {
+        env::kill(pid, SIGKILL);
     }
 }
 
@@ -1296,5 +1307,53 @@ mod tests {
         remove_folder(&entry(Path::new("quarto-relative")));
         remove_folder(&Value::Null);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Folders of previews that ended a day ago or more go; one whose Quarto still
+    /// listens stays, and so do a younger one and a folder that isn't a preview's.
+    #[test]
+    fn the_sweep_takes_only_ended_previews_folders() {
+        let base = std::env::temp_dir().join(format!("corral-sweep-{}", env::random_hex(4)));
+        let day_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 86400);
+        let make = |name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(SCRIPT), "x").unwrap();
+            dir
+        };
+        let age = |dir: &Path| std::fs::File::open(dir).unwrap().set_modified(day_ago).unwrap();
+        let ended = make("quarto-0001");
+        let running = make("quarto-0002");
+        let _listening = std::os::unix::net::UnixListener::bind(running.join(SOCKET)).unwrap();
+        let young = make("quarto-0003");
+        let other = make("project");
+        for dir in [&ended, &running, &other] {
+            age(dir);
+        }
+        sweep_folders(&base);
+        assert!(!ended.exists());
+        assert!(running.join(SOCKET).exists() && young.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Stopping a Quarto that didn't come to the socket, outside a group of Corral's own,
+    /// ends what its launcher started too: Deno would keep its port.
+    #[test]
+    fn a_stopped_quarto_takes_what_it_started_along() {
+        let mut launcher = Command::new("sh").args(["-c", "sleep 300 & wait"]).stdin(Stdio::null()).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut under = crate::os::descendants(launcher.id() as i32);
+        while under.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            under = crate::os::descendants(launcher.id() as i32);
+        }
+        assert_eq!(under.len(), 1, "{under:?}");
+        end_tree(&mut launcher);
+        launcher.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while crate::os::pid_alive(under[0] as i64) {
+            assert!(Instant::now() < until, "Quarto's server outlived its launcher");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

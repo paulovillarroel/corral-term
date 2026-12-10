@@ -16,8 +16,9 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What Quarto's Deno runs before Quarto (`--preload`, Deno 2.4 and later: Quarto 1.9
 /// and later): the first server Quarto opens on a port, its preview's, opens on the Unix
@@ -38,12 +39,24 @@ Deno.serve = function (options, handler) {
 };
 "#;
 
-/// The door: its port on 127.0.0.1, its token, and Quarto's socket behind it.
+/// The door: its port on 127.0.0.1, its token, Quarto's socket behind it, and how many
+/// connections it is answering.
 pub(crate) struct Door {
     pub(crate) port: u16,
     token: String,
     socket: PathBuf,
+    open: AtomicUsize,
 }
+
+/// The most connections the door answers at once: a page loads its files on six or so,
+/// and each window of it keeps one for its reloads. More are closed as they come, so
+/// connections that never finish asking (anyone on the machine can open them, token or
+/// not) can't exhaust the threads and end the preview.
+const MOST: usize = 128;
+
+/// How long a connection has to send its request's head, whole: one byte now and then
+/// doesn't keep it open.
+const HEAD_TIME: Duration = Duration::from_secs(10);
 
 impl Door {
     /// Open the door to the Quarto that listens on `socket`, on a free port of 127.0.0.1.
@@ -53,12 +66,24 @@ impl Door {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| trf!("couldn't open a port for the preview: {e}", "no pude abrir un puerto para la vista previa: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let door = Arc::new(Door { port, token: env::secret_hex(12)?, socket: socket.to_path_buf() });
+        let door = Arc::new(Door { port, token: env::secret_hex(12)?, socket: socket.to_path_buf(), open: AtomicUsize::new(0) });
         let shared = door.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if shared.open.fetch_add(1, Ordering::AcqRel) >= MOST {
+                    shared.open.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
                 let door = shared.clone();
-                std::thread::spawn(move || pass(stream, &door));
+                // A thread that can't be made leaves the connection closed: never a panic,
+                // which would end the preview.
+                let made = std::thread::Builder::new().spawn(move || {
+                    pass(stream, &door);
+                    door.open.fetch_sub(1, Ordering::AcqRel);
+                });
+                if made.is_err() {
+                    shared.open.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         });
         Ok(door)
@@ -199,11 +224,14 @@ fn judge(text: &str, port: u16, token: &str) -> Verdict {
 }
 
 /// The head of a request, and what came after it, as read so far. None when the
-/// connection ends first, its head is too long, or it takes more than ten seconds.
-fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+/// connection ends first, its head is too long, or it isn't whole `within` (HEAD_TIME).
+fn read_head(stream: &mut TcpStream, within: Duration) -> Option<(String, Vec<u8>)> {
+    let until = Instant::now() + within;
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
+        let left = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        stream.set_read_timeout(Some(left)).ok()?;
         let n = stream.read(&mut buf).ok()?;
         if n == 0 {
             return None;
@@ -221,10 +249,10 @@ fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 
 /// Answer one connection to the door.
 fn pass(mut client: TcpStream, door: &Door) {
-    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
     // Each piece of Quarto's answer goes as it comes, not held back for the one before.
     let _ = client.set_nodelay(true);
-    let Some((head, mut body)) = read_head(&mut client) else { return };
+    let Some((head, mut body)) = read_head(&mut client, HEAD_TIME) else { return };
+    let _ = client.set_read_timeout(Some(HEAD_TIME));
     match judge(&head, door.port, &door.token) {
         Verdict::Refuse(code) => {
             let why = if code == 403 {
@@ -403,10 +431,62 @@ mod tests {
     /// The address Corral opens: Quarto's first page, with the token.
     #[test]
     fn the_address_carries_quartos_page_and_the_token() {
-        let door = Door { port: 4000, token: TOKEN.into(), socket: PathBuf::new() };
+        let door = Door { port: 4000, token: TOKEN.into(), socket: PathBuf::new(), open: AtomicUsize::new(0) };
         assert_eq!(door.address("/"), format!("http://127.0.0.1:4000/?token={TOKEN}"));
         assert_eq!(door.address(""), format!("http://127.0.0.1:4000/?token={TOKEN}"));
         assert_eq!(door.address("web/viewer.html?file=r.pdf"), format!("http://127.0.0.1:4000/web/viewer.html?file=r.pdf&token={TOKEN}"));
+    }
+
+    /// A head sent a byte at a time gets the same time as a whole one: the time limit is
+    /// for all of it, not for each read.
+    #[test]
+    fn a_slow_head_is_cut_off_at_its_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let slow = std::thread::spawn(move || {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            for _ in 0..30 {
+                if c.write_all(b"G").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        assert!(read_head(&mut stream, Duration::from_millis(300)).is_none());
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(300) && took < Duration::from_millis(900), "{took:?}");
+        drop(stream);
+        slow.join().unwrap();
+    }
+
+    /// Connections that never finish asking fill the door up to MOST; the next one is
+    /// closed at once, and the door goes on once they go.
+    #[test]
+    fn the_door_answers_so_many_connections_at_once() {
+        let dir = std::env::temp_dir().join(format!("corral-door-{}", env::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let door = Door::open(&dir.join("q.sock")).unwrap();
+        let held: Vec<TcpStream> = (0..MOST).map(|_| TcpStream::connect(("127.0.0.1", door.port)).unwrap()).collect();
+        let mut one_more = TcpStream::connect(("127.0.0.1", door.port)).unwrap();
+        one_more.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(one_more.read(&mut byte).unwrap(), 0, "the connection past the limit was kept");
+        drop(held);
+        let mut answered = String::new();
+        for _ in 0..50 {
+            let mut c = TcpStream::connect(("127.0.0.1", door.port)).unwrap();
+            c.write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", door.port).as_bytes()).unwrap();
+            answered.clear();
+            let _ = c.read_to_string(&mut answered);
+            if answered.starts_with("HTTP/1.1 403") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(answered.starts_with("HTTP/1.1 403"), "{answered:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The whole way, against a stand-in for Quarto on a Unix socket: without the token
