@@ -127,7 +127,7 @@
     <p>One R or Python process with Corral active, which publishes itself in a folder: <code>~/.local/state/corral/sessions/&lt;id&gt;/</code>, holding <code>meta.json</code> (its language, version, process, pane, workspace, working folder, start time and whether SQL works) and <code>vars.json</code> (its objects). Its id is the console pane's herdr id and the process id, such as <code>w1-p3-162502</code>. A console runs one session at a time, and a new one after each restart. Corral is on in the consoles it starts; in a pane where you started R or IPython yourself, <kbd>ctrl+b</kbd> <kbd>m</kbd> (<code>corral console</code>) turns it on, as does <code>corral_activate()</code> in R. A session counts while its process runs; its folder goes when the console ends. Your keys and the agent's requests reach the same session: that is the idea Corral is built on (<a href="philosophy.html">Why Corral</a>).</p>
 
     <h3 id="sensitive-session">Sensitive session</h3>
-    <p>A session marked stricter than the rest: every request waits for your approval and the agent gets your review of a result or only its structure, never all of it. <code>corral_sensitive()</code> marks it, in R or Python, until that console ends or <code>corral_sensitive(FALSE)</code> lifts it; a session that starts or works in a project whose profile is <code>sensitive</code> is marked by Corral itself. <a href="profiles.html">Security profiles</a>.</p>
+    <p>A session marked stricter than the rest: every request waits for your approval and the agent gets your review of a result or only its structure, never all of it. <code>corral_sensitive()</code> marks it, in R or Python, until that console ends or <code>corral_sensitive(FALSE)</code> lifts it (<code>corral_sensitive(False)</code> in Python); a session that starts or works in a project whose profile is <code>sensitive</code> is marked by Corral itself. <a href="profiles.html">Security profiles</a>.</p>
 
     <h3 id="language">Language</h3>
     <p>A request's language is <code>r</code>, <code>python</code> or <code>sql</code>. SQL has no console of its own: it runs in the session in view, R or Python, on DuckDB, where the session's data frames are tables by name, and its result lands in the session as <code>sql_result</code> (or the name a <code>-- name: x</code> line gives it). Corral's own language, English or Spanish, is another thing: the <code>language</code> setting. <a href="sql.html">SQL</a>.</p>
@@ -244,7 +244,7 @@
     <tr><td>console</td><td>runs</td><td>session</td><td>one at a time; a new one after a restart</td></tr>
     <tr><td>session</td><td>holds</td><td>objects, plots</td><td>any</td></tr>
     <tr><td>session</td><td>is saved in</td><td>checkpoint</td><td>at most one</td></tr>
-    <tr><td>session</td><td>can be</td><td>sensitive</td><td>until its console ends, or <code>corral_sensitive(FALSE)</code></td></tr>
+    <tr><td>session</td><td>can be</td><td>sensitive</td><td>until its console ends, or <code>corral_sensitive(FALSE)</code> (<code>False</code> in Python)</td></tr>
     <tr><td>layout</td><td>keeps</td><td>script draft</td><td>one for each language</td></tr>
     <tr><td>your keys</td><td>send code to</td><td>session</td><td>no rules, no audit line</td></tr>
     <tr><td>agent</td><td>sends</td><td>requests</td><td>any; one queue for each console</td></tr>
