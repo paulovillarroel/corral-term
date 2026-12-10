@@ -133,13 +133,7 @@ impl Waiting {
         if !crate::eval::notices_on() {
             return None;
         }
-        let mark = waiting_mark(req);
-        // The mark first: if this popup stops right after naming the agent, eval still finds it.
-        std::fs::write(&mark, format!("{pane}\n")).ok()?;
-        // Kept when herdr answers with an error too: it may have taken the name before its
-        // reply was lost, and taking back a name it doesn't have is harmless.
-        let _ = crate::herdr::show_waiting(pane, agent, &trf!("{agent} · needs you", "{agent} · te necesita"));
-        Some(Waiting { mark, pane: pane.to_string() })
+        name_waiting(req, pane, agent).then(|| Waiting { mark: waiting_mark(req), pane: pane.to_string() })
     }
 }
 
@@ -163,6 +157,21 @@ impl Drop for Background {
             let _ = thread.join();
         }
     }
+}
+
+/// Name `agent`, in `pane`, as needing you in herdr's sidebar for the request `req`, with
+/// the mark next to it that lets eval take the name back (stop_waiting_for): false when
+/// the mark couldn't be written, and then nothing is named. eval names it too, while a
+/// question from another workspace waits for you to go there.
+pub(crate) fn name_waiting(req: &Path, pane: &str, agent: &str) -> bool {
+    // The mark first: if this stops right after naming the agent, eval still finds it.
+    if std::fs::write(waiting_mark(req), format!("{pane}\n")).is_err() {
+        return false;
+    }
+    // Kept when herdr answers with an error too: it may have taken the name before its
+    // reply was lost, and taking back a name it doesn't have is harmless.
+    let _ = crate::herdr::show_waiting(pane, agent, &trf!("{agent} · needs you", "{agent} · te necesita"));
+    true
 }
 
 /// The file that says a request's agent is named as waiting, next to the request.
