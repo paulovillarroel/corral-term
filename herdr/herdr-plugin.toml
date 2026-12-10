@@ -349,18 +349,55 @@ title = "Corral: no review before an agent asks me to approve"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "approval_review", "off"]
 
-# Who reviews: Claude Code, or Antigravity (agy) with Gemini.
+# Who reviews and with which model: Claude Code, or Antigravity (agy) with Gemini. Each
+# names both, so a model never goes to the other reviewer.
 [[actions]]
 id = "reviewer-claude"
-title = "Corral: a review goes to Claude Code"
+title = "Corral: a review goes to Claude Code, with its default model"
 contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "claude"]
+command = ["../rs/target/release/corral", "config", "review_agent", "claude", "default"]
+
+[[actions]]
+id = "reviewer-claude-opus"
+title = "Corral: a review goes to Claude Code, with Opus"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "claude", "opus"]
+
+[[actions]]
+id = "reviewer-claude-sonnet"
+title = "Corral: a review goes to Claude Code, with Sonnet"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "claude", "sonnet"]
+
+[[actions]]
+id = "reviewer-claude-fable"
+title = "Corral: a review goes to Claude Code, with Fable"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "claude", "fable"]
 
 [[actions]]
 id = "reviewer-agy"
-title = "Corral: a review goes to Antigravity (agy), Gemini 4 Neon High by default"
+title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon High (its default)"
 contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "agy"]
+command = ["../rs/target/release/corral", "config", "review_agent", "agy", "default"]
+
+[[actions]]
+id = "reviewer-agy-gemini-4-neon-xhigh"
+title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon XHigh"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-xhigh"]
+
+[[actions]]
+id = "reviewer-agy-gemini-4-neon-medium"
+title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon Medium"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-medium"]
+
+[[actions]]
+id = "reviewer-agy-gemini-4-neon-low"
+title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon Low"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-low"]
 
 [[actions]]
 id = "audit-30"

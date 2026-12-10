@@ -302,9 +302,15 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
      "Aprobaciones: un segundo agente revisa un script antes de que un agente te pida aprobarlo"),
     ("approval-review-off", Group::Security, "Approvals: no review before an agent asks, only when you ask for one",
      "Aprobaciones: sin revisión antes de que un agente pida, solo cuando tú la pides"),
-    ("reviewer-claude", Group::Security, "Review: by Claude Code (Anthropic's model)", "Revisión: la hace Claude Code (modelo de Anthropic)"),
-    ("reviewer-agy", Group::Security, "Review: by Antigravity, Gemini 4 Neon High by default (Google's model)",
-     "Revisión: la hace Antigravity, Gemini 4 Neon High por defecto (modelo de Google)"),
+    ("reviewer-claude", Group::Security, "Review: by Claude Code, its default model (Anthropic's)", "Revisión: la hace Claude Code, con su modelo por defecto (de Anthropic)"),
+    ("reviewer-claude-opus", Group::Security, "Review: by Claude Code, with Opus", "Revisión: la hace Claude Code, con Opus"),
+    ("reviewer-claude-sonnet", Group::Security, "Review: by Claude Code, with Sonnet", "Revisión: la hace Claude Code, con Sonnet"),
+    ("reviewer-claude-fable", Group::Security, "Review: by Claude Code, with Fable", "Revisión: la hace Claude Code, con Fable"),
+    ("reviewer-agy", Group::Security, "Review: by Antigravity, Gemini 4 Neon High, its default (Google's model)",
+     "Revisión: la hace Antigravity, Gemini 4 Neon High, su modelo por defecto (de Google)"),
+    ("reviewer-agy-gemini-4-neon-xhigh", Group::Security, "Review: by Antigravity, with Gemini 4 Neon XHigh (slower)", "Revisión: la hace Antigravity, con Gemini 4 Neon XHigh (más lenta)"),
+    ("reviewer-agy-gemini-4-neon-medium", Group::Security, "Review: by Antigravity, with Gemini 4 Neon Medium (faster)", "Revisión: la hace Antigravity, con Gemini 4 Neon Medium (más rápida)"),
+    ("reviewer-agy-gemini-4-neon-low", Group::Security, "Review: by Antigravity, with Gemini 4 Neon Low (fastest)", "Revisión: la hace Antigravity, con Gemini 4 Neon Low (la más rápida)"),
     ("audit-30", Group::Security, "Audit: keep the log 30 days", "Auditoría: guardar el registro 30 días"),
     ("audit-90", Group::Security, "Audit: keep the log 90 days (the default)", "Auditoría: guardar el registro 90 días (lo predeterminado)"),
     ("audit-365", Group::Security, "Audit: keep the log a year", "Auditoría: guardar el registro un año"),
@@ -581,6 +587,7 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
     mark_hint(list, env::config().get("agent_hint").str() != Some("off"));
     mark_review(list, crate::review::before_approvals());
+    mark_reviewer(list, &crate::review::Reviewer::chosen(), |p| env::which(p).is_some());
     let cfg = env::config();
     mark_forward(list, cfg.get("audit_forward").str(), crate::audit::forward_digest(&cfg));
 }
@@ -612,6 +619,28 @@ fn mark_review(list: &mut [Entry], on: bool) {
             e.current = if (v == "on") == on { "●" } else { "" };
         }
     }
+}
+
+/// Who reviews and with which model (`corral config review_agent`, `review_model`): the one
+/// in effect is marked, auto's choice too. A reviewer's other models are offered only when
+/// it is installed; its entry with its default model, always.
+fn mark_reviewer(list: &mut Vec<Entry>, now: &crate::review::Reviewer, installed: impl Fn(&str) -> bool) {
+    use crate::review::Tool;
+    // In effect as an entry names it: reviewer-claude, reviewer-claude-opus, reviewer-agy, …
+    let effect = match (&now.tool, now.model.as_deref()) {
+        (Tool::Claude, None) => Some("reviewer-claude".to_string()),
+        (Tool::Agy, Some(crate::review::AGY_MODEL)) => Some("reviewer-agy".to_string()),
+        (Tool::Claude | Tool::Agy, Some(m)) => Some(format!("reviewer-{}-{m}", now.name())),
+        _ => None,
+    };
+    list.retain_mut(|e| {
+        let Some(id) = e.id.strip_prefix("herdr:reviewer-") else { return true };
+        e.current = if effect.as_deref().and_then(|x| x.strip_prefix("reviewer-")) == Some(id) { "●" } else { "" };
+        match id.split_once('-') {
+            Some((tool, _)) => installed(tool) || !e.current.is_empty(),
+            None => true,
+        }
+    });
 }
 
 /// Whether agents hear at their start that Corral is open (`corral config agent_hint`, on by default).
@@ -1641,6 +1670,47 @@ mod tests {
         };
         assert_eq!(buttons(true), pairs(&[("editor-buttons-on", "●"), ("editor-buttons-off", "")]));
         assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
+    }
+
+    /// Each reviewer action sets the reviewer and the model its id names, so herdr's own
+    /// palette, which shows them all, never pairs a model with the other reviewer.
+    #[test]
+    fn each_reviewer_action_names_its_model() {
+        let acts: Vec<_> = plugin_actions().into_iter().filter(|a| a.0.starts_with("reviewer-")).collect();
+        assert_eq!(acts.len(), ACTIONS.iter().filter(|a| a.0.starts_with("reviewer-")).count());
+        for (id, _, args) in acts {
+            let rest = id.strip_prefix("reviewer-").unwrap();
+            let (tool, model) = rest.split_once('-').unwrap_or((rest, "default"));
+            assert_eq!(args, ["config", "review_agent", tool, model], "{id}");
+        }
+    }
+
+    /// The reviewer and model in effect are marked, auto's choice too; a reviewer's other
+    /// models show only when it is installed.
+    #[test]
+    fn the_palette_marks_the_reviewer_and_its_model() {
+        use crate::review::{Reviewer, Tool};
+        let marks = |tool: Tool, model: Option<&str>, has: &[&str]| -> Vec<(String, &'static str)> {
+            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("reviewer-")).map(|a| Entry {
+                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
+            }).collect();
+            mark_reviewer(&mut list, &Reviewer { tool, model: model.map(String::from) }, |p| has.contains(&p));
+            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).filter(|e| !e.1.is_empty() || e.0.ends_with("-low") || !e.0.contains('-') || e.0 == "reviewer-claude" || e.0 == "reviewer-agy").collect()
+        };
+        let both = ["claude", "agy"];
+        let on = |l: &[(String, &'static str)]| l.iter().filter(|e| !e.1.is_empty()).map(|e| e.0.clone()).collect::<Vec<_>>();
+        assert_eq!(on(&marks(Tool::Claude, None, &both)), ["reviewer-claude"]);
+        assert_eq!(on(&marks(Tool::Claude, Some("opus"), &both)), ["reviewer-claude-opus"]);
+        assert_eq!(on(&marks(Tool::Agy, Some(crate::review::AGY_MODEL), &both)), ["reviewer-agy"]);
+        assert_eq!(on(&marks(Tool::Agy, Some("gemini-4-neon-low"), &both)), ["reviewer-agy-gemini-4-neon-low"]);
+        // A model not among the entries, or a command of yours: nothing marked.
+        assert!(on(&marks(Tool::Agy, Some("gemini-4-carbon-high"), &both)).is_empty());
+        assert!(on(&marks(Tool::Command("my-reviewer".into()), None, &both)).is_empty());
+        // Without agy, only its entry with its default model, so it can still be chosen.
+        let ids = |l: Vec<(String, &'static str)>| l.into_iter().map(|e| e.0).collect::<Vec<_>>();
+        let without_agy = ids(marks(Tool::Claude, None, &["claude"]));
+        assert!(without_agy.contains(&"reviewer-agy".to_string()) && !without_agy.iter().any(|i| i.starts_with("reviewer-agy-")), "{without_agy:?}");
+        assert!(without_agy.contains(&"reviewer-claude-opus".to_string()) || without_agy.iter().any(|i| i == "reviewer-claude"), "{without_agy:?}");
     }
 
     #[test]
