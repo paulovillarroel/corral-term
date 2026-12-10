@@ -4931,6 +4931,12 @@ JSON
     // Only claude or agy takes a model after it.
     let out = live.command("corral").args(["config", "review_agent", "auto", "opus"]).stdin(Stdio::null()).output().unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("only review_agent claude or agy"), "{out:?}");
+    // A model kept for a command of yours asks before it reaches agy, though its name is the same.
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","review_agent":"sh mine.sh","review_model":"gemini-4-neon-low"}"#);
+    let (out, request) = agent_sets(&["agy", "gemini-4-neon-low"], "allow");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(request.contains("review_model") && request.contains("review_agent"), "{request}");
+    assert!(saved().contains("\"review_agent\":\"agy\"") && saved().contains("\"review_model\":\"gemini-4-neon-low\""), "{}", saved());
 }
 
 #[test]
