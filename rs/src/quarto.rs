@@ -332,15 +332,34 @@ fn private_folder() -> Result<PathBuf, String> {
     })
 }
 
-/// Remove the private folders, in Corral's, of previews that ended without removing
-/// theirs (their tab closed while Quarto ran) more than a day ago: their socket is gone,
-/// or nothing listens on it. Any other answer (too many open files, no permission) leaves
-/// the folder: its preview may still run.
+/// Remove the private folders of previews that ended without removing theirs (their tab
+/// closed while Quarto ran) more than a day ago: in Corral's folder, and in the short
+/// ones (private_folder's fallback) among Ark's, where only a folder with Corral's script
+/// in it is a preview's.
 fn sweep_folders(state: &Path) {
+    sweep_in(state, "quarto-", true);
+    for parent in crate::ark::short_parents() {
+        sweep_in(&parent, "corral-", false);
+    }
+}
+
+/// In `parent`, the folders named `prefix`… that are yours and a preview's (by the name
+/// alone, or with Corral's script in them), a day old or more, whose socket is gone or
+/// has nothing listening on it. Any other answer (too many open files, no permission)
+/// leaves the folder: its preview may still run.
+fn sweep_in(parent: &Path, prefix: &str, by_name: bool) {
     use std::io::ErrorKind;
-    let Ok(entries) = std::fs::read_dir(state) else { return };
-    for dir in entries.flatten().map(|e| e.path()) {
-        let ours = dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("quarto-")) && dir.is_dir();
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    let me = crate::os::euid();
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let dir = entry.path();
+        // A real folder of yours, not a link.
+        let mine = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && m.uid() == me);
+        let ours = mine && (by_name || std::fs::symlink_metadata(dir.join(SCRIPT)).is_ok_and(|m| m.is_file()));
         let old = std::fs::metadata(&dir).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > Duration::from_secs(86400));
         let ended = || matches!(std::os::unix::net::UnixStream::connect(dir.join(SOCKET)),
@@ -864,7 +883,7 @@ fn quarto_until_it_ends(file: &Path, folder: &Path) -> Result<std::process::Exit
                     }
                     Err(e) => {
                         // Its messages after this are of its stopping.
-                        stop_quarto(&mut child);
+                        stop_quarto(&mut child, &socket);
                         failed = Some(e);
                         break;
                     }
@@ -910,25 +929,27 @@ fn open_door(url: &str, socket: &Path, child: &mut Child) -> Result<String, Stri
 /// Stop Quarto as Ctrl+C does: SIGINT to this process's group (it ignores SIGINT), Quarto
 /// and what it started (its launcher doesn't exec Deno), when this process leads the
 /// group, as in a tab or a terminal. Else, where other processes may share the group,
-/// Quarto's launcher and every process under it, killed.
-fn stop_quarto(child: &mut Child) {
+/// Quarto's launcher and every process it started, killed.
+fn stop_quarto(child: &mut Child, socket: &Path) {
     // SAFETY: getpgrp has no arguments and can't fail.
     let group = unsafe { getpgrp() };
     if group == std::process::id() as i32 {
         env::kill_group(group, SIGINT);
     } else {
-        end_tree(child);
+        end_tree(child, socket);
     }
 }
 
-/// Kill `child` and every process under it: the launcher, Deno, and uv's when uv runs
-/// Quarto. Found first, while they are still the launcher's: once it ends they pass to
-/// another parent.
-fn end_tree(child: &mut Child) {
+/// Kill `child` and every process it started: the launcher, Deno, and uv's when uv runs
+/// Quarto. Those under it now, and, as one that ended its launcher passes to another
+/// parent, those with this preview's socket in their environment (each has it from
+/// Corral, and no other preview has the same).
+fn end_tree(child: &mut Child, socket: &Path) {
     const SIGKILL: i32 = 9;
-    let under = crate::os::descendants(child.id() as i32);
+    let mut started = crate::os::descendants(child.id() as i32);
+    started.extend(crate::os::holding(&format!("CORRAL_PREVIEW_SOCKET={}", socket.display())));
     let _ = child.kill();
-    for pid in under {
+    for pid in started {
         env::kill(pid, SIGKILL);
     }
 }
@@ -1310,7 +1331,8 @@ mod tests {
     }
 
     /// Folders of previews that ended a day ago or more go; one whose Quarto still
-    /// listens stays, and so do a younger one and a folder that isn't a preview's.
+    /// listens stays, and so do a younger one and a folder that isn't a preview's. Among
+    /// the short folders, a preview's has Corral's script in it: Ark's, without, stay.
     #[test]
     fn the_sweep_takes_only_ended_previews_folders() {
         let base = std::env::temp_dir().join(format!("corral-sweep-{}", env::random_hex(4)));
@@ -1327,12 +1349,20 @@ mod tests {
         let _listening = std::os::unix::net::UnixListener::bind(running.join(SOCKET)).unwrap();
         let young = make("quarto-0003");
         let other = make("project");
-        for dir in [&ended, &running, &other] {
+        let short_ended = make("corral-0001");
+        let short_running = make("corral-0002");
+        let _short_listening = std::os::unix::net::UnixListener::bind(short_running.join(SOCKET)).unwrap();
+        let arks = base.join("corral-0003");
+        std::fs::create_dir_all(&arks).unwrap();
+        std::fs::write(arks.join("kernel:1"), "").unwrap();
+        for dir in [&ended, &running, &other, &short_ended, &short_running, &arks] {
             age(dir);
         }
-        sweep_folders(&base);
-        assert!(!ended.exists());
+        sweep_in(&base, "quarto-", true);
+        sweep_in(&base, "corral-", false);
+        assert!(!ended.exists() && !short_ended.exists());
         assert!(running.join(SOCKET).exists() && young.exists() && other.exists());
+        assert!(short_running.join(SOCKET).exists() && arks.join("kernel:1").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1348,11 +1378,37 @@ mod tests {
             under = crate::os::descendants(launcher.id() as i32);
         }
         assert_eq!(under.len(), 1, "{under:?}");
-        end_tree(&mut launcher);
+        end_tree(&mut launcher, Path::new("/nowhere/quarto.sock"));
         launcher.wait().unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while crate::os::pid_alive(under[0] as i64) {
             assert!(Instant::now() < until, "Quarto's server outlived its launcher");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A launcher that ended first leaves Deno to another parent: stopping still finds it,
+    /// by this preview's socket in its environment.
+    #[test]
+    fn a_stopped_quarto_takes_what_outlived_its_launcher() {
+        let socket = std::env::temp_dir().join(format!("corral-orphan-{}/quarto.sock", env::random_hex(4)));
+        let entry = format!("CORRAL_PREVIEW_SOCKET={}", socket.display());
+        let mut launcher = Command::new("sh").args(["-c", "sleep 300 & exit 0"]).env("CORRAL_PREVIEW_SOCKET", &socket)
+            .stdin(Stdio::null()).spawn().unwrap();
+        launcher.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let sleeping = |found: &[i32]| found.len() == 1 && crate::os::name(found[0]).as_deref() == Some("sleep");
+        let mut left = crate::os::holding(&entry);
+        while !sleeping(&left) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            left = crate::os::holding(&entry);
+        }
+        assert!(sleeping(&left), "{left:?}");
+        assert!(crate::os::descendants(launcher.id() as i32).is_empty(), "still under its launcher");
+        end_tree(&mut launcher, &socket);
+        let until = Instant::now() + Duration::from_secs(5);
+        while crate::os::pid_alive(left[0] as i64) {
+            assert!(Instant::now() < until, "Quarto's server outlived its launcher and the stop");
             std::thread::sleep(Duration::from_millis(10));
         }
     }

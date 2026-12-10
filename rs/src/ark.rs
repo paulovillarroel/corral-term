@@ -203,16 +203,28 @@ fn short_socket_dir() -> Option<PathBuf> {
     short_private_dir(|dir| dir.as_os_str().len() + "/kernel:5".len() <= SOCKET_PATH_MAX)
 }
 
+/// Where short folders go, in order: $XDG_RUNTIME_DIR, $TMPDIR, /tmp, each by its real
+/// path (through any link, the folders that matter are the real ones, and a new folder is
+/// made there), once.
+pub(crate) fn short_parents() -> Vec<PathBuf> {
+    let candidates = [std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), Some(std::env::temp_dir()), Some(PathBuf::from("/tmp"))];
+    let mut parents = Vec::new();
+    for parent in candidates.into_iter().flatten().filter(|p| p.is_absolute()) {
+        if let Ok(real) = std::fs::canonicalize(&parent) {
+            if !parents.contains(&real) {
+                parents.push(real);
+            }
+        }
+    }
+    parents
+}
+
 /// short_socket_dir's folder, under the first candidate where its path `fits` what will
 /// go in it (Quarto's preview needs a longer name, and a path its launcher won't split).
 pub(crate) fn short_private_dir(fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let me = crate::os::euid();
-    let parents = [std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), Some(std::env::temp_dir()), Some(PathBuf::from("/tmp"))];
-    parents.into_iter().flatten().filter(|p| p.is_absolute()).find_map(|parent| {
-        // Its real path: through any link, the folders that matter are the real ones,
-        // and the new folder is made there.
-        let parent = std::fs::canonicalize(&parent).ok()?;
+    short_parents().into_iter().find_map(|parent| {
         let safe = parent.ancestors().all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| {
             m.is_dir() && (m.uid() == me || m.uid() == 0) && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
         }));
