@@ -26,9 +26,10 @@
 //! (agy, with Gemini 4 Neon at high effort unless `review_model` names another), or a
 //! command of yours; by default Claude Code if it is installed, else agy. agy gets the same
 //! isolation in its own terms: an agent of Corral's in the empty folder, with no tool but
-//! answering and every tool's permission denied for the session, and its conversation is
-//! deleted from agy's history once it answered. An agent can't change the reviewer without
-//! your yes: a reviewer it chose could say anything.
+//! answering and every tool's permission denied for the session, and Corral asks agy to
+//! delete its conversation from its history once it answered (when agy doesn't, the report
+//! says so). An agent can't change the reviewer without your yes: a reviewer it chose could
+//! say anything.
 //!
 //! It runs when you ask (`corral review`, the palette, or r at the end of a verification
 //! in the palette) and, unless `approval_review` is off, when an agent asks you to approve
@@ -342,6 +343,8 @@ pub(crate) struct Answer {
     pub model: Option<String>,
     /// agy's conversation, deleted from its history once read.
     pub conversation: Option<String>,
+    /// The conversation agy didn't delete when asked to: the user can.
+    pub kept_conversation: Option<String>,
 }
 
 /// Which program reviews.
@@ -366,7 +369,7 @@ impl Reviewer {
         Reviewer::from_config(&env::config(), |p| env::which(p).is_some())
     }
 
-    fn from_config(cfg: &Value, installed: impl Fn(&str) -> bool) -> Reviewer {
+    pub(crate) fn from_config(cfg: &Value, installed: impl Fn(&str) -> bool) -> Reviewer {
         let tool = match cfg.get("review_agent").str().map(str::trim) {
             Some("claude") => Tool::Claude,
             Some("agy") => Tool::Agy,
@@ -427,7 +430,23 @@ impl Reviewer {
         match &self.tool {
             Tool::Claude => env::which("claude"),
             Tool::Agy => env::which("agy"),
-            Tool::Command(c) => env::shell_words(c).into_iter().find(|w| !env::is_assignment(w)).and_then(|p| env::which(&p)),
+            Tool::Command(c) => {
+                let word = env::shell_words(c).into_iter().find(|w| !env::is_assignment(w))?;
+                // ~/ and $HOME/ as sh expands them; what else only the shell can expand (another
+                // variable, `…`), sh runs, and says so when it can't.
+                let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+                let word = match (word.strip_prefix("~/").or_else(|| word.strip_prefix("$HOME/")), home) {
+                    (Some(rest), Some(h)) => format!("{h}/{rest}"),
+                    _ => word,
+                };
+                if word.contains(['$', '`', '~']) {
+                    env::which("sh")
+                } else if word.contains('/') {
+                    Some(PathBuf::from(word)).filter(|p| p.is_absolute() && p.is_file())
+                } else {
+                    env::which(&word)
+                }
+            }
         }
     }
 
@@ -502,6 +521,7 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     };
     let mut rounds = 1.0;
     let model = first.model.clone().or_else(|| reviewer.model.clone());
+    let mut kept: Vec<String> = first.kept_conversation.iter().cloned().collect();
 
     // Its checks, run by Corral from scratch, each judged by your rules first.
     let mut checks: Vec<(String, String)> = Vec::new();
@@ -539,13 +559,18 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         results.sort();
         let second = format!("{brief}\n\n{}", second_round(&first, &results, restricted));
         match ask(&reviewer, SYSTEM, &second, &ask_dir) {
-            Ok(a) if !a.decisions.is_empty() => {
+            Ok(a) => {
+                // What it used counts, an answer without decisions too.
                 cost = add(cost, a.cost);
                 tokens = add(tokens, a.tokens);
-                rounds = 2.0;
-                final_answer = a;
+                kept.extend(a.kept_conversation.clone());
+                if a.decisions.is_empty() {
+                    record.set("second_round", "empty".into());
+                } else {
+                    rounds = 2.0;
+                    final_answer = a;
+                }
             }
-            Ok(_) => record.set("second_round", "empty".into()),
             Err(e) => record.set("second_round", e.into()),
         }
     }
@@ -596,6 +621,9 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         ("tokens", tokens.map(Value::from).unwrap_or(Value::Null)),
         ("rounds", rounds.into()),
     ]));
+    if !kept.is_empty() {
+        record.set("agy_kept", Value::Arr(kept.into_iter().map(Value::from).collect()));
+    }
     finish(record, if concerns > 0 { "concerns" } else { "no concerns" }, None)
 }
 
@@ -887,19 +915,22 @@ fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Ans
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let (Tool::Agy, Some(id)) = (&reviewer.tool, agy_conversation(&std::fs::read_to_string(&out_file).unwrap_or_default())) {
-                    forget_agy_conversation(&program, &id);
-                }
-                return Err(trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s"));
+                let why = trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s");
+                return Err(match (&reviewer.tool, agy_conversation(&std::fs::read_to_string(&out_file).unwrap_or_default())) {
+                    (Tool::Agy, Some(id)) if !forget_agy_conversation(&program, &id) => format!("{why}; {}", agy_kept(&id)),
+                    _ => why,
+                });
             }
         }
     };
     let text = std::fs::read_to_string(&out_file).unwrap_or_default();
     let answer = parse_answer(&text);
-    // agy keeps each conversation in its history, the brief in it: this one goes now.
-    if let (Tool::Agy, Some(id)) = (&reviewer.tool, answer.as_ref().ok().and_then(|a| a.conversation.clone()).or_else(|| agy_conversation(&text))) {
-        forget_agy_conversation(&program, &id);
-    }
+    // agy keeps each conversation in its history, the brief in it: this one goes now, and
+    // when agy doesn't delete it, the user hears which one to delete.
+    let kept = match (&reviewer.tool, answer.as_ref().ok().and_then(|a| a.conversation.clone()).or_else(|| agy_conversation(&text))) {
+        (Tool::Agy, Some(id)) if !forget_agy_conversation(&program, &id) => Some(id),
+        _ => None,
+    };
     let said = || {
         let said = std::fs::read_to_string(&err_file).unwrap_or_default();
         // agy says why on a line of its own: AGY_ERROR: {"short_error": …}.
@@ -908,14 +939,28 @@ fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Ans
         let last = agy.unwrap_or_else(|| said.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string());
         crate::audit::one_line(&last).chars().take(300).collect::<String>()
     };
-    match answer {
+    let answer = match answer {
         Err(_) if !status.success() => {
             let said = said();
             Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"))
         }
         Err(e) if matches!(reviewer.tool, Tool::Agy) && !said().is_empty() => Err(format!("{e}: {}", said())),
         other => other,
+    };
+    match (answer, kept) {
+        (Ok(mut a), kept) => {
+            a.kept_conversation = kept;
+            Ok(a)
+        }
+        (Err(e), Some(id)) => Err(format!("{e}; {}", agy_kept(&id))),
+        (Err(e), None) => Err(e),
     }
+}
+
+/// What to tell the user of a conversation agy didn't delete.
+fn agy_kept(id: &str) -> String {
+    trf!("agy didn't delete the review's conversation from its history: agy conversations clean -y {id}",
+         "agy no borró la conversación de la revisión de su historial: agy conversations clean -y {id}")
 }
 
 /// The conversation agy names in its output, even when it gave no answer.
@@ -924,26 +969,28 @@ fn agy_conversation(text: &str) -> Option<String> {
         .find_map(|e| e.get("conversation_id").str().or(e.get("result").get("conversation_id").str()).map(String::from))
 }
 
-/// Deletes the review's conversation from agy's history, within a few seconds.
-fn forget_agy_conversation(agy: &Path, id: &str) {
+/// Deletes the review's conversation from agy's history, within a few seconds: whether agy
+/// said it did.
+fn forget_agy_conversation(agy: &Path, id: &str) -> bool {
     // Only an id agy gave, as it gives them: nothing else reaches its command line.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        return;
+        return false;
     }
     // net: reviewer: agy deletes the conversation from its history (agy's own folder)
     let child = Command::new(agy).args(["conversations", "clean", "-y", id])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    if let Ok(mut child) = child {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(20) {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    let Ok(mut child) = child else { return false };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
         }
-        let _ = child.kill();
-        let _ = child.wait();
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 /// The reviewer's answer, from Claude Code's JSON (its structured_output), agy's stream of
@@ -1091,6 +1138,9 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
     if let Some(s) = r.get("summary").str().filter(|s| !s.is_empty()) {
         out.push(trf!("Summary: {s}", "Resumen: {s}"));
     }
+    for id in r.get("agy_kept").arr().iter().filter_map(Value::str) {
+        out.push(format!("{}.", agy_kept(id)));
+    }
     let cost = match (r.get("reviewer").get("cost_usd").num(), r.get("reviewer").get("tokens").num()) {
         (Some(c), _) => trf!(" and cost USD {c:.2}", " y costó USD {c:.2}"),
         (None, Some(t)) => trf!(" and used {} tokens", " y usó {} tokens", crate::i18n::thousands(t as u64)),
@@ -1159,6 +1209,23 @@ mod tests {
         assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"claude","review_model":"default"}"#), both).model, None);
         let custom = Reviewer::from_config(&cfg(r#"{"review_agent":"sh ~/bin/review.sh"}"#), both);
         assert_eq!((custom.tool.clone(), custom.name()), (Tool::Command("sh ~/bin/review.sh".into()), "custom"));
+    }
+
+    /// A command of yours is looked up as sh would run it: ~/ and $HOME/ expanded, a full
+    /// path as it is, and what only the shell can expand left to sh.
+    #[test]
+    fn a_command_of_yours_is_found_as_sh_finds_it() {
+        let command = |c: &str| Reviewer { tool: Tool::Command(c.into()), model: None }.program();
+        let sh = env::which("sh");
+        assert!(sh.is_some());
+        assert_eq!(command("sh review.sh"), sh);
+        assert_eq!(command("X=1 sh review.sh"), sh);
+        assert_eq!(command("/bin/sh -c 'cat'").map(|p| p.is_file()), Some(true));
+        assert_eq!(command("${TOOLS}/review"), sh);
+        assert_eq!(command("`which review`"), sh);
+        assert_eq!(command("/nowhere/corral-review-none"), None);
+        assert_eq!(command("corral-review-none-on-the-path"), None);
+        assert_eq!(command("~/corral-review-none-here"), None, "~/ is the home folder, where it isn't");
     }
 
     #[test]
