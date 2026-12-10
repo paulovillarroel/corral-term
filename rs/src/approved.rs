@@ -475,13 +475,14 @@ fn loaded(receipt: &Value) -> Vec<(String, String)> {
 /// version now, or no longer installed (crate::verify::versions_now). They don't void
 /// the approval: the results it holds are the same files. A rerun would use these.
 fn packages_since(approval: &Value, root: &Path) -> Option<Result<Vec<(String, String, String)>, String>> {
+    let script = root.join(approval.get("script").str()?);
     let receipt = env::read_json(Path::new(approval.get("receipt_file").str()?));
     let then = loaded(&receipt);
     let lang = approval.get("lang").str().filter(|l| matches!(*l, "r" | "python"))?;
     if then.is_empty() || !root.is_dir() {
         return None;
     }
-    Some(crate::verify::versions_now(lang, root, &then).map(|now| {
+    Some(crate::verify::versions_now(lang, root, &script, &then).map(|now| {
         then.iter().filter_map(|(n, v)| {
             let found = now.get(n).cloned().unwrap_or_default();
             (&found != v).then(|| (n.clone(), v.clone(), found))
@@ -561,6 +562,9 @@ fn check(approval: Value) -> Status {
     let links = approval.get("links");
     let link_sha: std::collections::HashMap<&str, &str> = links.get("path").arr().iter().zip(links.get("sha256").arr())
         .filter_map(|(p, h)| Some((p.str()?, h.str()?))).collect();
+    // Asked first: R reads the project's .Rprofile, which could change a held file, and the
+    // comparison below then sees it.
+    let packages = packages_since(&approval, &root);
     let changed = match crate::verify::list_whole(&root) {
         Ok(now) => {
             let same = |p: &str, _: &(u64, u128)| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str);
@@ -581,7 +585,6 @@ fn check(approval: Value) -> Status {
         .filter(|r| r.get("id").str().is_some_and(|id| id > since) && r.get("status").str() != Some("verified"))
         .min_by(|a, b| a.get("id").str().cmp(&b.get("id").str()))
         .map(|r| (r.get("time").str().unwrap_or("").to_string(), r.get("status").str().unwrap_or("").to_string()));
-    let packages = packages_since(&approval, &root);
     Status { approval, changed, later, packages }
 }
 
