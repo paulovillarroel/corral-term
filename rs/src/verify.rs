@@ -463,11 +463,25 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
     if std::fs::create_dir_all(&tmp).is_ok() {
         cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
     }
-    let allowed = crate::contain::verify_allowed(&[&run, &tmp], root, LINKED);
+    // uv's cache and Pythons where uv puts them, a uv.toml's cache-dir included.
+    let uv_dirs = match (lang, env::which("uv")) {
+        ("python", Some(uv)) => crate::contain::uv_dirs(&uv, &copy),
+        _ => Vec::new(),
+    };
+    let own: Vec<&Path> = [run.as_path(), tmp.as_path()].into_iter().chain(uv_dirs.iter().map(PathBuf::as_path)).collect();
+    let allowed = crate::contain::verify_allowed(&own, root, LINKED);
     let (contained, kept) = crate::contain::writes_only_in(&mut cmd, &allowed);
     match &contained {
         Ok(how) => receipt.set("contained", (*how).into()),
         Err(why) => receipt.set("not_contained", why.as_str().into()),
+    }
+    // An agent's run that overwrites a file didn't ask because this system contains runs
+    // (agent_may_verify): one that couldn't be contained all the same doesn't run.
+    if let (Some(_), Err(why)) = (judged, &contained) {
+        if crate::contain::available().is_ok() {
+            return finish(receipt, "unverified", Some(trf!("Corral couldn't keep the run in its copy ({why}), so it didn't run",
+                                                          "Corral no pudo mantener la corrida en su copia ({why}), así que no corrió")));
+        }
     }
     // Its own process group: what the script starts (a cluster's workers) stops with it.
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -932,8 +946,13 @@ pub(crate) fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> 
     // Corral's own words, except an error's message, which can hold values: kept from an
     // agent whose rules keep results from it, as a render's messages are.
     let why = r.get("why").str().unwrap_or("");
+    let tried = r.get("kept_out").arr().len();
     let why = if kept.is_some() && r.get("error").str().is_some_and(|e| e == why) {
         tr("it ended with an error, whose message your rules keep from you", "terminó con un error, cuyo mensaje tus reglas te ocultan").to_string()
+    } else if kept.is_some() && r.get("kept_out").arr().iter().filter_map(Value::str).any(|p| why.contains(p)) {
+        // Where it tried to write can hold a value (an id in a file's name): the receipt has it.
+        trf!("it tried to write outside its copy of the project ({tried} place(s), which your rules keep from you; the receipt names them), which a verification doesn't allow: have it write its results inside the project",
+             "intentó escribir fuera de su copia del proyecto ({tried} lugar(es), que tus reglas te ocultan; el recibo los nombra), lo que una verificación no permite: haz que escriba sus resultados dentro del proyecto")
     } else {
         why.to_string()
     };
@@ -1149,6 +1168,13 @@ mod tests {
         assert!(report(&r, true, None).join("\n").contains("Mean relative difference: 12"));
         let r = crate::json::parse(r#"{"status":"unverified","why":"stopped at the time limit, after 5 s","script":"a.py","lang":"python","receipt_file":"/r.json"}"#).unwrap();
         assert!(report(&r, false, None)[0].contains(&p("unverified", "sin verificar")));
+        // Where it tried to write outside can hold a value (an id in a file's name): kept
+        // from an agent whose rules keep results from it, said to the one they don't.
+        let r = crate::json::parse(r#"{"status":"failed","why":"it tried to write outside its copy of the project (/shared/patient-4471.csv), which a verification doesn't allow","script":"a.R","lang":"r",
+            "kept_out":["/shared/patient-4471.csv"],"receipt_file":"/r.json"}"#).unwrap();
+        let kept = report(&r, true, Some("structure")).join("\n");
+        assert!(!kept.contains("4471") && kept.contains(&p("1 place(s), which your rules keep from you", "1 lugar(es), que tus reglas te ocultan")), "{kept}");
+        assert!(report(&r, true, None).join("\n").contains("/shared/patient-4471.csv"));
     }
 
     /// Overwriting a file inside the project stays in the copy and doesn't ask; a full
