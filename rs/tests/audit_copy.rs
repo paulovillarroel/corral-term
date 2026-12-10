@@ -94,5 +94,17 @@ fn the_request_doesnt_wait_and_a_failed_copy_is_noted() {
     corral(&home, &["eval", &format!("x <- '{}'", "a".repeat(80_000))]);
     wait_for("the partial copy to be noted", || read(&state).contains(r#""failed":"#));
     assert!(read(&state).contains(r#""why":"input""#), "{}", read(&state));
+
+    // A copy to a command since replaced, ending after the new one failed, leaves the
+    // new one's failure as it was.
+    settings(&home, "cat >/dev/null; sleep 2", "line");
+    corral(&home, &["eval", "cat(3)"]);
+    settings(&home, "cat >/dev/null; exit 4", "line");
+    std::fs::remove_file(&state).unwrap();
+    corral(&home, &["eval", "cat(4)"]);
+    wait_for("the new command's failure", || read(&state).contains(r#""status":4"#));
+    std::thread::sleep(Duration::from_millis(2500));
+    let noted = read(&state);
+    assert!(noted.contains("exit 4") && noted.contains(r#""last":"failed""#) && !noted.contains(r#""ok":"#), "{noted}");
     let _ = std::fs::remove_dir_all(&home);
 }

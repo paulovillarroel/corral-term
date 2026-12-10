@@ -251,6 +251,11 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
     // Copies of lines written close together run at once: each reads and writes the file
     // under a lock, so that one's success doesn't write over the other's failure.
     let _lock = forward_lock();
+    // A copy to a command you have since replaced says nothing about the one in effect,
+    // and noting it would start that one's notes over.
+    if forward_command(&env::config()).as_deref() != Some(cmd) {
+        return;
+    }
     let mut state = env::read_json(&path);
     // What was noted for another command says nothing about this one.
     if state.get("command").str() != Some(cmd) {
@@ -259,6 +264,8 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
     }
     let (y, mo, d, h, mi, s) = env::local_now();
     let now = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
+    // Which came last, apart from the times: two copies can end in the same second.
+    state.set("last", if failure.is_some() { "failed" } else { "ok" }.into());
     let Some(failure) = failure else {
         state.set("ok", now.into());
         let _ = env::write_private(&path, state.to_json().as_bytes());
@@ -315,7 +322,11 @@ pub fn forward_report(state: &Value, cmd: &str) -> (bool, String) {
         (Some(ok), None) => (true, trf!("the last one got there at {ok}", "la última llegó a las {ok}")),
         (ok, Some(failed)) => {
             let why = failure_words(state);
-            match ok.filter(|ok| ok > &failed) {
+            let ok_last = match state.get("last").str() {
+                Some(last) => last == "ok",
+                None => ok.as_ref().is_some_and(|ok| ok > &failed),
+            };
+            match ok.filter(|_| ok_last) {
                 Some(ok) => (true, trf!("the last one got there at {ok}; one failed before, at {failed}: {why}",
                                         "la última llegó a las {ok}; antes falló una, a las {failed}: {why}")),
                 None => (false, trf!("the last one failed, at {failed}: {why}", "la última falló, a las {failed}: {why}")),
@@ -1633,6 +1644,11 @@ mod tests {
         let recovered = state(r#"{"command":"logger -t corral","ok":"2026-12-10 11:00:00","failed":"2026-12-10 10:00:00","why":"timeout"}"#);
         let (fine, said) = forward_report(&recovered, cmd);
         assert!(fine && said.contains("2026-12-10 11:00:00") && said.contains("60"), "{said}");
+        // Within the same second, what came last decides.
+        let same_second = state(r#"{"command":"logger -t corral","ok":"2026-12-10 10:00:00","failed":"2026-12-10 10:00:00","why":"timeout","last":"ok"}"#);
+        assert!(forward_report(&same_second, cmd).0);
+        let same_second = state(r#"{"command":"logger -t corral","ok":"2026-12-10 10:00:00","failed":"2026-12-10 10:00:00","why":"timeout","last":"failed"}"#);
+        assert!(!forward_report(&same_second, cmd).0);
         let partial = state(r#"{"command":"logger -t corral","failed":"2026-12-10 10:00:00","why":"input","said":""}"#);
         let (fine, said) = forward_report(&partial, cmd);
         assert!(!fine && said.contains(&p("ended without taking the whole line", "terminó sin recibir la línea completa")), "{said}");
