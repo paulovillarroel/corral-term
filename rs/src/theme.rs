@@ -576,6 +576,13 @@ fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
 /// loosens, told whether this is an installation from before balanced.
 fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool) -> Option<(String, String)> {
     let raw = cfg.get(key);
+    // The copy of the audit log runs its command on every line, and what it gets is what
+    // leaves the log: any change to either setting asks, whichever way it goes.
+    if matches!(key, "audit_forward" | "audit_forward_content") {
+        let default = if key == "audit_forward" { "off" } else { "line" };
+        let current = raw.str().map(str::trim).filter(|v| !v.is_empty()).unwrap_or(default);
+        return (current != value.trim()).then(|| (current.to_string(), value.to_string()));
+    }
     // The agents rule as eval applies it: settings that can't be read, or no setting on
     // an installation from before balanced, count as ask.
     let current = if key == "agents" {
@@ -652,6 +659,11 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("agent_output", "structure") => m(tr("Agent output: structure", "Salida para agentes: estructura"), tr("They see whether it worked and the shape of objects, without values. Keep agents on ask: they write the code.", "Ven si funcionó y la forma de los objetos, sin valores. Deja los agentes en ask: ellos escriben el código.")),
         ("audit_days", "forever") => m(tr("Audit log: kept for good", "Registro de auditoría: se guarda siempre"), tr("Corral never deletes what agents ran.", "Corral nunca borra lo que ejecutaron los agentes.")),
         ("audit_days", d) => Some((trf!("Audit log: {d} days", "Registro de auditoría: {d} días"), trf!("Entries older than {d} days are deleted.", "Se borran las entradas de más de {d} días."))),
+        ("audit_forward", "off") => m(tr("Audit log: no copy", "Registro de auditoría: sin copia"), tr("Only the log on this machine keeps what agents ran, and anything running as you can change it.", "Solo el registro de esta máquina guarda lo que ejecutaron los agentes, y cualquier programa que corra como tú puede cambiarlo.")),
+        ("audit_forward", "system") => m(tr("Audit log: a copy in the system log", "Registro de auditoría: una copia en el registro del sistema"), tr("Each new line also goes to the system log (logger), whose files programs running as you can't change. corral doctor says whether the last one got there.", "Cada línea nueva va también al registro del sistema (logger), cuyos archivos no pueden cambiar los programas que corren como tú. corral doctor dice si la última llegó.")),
+        ("audit_forward", cmd) => Some((tr("Audit log: a copy elsewhere", "Registro de auditoría: una copia en otro lugar").to_string(), trf!("Each new line also goes, on its input, to this command, which runs as you: {cmd}. corral doctor says whether the last one got there.", "Cada línea nueva va también, por su entrada, a este comando, que corre como tú: {cmd}. corral doctor dice si la última llegó."))),
+        ("audit_forward_content", "line") => m(tr("Audit log copies: whole lines", "Copias del registro de auditoría: líneas completas"), tr("The copy gets each line as the log has it, the agents' code included.", "La copia recibe cada línea tal como la tiene el registro, con el código de los agentes.")),
+        ("audit_forward_content", "digest") => m(tr("Audit log copies: fingerprints", "Copias del registro de auditoría: huellas"), tr("The copy gets only each line's time and SHA-256, none of its code; corral audit --digests lists the same for the log on this machine, to compare.", "La copia recibe solo la hora y el SHA-256 de cada línea, nada de su código; corral audit --digests lista lo mismo para el registro de esta máquina, para comparar.")),
         ("approval_notice", "on") => m(tr("Approvals: with a notice", "Aprobaciones: con aviso"), tr("When a request waits 3 seconds for your answer, your desktop shows a notice, and herdr too if its notices are on, without the code.", "Cuando una petición espera tu respuesta 3 segundos, tu escritorio muestra un aviso, y herdr también si tiene sus avisos activados, sin el código.")),
         ("agent_hint", "on") => m(tr("Agents: told at their start", "Agentes: avisados al arrancar"), tr("An agent started in a workspace with Corral's panes hears that the user's session is there, to run its code with corral eval.", "Un agente que arranca en un workspace con los paneles de Corral sabe que la sesión del usuario está ahí, para ejecutar su código con corral eval.")),
         ("agent_hint", "off") => m(tr("Agents: not told at their start", "Agentes: sin aviso al arrancar"), tr("Only their skill tells agents about Corral; they may run R or Python on their own, outside your console and the audit log.", "Solo su skill les habla de Corral; pueden ejecutar R o Python por su cuenta, fuera de tu consola y del registro de auditoría.")),
@@ -772,6 +784,17 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    if key == "audit_forward" {
+        if value.trim().is_empty() {
+            return Err(tr("audit_forward takes a command that gets each new line on its input, system for the system log, or off",
+                          "audit_forward acepta un comando que recibe cada línea nueva por su entrada, system para el registro del sistema, u off").into());
+        }
+        apply_confirmed(&[(key.as_str(), value.trim())])?;
+        if let Some((title, body)) = meaning_of(key, value.trim()) {
+            say(&title, &body);
+        }
+        return Ok(());
+    }
     if key == "agent" {
         cfg.set(key, value.as_str().into());
         write_config(&cfg);
@@ -820,7 +843,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "off"]),
                                          ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("approval_review", &["on", "off"]), ("agent_hint", &["on", "off"]),
-                                         ("editor_buttons", &["on", "off"])];
+                                         ("editor_buttons", &["on", "off"]), ("audit_forward_content", &["line", "digest"])];
     if let Some((_, values)) = allowed.iter().find(|(k, _)| k == key) {
         if !values.contains(&value.as_str()) {
             let mut v = values.to_vec();
@@ -893,6 +916,27 @@ mod harness_tests {
         assert_eq!(loosens(&c, "audit_days", "365"), None);
         assert_eq!(loosens(&c, "audit_days", "forever"), None);
         assert_eq!(loosens(&c, "theme", "herdr"), None, "not a harness setting");
+    }
+
+    /// The copy of the audit log runs a command on every line, and decides what leaves the
+    /// log: from an agent, any change asks, whichever way it goes.
+    #[test]
+    fn any_change_to_the_audit_logs_copy_asks() {
+        let none = cfg("{}");
+        assert_eq!(loosens(&none, "audit_forward", "system"), Some(("off".into(), "system".into())));
+        assert_eq!(loosens(&none, "audit_forward", "off"), None, "no change");
+        let system = cfg(r#"{"audit_forward":"system","audit_forward_content":"digest"}"#);
+        assert_eq!(loosens(&system, "audit_forward", "off"), Some(("system".into(), "off".into())));
+        assert_eq!(loosens(&system, "audit_forward", "curl -d @- https://example.org"),
+                   Some(("system".into(), "curl -d @- https://example.org".into())));
+        assert_eq!(loosens(&system, "audit_forward", "system"), None);
+        assert_eq!(loosens(&system, "audit_forward_content", "line"), Some(("digest".into(), "line".into())));
+        assert_eq!(loosens(&none, "audit_forward_content", "digest"), Some(("line".into(), "digest".into())));
+        assert_eq!(loosens(&none, "audit_forward_content", "line"), None);
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert!(meaning_of("audit_forward", "cat >> /srv/copy").is_some_and(|(_, body)| body.contains("cat >> /srv/copy")),
+                "the popup shows the command an agent asks to set");
+        assert!(meaning_of("audit_forward_content", "digest").is_some_and(|(_, body)| body.contains(&p("none of its code", "nada de su código"))));
     }
 
     /// Without the notice, a request that waits goes unseen until you look: turning it off

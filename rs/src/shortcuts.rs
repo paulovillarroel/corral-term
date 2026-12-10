@@ -305,6 +305,13 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("audit-30", Group::Security, "Audit: keep the log 30 days", "Auditoría: guardar el registro 30 días"),
     ("audit-90", Group::Security, "Audit: keep the log 90 days (the default)", "Auditoría: guardar el registro 90 días (lo predeterminado)"),
     ("audit-365", Group::Security, "Audit: keep the log a year", "Auditoría: guardar el registro un año"),
+    ("audit-forward-system", Group::Security, "Audit: copy each new line to the system log, where programs running as you can't change it",
+     "Auditoría: copiar cada línea nueva al registro del sistema, donde los programas que corren como tú no pueden cambiarla"),
+    ("audit-forward-off", Group::Security, "Audit: no copy, only the log on this machine", "Auditoría: sin copia, solo el registro de esta máquina"),
+    ("audit-forward-line", Group::Security, "Audit: copies get each whole line, the agents' code included",
+     "Auditoría: las copias reciben cada línea completa, con el código de los agentes"),
+    ("audit-forward-digest", Group::Security, "Audit: copies get only each line's fingerprint (SHA-256), none of its code",
+     "Auditoría: las copias reciben solo la huella de cada línea (SHA-256), nada de su código"),
     ("context", Group::Security, "What your agent sees (consoles, SQL, its rules)", "Lo que ve tu agente (consolas, SQL, sus reglas)"),
     ("agent-claude", Group::Agent, "Agent: Claude Code in its pane", "Agente: Claude Code en su panel"),
     ("agent-codex", Group::Agent, "Agent: Codex in its pane", "Agente: Codex en su panel"),
@@ -571,6 +578,27 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
     mark_hint(list, env::config().get("agent_hint").str() != Some("off"));
     mark_review(list, crate::review::before_approvals());
+    let cfg = env::config();
+    mark_forward(list, cfg.get("audit_forward").str(), crate::audit::forward_digest(&cfg));
+}
+
+/// Where each new line of the audit log is copied (`corral config audit_forward`: the
+/// system log, off, or a command of yours, which neither entry marks) and what the copy gets.
+fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
+    let to = match forward.map(str::trim) {
+        None | Some("" | "off") => "off",
+        Some(v) => v,
+    };
+    for e in list.iter_mut() {
+        if let Some(v) = e.id.strip_prefix("herdr:audit-forward-") {
+            let on = match v {
+                "line" => !digest,
+                "digest" => digest,
+                _ => v == to,
+            };
+            e.current = if on { "●" } else { "" };
+        }
+    }
 }
 
 /// Whether a second agent reviews a script before an agent's request to approve it
@@ -1610,6 +1638,21 @@ mod tests {
         };
         assert_eq!(buttons(true), pairs(&[("editor-buttons-on", "●"), ("editor-buttons-off", "")]));
         assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
+    }
+
+    #[test]
+    fn the_palette_marks_where_the_audit_log_is_copied() {
+        let forward = |to: Option<&str>, digest: bool| -> Vec<(String, &'static str)> {
+            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("audit-forward-")).map(|a| Entry {
+                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
+            }).collect();
+            mark_forward(&mut list, to, digest);
+            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+        };
+        assert_eq!(forward(None, false), pairs(&[("audit-forward-system", ""), ("audit-forward-off", "●"), ("audit-forward-line", "●"), ("audit-forward-digest", "")]));
+        assert_eq!(forward(Some("system"), true), pairs(&[("audit-forward-system", "●"), ("audit-forward-off", ""), ("audit-forward-line", ""), ("audit-forward-digest", "●")]));
+        // A command of your own is neither entry.
+        assert_eq!(forward(Some("cat >> /srv/copy"), false), pairs(&[("audit-forward-system", ""), ("audit-forward-off", ""), ("audit-forward-line", "●"), ("audit-forward-digest", "")]));
     }
 
     #[test]

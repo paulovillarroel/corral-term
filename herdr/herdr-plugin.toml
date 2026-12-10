@@ -367,6 +367,34 @@ title = "Corral: keep the audit log a year"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "audit_days", "365"]
 
+# A copy of each new line of the audit log somewhere else (corral config audit_forward):
+# the system log, where programs running as you can't change it, or none; and whether the
+# copy gets the whole line or only its fingerprint. A command of your own goes in
+# corral config audit_forward "…".
+[[actions]]
+id = "audit-forward-system"
+title = "Corral: copy each new line of the audit log to the system log"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "audit_forward", "system"]
+
+[[actions]]
+id = "audit-forward-off"
+title = "Corral: no copy of the audit log, only the one on this machine"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "audit_forward", "off"]
+
+[[actions]]
+id = "audit-forward-line"
+title = "Corral: copies of the audit log get each whole line"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "audit_forward_content", "line"]
+
+[[actions]]
+id = "audit-forward-digest"
+title = "Corral: copies of the audit log get only each line's fingerprint"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "audit_forward_content", "digest"]
+
 # Corral's language: English by default. Commands stay in English either way. Each
 # title is written in the language it switches to, so you can find yours.
 [[actions]]

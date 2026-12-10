@@ -168,6 +168,7 @@ fn main() {
         Some("_approve") => approve::run(rest),
         Some("audit") => audit::run(rest, false),
         Some("_audit") => audit::run(rest, true),
+        Some("_audit-forward") => audit::forward_now(),
         Some("_console") => console::run(rest),
         Some("_editor") => editor::run(rest),
         Some("keys") => shortcuts::run(rest, false),

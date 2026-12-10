@@ -375,6 +375,22 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     } else {
         trf!("{} is open to others: chmod 700 {}", "{} está abierta a otros: chmod 700 {}", state.display(), state.display())
     });
+    // The audit log, and its copy somewhere else (corral config audit_forward) with how the
+    // last one went: a copy that stopped arriving is a ✗, since it is why one is set.
+    let audit_name = tr("audit log", "registro de auditoría");
+    let kept = match crate::audit::keep_days() {
+        Some(d) => trf!("{d} days", "{d} días"),
+        None => tr("kept for good", "se guarda siempre").to_string(),
+    };
+    match crate::audit::forward_command(&cfg) {
+        None => report.check(true, audit_name, trf!("on this machine only ({kept}); a copy elsewhere: corral config audit_forward",
+                                                    "solo en esta máquina ({kept}); una copia en otro lugar: corral config audit_forward")),
+        Some(cmd) => {
+            let what = if crate::audit::forward_digest(&cfg) { tr("fingerprints", "huellas") } else { tr("whole lines", "líneas completas") };
+            let (ok, how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
+            report.check(ok, audit_name, trf!("{kept} here; {what} copied to \"{cmd}\"; {how}", "{kept} aquí; {what} copiadas a \"{cmd}\"; {how}"));
+        }
+    }
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
     // the first one installed, and how it treats its own shell commands, read here, in this
     // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval

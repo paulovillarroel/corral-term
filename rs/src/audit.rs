@@ -82,6 +82,8 @@ pub fn prune() {
 }
 
 /// One line in the log. `time` is added here; failures to write never stop the request.
+/// With `corral config audit_forward`, the line also goes to that command, in the
+/// background (forward).
 pub fn record(mut entry: Value) {
     prune();
     let (y, mo, d, h, mi, s) = env::local_now();
@@ -90,23 +92,219 @@ pub fn record(mut entry: Value) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    let line = entry.to_json();
     if let Ok(mut f) = env::append_private(&path) {
-        let _ = writeln!(f, "{}", entry.to_json());
+        let _ = writeln!(f, "{line}");
+    }
+    forward(&line);
+}
+
+/// The system log, for `corral config audit_forward system`: logger, which Linux and
+/// macOS both have. util-linux's logger cuts a message at 1 KiB unless told more, and a
+/// line holds the agent's code, often longer.
+pub fn system_log_command() -> &'static str {
+    if cfg!(target_os = "macos") { "logger -t corral" } else { "logger -t corral --size 65536" }
+}
+
+/// The command each new line goes to (`corral config audit_forward`), as `sh -c` runs
+/// it; None when unset or off.
+pub fn forward_command(cfg: &Value) -> Option<String> {
+    match cfg.get("audit_forward").str().map(str::trim) {
+        None | Some("" | "off") => None,
+        Some("system") => Some(system_log_command().to_string()),
+        Some(cmd) => Some(cmd.to_string()),
+    }
+}
+
+/// Whether copies get only each line's fingerprint (`corral config audit_forward_content
+/// digest`) rather than the whole line.
+pub fn forward_digest(cfg: &Value) -> bool {
+    cfg.get("audit_forward_content").str() == Some("digest")
+}
+
+/// What a copy gets for one line: the line as the log has it, or, as a digest, only its
+/// time and the SHA-256 of the line (its bytes, without the newline). A digest copy holds
+/// none of the agents' code, and still shows a line changed or gone: `corral audit
+/// --digests` lists the same for the log on this machine, to compare.
+pub(crate) fn forwarded(line: &str, digest: bool) -> String {
+    if !digest {
+        return line.to_string();
+    }
+    let time = json::parse(line).ok().and_then(|e| e.get("time").str().map(String::from)).unwrap_or_default();
+    json::obj(vec![("time", time.into()), ("sha256", crate::sha256::sha256_hex(line.as_bytes()).into())]).to_json()
+}
+
+/// Hand a new line to the audit_forward command without waiting for it: `corral
+/// _audit-forward` runs it, and notes in audit-forward.json whether it got there.
+fn forward(line: &str) {
+    let cfg = env::config();
+    if forward_command(&cfg).is_none() {
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    let payload = format!("{}\n", forwarded(line, forward_digest(&cfg)));
+    let _ = env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward"), payload.as_bytes());
+}
+
+/// Where `corral _audit-forward` notes how the last copy went, for corral doctor.
+pub fn forward_state_file() -> PathBuf {
+    env::state_dir().join("audit-forward.json")
+}
+
+/// How long a copy may take before it counts as failed and is stopped.
+const FORWARD_SECONDS: u64 = 60;
+
+/// `corral _audit-forward`: run the audit_forward command with what comes on standard
+/// input, from your home folder, for at most a minute. How it went goes in
+/// audit-forward.json: the time of the last copy that got there, and of the last one that
+/// didn't, with why (the command couldn't start, ended with another status than 0, or
+/// gave no answer in time).
+pub fn forward_now() -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut payload = Vec::new();
+    std::io::stdin().read_to_end(&mut payload).map_err(|e| e.to_string())?;
+    let Some(cmd) = forward_command(&env::config()) else { return Ok(()) };
+    // In a process group of its own, so that stopping it stops what it started too.
+    let started = Command::new("sh").arg("-c").arg(&cmd).current_dir(env::home()).process_group(0)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let mut child = match started {
+        Ok(c) => c,
+        Err(e) => {
+            note_forward(&cmd, Some(Failed::Start(e.to_string())));
+            return Ok(());
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&payload);
+    }
+    // Its messages are read as they come, so a command that says a lot never blocks on
+    // them; and only briefly once it ends, since something it left running can hold them open.
+    let mut stderr = child.stderr.take();
+    let (tx, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = e.read_to_string(&mut text);
+        }
+        let _ = tx.send(text);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(FORWARD_SECONDS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                env::kill_group(child.id() as i32, 9);
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let said = said.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+    let first = said.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| one_line(l)).unwrap_or_default();
+    let failure = match status {
+        Some(s) if s.success() => None,
+        Some(s) => Some(match s.code() {
+            Some(c) => Failed::Status(c, first),
+            None => Failed::Signal,
+        }),
+        None => Some(Failed::Timeout),
+    };
+    note_forward(&cmd, failure);
+    Ok(())
+}
+
+/// Why a copy didn't get there, as audit-forward.json keeps it: in no language, so corral
+/// doctor says it in yours.
+enum Failed {
+    /// The command couldn't start (the system's message).
+    Start(String),
+    /// It ended with this status, and the first line it wrote to its standard error.
+    Status(i32, String),
+    Signal,
+    Timeout,
+}
+
+/// Note in audit-forward.json how a copy to `cmd` went: `failure` None when it got there.
+fn note_forward(cmd: &str, failure: Option<Failed>) {
+    let path = forward_state_file();
+    let mut state = env::read_json(&path);
+    // What was noted for another command says nothing about this one.
+    if state.get("command").str() != Some(cmd) {
+        state = Value::obj();
+        state.set("command", cmd.into());
+    }
+    let (y, mo, d, h, mi, s) = env::local_now();
+    let now = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
+    let Some(failure) = failure else {
+        state.set("ok", now.into());
+        let _ = env::write_private(&path, state.to_json().as_bytes());
+        return;
+    };
+    state.set("failed", now.into());
+    let (why, status, said) = match failure {
+        Failed::Start(e) => ("start", None, e),
+        Failed::Status(c, first) => ("status", Some(c), first),
+        Failed::Signal => ("signal", None, String::new()),
+        Failed::Timeout => ("timeout", None, String::new()),
+    };
+    state.set("why", why.into());
+    match status {
+        Some(c) => state.set("status", (c as f64).into()),
+        None => state.remove("status"),
+    }
+    state.set("said", said.into());
+    let _ = env::write_private(&path, state.to_json().as_bytes());
+}
+
+/// Why the last copy failed, in your language, from what audit-forward.json kept.
+fn failure_words(state: &Value) -> String {
+    let said = state.get("said").str().unwrap_or("").to_string();
+    match (state.get("why").str(), state.get("status").num()) {
+        (Some("start"), _) => trf!("it couldn't start: {said}", "no pudo empezar: {said}"),
+        (Some("status"), Some(c)) if said.is_empty() => trf!("it ended with status {c}", "terminó con estado {c}"),
+        (Some("status"), Some(c)) => trf!("it ended with status {c}: {said}", "terminó con estado {c}: {said}"),
+        (Some("signal"), _) => tr("a signal stopped it", "lo detuvo una señal").to_string(),
+        (Some("timeout"), _) => trf!("no answer in {FORWARD_SECONDS} seconds, so Corral stopped it",
+                                     "sin respuesta en {FORWARD_SECONDS} segundos, así que Corral lo detuvo"),
+        _ => tr("Corral can't tell why", "Corral no sabe por qué").to_string(),
+    }
+}
+
+/// How copies to `cmd` have gone, for corral doctor: (all well, what to say). Only what
+/// was noted for this very command counts.
+pub fn forward_report(state: &Value, cmd: &str) -> (bool, String) {
+    let noted = |k: &str| state.get(k).str().filter(|_| state.get("command").str() == Some(cmd)).map(String::from);
+    match (noted("ok"), noted("failed")) {
+        (None, None) => (true, tr("no line copied yet", "todavía no se copia ninguna línea").to_string()),
+        (Some(ok), None) => (true, trf!("the last one got there at {ok}", "la última llegó a las {ok}")),
+        (ok, Some(failed)) => {
+            let why = failure_words(state);
+            match ok.filter(|ok| ok > &failed) {
+                Some(ok) => (true, trf!("the last one got there at {ok}; one failed before, at {failed}: {why}",
+                                        "la última llegó a las {ok}; antes falló una, a las {failed}: {why}")),
+                None => (false, trf!("the last one failed, at {failed}: {why}", "la última falló, a las {failed}: {why}")),
+            }
+        }
     }
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python]",
-       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python]")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests",
+       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests")
 }
 
 /// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted|--checks
 /// [--today]`; `corral _audit --summary`, `--changes`, `--noted` and `--checks` are the
-/// palette's popups.
+/// palette's popups. `corral audit --digests` lists each line's time and SHA-256, as a
+/// digest copy gets them (audit_forward_content digest), to compare with that copy.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
     let (mut data, mut noted_only, mut checks_only) = (false, false, false);
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
+    let mut digests = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -119,6 +317,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--today" => today = true,
             "--script" => as_script = true,
             "--save" => save = true,
+            "--digests" => digests = true,
             "--lang" => match it.next().map(String::as_str) {
                 Some(l @ ("r" | "python")) => lang = Some(l.to_string()),
                 _ => return Err(usage().into()),
@@ -132,6 +331,16 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     }
     if (save || lang.is_some()) && !as_script {
         return Err(usage().into());
+    }
+    if digests {
+        if args.len() > 1 {
+            return Err(usage().into());
+        }
+        let text = std::fs::read_to_string(file()).unwrap_or_default();
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            println!("{}", forwarded(l, true));
+        }
+        return Ok(());
     }
     if as_script {
         if sum || raw || data || noted_only || checks_only {
@@ -1337,5 +1546,53 @@ mod tests {
         assert_eq!(entry_day(line), Some(days_from_civil(2026, 11, 23)));
         assert_eq!(entry_day(r#"{"code":"x"}"#), None);
         assert_eq!(entry_day("not json"), None);
+    }
+
+    /// A copy gets the line as the log has it, or only its time and the SHA-256 of its
+    /// bytes, which `corral audit --digests` lists the same way.
+    #[test]
+    fn a_copy_gets_the_line_or_its_fingerprint() {
+        let line = r#"{"decision":"ran","code":"df <- subset(df, rut != '1-9')","time":"2026-12-10 17:03:00"}"#;
+        assert_eq!(forwarded(line, false), line);
+        let digest = json::parse(&forwarded(line, true)).unwrap();
+        assert_eq!(digest.get("time").str(), Some("2026-12-10 17:03:00"));
+        assert_eq!(digest.get("sha256").str(), Some(crate::sha256::sha256_hex(line.as_bytes()).as_str()));
+        assert!(!forwarded(line, true).contains("subset"), "a fingerprint holds none of the code");
+        // A line Corral can't read still gets a fingerprint, with no time.
+        assert_eq!(json::parse(&forwarded("not json", true)).unwrap().get("time").str(), Some(""));
+    }
+
+    #[test]
+    fn the_copy_goes_where_the_setting_says() {
+        let cfg = |j: &str| json::parse(j).unwrap();
+        assert_eq!(forward_command(&cfg("{}")), None);
+        assert_eq!(forward_command(&cfg(r#"{"audit_forward":"off"}"#)), None);
+        assert_eq!(forward_command(&cfg(r#"{"audit_forward":"  "}"#)), None);
+        assert_eq!(forward_command(&cfg(r#"{"audit_forward":"system"}"#)).as_deref(), Some(system_log_command()));
+        assert!(system_log_command().starts_with("logger -t corral"));
+        assert_eq!(forward_command(&cfg(r#"{"audit_forward":" cat >> /srv/log "}"#)).as_deref(), Some("cat >> /srv/log"));
+        assert!(!forward_digest(&cfg("{}")));
+        assert!(forward_digest(&cfg(r#"{"audit_forward_content":"digest"}"#)));
+    }
+
+    /// corral doctor's word on the copy: only what was noted for the command in use counts,
+    /// and the last failure is a problem only while nothing got there after it.
+    #[test]
+    fn doctor_says_how_the_copies_went() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let state = |j: &str| json::parse(j).unwrap();
+        let cmd = "logger -t corral";
+        assert_eq!(forward_report(&state("{}"), cmd), (true, p("no line copied yet", "todavía no se copia ninguna línea")));
+        let other = state(r#"{"command":"cat","failed":"2026-12-10 10:00:00","why":"status","status":1,"said":"x"}"#);
+        assert!(forward_report(&other, cmd).0, "a failure of another command says nothing of this one");
+        let ok = state(r#"{"command":"logger -t corral","ok":"2026-12-10 10:00:00"}"#);
+        assert_eq!(forward_report(&ok, cmd), (true, p("the last one got there at 2026-12-10 10:00:00", "la última llegó a las 2026-12-10 10:00:00")));
+        let failed = state(r#"{"command":"logger -t corral","ok":"2026-12-10 09:00:00","failed":"2026-12-10 10:00:00","why":"status","status":1,"said":"logger: socket /dev/log: No such file or directory"}"#);
+        let (fine, said) = forward_report(&failed, cmd);
+        assert!(!fine, "{said}");
+        assert!(said.contains(&p("ended with status 1: logger: socket", "terminó con estado 1: logger: socket")), "{said}");
+        let recovered = state(r#"{"command":"logger -t corral","ok":"2026-12-10 11:00:00","failed":"2026-12-10 10:00:00","why":"timeout"}"#);
+        let (fine, said) = forward_report(&recovered, cmd);
+        assert!(fine && said.contains("2026-12-10 11:00:00") && said.contains("60"), "{said}");
     }
 }
