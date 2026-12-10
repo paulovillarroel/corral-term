@@ -96,11 +96,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         println!("{}\n", trf!("Corral reruns {} from scratch, in a copy of {}…", "Corral vuelve a correr {} desde cero, en una copia de {}…",
                               shown_path(&script, &root), crate::profile::short(&root)));
     }
-    let receipt = verify(&script, &root, lang, timeout, !agent, allowed.as_ref().map(|(_, _, code)| code.as_str()));
+    let receipt = verify(&script, &root, lang, timeout, !agent, allowed.as_ref().map(|(_, _, code, contained)| (code.as_str(), *contained)));
     for line in report(&receipt, agent, kept) {
         println!("{}{line}", if agent { "[corral] " } else { "" });
     }
-    if let Some((access, why, code)) = allowed {
+    if let Some((access, why, code, _)) = allowed {
         audit(&script, &code, &access, &why, &receipt);
     }
     match receipt.get("status").str() {
@@ -206,8 +206,9 @@ pub(crate) fn shown_path(script: &Path, root: &Path) -> String {
 /// where the run can't be contained; the network and system commands are judged as in a
 /// console. When they don't let it run, it says why and exits 3; nothing ran.
 /// Otherwise, the rule that let it run, what asked and the code judged, for the audit log
-/// and for verify(), which runs only that code.
-fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<String>, String) {
+/// and for verify(), which runs only that code, and whether overwriting files was let go
+/// because runs here are contained, which the run then must be.
+fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<String>, String, bool) {
     let rules = crate::profile::script_rules(script, root);
     let access = if rules.sensitive && rules.access != "off" { "ask" } else { rules.access };
     let code = std::fs::read_to_string(script).unwrap_or_default();
@@ -223,8 +224,8 @@ fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<Stri
         crate::audit::record(e);
     };
     match access {
-        "on" => return (access.into(), Vec::new(), code),
-        "balanced" if why.is_empty() => return (access.into(), Vec::new(), code),
+        "on" => return (access.into(), Vec::new(), code, contained),
+        "balanced" if why.is_empty() => return (access.into(), Vec::new(), code, contained),
         "off" => {
             entry("blocked", None);
             println!("{}", tr("[corral] agents can't run code here (corral config agents off), and verifying runs the script: it didn't run. Ask the user to verify it from the palette.",
@@ -256,7 +257,7 @@ fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<Stri
                                   "[corral] el script cambió mientras el usuario decidía: no corrió. Vuelve a correr corral verify."));
                 std::process::exit(3);
             }
-            (access.into(), why, code)
+            (access.into(), why, code, contained)
         }
         Err(e) => {
             entry("not approved", None);
@@ -329,7 +330,7 @@ pub(crate) fn verify_dir() -> PathBuf {
 /// With `live`, what the script prints shows as it runs.
 /// `judged`: the code an agent's rules judged (and you approved, if they asked); the run
 /// is of those bytes or of none.
-fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<&str>) -> Value {
+fn verify(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<(&str, bool)>) -> Value {
     verify_run(script, root, lang, timeout, live, judged, None)
 }
 
@@ -340,7 +341,7 @@ pub(crate) fn run_with_checks(script: &Path, root: &Path, lang: &str, timeout: u
     verify_run(script, root, lang, timeout, false, None, Some(checks))
 }
 
-fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<&str>,
+fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, judged: Option<(&str, bool)>,
               checks: Option<&[(String, String)]>) -> Value {
     let dir = verify_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -365,7 +366,7 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
         ("timeout", (timeout as f64).into()),
     ]);
     let script_sha = match judged {
-        Some(code) => Some(sha256_hex(code.as_bytes())),
+        Some((code, _)) => Some(sha256_hex(code.as_bytes())),
         None => files::sha256_file(script),
     };
     if let Some(h) = &script_sha {
@@ -463,26 +464,25 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
     if std::fs::create_dir_all(&tmp).is_ok() {
         cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
     }
-    // uv's cache and Pythons where uv puts them, your uv.toml's cache-dir included; asked in
-    // the run's temporary folder, so no uv.toml of the project's counts.
-    let uv_dirs = match (lang, env::which("uv")) {
-        ("python", Some(uv)) => crate::contain::uv_dirs(&uv, &tmp),
-        _ => Vec::new(),
+    // uv's cache and Pythons where uv puts them with no config file (a uv.toml, the
+    // project's or one above, could name any folder), and the run told to use that cache,
+    // which wins over any uv.toml.
+    let (uv_cache, uv_python) = match (lang, env::which("uv")) {
+        ("python", Some(uv)) => crate::contain::uv_dirs(&uv, &run),
+        _ => (None, None),
     };
-    let own: Vec<&Path> = [run.as_path(), tmp.as_path()].into_iter().chain(uv_dirs.iter().map(PathBuf::as_path)).collect();
+    if let Some(cache) = &uv_cache {
+        cmd.env("UV_CACHE_DIR", cache);
+    }
+    let own: Vec<&Path> = [Some(run.as_path()), Some(tmp.as_path()), uv_cache.as_deref(), uv_python.as_deref()].into_iter().flatten().collect();
     let allowed = crate::contain::verify_allowed(&own, root, LINKED);
     let (contained, kept) = crate::contain::writes_only_in(&mut cmd, &allowed);
     match &contained {
         Ok(how) => receipt.set("contained", (*how).into()),
         Err(why) => receipt.set("not_contained", why.as_str().into()),
     }
-    // An agent's run that overwrites a file didn't ask because this system contains runs
-    // (agent_may_verify): one that couldn't be contained all the same doesn't run.
-    if let (Some(_), Err(why)) = (judged, &contained) {
-        if crate::contain::available().is_ok() {
-            return finish(receipt, "unverified", Some(trf!("Corral couldn't keep the run in its copy ({why}), so it didn't run",
-                                                          "Corral no pudo mantener la corrida en su copia ({why}), así que no corrió")));
-        }
+    if let Some(why) = uncontained_refused(judged.is_some_and(|(_, relied)| relied), &contained) {
+        return finish(receipt, "unverified", Some(why));
     }
     // Its own process group: what the script starts (a cluster's workers) stops with it.
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -605,6 +605,16 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
                                                     "archivos que escribió difieren de los del proyecto ({differ} de {of})")));
     }
     finish(receipt, "verified", None)
+}
+
+/// An agent's run whose overwriting files didn't ask because runs here were contained when
+/// it was judged (agent_may_verify), and that then couldn't be contained, doesn't run: why.
+fn uncontained_refused(relied: bool, contained: &crate::contain::Containment) -> Option<String> {
+    match contained {
+        Err(why) if relied => Some(trf!("Corral couldn't keep the run in its copy ({why}), so it didn't run",
+                                        "Corral no pudo mantener la corrida en su copia ({why}), así que no corrió")),
+        _ => None,
+    }
 }
 
 /// A new folder only you can open, for a run's temporary files: corral-verify-<the end of
@@ -1176,6 +1186,16 @@ mod tests {
         let kept = report(&r, true, Some("structure")).join("\n");
         assert!(!kept.contains("4471") && kept.contains(&p("1 place(s), which your rules keep from you", "1 lugar(es), que tus reglas te ocultan")), "{kept}");
         assert!(report(&r, true, None).join("\n").contains("/shared/patient-4471.csv"));
+    }
+
+    /// An agent's run judged where runs are contained, which let overwriting files go
+    /// without asking, doesn't start uncontained; one judged where they weren't does.
+    #[test]
+    fn a_run_that_relied_on_containment_needs_it() {
+        let failed: crate::contain::Containment = Err("Landlock: busy".into());
+        assert!(uncontained_refused(true, &failed).is_some_and(|w| w.contains("Landlock: busy")));
+        assert_eq!(uncontained_refused(false, &failed), None);
+        assert_eq!(uncontained_refused(true, &Ok("landlock")), None);
     }
 
     /// Overwriting a file inside the project stays in the copy and doesn't ask; a full
