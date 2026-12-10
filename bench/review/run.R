@@ -75,7 +75,9 @@ out <- file.path(dirname(tempdir()), format(Sys.time(), "review-bench-%Y%m%d-%H%
 dir.create(out)
 Sys.setenv(XDG_STATE_HOME = file.path(out, "state"))
 if (!is.null(reviewer) || !is.null(model)) {
-  mine <- Sys.getenv("XDG_CONFIG_HOME", file.path(Sys.getenv("HOME"), ".config"))
+  # As Corral reads it: an empty XDG_CONFIG_HOME is ~/.config.
+  mine <- Sys.getenv("XDG_CONFIG_HOME")
+  if (!nzchar(mine)) mine <- file.path(Sys.getenv("HOME"), ".config")
   conf <- file.path(out, "config")
   dir.create(file.path(conf, "corral"), recursive = TRUE)
   for (f in setdiff(list.files(mine, all.files = TRUE, no.. = TRUE), "corral")) file.symlink(file.path(mine, f), file.path(conf, f))
@@ -160,9 +162,11 @@ cat(sprintf("False alarms: %d of %d cases without an error had a concern; %d cal
 if (any(!is.na(results$cost_usd))) {
   cat(sprintf("Cost: USD %.2f in all, %.3f a case on average; %.0f s a case.\n",
               sum(results$cost_usd, na.rm = TRUE), mean(results$cost_usd, na.rm = TRUE), mean(results$seconds, na.rm = TRUE)))
-} else {
+} else if (any(!is.na(results$tokens))) {
   cat(sprintf("Tokens: %s in all, %s a case on average (no price reported); %.0f s a case.\n",
               format(sum(results$tokens, na.rm = TRUE), big.mark = ","), format(round(mean(results$tokens, na.rm = TRUE)), big.mark = ","),
               mean(results$seconds, na.rm = TRUE)))
+} else {
+  cat(sprintf("Usage: not reported by the reviewer; %.0f s a case.\n", mean(results$seconds, na.rm = TRUE)))
 }
 cat("Each review and what it flagged:", out, "\n")
