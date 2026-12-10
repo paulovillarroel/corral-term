@@ -4045,19 +4045,38 @@ fn a_refusal_tells_the_agent_why() {
     live.link_plugin();
     live.config(r#"{"agents":"balanced","update_check":"off"}"#);
     let why = "keep it as the raw data";
+    // A full line, as the skill asks for one: the risky step first, what it touches and
+    // why the task needs it, then what the code does and what for (259 characters).
+    let purpose = "Overwrites out.csv, which the weekly report reads, with the cleaned table: \
+                   drops the 41 test patients, recodes the diagnoses into ICD-10 chapters \
+                   and keeps one row per patient and visit date, so the report counts \
+                   each visit once instead of once per lab result";
 
     // The popup itself, in a pane of its own so its screen can be read and typed into.
     let request = live.dir.join("request.json");
     let decision = live.dir.join("request.decision");
     std::fs::write(&request, format!(r#"{{"code":"write.csv(df, \"out.csv\")","lang":"r","output":"full","why":["writes or moves files"],
-                                         "purpose":"Saves the cleaned table for the report","decision":"{}"}}"#,
+                                         "purpose":"{purpose}","decision":"{}"}}"#,
                                      decision.display())).unwrap();
     let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, &format!("CORRAL_REQUEST={} corral _approve", request.display())]);
     // Its last row fits the pane: the words get shorter when it's narrow. The agent's
     // words come first, as its own, then why Corral asks.
-    live.wait_screen(&pane, &["n refuse", "The agent says: Saves the cleaned table for the report", "Asks because it writes or moves files"]);
+    live.wait_screen(&pane, &["n refuse", "The agent says: Overwrites out.csv, which the weekly report reads,", "Asks because it writes or moves files"]);
+    // The agent's line wraps at whole words, and one cut short on a narrow pane ends with
+    // " …": a row cut mid-word ("weekl" / "y report") reads worse than the words.
+    let screen = live.screen(&pane);
+    let said = format!("The agent says: {purpose}");
+    let rows: Vec<&str> = screen.lines().map(str::trim).skip_while(|l| !l.starts_with("The agent says:"))
+        .take_while(|l| !l.starts_with("Asks because")).collect();
+    assert!(!rows.is_empty(), "{screen}");
+    for word in rows.iter().flat_map(|r| r.split_whitespace()).filter(|w| *w != "…") {
+        assert!(said.split_whitespace().any(|w| w == word), "{word:?} isn't a whole word of the agent's line:\n{screen}");
+    }
+    if rows.join(" ").split_whitespace().filter(|w| *w != "…").count() < said.split_whitespace().count() {
+        assert!(rows.last().is_some_and(|r| r.ends_with(" …")), "{screen}");
+    }
     std::thread::sleep(Duration::from_millis(700)); // past the popup's guard against stray keys
     live.run("herdr", &["pane", "send-text", &pane, "r"]);
     live.wait_screen(&pane, &["Why"]);

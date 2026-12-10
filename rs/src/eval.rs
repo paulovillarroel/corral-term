@@ -133,7 +133,9 @@ fn purpose_line(text: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-const PURPOSE_CHARS: usize = 200;
+/// Room for what the code does and what for, and, when it does a high-risk step, that
+/// step and why the task needs it: the skill asks for both in one line.
+const PURPOSE_CHARS: usize = 300;
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
