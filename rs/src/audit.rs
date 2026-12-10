@@ -176,8 +176,12 @@ pub fn forward_now() -> Result<(), String> {
             return Ok(());
         }
     };
+    // Written from a thread: a command that doesn't read its input would otherwise block a
+    // line longer than the pipe holds (64 KB) before the minute below starts counting.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&payload);
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        });
     }
     // Its messages are read as they come, so a command that says a lot never blocks on
     // them; and only briefly once it ends, since something it left running can hold them open.
