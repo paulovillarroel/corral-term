@@ -1046,7 +1046,7 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value, restric
 /// `files_unmeasured` with why they couldn't be listed, so that it never reads as nothing:
 /// "partial" when some folders in it couldn't be read, with how many (`folders_unread`,
 /// not their names); "slow" when listing it took longer than files::BUDGET, in this request
-/// or an earlier one of the session (`sdir`, started at `started`). `listed`: the folder and
+/// or in one of the session's (`sdir`, started at `started`) in the last files::SLOW_FOR. `listed`: the folder and
 /// its listing before the request; it is listed again here.
 fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
     let Some((root, before)) = listed else { return Vec::new() };
@@ -1390,7 +1390,7 @@ by coercion", "", "{long}"],
     }
 
     /// A folder too slow to list, before the request or after it, says so; once the session
-    /// found it slow, it isn't listed again for the session's later requests.
+    /// found it slow, it isn't listed again for the session's requests in the next minute.
     #[test]
     fn a_folder_too_slow_to_list_says_so() {
         let (d, session) = folders("slow");
