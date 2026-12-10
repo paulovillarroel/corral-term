@@ -144,7 +144,7 @@
     </tbody>
     </table>
     <p>You can ask the agent to read <code>--noted</code> with you: its skill tells it to sum it up and point out the choices that could change the results, with why it made them. Read the code and the results before the summary; the summary says why, and the audit log says what ran (<a href="security.html#audit-log">Audit log</a>).</p>
-    <p>Before results leave, <code>corral approve --status</code> (in the palette, "Approvals: what you approved to go out, and whether each still holds") says, for each script you approved, whether its approval still holds and, if not, which files changed. Each verification keeps its receipt, the record of what the rerun found (<a href="concepts.html#receipt">Receipt</a>).</p>
+    <p>Before results leave, <code>corral approve --status</code> (in the palette, "Approvals: what you approved to go out, and whether each still holds") says, for each script you approved, whether its approval still holds and, if not, which files changed, and which of the R or Python and packages its verification ran with are another version now. Each verification keeps its receipt, the record of what the rerun found (<a href="concepts.html#receipt">Receipt</a>).</p>
 
     <h2 id="limits">What the records can't tell you</h2>
     <ul>
