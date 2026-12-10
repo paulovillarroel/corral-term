@@ -4502,6 +4502,17 @@ fn corral_verify_reruns_a_script_from_scratch() {
             "main <- function() writeLines(here, 'results/main.txt')\n",
             "if (sys.nframe() == 0L) main()\n")).unwrap();
         std::fs::write(proj.join("results/main.txt"), "scripts\n").unwrap();
+        // Output paths from a config that points outside the project, as to a team's shared
+        // folder; and full paths, in R and in Python.
+        let shared = proj.parent().unwrap().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("table.csv"), "the team's\n").unwrap();
+        std::fs::create_dir_all(proj.join("config")).unwrap();
+        std::fs::write(proj.join("config/paths.R"), format!("OUT <- '{}'\n", shared.display())).unwrap();
+        std::fs::write(proj.join("scripts/shared.R"),
+                       "source('config/paths.R')\nwrite.csv(data.frame(n = 1), file.path(OUT, 'table.csv'))\n").unwrap();
+        std::fs::write(proj.join("scripts/full.R"), format!("write.csv(data.frame(n = 1), '{}/full.csv')\n", shared.display())).unwrap();
+        std::fs::write(proj.join("scripts/full.py"), format!("open('{}/py.txt', 'w').write('x')\n", shared.display())).unwrap();
     });
     live.link_plugin();
     live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
@@ -4530,6 +4541,22 @@ fn corral_verify_reruns_a_script_from_scratch() {
     let out = live.corral(&["verify", "scripts/main.R"]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert!(said(&out).contains("File results/main.txt (8 B): the same as the project's."), "{}", said(&out));
+    assert!(said(&out).contains("able to write only there"), "{}", said(&out));
+
+    // A write outside the copy doesn't happen: by a path from a config outside the project
+    // or by a full path, in R or Python, the run fails naming the file, the team's files
+    // are as they were, and nothing asked first: the write couldn't happen.
+    let doctor = said(&live.corral(&["doctor"]));
+    assert!(doctor.contains("writes only in its copy"), "{doctor}");
+    let shared = live.dir.join("shared");
+    for (script, file) in [("scripts/shared.R", "table.csv"), ("scripts/full.R", "full.csv"), ("scripts/full.py", "py.txt")] {
+        let out = live.corral(&["verify", script]);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        let line = format!("{script}: failed: it tried to write outside its copy of the project ({}/{file})", shared.display());
+        assert!(said(&out).contains(&line), "{line:?} not in:\n{}", said(&out));
+    }
+    assert_eq!(std::fs::read_to_string(shared.join("table.csv")).unwrap(), "the team's\n", "a verification wrote outside its copy");
+    assert!(!shared.join("full.csv").exists() && !shared.join("py.txt").exists(), "a verification wrote outside its copy");
 
     // Python: a check that fails is a failed run, with the line Python stopped at.
     let out = live.corral(&["verify", "scripts/model.py"]);
