@@ -883,9 +883,13 @@ fn command(lang: &str, script: &Path, result: &Path, copy: &Path, root: &Path) -
 /// The versions installed now of what a receipt's `loaded` lists (`name version`, R's or
 /// Python's own first), from an R or Python started as a verification starts one in
 /// `root`: R with the project's .Rprofile (renv's library) and never ~/.Rprofile; Python
-/// with uv and the console's packages. A name that isn't installed now has an empty
-/// version. Err when it couldn't ask: no R or uv, or no answer in 30 seconds.
-pub(crate) fn versions_now(lang: &str, root: &Path, then: &[(String, String)]) -> Result<std::collections::BTreeMap<String, String>, String> {
+/// with uv and the console's packages, offline as a verification is (the root's or the
+/// script's profile; `script` is its full path). A name that isn't installed now has an empty version; a Python module
+/// that is a file of the project (next to the script, or in the root) keeps the receipt's
+/// version: the approval holds it by its SHA-256, and its code doesn't run here. Err when
+/// it couldn't ask: no R or uv, an answer that ended badly or left names out, or none in 30
+/// seconds.
+pub(crate) fn versions_now(lang: &str, root: &Path, script: &Path, then: &[(String, String)]) -> Result<std::collections::BTreeMap<String, String>, String> {
     const MARK: &str = "corral-version\t";
     let mut c = if lang == "r" {
         let rscript = crate::versions::rscript().or_else(|| env::which("Rscript"))
@@ -905,17 +909,24 @@ pub(crate) fn versions_now(lang: &str, root: &Path, then: &[(String, String)]) -
         for p in crate::console::PYTHON_PACKAGES {
             c.args(["--with", p]);
         }
-        if crate::profile::local_only(Some(root)) {
+        if crate::profile::local_only(Some(root)) || crate::profile::local_only(Some(script)) {
             c.env("UV_OFFLINE", "1");
         }
         // The distribution's version, without importing it; a module imported only when
-        // that differs from the receipt's, which took its __version__.
+        // that differs from the receipt's, which took its __version__. One that is a file
+        // of the project is found without running it, and keeps the receipt's version.
+        let dir = script.parent().unwrap_or(root);
         c.args(["python", "-I", "-c",
-            "import sys, platform, importlib, importlib.metadata as md\n\
+            "import sys, os, platform, importlib, importlib.machinery, importlib.metadata as md\n\
              print('corral-version\\tPython\\t' + platform.python_version())\n\
              dists = md.packages_distributions()\n\
-             for arg in sys.argv[1:]:\n\
+             places = sys.argv[1:3]\n\
+             for arg in sys.argv[3:]:\n\
              \x20   name, _, then = arg.partition('=')\n\
+             \x20   spec = None if name in dists else importlib.machinery.PathFinder.find_spec(name, places)\n\
+             \x20   if spec is not None and spec.origin and any(os.path.realpath(spec.origin).startswith(os.path.realpath(p) + os.sep) for p in places):\n\
+             \x20       print('corral-version\\t%s\\t%s' % (name, then))\n\
+             \x20       continue\n\
              \x20   now = ''\n\
              \x20   for d in dists.get(name, []):\n\
              \x20       try:\n\
@@ -926,11 +937,13 @@ pub(crate) fn versions_now(lang: &str, root: &Path, then: &[(String, String)]) -
              \x20   if now != then:\n\
              \x20       try:\n\
              \x20           now = str(getattr(importlib.import_module(name), '__version__', '') or now)\n\
-             \x20       except Exception:\n\
+             \x20       except BaseException:\n\
              \x20           pass\n\
              \x20   print('corral-version\\t%s\\t%s' % (name, now))\n"]);
+        c.arg(&dir).arg(root);
         c
     };
+    let asked: Vec<&String> = then.iter().map(|(n, _)| n).collect();
     for (name, version) in then.iter().filter(|(n, _)| n != "R" && n != "Python") {
         c.arg(if lang == "r" { name.clone() } else { format!("{name}={version}") });
     }
@@ -940,33 +953,50 @@ pub(crate) fn versions_now(lang: &str, root: &Path, then: &[(String, String)]) -
             c.env_remove(k.as_ref());
         }
     }
-    let mut child = c.current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    // In a process group of its own, so that what it leaves running, holding its output
+    // open, stops with it; the 30 seconds cover reading the answer too.
+    use std::os::unix::process::CommandExt;
+    let mut child = c.current_dir(root).process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         .map_err(|e| e.to_string())?;
+    let group = child.id() as i32;
     let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         if let Some(o) = stdout.as_mut() {
             let _ = o.read_to_string(&mut text);
         }
-        text
+        let _ = tx.send(text);
     });
     let end = Instant::now() + Duration::from_secs(30);
-    loop {
+    let stop = |child: &mut std::process::Child| {
+        env::kill_group(group, 9);
+        let _ = child.wait();
+    };
+    let ended = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return Err(tr("no answer in 30 seconds", "sin respuesta en 30 segundos").into());
             }
         }
-    }
-    let text = reader.join().unwrap_or_default();
+    };
+    // Its answer is in the pipe by now: what it left running stops, and the pipe closes.
+    env::kill_group(group, 9);
+    let Ok(text) = answer.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+        return Err(tr("no answer in 30 seconds", "sin respuesta en 30 segundos").into());
+    };
     let found: std::collections::BTreeMap<String, String> = text.lines().filter_map(|l| l.strip_prefix(MARK))
         .filter_map(|l| l.split_once('\t')).map(|(n, v)| (n.to_string(), v.trim().to_string())).collect();
-    if found.is_empty() {
-        return Err(if lang == "r" { tr("R didn't answer", "R no respondió") } else { tr("Python didn't answer", "Python no respondió") }.into());
+    // A name left without an answer isn't one that isn't installed: the comparison is off.
+    let who = if lang == "r" { "R" } else { "Python" };
+    if !ended.success() {
+        return Err(trf!("{who} ended with {ended} before answering", "{who} terminó con {ended} antes de responder"));
+    }
+    if let Some(missing) = asked.iter().find(|n| !found.contains_key(n.as_str())) {
+        return Err(trf!("{who} didn't answer for {missing}", "{who} no respondió por {missing}"));
     }
     Ok(found)
 }
