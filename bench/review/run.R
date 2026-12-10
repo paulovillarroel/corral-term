@@ -13,7 +13,8 @@
 #
 # For each case it copies the project to a temporary folder with its data, verifies it
 # (corral verify) and reviews it (corral review --json), which asks the reviewer your
-# settings name (review_agent), Claude Code by default: it spends your account's tokens,
+# settings name (review_agent), Claude Code by default, or agy (Google) when Claude Code
+# isn't installed: it spends your account's tokens,
 # with Claude Code about USD 0.08 a case. --reviewer and --model choose another reviewer
 # or model for this run, in a config folder of its own (your settings with those two, and
 # links to the rest of your config folder, agy's sign-in among them), so yours don't
