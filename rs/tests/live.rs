@@ -4800,27 +4800,31 @@ JSON
     // Antigravity (agy) as the reviewer: an agent of Corral's in the review's folder, with no
     // tool but answering, Gemini 4 Neon High unless review_model names another, the brief
     // as a user's message, every tool denied, and the conversation deleted from agy's
-    // history once it answered. A fake agy keeps what it was given; its second round answers
-    // with no decisions, whose tokens count all the same, and agy fails to delete that one,
-    // which the report says.
+    // history once it answered. A fake agy keeps what it was given. Its second round answers
+    // with no decisions, whose tokens count all the same; with gemini-4-neon-low the second
+    // round fails, and agy fails to delete that conversation, which the report says.
     let calls = live.dir.join("agy-calls");
     std::fs::create_dir_all(&calls).unwrap();
     let agy = live.dir.join("bin/agy");
     std::fs::write(&agy, format!(r#"#!/bin/sh
 n=$(ls {c} | wc -l); d={c}/call-$((n + 1)); mkdir -p "$d"
 printf '%s\n' "$@" > "$d/args"
-if [ "$1" = conversations ]; then case "$4" in *0002) exit 1;; esac; exit 0; fi
+if [ "$1" = conversations ]; then case "$4" in *0007) exit 1;; esac; exit 0; fi
+id=0a1b2c3d-0000-4000-8000-00000000000$((n + 1))
 cat > "$d/input"; cp .agents/agents/corral-reviewer.md "$d/agent.md"
 if grep -q "Give your final verdicts now" "$d/input"; then
-cat <<'JSON'
-{{"event":"init","conversation_id":"0a1b2c3d-0000-4000-8000-000000000002","init":{{"model":"gemini-4-neon-high"}}}}
-{{"event":"result","result":{{"conversation_id":"0a1b2c3d-0000-4000-8000-000000000002","status":"SUCCESS","structured_output":{{"decisions":[],"summary":"s2"}},"usage":{{"total_tokens":100}}}}}}
-JSON
-exit 0
+  if [ "$4" = gemini-4-neon-low ]; then
+    echo "{{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{{\"model\":\"$4\"}}}}"
+    echo 'AGY_ERROR: {{"short_error":"deadline exceeded","status":"DEADLINE_EXCEEDED"}}' >&2
+    exit 1
+  fi
+  echo "{{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{{\"model\":\"$4\"}}}}"
+  echo "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"structured_output\":{{\"decisions\":[],\"summary\":\"s2\"}},\"usage\":{{\"total_tokens\":100}}}}}}"
+  exit 0
 fi
-cat <<'JSON'
-{{"event":"init","conversation_id":"0a1b2c3d-0000-4000-8000-000000000001","init":{{"model":"gemini-4-neon-high","agent":"corral-reviewer","tools":["finish"]}}}}
-{{"event":"result","result":{{"conversation_id":"0a1b2c3d-0000-4000-8000-000000000001","status":"SUCCESS","structured_output":{{"decisions":[{{"decision":"a > 18","lines":"2","verdict":"doubtful","why":"18 left out","check":"assert len(adults) > 0"}}],"summary":"s"}},"usage":{{"total_tokens":1234}}}}}}
+echo "{{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{{\"model\":\"$4\",\"agent\":\"corral-reviewer\",\"tools\":[\"finish\"]}}}}"
+cat <<JSON
+{{"event":"result","result":{{"conversation_id":"$id","status":"SUCCESS","structured_output":{{"decisions":[{{"decision":"a > 18","lines":"2","verdict":"doubtful","why":"18 left out","check":"assert len(adults) > 0"}}],"summary":"s"}},"usage":{{"total_tokens":1234}}}}}}
 JSON
 "#, c = calls.display())).unwrap();
     std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -4830,8 +4834,7 @@ JSON
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("(Antigravity (agy), gemini-4-neon-high; a few minutes)"), "{text}");
     assert!(text.contains("analysis.py: reviewed by a second agent (agy, gemini-4-neon-high): 1 doubt(s).") && text.contains("used 1,334 tokens"), "{text}");
-    assert!(text.contains("agy didn't delete the review's conversation from its history: agy conversations clean -y 0a1b2c3d-0000-4000-8000-000000000002."), "{text}");
-    assert!(!text.contains("clean -y 0a1b2c3d-0000-4000-8000-000000000001"), "{text}");
+    assert!(!text.contains("agy didn't delete"), "{text}");
     let call = |n: usize, f: &str| std::fs::read_to_string(calls.join(format!("call-{n}/{f}"))).unwrap_or_default();
     let args = call(1, "args");
     assert!(args.starts_with("--agent\ncorral-reviewer\n--model\ngemini-4-neon-high\n") && args.contains("--settings\n{\"permissions\":{\"deny\":[\"command(*)\"")
@@ -4841,11 +4844,16 @@ JSON
     assert!(agent.contains("excludeDefaultComponents: true\ntools: [finish]\n") && agent.contains("You review the decisions in a data analysis script"), "{agent}");
     assert_eq!(call(2, "args"), "conversations\nclean\n-y\n0a1b2c3d-0000-4000-8000-000000000001\n");
     assert!(call(3, "input").contains("Give your final verdicts now"), "{}", call(3, "input"));
-    assert_eq!(call(4, "args"), "conversations\nclean\n-y\n0a1b2c3d-0000-4000-8000-000000000002\n");
+    assert_eq!(call(4, "args"), "conversations\nclean\n-y\n0a1b2c3d-0000-4000-8000-000000000003\n");
     // The model you chose, and the audit line names both.
     live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","review_agent":"agy","review_model":"gemini-4-neon-low"}"#);
     let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
-    assert!(call(5, "args").starts_with("--agent\ncorral-reviewer\n--model\ngemini-4-neon-low\n"), "{}\n{}", call(5, "args"), String::from_utf8_lossy(&out.stdout));
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(call(5, "args").starts_with("--agent\ncorral-reviewer\n--model\ngemini-4-neon-low\n"), "{}\n{text}", call(5, "args"));
+    // Its second round failed: the first round's verdict stays, and the conversation agy
+    // kept is said.
+    assert!(text.contains("reviewed by a second agent (agy, gemini-4-neon-low): 1 doubt(s).")
+            && text.contains("agy didn't delete the review's conversation from its history: agy conversations clean -y 0a1b2c3d-0000-4000-8000-000000000007."), "{text}");
     let audit = live.run("corral", &["audit", "--json", "--last", "5"]);
     assert!(audit.contains("\"reviewer\":\"agy\"") && audit.contains("\"tokens\":1334"), "{audit}");
 
