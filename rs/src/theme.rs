@@ -852,18 +852,31 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
             return Err(tr("review_model goes with the reviewer you name: corral config review_agent claude (or agy) first",
                           "review_model va con el revisor que nombras: primero corral config review_agent claude (o agy)").into());
         }
+        // A reviewer and its model in one save, as the palette chooses them:
+        // corral config review_agent claude opus (default: the reviewer's own).
+        let model = args.get(2).map(|m| m.trim()).filter(|m| !m.is_empty());
+        if model.is_some() && !(key == "review_agent" && matches!(value, "claude" | "agy")) {
+            return Err(tr("only review_agent claude or agy takes a model after it (a command with spaces goes in quotes)",
+                          "solo review_agent claude o agy lleva un modelo después (un comando con espacios va entre comillas)").into());
+        }
+        let mut changes = vec![(key.as_str(), value)];
+        changes.extend(model.map(|m| ("review_model", m)));
         // Another reviewer drops the model, in the same save and judged on the settings that
         // save read, so agy never gets Claude's model and a model set meanwhile for the same
         // reviewer stays.
         let installed = |p: &str| env::which(p).is_some();
-        apply_confirmed_then(&[(key.as_str(), value)], |read, cfg| {
+        apply_confirmed_then(&changes, |read, cfg| {
             let tool = |c: &Value| crate::review::Reviewer::from_config(c, installed).tool;
-            if key == "review_agent" && tool(read) != tool(cfg) {
+            if key == "review_agent" && model.is_none() && tool(read) != tool(cfg) {
                 cfg.remove("review_model");
             }
         })?;
         let now = crate::review::Reviewer::chosen();
-        let (title, body) = meaning_of(key, value).unwrap_or_default();
+        let (title, body) = match model {
+            Some(_) => (trf!("Reviewer: {}", "Revisor: {}", now.shown()),
+                        meaning_of(key, value).map(|(_, b)| b).unwrap_or_default()),
+            None => meaning_of(key, value).unwrap_or_default(),
+        };
         let body = if now.found() == Some(false) { format!("{body} {}", now.missing()) } else { body };
         say(&title, &body);
         return Ok(());
