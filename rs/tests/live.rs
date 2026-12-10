@@ -1054,12 +1054,18 @@ fn quarto_preview_is_private_with_quartos_own_server() {
     std::fs::write(&doc, format!("---\ntitle: Report\n---\n\nSecond {marker}.\n")).unwrap();
     wait_for(Duration::from_secs(60), "the render after the save", || door_get(port, "/", &[&cookie]).contains(&format!("Second {marker}")));
 
-    // Ctrl+C: Quarto ends, and its folder goes.
+    // Ctrl+C: Quarto ends, and its folder goes. Quarto exits with 1 on SIGINT, and the tab
+    // still says it ended as asked, with no exit status.
     preview.interrupt();
     wait_for(Duration::from_secs(30), "the preview to end", || preview.child.try_wait().ok().flatten().is_some());
+    let ended = preview.child.wait().unwrap();
     assert!(!folders[0].exists(), "{} stayed", folders[0].display());
     let tab = std::fs::read_to_string(dir.join("tab")).unwrap();
+    let said = std::fs::read_to_string(dir.join("tab-err")).unwrap();
     assert!(tab.contains(&format!("Browse at http://127.0.0.1:{port}/?token=…")) && !tab.contains(&token), "{tab}");
+    assert!(tab.contains("Quarto's preview ended; corral preview"), "{tab}\n{said}");
+    assert!(!tab.contains("exit status") && !said.contains("exit status"), "{tab}\n{said}");
+    assert!(ended.success(), "{ended}\n{said}");
 }
 
 /// `corral _preview` in a process group of its own, and the folder it works in: dropped,
