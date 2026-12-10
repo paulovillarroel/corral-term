@@ -133,6 +133,17 @@ fn words_in_rows(text: &str, w: usize, max: usize) -> Vec<String> {
 const PURPOSE_ROWS: usize = 4;
 /// The code rows kept on screen before the agent's words get more than one row.
 const MIN_CODE_ROWS: usize = 3;
+/// Corral's reasons get at least four rows, so every one shows on a narrow popup.
+const WHY_ROWS: usize = 4;
+
+/// The rows Corral's reasons may take on a popup `rows` tall, below which the
+/// hidden-character warning takes one more when `hidden`: all they need, as long as
+/// three rows of code and one of the agent's words still fit, and four at least. They
+/// wrap at whole words, which can take a row more than cutting anywhere did: a fixed
+/// four would drop the last reason of a long list even on a tall popup.
+fn reason_room(rows: usize, hidden: bool) -> usize {
+    rows.saturating_sub(6 + MIN_CODE_ROWS + 1 + usize::from(hidden)).max(WHY_ROWS)
+}
 
 /// The rows the agent's words may take on a popup `rows` tall, with Corral's reasons
 /// and warning taking `reasons` rows: what Corral found and the code itself come first,
@@ -325,13 +336,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let opened = Instant::now();
     let mut top = 0usize;
     let mut drawn: (usize, usize, usize, Option<String>, Option<String>) = (0, 0, usize::MAX, None, None);
-    // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
-    // the hidden-character warning too, the code starts that many rows lower.
-    const WHY_ROWS: usize = 4;
     loop {
         let (cols, rows) = scr.size();
         let w = cols.saturating_sub(4);
-        let why_rows = why.as_ref().map(|t| words_in_rows(t, w, WHY_ROWS)).unwrap_or_default();
+        let why_rows = why.as_ref().map(|t| words_in_rows(t, w, reason_room(rows, hidden))).unwrap_or_default();
         let room = purpose_room(rows, (why_rows.len() + usize::from(hidden)).max(1));
         let purpose_rows = purpose.as_ref().map(|t| words_in_rows(t, w, room)).unwrap_or_default();
         let extra = purpose_rows.len() + (why_rows.len() + usize::from(hidden)).max(1) - 1;
@@ -532,6 +540,14 @@ mod tests {
         // A word longer than the row is cut, as nothing else fits.
         assert_eq!(words_in_rows("abcdefghijklmnop", 5, 1), ["abcd…"]);
         assert!(words_in_rows("", 20, 4).iter().all(|r| r.is_empty()));
+        // Six kinds of risk at once, as the popup words them: at 59 columns cutting
+        // anywhere fit four rows and whole words take five, which a tall popup now gives.
+        let six = crate::risk::reasons("unlink('a'); system('ls'); download.file(u, 'f'); install.packages('x'); \
+                                        eval(parse(text = s)); q()", "r");
+        let text = format!("Asks because it {}", six.iter().filter(|r| r.asks).map(|r| r.text.as_str()).collect::<Vec<_>>().join("; "));
+        let rows = words_in_rows(&text, 59, reason_room(30, false));
+        assert!(rows.len() > WHY_ROWS && !rows.concat().contains('…'), "{rows:?}");
+        assert_eq!(rows.join(" "), text);
     }
 
     /// The agent's words give way to Corral's reasons and the code: on a short popup they
@@ -542,6 +558,17 @@ mod tests {
         assert_eq!(purpose_room(12, 3), 1);
         assert_eq!(purpose_room(12, 1), 2);
         assert_eq!(purpose_room(40, 4), PURPOSE_ROWS);
+        // Corral's reasons: four rows at least, and on a taller popup all they need, with
+        // three rows of code and one of the agent's words left.
+        assert_eq!(reason_room(12, false), WHY_ROWS);
+        assert_eq!(reason_room(30, false), 20);
+        assert_eq!(reason_room(30, true), 19);
+        // Where the floor of four doesn't bind, from 15 rows, the code keeps its three.
+        for rows in 15..60 {
+            let reasons = reason_room(rows, true) + 1;
+            let room = purpose_room(rows, reasons);
+            assert!(rows.saturating_sub(7 + room + reasons - 1) >= MIN_CODE_ROWS, "{rows}");
+        }
         assert_eq!(purpose_room(5, 5), 1);
         for rows in 8..60 {
             for reasons in 1..=5 {
