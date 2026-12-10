@@ -19,6 +19,14 @@ fn valid(pid: i64) -> Option<i32> {
     i32::try_from(pid).ok().filter(|&p| p > 0)
 }
 
+/// This user's processes, other than this one, whose environment holds `entry`
+/// (NAME=value): what a process started with it in its environment, and what that started
+/// in turn, whichever parent they have now.
+pub fn holding(entry: &str) -> Vec<i32> {
+    let me = std::process::id() as i32;
+    pids().into_iter().filter(|&p| p != me && environ(p).is_some_and(|e| e.iter().any(|v| v == entry))).collect()
+}
+
 /// The processes `pid` started, and the ones they started, as the kernel has them now.
 pub fn descendants(pid: i32) -> Vec<i32> {
     let parents: Vec<(i32, i32)> = pids().into_iter().filter_map(|p| Some((p, ppid(p)?))).collect();
