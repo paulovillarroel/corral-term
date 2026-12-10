@@ -395,10 +395,12 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     // where that sends it.
     let reviewer = crate::review::Reviewer::chosen();
     let reviews = tr("reviewer", "revisor");
-    if reviewer.program().is_some() {
-        report.check(true, reviews, trf!("{}: a review sends the script to {}", "{}: una revisión envía el script a {}", reviewer.shown(), reviewer.sends_to()));
-    } else {
-        report.warn(reviews, reviewer.missing());
+    match reviewer.found() {
+        Some(true) => report.check(true, reviews, trf!("{}: a review sends the script to {}", "{}: una revisión envía el script a {}", reviewer.shown(), reviewer.sends_to())),
+        Some(false) => report.warn(reviews, reviewer.missing()),
+        // Only sh can tell, and doctor doesn't run your reviewer.
+        None => report.check(true, reviews, trf!("{}: sh runs it, so Corral can't check it is there before a review",
+                                                 "{}: lo corre sh, así que Corral no puede comprobar que esté antes de una revisión", reviewer.shown())),
     }
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
     // the first one installed, and how it treats its own shell commands, read here, in this

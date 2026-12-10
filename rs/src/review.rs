@@ -343,8 +343,6 @@ pub(crate) struct Answer {
     pub model: Option<String>,
     /// agy's conversation, deleted from its history once read.
     pub conversation: Option<String>,
-    /// The conversation agy didn't delete when asked to: the user can.
-    pub kept_conversation: Option<String>,
 }
 
 /// Which program reviews.
@@ -377,7 +375,10 @@ impl Reviewer {
             _ if !installed("claude") && installed("agy") => Tool::Agy,
             _ => Tool::Claude,
         };
-        let model = cfg.get("review_model").str().map(str::trim).filter(|m| !m.is_empty() && *m != "default").map(String::from);
+        // A model belongs to the reviewer you named: with auto, which can be either, each
+        // runs its own.
+        let named = matches!(cfg.get("review_agent").str().map(str::trim), Some(c) if !c.is_empty() && c != "auto");
+        let model = cfg.get("review_model").str().map(str::trim).filter(|m| named && !m.is_empty() && *m != "default").map(String::from);
         let model = match (&tool, model) {
             (Tool::Agy, None) => Some(AGY_MODEL.to_string()),
             (_, m) => m,
@@ -425,29 +426,41 @@ impl Reviewer {
         }
     }
 
-    /// The program it runs, when it is on the PATH.
+    /// The program Corral starts: Claude Code, agy, or sh for a command of yours, which sh
+    /// expands and runs, and whose failure it says.
     pub(crate) fn program(&self) -> Option<PathBuf> {
         match &self.tool {
             Tool::Claude => env::which("claude"),
             Tool::Agy => env::which("agy"),
-            Tool::Command(c) => {
-                let word = env::shell_words(c).into_iter().find(|w| !env::is_assignment(w))?;
-                // ~/ and $HOME/ as sh expands them; what else only the shell can expand (another
-                // variable, `…`), sh runs, and says so when it can't.
-                let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
-                let word = match (word.strip_prefix("~/").or_else(|| word.strip_prefix("$HOME/")), home) {
-                    (Some(rest), Some(h)) => format!("{h}/{rest}"),
-                    _ => word,
-                };
-                if word.contains(['$', '`', '~']) {
-                    env::which("sh")
-                } else if word.contains('/') {
-                    Some(PathBuf::from(word)).filter(|p| p.is_absolute() && p.is_file())
-                } else {
-                    env::which(&word)
-                }
+            Tool::Command(_) => env::which("sh"),
+        }
+    }
+
+    /// Whether what reviews is there. For a command of yours, its program as sh would find
+    /// it, with ~/ and $HOME/ expanded; None when only the shell can tell (another variable,
+    /// `…`, a pattern, a PATH of its own), since Corral doesn't run it to check.
+    pub(crate) fn found(&self) -> Option<bool> {
+        let Tool::Command(c) = &self.tool else { return Some(self.program().is_some()) };
+        let mut word = None;
+        for w in env::shell_words(c) {
+            if !env::is_assignment(&w) {
+                word = Some(w);
+                break;
+            }
+            if w.starts_with("PATH=") {
+                return None;
             }
         }
+        let word = word?;
+        let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+        let word = match (word.strip_prefix("~/").or_else(|| word.strip_prefix("$HOME/")), home) {
+            (Some(rest), Some(h)) => format!("{h}/{rest}"),
+            _ => word,
+        };
+        if word.contains(['$', '`', '~', '*', '?', '[']) {
+            return None;
+        }
+        Some(if word.contains('/') { Path::new(&word).is_absolute() && Path::new(&word).is_file() } else { env::which(&word).is_some() })
     }
 
     /// Why it can't review, when its program isn't there.
@@ -457,7 +470,7 @@ impl Reviewer {
                                "Claude Code no está instalado, y el revisor es Claude Code (corral config review_agent agy elige agy): https://claude.com/claude-code").into(),
             Tool::Agy => tr("agy isn't installed, and the reviewer is agy (corral config review_agent claude chooses Claude Code): https://antigravity.google",
                             "agy no está instalado, y el revisor es agy (corral config review_agent claude elige Claude Code): https://antigravity.google").into(),
-            Tool::Command(c) => trf!("your reviewer's command isn't on the PATH: {c}", "el comando de tu revisor no está en el PATH: {c}"),
+            Tool::Command(c) => trf!("your reviewer's command isn't there: {c}", "el comando de tu revisor no está: {c}"),
         }
     }
 }
@@ -510,9 +523,16 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
 
     let reviewer = Reviewer::chosen();
     record.set("reviewer", obj(vec![("tool", reviewer.name().into()), ("model", reviewer.model.clone().map(Value::from).unwrap_or(Value::Null))]));
-    let first = match ask(&reviewer, SYSTEM, &brief, &ask_dir) {
+    // Conversations agy didn't delete when asked to, for the user to delete.
+    let mut kept: Vec<String> = Vec::new();
+    let first = match ask(&reviewer, SYSTEM, &brief, &ask_dir, &mut kept) {
         Ok(a) => a,
-        Err(e) => return finish(record, "couldn't review", Some(e)),
+        Err(e) => {
+            if !kept.is_empty() {
+                record.set("agy_kept", Value::Arr(kept.into_iter().map(Value::from).collect()));
+            }
+            return finish(record, "couldn't review", Some(e));
+        }
     };
     let (mut cost, mut tokens) = (first.cost, first.tokens);
     let add = |sum: Option<f64>, more: Option<f64>| match (sum, more) {
@@ -521,7 +541,6 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     };
     let mut rounds = 1.0;
     let model = first.model.clone().or_else(|| reviewer.model.clone());
-    let mut kept: Vec<String> = first.kept_conversation.iter().cloned().collect();
 
     // Its checks, run by Corral from scratch, each judged by your rules first.
     let mut checks: Vec<(String, String)> = Vec::new();
@@ -558,12 +577,11 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         }
         results.sort();
         let second = format!("{brief}\n\n{}", second_round(&first, &results, restricted));
-        match ask(&reviewer, SYSTEM, &second, &ask_dir) {
+        match ask(&reviewer, SYSTEM, &second, &ask_dir, &mut kept) {
             Ok(a) => {
                 // What it used counts, an answer without decisions too.
                 cost = add(cost, a.cost);
                 tokens = add(tokens, a.tokens);
-                kept.extend(a.kept_conversation.clone());
                 if a.decisions.is_empty() {
                     record.set("second_round", "empty".into());
                 } else {
@@ -844,7 +862,8 @@ fn agy_input(brief: &str) -> String {
 /// there, with every tool denied; or your command, given the brief on its input, its role
 /// in CORRAL_REVIEW_SYSTEM, the JSON its answer takes in CORRAL_REVIEW_SCHEMA and the model
 /// you chose in CORRAL_REVIEW_MODEL.
-fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
+/// A conversation agy didn't delete goes in `kept`, whether it answered or not.
+fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, kept: &mut Vec<String>) -> Result<Answer, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     env::make_private(dir);
@@ -915,11 +934,12 @@ fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Ans
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let why = trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s");
-                return Err(match (&reviewer.tool, agy_conversation(&std::fs::read_to_string(&out_file).unwrap_or_default())) {
-                    (Tool::Agy, Some(id)) if !forget_agy_conversation(&program, &id) => format!("{why}; {}", agy_kept(&id)),
-                    _ => why,
-                });
+                if let (Tool::Agy, Some(id)) = (&reviewer.tool, agy_conversation(&std::fs::read_to_string(&out_file).unwrap_or_default())) {
+                    if !forget_agy_conversation(&program, &id) {
+                        kept.push(id);
+                    }
+                }
+                return Err(trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s"));
             }
         }
     };
@@ -927,10 +947,11 @@ fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Ans
     let answer = parse_answer(&text);
     // agy keeps each conversation in its history, the brief in it: this one goes now, and
     // when agy doesn't delete it, the user hears which one to delete.
-    let kept = match (&reviewer.tool, answer.as_ref().ok().and_then(|a| a.conversation.clone()).or_else(|| agy_conversation(&text))) {
-        (Tool::Agy, Some(id)) if !forget_agy_conversation(&program, &id) => Some(id),
-        _ => None,
-    };
+    if let (Tool::Agy, Some(id)) = (&reviewer.tool, answer.as_ref().ok().and_then(|a| a.conversation.clone()).or_else(|| agy_conversation(&text))) {
+        if !forget_agy_conversation(&program, &id) {
+            kept.push(id);
+        }
+    }
     let said = || {
         let said = std::fs::read_to_string(&err_file).unwrap_or_default();
         // agy says why on a line of its own: AGY_ERROR: {"short_error": …}.
@@ -939,21 +960,13 @@ fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Ans
         let last = agy.unwrap_or_else(|| said.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string());
         crate::audit::one_line(&last).chars().take(300).collect::<String>()
     };
-    let answer = match answer {
+    match answer {
         Err(_) if !status.success() => {
             let said = said();
             Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"))
         }
         Err(e) if matches!(reviewer.tool, Tool::Agy) && !said().is_empty() => Err(format!("{e}: {}", said())),
         other => other,
-    };
-    match (answer, kept) {
-        (Ok(mut a), kept) => {
-            a.kept_conversation = kept;
-            Ok(a)
-        }
-        (Err(e), Some(id)) => Err(format!("{e}; {}", agy_kept(&id))),
-        (Err(e), None) => Err(e),
     }
 }
 
@@ -1103,6 +1116,7 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
     match r.get("outcome").str().unwrap_or("") {
         "couldn't review" => {
             out.push(trf!("{name}: not reviewed: {}.", "{name}: sin revisar: {}.", r.get("why").str().unwrap_or("")));
+            out.extend(r.get("agy_kept").arr().iter().filter_map(Value::str).map(|id| format!("{}.", agy_kept(id))));
             return out;
         }
         "no concerns" => out.push(trf!("{name}: reviewed by a second agent{model}, with no concerns.", "{name}: revisado por un segundo agente{model}, sin reparos.")),
@@ -1207,25 +1221,29 @@ mod tests {
         assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"agy","review_model":"gemini-4-neon-medium"}"#), both).model.as_deref(), Some("gemini-4-neon-medium"));
         assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"claude","review_model":"claude-sonnet-5-5"}"#), both).model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"claude","review_model":"default"}"#), both).model, None);
+        // A model goes with the reviewer you named: with auto, each runs its own.
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_model":"claude-sonnet-5-5"}"#), both).model, None);
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"auto","review_model":"claude-sonnet-5-5"}"#), only_agy).model.as_deref(), Some(AGY_MODEL));
         let custom = Reviewer::from_config(&cfg(r#"{"review_agent":"sh ~/bin/review.sh"}"#), both);
         assert_eq!((custom.tool.clone(), custom.name()), (Tool::Command("sh ~/bin/review.sh".into()), "custom"));
     }
 
-    /// A command of yours is looked up as sh would run it: ~/ and $HOME/ expanded, a full
-    /// path as it is, and what only the shell can expand left to sh.
+    /// A command of yours always runs through sh; before, its program is looked for as sh
+    /// would find it, ~/ and $HOME/ expanded, and what only the shell can tell isn't judged.
     #[test]
     fn a_command_of_yours_is_found_as_sh_finds_it() {
-        let command = |c: &str| Reviewer { tool: Tool::Command(c.into()), model: None }.program();
-        let sh = env::which("sh");
-        assert!(sh.is_some());
-        assert_eq!(command("sh review.sh"), sh);
-        assert_eq!(command("X=1 sh review.sh"), sh);
-        assert_eq!(command("/bin/sh -c 'cat'").map(|p| p.is_file()), Some(true));
-        assert_eq!(command("${TOOLS}/review"), sh);
-        assert_eq!(command("`which review`"), sh);
-        assert_eq!(command("/nowhere/corral-review-none"), None);
-        assert_eq!(command("corral-review-none-on-the-path"), None);
-        assert_eq!(command("~/corral-review-none-here"), None, "~/ is the home folder, where it isn't");
+        let reviewer = |c: &str| Reviewer { tool: Tool::Command(c.into()), model: None };
+        assert_eq!(reviewer("/nowhere/x").program(), env::which("sh"));
+        let found = |c: &str| reviewer(c).found();
+        assert_eq!(found("sh review.sh"), Some(true));
+        assert_eq!(found("X=1 sh review.sh"), Some(true));
+        assert_eq!(found("/bin/sh -c 'cat'"), Some(true));
+        assert_eq!(found("/nowhere/corral-review-none"), Some(false));
+        assert_eq!(found("corral-review-none-on-the-path"), Some(false));
+        assert_eq!(found("~/corral-review-none-here"), Some(false), "~/ is the home folder, where it isn't");
+        for shell_only in ["${TOOLS}/review", "`which review`", "/bin/ca?", "PATH=/opt/rev:$PATH reviewer"] {
+            assert_eq!(found(shell_only), None, "{shell_only}");
+        }
     }
 
     #[test]
