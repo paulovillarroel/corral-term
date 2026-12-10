@@ -1134,19 +1134,29 @@ pub fn split_under(pane: &str, ratio: f64) -> Result<String, String> {
 /// herdr says another popup is up by its code, ui_busy, which the error keeps after the
 /// retries: a caller that waits its turn (eval's questions) looks for "busy" in it.
 pub fn open_popup(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), String> {
-    let params = popup_params(entrypoint, env_vars);
     let mut last = String::new();
     for _ in 0..8 {
-        match herdr::call_coded("plugin.pane.open", params.clone()) {
-            Ok(_) => return Ok(()),
-            Err((code, msg)) if busy(&code, &msg) => {
-                last = if code.is_empty() { msg } else { format!("{msg} ({code})") };
+        match open_popup_once(entrypoint, env_vars) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.to_lowercase().contains("busy") => {
+                last = e;
                 std::thread::sleep(Duration::from_millis(200));
             }
-            Err((_, msg)) => return Err(msg),
+            Err(e) => return Err(e),
         }
     }
     Err(last)
+}
+
+/// open_popup, tried once: busy (another popup up) comes back at once, with "busy" in its
+/// message, for a caller that has to look at something else before it tries again.
+pub fn open_popup_once(entrypoint: &str, env_vars: &[(&str, &str)]) -> Result<(), String> {
+    match herdr::call_coded("plugin.pane.open", popup_params(entrypoint, env_vars)) {
+        Ok(_) => Ok(()),
+        // busy() found "busy" in the code or the message, so the error says it either way.
+        Err((code, msg)) if busy(&code, &msg) => Err(if code.is_empty() { msg } else { format!("{msg} ({code})") }),
+        Err((_, msg)) => Err(msg),
+    }
 }
 
 /// herdr didn't open a popup because another one is up (or still closing).
