@@ -36,6 +36,8 @@ mod sha256;
 mod shortcuts;
 mod table;
 mod term;
+#[cfg(test)]
+mod testdir;
 mod theme;
 mod toml;
 mod vars;

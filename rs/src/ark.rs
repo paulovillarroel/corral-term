@@ -1609,6 +1609,7 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
     use super::*;
+    use crate::testdir::Gone;
 
     /// A socket file nobody listens on, as an Ark that ended leaves. Dropping the listener
     /// doesn't close it at once when another test is starting a process: between fork and
@@ -1621,15 +1622,6 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(path).is_ok() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// A folder a test made, removed when the test ends, passed or failed.
-    struct Gone(PathBuf);
-
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

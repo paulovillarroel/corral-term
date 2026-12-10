@@ -333,11 +333,9 @@ pub(crate) fn sha256_file(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("corral-files-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    /// A folder for a test, empty, removed when the test ends.
+    fn dir(name: &str) -> crate::testdir::Gone {
+        crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-files-{name}-{}", std::process::id())))
     }
 
     /// New, changed and removed files are found by the listing alone, whatever wrote
@@ -365,7 +363,6 @@ mod tests {
         assert_eq!(items[2].get("sha256").str(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
         assert_eq!(items[2].get("size").num(), Some(3.0));
         assert!(items[0].get("sha256").is_null() && items[0].get("size").is_null(), "a removed file has neither");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A folder that can't be read is counted, not taken for empty: its files don't read as
@@ -387,7 +384,6 @@ mod tests {
         if std::fs::read_dir(&data).is_ok() {
             // As root every folder can be read: nothing to check here.
             mode(&data, 0o755);
-            let _ = std::fs::remove_dir_all(&d);
             return;
         }
         std::fs::write(d.join("out.csv"), "1").unwrap();
@@ -415,7 +411,6 @@ mod tests {
             assert_eq!(list(&d, BUDGET), Err("unreadable".to_string()), "{m:o}");
             mode(&d, 0o755);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A listing that takes longer than its budget stops and says so. A session that found a
@@ -438,8 +433,6 @@ mod tests {
         // Another folder found slow is added; the first one stays.
         remember_slow(&session, started, &other);
         assert_eq!(slow_folders(&session, started, now()), [d.to_string_lossy(), other.to_string_lossy()]);
-        let _ = std::fs::remove_dir_all(&session);
-        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// Slow again and again, a folder waits twice as long each time, up to SLOW_MAX; a walk
@@ -480,8 +473,6 @@ mod tests {
         // A record without a count, from before it was kept, counts as once.
         std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":[{{"path":"{}","at":{t}}}]}}"#, d.display())).unwrap();
         assert_eq!(slow_since(&session, started)[0].times, 1);
-        let _ = std::fs::remove_dir_all(&session);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A folder found slow once (the disk's cache cold, the disk busy) is walked again after
@@ -510,8 +501,6 @@ mod tests {
         // The old record: names alone.
         std::fs::write(session.join(SLOW), format!(r#"{{"started":1796788727.21152,"folders":["{}"]}}"#, d.display())).unwrap();
         assert!(list_in_session(&session, started, &d, BUDGET).is_ok());
-        let _ = std::fs::remove_dir_all(&session);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A folder with more files than MAX_FILES isn't listed: it says so instead.
@@ -524,6 +513,5 @@ mod tests {
         // With time to spare: a slow disk would stop it first.
         assert_eq!(list(&d, Duration::from_secs(60)), Err("too many files".to_string()));
         assert_eq!(list(&d.join("missing"), BUDGET), Err("unreadable".to_string()));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

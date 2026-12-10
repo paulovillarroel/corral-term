@@ -1000,11 +1000,9 @@ fn last_lines(file: &Path, n: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("corral-verify-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    /// A folder for a test, empty, removed when the test ends.
+    fn dir(name: &str) -> crate::testdir::Gone {
+        crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-verify-{name}-{}", std::process::id())))
     }
 
     /// The copy has the project's files and its links, tools' folders linked at the top
@@ -1135,9 +1133,7 @@ mod tests {
     /// date; with forever, none; anything else in the folder stays.
     #[test]
     fn old_records_go_as_the_audit_log_s_do() {
-        let d = std::env::temp_dir().join(format!("corral-verify-old-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = dir("old");
         let names = ["20260101-101010-1234ab.json", "20260101-101010-1234ab.log", "approved-20260101-111111-0001cd.json",
                      "20261201-101010-5678ef.json", "20261201-101010-5678ef.log", "approved-20261201-111111-0002cd.json", "notes.txt", "odd.json"];
         for n in names {
@@ -1151,7 +1147,6 @@ mod tests {
         assert_eq!(left, ["20261201-101010-5678ef.json", "20261201-101010-5678ef.log", "approved-20261201-111111-0002cd.json", "notes.txt", "odd.json"]);
         assert_eq!(record_day("approved-20261209-000000-1.json"), Some(crate::audit::days_from_civil(2026, 12, 9)));
         assert_eq!(record_day("run-x"), None);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

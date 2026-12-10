@@ -933,12 +933,9 @@ fn allows_every_shell(rule: &Value, mode: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A folder for a test, empty.
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("corral-perms-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A folder for a test, empty, removed when the test ends.
+    fn folder(name: &str) -> crate::testdir::Gone {
+        crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-perms-{}-{name}", std::process::id())))
     }
 
     fn write(path: &Path, text: &str) {
