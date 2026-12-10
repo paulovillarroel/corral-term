@@ -740,6 +740,34 @@ pub(crate) fn confirm_if_loosened(cfg: &Value, key: &str, value: &str) -> Result
     }
 }
 
+/// The model `review_agent agent [model]` puts in effect when its ask wouldn't be heard
+/// otherwise (from, to): it isn't the new reviewer's own, the same reviewer didn't run it
+/// already, and its name isn't new, which asks on its own (loosens). A model the settings
+/// kept, for another reviewer or one auto ignored, then reaches this reviewer unasked.
+fn model_unasked(cfg: &Value, agent: &str, model: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<(String, String)> {
+    use crate::review::Reviewer;
+    if model.is_some_and(|m| loosens(cfg, "review_model", m).is_some()) {
+        return None;
+    }
+    let before = Reviewer::from_config(cfg, &installed);
+    let mut after = cfg.clone();
+    after.set("review_agent", agent.into());
+    match model {
+        Some(m) => after.set("review_model", m.into()),
+        // As the save does: another reviewer drops the model.
+        None if Reviewer::from_config(&after, &installed).tool != before.tool => after.remove("review_model"),
+        None => {}
+    }
+    let now = Reviewer::from_config(&after, &installed);
+    let mut own = after.clone();
+    own.remove("review_model");
+    if now.model == Reviewer::from_config(&own, &installed).model || (now.tool == before.tool && now.model == before.model) {
+        return None;
+    }
+    let from = if now.tool == before.tool { before.model.unwrap_or_else(|| "default".into()) } else { "default".into() };
+    Some((from, now.model.unwrap_or_default()))
+}
+
 /// `corral config [KEY [VALUE]]`: read or change Corral's settings.
 pub fn cmd_config(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
@@ -861,10 +889,18 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         }
         let mut changes = vec![(key.as_str(), value)];
         changes.extend(model.map(|m| ("review_model", m)));
+        let installed = |p: &str| env::which(p).is_some();
+        // A model kept for the reviewer before, or one auto ignored, isn't one you approved
+        // for this reviewer: an agent's change asks for it too.
+        if key == "review_agent" && !by_the_user() {
+            if let Some((from, to)) = model_unasked(&env::config(), value, model, installed) {
+                let meaning = meaning_of("review_model", &to).map(|(_, b)| b).unwrap_or_default();
+                crate::eval::confirm_setting("review_model", &from, &to, &meaning)?;
+            }
+        }
         // Another reviewer drops the model, in the same save and judged on the settings that
         // save read, so agy never gets Claude's model and a model set meanwhile for the same
         // reviewer stays.
-        let installed = |p: &str| env::which(p).is_some();
         apply_confirmed_then(&changes, |read, cfg| {
             let tool = |c: &Value| crate::review::Reviewer::from_config(c, installed).tool;
             if key == "review_agent" && model.is_none() && tool(read) != tool(cfg) {
@@ -1021,6 +1057,29 @@ mod harness_tests {
         assert!(meaning_of("review_agent", "agy").is_some_and(|(_, body)| body.contains("Google")));
         assert!(meaning_of("review_agent", "sh r.sh").is_some_and(|(_, body)| body.contains("CORRAL_REVIEW_SCHEMA")));
         assert!(meaning_of("review_model", "gemini-4-neon-low").is_some_and(|(title, _)| title.contains("gemini-4-neon-low")));
+    }
+
+    /// A model kept in the settings that would reach a reviewer you didn't approve it for asks
+    /// too: one a command of yours ran, or one auto ignored; never the reviewer's own, the one
+    /// it already runs, or a new name, which asks on its own.
+    #[test]
+    fn a_kept_model_asks_for_the_new_reviewer() {
+        let both = |_: &str| true;
+        let only_agy = |p: &str| p == "agy";
+        let low = "gemini-4-neon-low";
+        let mine = cfg(r#"{"review_agent":"sh mine.sh","review_model":"gemini-4-neon-low"}"#);
+        assert_eq!(model_unasked(&mine, "agy", Some(low), both), Some(("default".into(), low.into())));
+        // auto ran agy with its own model; naming agy brings back the low one kept.
+        let auto = cfg(r#"{"review_model":"gemini-4-neon-low"}"#);
+        assert_eq!(model_unasked(&auto, "agy", None, only_agy), Some((crate::review::AGY_MODEL.into(), low.into())));
+        assert_eq!(model_unasked(&auto, "agy", Some(low), only_agy), Some((crate::review::AGY_MODEL.into(), low.into())));
+        // The same reviewer and model, its own model, a new name, another reviewer with no model.
+        let agy_low = cfg(r#"{"review_agent":"agy","review_model":"gemini-4-neon-low"}"#);
+        assert_eq!(model_unasked(&agy_low, "agy", Some(low), both), None);
+        assert_eq!(model_unasked(&agy_low, "agy", None, both), None);
+        assert_eq!(model_unasked(&mine, "agy", Some("default"), both), None);
+        assert_eq!(model_unasked(&mine, "agy", Some("gemini-4-neon-medium"), both), None);
+        assert_eq!(model_unasked(&mine, "claude", None, both), None);
     }
 
     /// Without the notice, a request that waits goes unseen until you look: turning it off
