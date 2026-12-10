@@ -134,18 +134,7 @@ fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool)
     // hold an agent; its shell (corral layout --shell) can. A pane herdr sees an agent in
     // that Corral can't read (its processes out of reach, or an agent Corral doesn't know)
     // is listed as unknown, not left out: left out would read as no agent there.
-    let agent_panes: Vec<Value> = panes.as_deref().unwrap_or(&[]).iter().filter(|p| !p.get("label").str().is_some_and(|l| CORRAL_PROGRAMS.contains(&l)))
-        .filter_map(|p| {
-            let pane = herdr::pane_id(p);
-            let entry = |agent: &str, shell: &str, mode: String, from: String| obj(vec![
-                ("pane", pane.into()), ("agent", agent.into()), ("shell", shell.into()), ("mode", mode.into()), ("from", from.into()),
-            ]);
-            match herdr::agent_permissions(pane) {
-                Some(a) => Some(entry(a.agent, a.shell.name(), a.mode, a.from)),
-                None => p.get("agent").str().map(|seen| entry(seen, "unknown", String::new(), String::new())),
-            }
-        })
-        .collect();
+    let agent_panes = agent_panes(panes.as_deref().unwrap_or(&[]));
     obj(vec![
         ("corral", env!("CARGO_PKG_VERSION").into()),
         ("herdr", in_herdr.into()),
@@ -213,12 +202,24 @@ fn start_text(ctx: &Value) -> String {
         each => format!("Your requests follow each console's own profile ({})",
                         each.iter().map(|(name, p)| format!("{name}: {p}")).collect::<Vec<_>>().join(", ")),
     };
+    let data = sensitive_start(ctx);
     format!("Corral is open in this herdr workspace: {session}. The user sees what runs there. \
              Run R, Python and SQL in it with `corral eval`, following the corral skill (load it before the first request), \
              not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
              stay in their session, and Corral's audit log keeps it for them to review. \
              The project's own pipeline commands, as its docs give them (such as `Rscript scripts/build.R`), run as usual. \
-             {rules}; `corral context --json` has the details.")
+             {rules}{data}; `corral context --json` has the details.")
+}
+
+/// For a sensitive session, what the agent hears at its start besides: the profile keeps
+/// values from it in corral eval, and its own tools would bring them.
+fn sensitive_start(ctx: &Value) -> &'static str {
+    if sensitive_here(ctx) {
+        ". It is sensitive: you get only the structure of results, so don't open the project's data files with your own shell or file tools \
+         (`cat`, `head`, reading the file, `Rscript`, `python`), which would bring you their values; get what you need through `corral eval`"
+    } else {
+        ""
+    }
 }
 
 pub(crate) fn access_words(access: &str) -> &'static str {
@@ -289,16 +290,56 @@ fn words(ctx: &Value) -> String {
     // Where these rules end, always: silence about an agent's shell would read as covered.
     out += &format!("  {:<8} {}\n", "Shell", tr("these rules cover what an agent sends with corral eval; what it runs in its own shell is up to its own permissions, as it started (a change made while it runs doesn't show here)",
                                                 "estas reglas cubren lo que un agente manda con corral eval; lo que ejecuta en su propia shell lo deciden sus permisos, tal como arrancó (un cambio hecho mientras corre no se ve aquí)"));
+    let sensitive = sensitive_here(ctx);
     for p in a.get("panes").arr() {
-        let (mark, line) = pane_words(p);
+        let (mark, line) = pane_words(p, sensitive);
         out += &format!("  {mark:<8} {line}\n");
     }
     out
 }
 
+/// The panes among `panes` (a workspace's) that run an agent, and how each treats its own
+/// shell commands, as `agents.panes` in `corral context --json`.
+pub(crate) fn agent_panes(panes: &[Value]) -> Vec<Value> {
+    panes.iter().filter(|p| !p.get("label").str().is_some_and(|l| CORRAL_PROGRAMS.contains(&l)))
+        .filter_map(|p| {
+            let pane = herdr::pane_id(p);
+            let entry = |agent: &str, shell: &str, mode: String, from: String| obj(vec![
+                ("pane", pane.into()), ("agent", agent.into()), ("shell", shell.into()), ("mode", mode.into()), ("from", from.into()),
+            ]);
+            match herdr::agent_permissions(pane) {
+                Some(a) => Some(entry(a.agent, a.shell.name(), a.mode, a.from)),
+                None => p.get("agent").str().map(|seen| entry(seen, "unknown", String::new(), String::new())),
+            }
+        })
+        .collect()
+}
+
+/// Whether the sensitive profile is in effect where the agents work: in a console running
+/// here, or for a console that would start here now.
+fn sensitive_here(ctx: &Value) -> bool {
+    let sensitive = |v: &Value| v.get("profile").str() == Some("sensitive");
+    ["r", "python"].iter().any(|lang| {
+        let c = ctx.get("consoles").get(lang);
+        c.get("running") == &Value::Bool(true) && sensitive(c)
+    }) || sensitive(ctx.get("agents"))
+}
+
 /// An agent pane's line: how the agent treats its own shell commands, marked `!` when
-/// nothing checks them and `?` when Corral can't tell.
-fn pane_words(p: &Value) -> (&'static str, String) {
+/// nothing checks them, or, with the sensitive profile in effect (`sensitive`), when they
+/// run without asking you at all; `?` when Corral can't tell.
+fn pane_words(p: &Value, sensitive: bool) -> (&'static str, String) {
+    let (mark, line) = shell_words(p);
+    let agent = p.get("agent").str().unwrap_or("");
+    let shell = crate::permissions::Shell::from_name(p.get("shell").str().unwrap_or(""));
+    match crate::permissions::sensitive_gap(agent, shell).filter(|_| sensitive) {
+        Some(gap) => ("!", format!("{line}; {gap}")),
+        None => (mark, line),
+    }
+}
+
+/// An agent pane's line, whatever the profile.
+fn shell_words(p: &Value) -> (&'static str, String) {
     let name = env::agent_name(p.get("agent").str().unwrap_or(""));
     let pane = p.get("pane").str().unwrap_or("");
     let mode = p.get("mode").str().unwrap_or("");
@@ -358,6 +399,31 @@ mod tests {
         assert_eq!(text.lines().count(), 6, "{text}");
     }
 
+    /// With the sensitive profile in effect, a shell that runs without asking you gets a
+    /// `!` and what closes it, auto mode included; elsewhere auto mode stays unmarked.
+    #[test]
+    fn a_sensitive_project_marks_a_shell_that_doesnt_ask_you() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let pane = |shell: &str, mode: &str| obj(vec![("pane", "w1:p2".into()), ("agent", "claude".into()), ("shell", shell.into()),
+                                                       ("mode", mode.into()), ("from", "default".into())]);
+        let closes = p("\"defaultMode\": \"default\"", "\"defaultMode\": \"default\"");
+        let (mark, line) = pane_words(&pane("reviews", "auto"), false);
+        assert!(mark.is_empty() && !line.contains(&closes), "{line}");
+        let (mark, line) = pane_words(&pane("reviews", "auto"), true);
+        assert!(mark == "!" && line.contains(&closes) && line.contains(&p("sensitive project", "proyecto sensible")), "{line}");
+        assert_eq!(pane_words(&pane("skips", "bypassPermissions"), true).0, "!");
+        assert_eq!(pane_words(&pane("asks", "default"), true), pane_words(&pane("asks", "default"), false), "asking leaves nothing to add");
+        assert_eq!(pane_words(&pane("unknown", ""), true).0, "?");
+        // In effect where agents work: a console running here, or one that would start here.
+        let ctx = |r: &str, here: &str| obj(vec![
+            ("consoles", obj(vec![("r", console(!r.is_empty(), r)), ("python", console(false, ""))])),
+            ("agents", obj(vec![("profile", here.into())])),
+        ]);
+        assert!(sensitive_here(&ctx("sensitive", "balanced")));
+        assert!(sensitive_here(&ctx("", "sensitive")));
+        assert!(!sensitive_here(&ctx("balanced", "balanced")));
+    }
+
     fn console(running: bool, profile: &str) -> Value {
         if running {
             obj(vec![("running", true.into()), ("version", "4.6.1".into()), ("cwd", "/data/clinic".into()), ("profile", profile.into())])
@@ -413,6 +479,9 @@ mod tests {
         strict.set("version", "3.12.1".into());
         let mixed = start_text(&ctx(console(true, "balanced"), strict));
         assert!(mixed.contains("each console's own profile (R: balanced, Python: sensitive)"), "{mixed}");
+        // Sensitive: not its data files with the agent's own tools.
+        let data = "don't open the project's data files";
+        assert!(text.contains(data) && mixed.contains(data) && !both.contains(data), "{text}\n{mixed}\n{both}");
     }
 
     /// From a pane, only its own workspace's consoles count: with Corral's panes there and
