@@ -478,8 +478,25 @@ fn set_global(name: &str) -> Result<(), String> {
     let (_, access, output) = PROFILES.iter().find(|(n, _, _)| *n == name).copied().unwrap_or(PROFILES[1]);
     // Both settings against what is saved, asking again for any loosening not approved yet.
     crate::theme::apply_confirmed(&[("agents", access), ("agent_output", output)])?;
-    env::notify(&trf!("Profile: {}", "Perfil: {}", shown(name)), meaning(name));
+    env::notify(&trf!("Profile: {}", "Perfil: {}", shown(name)), &with_gaps(name, meaning(name)));
     Ok(())
+}
+
+/// What the profile means, and for `sensitive`, the agents in this workspace whose own
+/// shell runs without asking you, each with what makes it ask: their commands could read
+/// the data whose values the profile keeps from them (crate::permissions::sensitive_gap).
+fn with_gaps(name: &str, meaning: &str) -> String {
+    let panes = match crate::herdr::panes(env::current_workspace().as_deref()) {
+        Ok(p) if name == "sensitive" => p,
+        _ => return meaning.to_string(),
+    };
+    let gaps: Vec<String> = crate::context::agent_panes(&panes).iter().filter_map(|p| {
+        let agent = p.get("agent").str()?;
+        let gap = crate::permissions::sensitive_gap(agent, crate::permissions::Shell::from_name(p.get("shell").str()?))?;
+        Some(trf!("{} ({}) runs its shell commands without asking you; {gap}.", "{} ({}) ejecuta sus comandos de shell sin preguntarte; {gap}.",
+                  env::agent_name(agent), p.get("pane").str().unwrap_or("")))
+    }).collect();
+    std::iter::once(meaning.to_string()).chain(gaps).collect::<Vec<_>>().join(" ")
 }
 
 /// A project's profile (None removes it). Tighter never asks; looser, or removing a
@@ -516,7 +533,7 @@ fn set_project(folder: &Path, name: Option<&str>) -> Result<(), String> {
     cfg.set("projects", Value::Obj(projects));
     crate::theme::write_config(&cfg);
     match name {
-        Some(n) => env::notify(&trf!("Profile for {}: {}", "Perfil para {}: {}", short(folder), shown(n)), meaning(n)),
+        Some(n) => env::notify(&trf!("Profile for {}: {}", "Perfil para {}: {}", short(folder), shown(n)), &with_gaps(n, meaning(n))),
         None => env::notify(&trf!("{}: no profile of its own", "{}: sin perfil propio", short(folder)),
                             tr("The global profile applies there.", "Ahí se aplica el perfil global.")),
     }

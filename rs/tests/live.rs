@@ -1944,6 +1944,18 @@ fn how_an_agent_runs_its_shell_is_named() {
     assert!(words.contains(&format!("Claude Code in {} runs its shell commands without asking you", live.agent)), "{words}");
     assert!(words.contains("these rules cover what an agent sends with corral eval"), "{words}");
     live.wait_title("claude · auto mode · profile: open · R ");
+    // With the sensitive profile, auto mode gets a ! and what makes it ask, in corral
+    // context and when the profile is chosen: its commands could read the data around
+    // corral eval. Here only; under open, above, it has no mark.
+    let marked = format!("!        Claude Code in {} runs its shell commands without asking you", live.agent);
+    assert!(!words.contains(&marked), "{words}");
+    let chosen = live.command("corral").args(["profile", "sensitive"]).output().unwrap();
+    let said = String::from_utf8_lossy(&chosen.stderr);
+    assert!(chosen.status.success() && said.contains(&format!("Claude Code ({}) runs its shell commands without asking you", live.agent))
+            && said.contains(r#""defaultMode": "default""#), "{said}");
+    let words = live.run("corral", &["context"]);
+    assert!(words.contains(&marked) && words.contains("in a sensitive project, any of them can read the data"), "{words}");
+    live.config(r#"{"agents":"on","update_check":"off"}"#);
     live.run("herdr", &["pane", "send-keys", &live.agent, "ctrl+c"]);
     in_context(r#""panes":[]"#, "no agent in corral context");
 
@@ -5048,6 +5060,14 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
     }
     let ctx = live.command("corral").env("HERDR_ENV", "1").args(["context", "--json"]).output().unwrap();
     assert!(String::from_utf8_lossy(&ctx.stdout).contains(r#""layout":true"#), "{}", String::from_utf8_lossy(&ctx.stdout));
+    // Sensitive: also not the project's data files with its own tools, whose values
+    // corral eval keeps from it. Under balanced, above, that isn't said.
+    let data = "don't open the project's data files with your own shell or file tools";
+    assert!(!told.contains(data), "{told}");
+    live.config(r#"{"agents":"ask","agent_output":"structure","update_check":"off"}"#);
+    let sensitive = start(live.command("corral").env("HERDR_ENV", "1"));
+    assert!(sensitive.contains("sensitive profile") && sensitive.contains(data), "{sensitive}");
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
     // Another workspace, with no Corral panes: nothing to say.
     let other_dir = live.dir.join("other");
     std::fs::create_dir_all(&other_dir).unwrap();

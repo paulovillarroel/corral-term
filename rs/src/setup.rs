@@ -426,6 +426,10 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let home = env::home();
     let here = std::env::current_dir().ok();
     let place = crate::permissions::Place { home: &home, cwd: here.as_deref(), env: &vars, root: std::path::Path::new("/") };
+    // In a sensitive project (or with that profile for all your work), a shell that runs
+    // without asking you can read the data around corral eval: auto mode gets a !, and
+    // nothing in between an ✗.
+    let sensitive = crate::profile::folder_rules(here.as_deref().unwrap_or(&home)).profile == "sensitive";
     match (args.and_then(|a| crate::permissions::of(&a, &place)), which.is_empty()) {
         (_, true) => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
                                                    "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
@@ -435,13 +439,24 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         }
         (Some(p), _) => {
             let (mode, shown) = (&p.mode, p.where_from());
+            let gap = crate::permissions::sensitive_gap(p.agent, p.shell).filter(|_| sensitive);
             match p.shell {
-                Shell::Skips => report.warn(agent, trf!("{which}: doesn't ask permission ({shown}): it runs its shell commands without asking you; only corral eval keeps to your rules",
-                                                        "{which}: no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas")),
+                Shell::Skips => {
+                    let said = trf!("{which}: doesn't ask permission ({shown}): it runs its shell commands without asking you; only corral eval keeps to your rules",
+                                    "{which}: no pide permiso ({shown}): ejecuta sus comandos de shell sin preguntarte; solo corral eval sigue tus reglas");
+                    match gap {
+                        Some(gap) => report.check(false, agent, format!("{said}; {gap}")),
+                        None => report.warn(agent, said),
+                    }
+                }
                 Shell::Reviews => {
                     let by = crate::permissions::reviewer_words(p.agent, mode);
-                    report.check(true, agent, trf!("{which}: {mode} mode ({shown}): it runs its shell commands without asking you; {by}",
-                                                   "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte; {by}"))
+                    let said = trf!("{which}: {mode} mode ({shown}): it runs its shell commands without asking you; {by}",
+                                    "{which}: modo {mode} ({shown}): ejecuta sus comandos de shell sin preguntarte; {by}");
+                    match gap {
+                        Some(gap) => report.warn(agent, format!("{said}; {gap}")),
+                        None => report.check(true, agent, said),
+                    }
                 }
                 Shell::Asks => report.check(true, agent, trf!("{which}: asks you before its shell commands ({mode}, {shown})",
                                                               "{which}: te pregunta antes de sus comandos de shell ({mode}, {shown})")),

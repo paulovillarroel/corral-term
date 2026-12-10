@@ -46,6 +46,16 @@ impl Shell {
             Shell::Unknown => "unknown",
         }
     }
+
+    /// The state `corral context --json` names (name); unknown for any other.
+    pub fn from_name(name: &str) -> Shell {
+        match name {
+            "asks" => Shell::Asks,
+            "reviews" => Shell::Reviews,
+            "skips" => Shell::Skips,
+            _ => Shell::Unknown,
+        }
+    }
 }
 
 /// An agent's permissions for its shell commands, and what set them.
@@ -108,6 +118,37 @@ pub fn reviewer_words(agent: &str, mode: &str) -> &'static str {
                                        "corren dentro de un sandbox propio, y si uno necesita salir de él, lo aprueba un revisor propio en vez de preguntarte"),
         ("codex", _) => tr("they run inside a sandbox of its own", "corren dentro de un sandbox propio"),
         _ => tr("a classifier of its own reviews them", "los revisa un clasificador propio"),
+    }
+}
+
+/// In a sensitive project, what the agent's own shell leaves open (Corral's `!`, or `✗`
+/// when nothing checks it), said after the line that it runs its shell commands without
+/// asking you: any of those commands can read the data whose values the profile keeps from
+/// it, around `corral eval`. None when it asks, or when Corral can't tell. Auto mode is no
+/// alarm elsewhere; here the profile's own setup asks for asking.
+pub fn sensitive_gap(agent: &str, shell: Shell) -> Option<String> {
+    match shell {
+        Shell::Reviews | Shell::Skips => Some(trf!(
+            "in a sensitive project, any of them can read the data whose values Corral keeps from it; to have it ask: {}",
+            "en un proyecto sensible, cualquiera de ellos puede leer los datos cuyos valores Corral le oculta; para que pregunte: {}",
+            to_ask(agent))),
+        Shell::Asks | Shell::Unknown => None,
+    }
+}
+
+/// The setting that makes an agent ask before each shell command, as the security model's
+/// setup for sensitive data gives it.
+pub fn to_ask(agent: &str) -> &'static str {
+    match agent {
+        "claude" => tr("\"defaultMode\": \"default\" in the project's .claude/settings.json, without --dangerously-skip-permissions",
+                       "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --dangerously-skip-permissions"),
+        "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, without --sandbox danger-full-access",
+                      "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin --sandbox danger-full-access"),
+        "gemini" => tr("its default approval mode, without --yolo or the shell in tools.allowed",
+                       "su modo de aprobación por defecto, sin --yolo ni la shell en tools.allowed"),
+        "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json",
+                         "\"permission\": {\"bash\": \"ask\"} en opencode.json del proyecto"),
+        _ => tr("its permissions set to ask before each shell command", "sus permisos para que pregunte antes de cada comando de shell"),
     }
 }
 
