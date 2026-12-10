@@ -830,7 +830,8 @@ pub(crate) fn versions_now(lang: &str, root: &Path, script: &Path, then: &[(Stri
         }
         // The distribution's version, without importing it; a module imported only when
         // that differs from the receipt's, which took its __version__. One that is a file
-        // of the project is found without running it, and keeps the receipt's version.
+        // of the project is looked for first, as the script's import finds it before what
+        // is installed, without running it, and keeps the receipt's version.
         let dir = script.parent().unwrap_or(root);
         c.args(["python", "-I", "-c",
             "import sys, os, platform, importlib, importlib.machinery, importlib.metadata as md\n\
@@ -839,7 +840,10 @@ pub(crate) fn versions_now(lang: &str, root: &Path, script: &Path, then: &[(Stri
              places = sys.argv[1:3]\n\
              for arg in sys.argv[3:]:\n\
              \x20   name, _, then = arg.partition('=')\n\
-             \x20   spec = None if name in dists else importlib.machinery.PathFinder.find_spec(name, places)\n\
+             \x20   try:\n\
+             \x20       spec = importlib.machinery.PathFinder.find_spec(name, places)\n\
+             \x20   except Exception:\n\
+             \x20       spec = None\n\
              \x20   if spec is not None and spec.origin and any(os.path.realpath(spec.origin).startswith(os.path.realpath(p) + os.sep) for p in places):\n\
              \x20       print('corral-version\\t%s\\t%s' % (name, then))\n\
              \x20       continue\n\
