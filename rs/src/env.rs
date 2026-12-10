@@ -653,6 +653,30 @@ pub fn spawn_detached(cmd: &mut Command, log: Option<&Path>) -> std::io::Result<
     cmd.spawn().map(|_| ())
 }
 
+/// spawn_detached, with `input` on the program's standard input (written whole, then
+/// closed) and its output nowhere. This process doesn't wait for it: a thread collects its
+/// exit while this process lasts, and the system after.
+pub fn spawn_detached_with_input(cmd: &mut Command, input: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: as in spawn_detached.
+    unsafe {
+        cmd.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 extern "C" {
     #[link_name = "kill"]
     fn c_kill(pid: i32, sig: i32) -> i32;
