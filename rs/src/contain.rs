@@ -8,8 +8,9 @@
 //! project (a team's shared drive, say) wrote there during a verification, past the copy,
 //! and the receipt didn't list it.
 //!
-//! On Linux (WSL included) it is Landlock, in the kernel since 5.13 (2021): R or uv
-//! restricts itself right before it starts, and whatever it starts inherits that. On macOS
+//! On Linux (WSL included) it is Landlock, from its third version, in the kernel since 6.2
+//! (2023), the first that also keeps a file outside from being emptied: R or uv restricts
+//! itself right before it starts, and whatever it starts inherits that. On macOS
 //! it is sandbox-exec, with a Seatbelt profile. Neither needs root or anything installed.
 //! Where neither can be had (an older kernel, Landlock turned off, a macOS process already
 //! in a sandbox of its own), the run isn't contained, and the receipt and the report say so.
@@ -38,10 +39,24 @@ pub(crate) fn writes_only_in(cmd: &mut Command, allowed: &[PathBuf]) -> (Contain
     imp::writes_only_in(cmd, allowed)
 }
 
-/// The folders a verification's run may write in, besides its own (`own`: the copy's and
-/// its temporary files'): /dev, the caches, the Pythons uv installs, and the tools' folders
-/// the copy links to from `root` (`linked`; .git isn't among them). Only those that exist,
-/// each as its real path.
+/// Where uv keeps its cache and the Pythons it installs, as it resolves them in `at` (its
+/// variables, and a cache-dir in a uv.toml or pyproject.toml): a Python run writes there.
+/// Made when they aren't there yet.
+pub(crate) fn uv_dirs(uv: &Path, at: &Path) -> Vec<PathBuf> {
+    ["cache", "python"].iter().filter_map(|what| {
+        let out = Command::new(uv).args([*what, "dir"]).current_dir(at).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        (out.status.success() && dir.is_absolute()).then(|| {
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+    }).collect()
+}
+
+/// The folders a verification's run may write in, besides its own (`own`: the copy's, its
+/// temporary files' and uv's, from uv_dirs): /dev, the caches, the Pythons uv installs, and
+/// the tools' folders the copy links to from `root` (`linked`; .git isn't among them). Only
+/// those that exist, each as its real path.
 pub(crate) fn verify_allowed(own: &[&Path], root: &Path, linked: &[&str]) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -169,8 +184,8 @@ pub(crate) fn seatbelt_profile(allowed: &[PathBuf]) -> String {
 }
 
 fn not_contained_here() -> String {
-    tr("this system can't keep a run inside its folders (Landlock on Linux, from kernel 5.13; sandbox-exec on macOS)",
-       "este sistema no puede mantener una corrida dentro de sus carpetas (Landlock en Linux, desde el kernel 5.13; sandbox-exec en macOS)").into()
+    tr("this system can't keep a run inside its folders (Landlock on Linux, from kernel 6.2; sandbox-exec on macOS)",
+       "este sistema no puede mantener una corrida dentro de sus carpetas (Landlock en Linux, desde el kernel 6.2; sandbox-exec en macOS)").into()
 }
 
 #[cfg(target_os = "linux")]
@@ -203,8 +218,8 @@ mod imp {
     const REMOVE_DIR: u64 = 1 << 4;
     const REMOVE_FILE: u64 = 1 << 5;
     const MAKE: u64 = 0b111_1111 << 6;
-    const REFER: u64 = 1 << 13; // ABI 2: moving or linking between folders
-    const TRUNCATE: u64 = 1 << 14; // ABI 3
+    const REFER: u64 = 1 << 13; // moving or linking between folders (ABI 2)
+    const TRUNCATE: u64 = 1 << 14; // emptying a file (ABI 3)
 
     #[repr(C, packed)]
     struct PathBeneath {
@@ -212,15 +227,21 @@ mod imp {
         parent_fd: i32,
     }
 
-    /// Landlock's ABI version, or why it isn't there.
+    /// Landlock's ABI version, from 3, or why it isn't there: before 3, a run could still
+    /// empty a file outside its folders (truncate), so it doesn't count as contained, and an
+    /// agent's verification that overwrites a file still asks.
     fn abi() -> Result<c_long, String> {
         // SAFETY: asking for the version passes no memory.
         let v = unsafe { syscall(CREATE_RULESET, std::ptr::null::<u8>(), 0 as c_long, CREATE_RULESET_VERSION) };
-        if v >= 1 {
+        if v >= 3 {
             return Ok(v);
         }
+        if v >= 1 {
+            return Err(tr("this Linux kernel's Landlock can't keep a file from being emptied (6.2 or later can)",
+                          "el Landlock de este kernel de Linux no impide vaciar un archivo (desde el 6.2 sí)").into());
+        }
         Err(match std::io::Error::last_os_error().raw_os_error() {
-            Some(38) => tr("this Linux kernel has no Landlock (5.13 or later has it)", "este kernel de Linux no tiene Landlock (lo tiene desde el 5.13)").into(),
+            Some(38) => tr("this Linux kernel has no Landlock (6.2 or later has what Corral needs)", "este kernel de Linux no tiene Landlock (desde el 6.2 tiene lo que Corral necesita)").into(),
             Some(95) => tr("Landlock is turned off in this Linux kernel (lsm= at boot)", "Landlock está apagado en este kernel de Linux (lsm= al arrancar)").into(),
             _ => super::not_contained_here(),
         })
@@ -254,12 +275,10 @@ mod imp {
 
     /// The ruleset: writing handled, and allowed beneath each folder in `allowed`.
     fn ruleset(allowed: &[PathBuf]) -> Result<OwnedFd, String> {
-        let abi = abi()?;
-        let handled = WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE
-            | if abi >= 2 { REFER } else { 0 }
-            | if abi >= 3 { TRUNCATE } else { 0 };
-        // SAFETY: the attribute is a u64 read by the kernel, which takes a smaller one from an
-        // older ABI; the descriptor it returns is ours, with close-on-exec set.
+        abi()?;
+        let handled = WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE | REFER | TRUNCATE;
+        // SAFETY: the attribute is a u64 the kernel reads; the descriptor it returns is ours,
+        // with close-on-exec set.
         let fd = unsafe { syscall(CREATE_RULESET, &handled as *const u64, 8 as c_long, 0 as c_long) };
         if fd < 0 {
             return Err(format!("Landlock: {}", std::io::Error::last_os_error()));
@@ -396,6 +415,21 @@ mod tests {
         assert!(allowed.contains(&real(&run)) && allowed.contains(&real(&root.join(".venv"))), "{allowed:?}");
         assert!(!allowed.contains(&real(&root.join(".git"))) && !allowed.contains(&real(&root)), "{allowed:?}");
         assert!(allowed.contains(&PathBuf::from("/dev")), "{allowed:?}");
+    }
+
+    /// uv's folders as uv names them, the one a uv.toml sets included; nothing from a uv that
+    /// fails or names no full path.
+    #[test]
+    fn uv_s_folders_are_where_uv_says() {
+        let base = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-uvdirs-{}", std::process::id())));
+        let uv = base.0.join("uv");
+        let cache = base.0.join("from-uv-toml");
+        std::fs::write(&uv, format!("#!/bin/sh\n[ \"$1\" = cache ] && echo {}\n[ \"$1\" = python ] && echo relative\nexit 0\n", cache.display())).unwrap();
+        std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(uv_dirs(&uv, &base.0), vec![cache.clone()]);
+        assert!(cache.is_dir());
+        std::fs::write(&uv, "#!/bin/sh\necho /somewhere; exit 2\n").unwrap();
+        assert!(uv_dirs(&uv, &base.0).is_empty());
     }
 
     /// With Landlock (WSL 2 and current Linux kernels have it) or sandbox-exec (macOS), a
