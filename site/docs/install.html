@@ -105,7 +105,7 @@
     <pre><code><span class="p">$ </span>Rscript -e 'install.packages(c("httpgd", "jsonlite"), repos = "https://cloud.r-project.org")'</code></pre>
     <p>Only if you install from a clone of the repository you also need <a href="https://rustup.rs">Rust</a> (<code>cargo</code>), to compile <code>corral</code>. The published versions come with it compiled.</p>
 
-    <h3>What the installer brings</h3>
+    <h3 id="what-the-installer-brings">What the installer brings</h3>
     <p>You don't install these yourself. The installer puts <code>corral</code> in place and downloads the rest: Corral's own copies of Fresh, DuckDB, Air and Ark, at the versions it was tested with (even when you have your own), inside <code>~/.local</code>; the packages in your R library and uv's cache, when they are missing:</p>
     <table>
     <thead><tr><th>Program</th><th>What it does in Corral</th></tr></thead>
