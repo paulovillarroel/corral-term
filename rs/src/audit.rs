@@ -135,15 +135,19 @@ pub(crate) fn forwarded(line: &str, digest: bool) -> String {
 }
 
 /// Hand a new line to the audit_forward command without waiting for it: `corral
-/// _audit-forward` runs it, and notes in audit-forward.json whether it got there.
+/// _audit-forward` runs it, and notes in audit-forward.json whether it got there. The
+/// command goes with the line, read from the same settings that made it a whole line or a
+/// fingerprint, so a change meanwhile can't send one to a command set for the other.
 fn forward(line: &str) {
     let cfg = env::config();
-    if forward_command(&cfg).is_none() {
-        return;
-    }
-    let Ok(me) = std::env::current_exe() else { return };
+    let Some(cmd) = forward_command(&cfg) else { return };
     let payload = format!("{}\n", forwarded(line, forward_digest(&cfg)));
-    let _ = env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward"), payload.as_bytes());
+    let started = std::env::current_exe().and_then(|me| {
+        env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward").arg(&cmd), payload.as_bytes())
+    });
+    if let Err(e) = started {
+        note_forward(&cmd, Some(Failed::Start(e.to_string())));
+    }
 }
 
 /// Where `corral _audit-forward` notes how the last copy went, for corral doctor.
@@ -159,13 +163,13 @@ const FORWARD_SECONDS: u64 = 60;
 /// audit-forward.json: the time of the last copy that got there, and of the last one that
 /// didn't, with why (the command couldn't start, ended with another status than 0, or
 /// gave no answer in time).
-pub fn forward_now() -> Result<(), String> {
+pub fn forward_now(args: &[String]) -> Result<(), String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut payload = Vec::new();
     std::io::stdin().read_to_end(&mut payload).map_err(|e| e.to_string())?;
-    let Some(cmd) = forward_command(&env::config()) else { return Ok(()) };
+    let Some(cmd) = args.first().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) else { return Ok(()) };
     // In a process group of its own, so that stopping it stops what it started too.
     let started = Command::new("sh").arg("-c").arg(&cmd).current_dir(env::home()).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
@@ -178,21 +182,24 @@ pub fn forward_now() -> Result<(), String> {
     };
     // Written from a thread: a command that doesn't read its input would otherwise block a
     // line longer than the pipe holds (64 KB) before the minute below starts counting.
+    let (wtx, wrote) = std::sync::mpsc::channel();
     if let Some(mut stdin) = child.stdin.take() {
         std::thread::spawn(move || {
-            let _ = stdin.write_all(&payload);
+            let _ = wtx.send(stdin.write_all(&payload).is_ok());
         });
     }
     // Its messages are read as they come, so a command that says a lot never blocks on
-    // them; and only briefly once it ends, since something it left running can hold them open.
+    // them, and only their first 64 KB are kept; and only briefly once it ends, since
+    // something it left running can hold them open.
     let mut stderr = child.stderr.take();
     let (tx, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut text = String::new();
+        let mut kept = Vec::new();
         if let Some(e) = stderr.as_mut() {
-            let _ = e.read_to_string(&mut text);
+            let _ = e.by_ref().take(64 * 1024).read_to_end(&mut kept);
+            let _ = std::io::copy(e, &mut std::io::sink());
         }
-        let _ = tx.send(text);
+        let _ = tx.send(String::from_utf8_lossy(&kept).into_owned());
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(FORWARD_SECONDS);
     let status = loop {
@@ -208,8 +215,12 @@ pub fn forward_now() -> Result<(), String> {
     };
     let said = said.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
     let first = said.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| one_line(l)).unwrap_or_default();
+    // Status 0 counts only when the command took the whole line: one that closed its input
+    // early, or left it to something still running, didn't.
+    let took_it = || wrote.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
     let failure = match status {
-        Some(s) if s.success() => None,
+        Some(s) if s.success() && took_it() => None,
+        Some(s) if s.success() => Some(Failed::Input(first)),
         Some(s) => Some(match s.code() {
             Some(c) => Failed::Status(c, first),
             None => Failed::Signal,
@@ -227,6 +238,9 @@ enum Failed {
     Start(String),
     /// It ended with this status, and the first line it wrote to its standard error.
     Status(i32, String),
+    /// It ended with status 0 without taking the whole line, and the first line it wrote
+    /// to its standard error.
+    Input(String),
     Signal,
     Timeout,
 }
@@ -234,6 +248,9 @@ enum Failed {
 /// Note in audit-forward.json how a copy to `cmd` went: `failure` None when it got there.
 fn note_forward(cmd: &str, failure: Option<Failed>) {
     let path = forward_state_file();
+    // Copies of lines written close together run at once: each reads and writes the file
+    // under a lock, so that one's success doesn't write over the other's failure.
+    let _lock = forward_lock();
     let mut state = env::read_json(&path);
     // What was noted for another command says nothing about this one.
     if state.get("command").str() != Some(cmd) {
@@ -251,6 +268,7 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
     let (why, status, said) = match failure {
         Failed::Start(e) => ("start", None, e),
         Failed::Status(c, first) => ("status", Some(c), first),
+        Failed::Input(first) => ("input", None, first),
         Failed::Signal => ("signal", None, String::new()),
         Failed::Timeout => ("timeout", None, String::new()),
     };
@@ -263,6 +281,15 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
     let _ = env::write_private(&path, state.to_json().as_bytes());
 }
 
+/// An exclusive lock on audit-forward.lock, held until the file it returns closes; None
+/// when the lock file can't be opened, and then the note goes without it.
+fn forward_lock() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::create(env::state_dir().join("audit-forward.lock")).ok()?;
+    // SAFETY: flock on a file this function returns open; released when it closes.
+    (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX) } == 0).then_some(lock)
+}
+
 /// Why the last copy failed, in your language, from what audit-forward.json kept.
 fn failure_words(state: &Value) -> String {
     let said = state.get("said").str().unwrap_or("").to_string();
@@ -270,6 +297,8 @@ fn failure_words(state: &Value) -> String {
         (Some("start"), _) => trf!("it couldn't start: {said}", "no pudo empezar: {said}"),
         (Some("status"), Some(c)) if said.is_empty() => trf!("it ended with status {c}", "terminó con estado {c}"),
         (Some("status"), Some(c)) => trf!("it ended with status {c}: {said}", "terminó con estado {c}: {said}"),
+        (Some("input"), _) if said.is_empty() => tr("it ended without taking the whole line", "terminó sin recibir la línea completa").to_string(),
+        (Some("input"), _) => trf!("it ended without taking the whole line: {said}", "terminó sin recibir la línea completa: {said}"),
         (Some("signal"), _) => tr("a signal stopped it", "lo detuvo una señal").to_string(),
         (Some("timeout"), _) => trf!("no answer in {FORWARD_SECONDS} seconds, so Corral stopped it",
                                      "sin respuesta en {FORWARD_SECONDS} segundos, así que Corral lo detuvo"),
@@ -340,7 +369,13 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         if args.len() > 1 {
             return Err(usage().into());
         }
-        let text = std::fs::read_to_string(file()).unwrap_or_default();
+        // No log yet lists nothing; one that can't be read says so, since it isn't the same
+        // as one that is empty when you compare it with a copy.
+        let text = match std::fs::read_to_string(file()) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", file().display())),
+        };
         for l in text.lines().filter(|l| !l.trim().is_empty()) {
             println!("{}", forwarded(l, true));
         }
@@ -1598,5 +1633,8 @@ mod tests {
         let recovered = state(r#"{"command":"logger -t corral","ok":"2026-12-10 11:00:00","failed":"2026-12-10 10:00:00","why":"timeout"}"#);
         let (fine, said) = forward_report(&recovered, cmd);
         assert!(fine && said.contains("2026-12-10 11:00:00") && said.contains("60"), "{said}");
+        let partial = state(r#"{"command":"logger -t corral","failed":"2026-12-10 10:00:00","why":"input","said":""}"#);
+        let (fine, said) = forward_report(&partial, cmd);
+        assert!(!fine && said.contains(&p("ended without taking the whole line", "terminó sin recibir la línea completa")), "{said}");
     }
 }

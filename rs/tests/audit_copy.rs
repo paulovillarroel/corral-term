@@ -86,5 +86,13 @@ fn the_request_doesnt_wait_and_a_failed_copy_is_noted() {
     let doctor = String::from_utf8_lossy(&corral(&home, &["doctor"]).stdout).to_string();
     let row = doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}"));
     assert!(row.starts_with('✗') && row.contains("ended with status 3: refused by the server"), "{row}");
+
+    // Status 0 from a command that closed its input before the whole line: a line longer
+    // than the pipe holds (64 KB) can't have reached it.
+    settings(&home, "exec 0<&-; sleep 0.2; exit 0", "line");
+    std::fs::remove_file(&state).unwrap();
+    corral(&home, &["eval", &format!("x <- '{}'", "a".repeat(80_000))]);
+    wait_for("the partial copy to be noted", || read(&state).contains(r#""failed":"#));
+    assert!(read(&state).contains(r#""why":"input""#), "{}", read(&state));
     let _ = std::fs::remove_dir_all(&home);
 }
