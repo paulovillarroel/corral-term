@@ -493,7 +493,9 @@ fn with_gaps(name: &str, meaning: &str) -> String {
     let gaps: Vec<String> = crate::context::agent_panes(&panes).iter().filter_map(|p| {
         let agent = p.get("agent").str()?;
         let gap = crate::permissions::sensitive_gap(agent, crate::permissions::Shell::from_name(p.get("shell").str()?))?;
-        Some(trf!("{} ({}) runs its shell commands without asking you; {gap}.", "{} ({}) ejecuta sus comandos de shell sin preguntarte; {gap}.",
+        let from = crate::permissions::from_words(p.get("from").str().unwrap_or(""));
+        Some(trf!("{} ({}) runs its shell commands without asking you ({from}); {gap}.",
+                  "{} ({}) ejecuta sus comandos de shell sin preguntarte ({from}); {gap}.",
                   env::agent_name(agent), p.get("pane").str().unwrap_or("")))
     }).collect();
     std::iter::once(meaning.to_string()).chain(gaps).collect::<Vec<_>>().join(" ")

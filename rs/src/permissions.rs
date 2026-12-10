@@ -137,17 +137,18 @@ pub fn sensitive_gap(agent: &str, shell: Shell) -> Option<String> {
 }
 
 /// The setting that makes an agent ask before each shell command, as the security model's
-/// setup for sensitive data gives it.
+/// setup for sensitive data gives it, and what would still override it: the line it
+/// follows says what sets the mode now.
 pub fn to_ask(agent: &str) -> &'static str {
     match agent {
-        "claude" => tr("\"defaultMode\": \"default\" in the project's .claude/settings.json, without --dangerously-skip-permissions",
-                       "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --dangerously-skip-permissions"),
-        "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, without --sandbox danger-full-access",
-                      "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin --sandbox danger-full-access"),
-        "gemini" => tr("its default approval mode, without --yolo or the shell in tools.allowed",
-                       "su modo de aprobación por defecto, sin --yolo ni la shell en tools.allowed"),
-        "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json",
-                         "\"permission\": {\"bash\": \"ask\"} en opencode.json del proyecto"),
+        "claude" => tr("\"defaultMode\": \"default\" in the project's .claude/settings.json, with no --permission-mode, --dangerously-skip-permissions or allow rule for every Bash command overriding it",
+                       "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --permission-mode, --dangerously-skip-permissions ni una regla allow para todo comando Bash que lo anule"),
+        "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, with no approval policy (-a, approval_policy) or --sandbox danger-full-access overriding it",
+                      "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin una política de aprobación (-a, approval_policy) ni --sandbox danger-full-access que lo anule"),
+        "gemini" => tr("its default approval mode, with no --yolo, and no shell in --allowed-tools, tools.allowed or a policy that allows every command",
+                       "su modo de aprobación por defecto, sin --yolo, y sin la shell en --allowed-tools, tools.allowed ni una política que permita todo comando"),
+        "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json, under agent.build when a rule for the build agent allows it",
+                         "\"permission\": {\"bash\": \"ask\"} en opencode.json del proyecto, bajo agent.build cuando una regla del agente build lo permite"),
         _ => tr("its permissions set to ask before each shell command", "sus permisos para que pregunte antes de cada comando de shell"),
     }
 }
@@ -1441,5 +1442,19 @@ mod tests {
         assert_eq!(p(Shell::Reviews, "auto").border_word(), Some(trf!("{} mode", "modo {}", "auto")));
         assert_eq!(p(Shell::Asks, "default").border_word(), None);
         assert_eq!(p(Shell::Unknown, "").border_word(), None);
+    }
+    /// What makes each agent ask names what would still override it, as the states above
+    /// read them: an allow rule for every Bash command, an approval policy, the shell in
+    /// --allowed-tools, a rule for opencode's build agent.
+    #[test]
+    fn what_makes_an_agent_ask_names_what_overrides_it() {
+        for (agent, parts) in [("claude", &["defaultMode", "--permission-mode", "Bash"][..]), ("codex", &["untrusted", "-a", "danger-full-access"][..]),
+                               ("gemini", &["--yolo", "--allowed-tools", "tools.allowed"][..]), ("opencode", &["\"ask\"", "agent.build"][..])] {
+            let hint = to_ask(agent);
+            assert!(parts.iter().all(|part| hint.contains(part)), "{agent}: {hint}");
+        }
+        assert!(sensitive_gap("claude", Shell::Reviews).is_some_and(|g| g.contains(to_ask("claude"))));
+        assert_eq!(sensitive_gap("claude", Shell::Asks), None);
+        assert_eq!(sensitive_gap("claude", Shell::Unknown), None);
     }
 }
