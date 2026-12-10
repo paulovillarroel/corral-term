@@ -75,7 +75,7 @@
 
     <h3>A bigger view</h3>
     <p><kbd>ctrl+b</kbd> <kbd>d</kbd> (<code>corral vars</code>) opens the variables over the terminal, with the same keys; <kbd>q</kbd> closes it. If your layout has no variables pane, <code>corral vars --split</code> adds one under the R console.</p>
-    <p>In R, objects with more than a million elements don't show their size in memory, because computing it after every command would be slow. To stay fast, Corral describes a variable again only when the object changed: in R, another address in memory, another length, another number of rows in a table, or another value for a single number or text; in Python, another object, or for one changed in place, another length, other dimensions or, in tables, other column types.</p>
+    <p>In R, objects with more than a million elements (for a data frame, more than a million rows) don't show their size in memory, because computing it after every command would be slow; plot objects never do. To stay fast, Corral describes a variable again only when the object changed: in R, another address in memory, another length, another number of rows in a table, or another value for a single number or text; in Python, another object, or for one changed in place, another length, other dimensions or, in tables, other column types.</p>
 
     <h2>Variables for agents</h2>
     <pre><code><span class="p">$ </span>corral vars --json

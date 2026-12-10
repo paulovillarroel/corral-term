@@ -79,9 +79,9 @@
     </figure>
 <h2>The palette</h2>
     <p><kbd>ctrl+b</kbd> <kbd>space</kbd>, from any pane, opens Corral's palette: every shortcut and action in one list, grouped by part of the IDE and by what it does. Each entry starts with its category (<code>Layout:</code>, <code>Editor:</code>, <code>Console:</code>, <code>Results:</code>, <code>Agent:</code>, <code>Theme:</code>…), so typing a category lists just that, and so does a group's name (<code>security</code>). Settings show which value is in effect with "●". Type a few letters to narrow it down, and press <kbd>Enter</kbd> to run an action.</p>
-    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 23 of 116 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
+    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 26 of 137 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
       <div class="tui-bar"><span>Corral: shortcuts</span><span>ctrl+b space</span></div>
-      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">23 of 116</span>
+      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">26 of 137</span>
 <span style="color:#5c5c5c;">──────────────────────────────────────────────────────────────────────────────────────────────────</span>
   <span style="color:#a0a0a0;font-weight:700;">SECURITY</span>
 <span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;"> </span><span style="color:#ffffff;background:#343434;">Open profile: run without asking, full results </span><span style="color:#5c5c5c;background:#343434;">↵</span><span style="background:#343434;">                                               </span>
@@ -99,10 +99,13 @@
    <span style="color:#ffffff;">Results: only the structure, without values  </span><span style="color:#ffc799;">● active</span>
    <span style="color:#ffffff;">Audit: what the agents did in this session</span>
    <span style="color:#ffffff;">Audit: save the code agents ran as a script</span>
-   <span style="color:#ffffff;">Audit: what agents changed in the data</span>
+   <span style="color:#ffffff;">Audit: what agents changed in the data and files</span>
    <span style="color:#ffffff;">Audit: what agents did without asking</span>
+   <span style="color:#ffffff;">Audit: what agents checked</span>
    <span style="color:#ffffff;">Approvals: a notice when one waits (on your desktop too)  </span><span style="color:#ffc799;">●</span>
    <span style="color:#ffffff;">Approvals: no notice, only the popup</span>
+   <span style="color:#ffffff;">Approvals: a second agent reviews a script before an agent asks you to approve it  </span><span style="color:#ffc799;">●</span>
+   <span style="color:#ffffff;">Approvals: no review before an agent asks, only when you ask for one</span>
    <span style="color:#ffffff;">Audit: keep the log 30 days</span>
    <span style="color:#ffffff;">Audit: keep the log 90 days (the default)  </span><span style="color:#ffc799;">●</span>
    <span style="color:#ffffff;">Audit: keep the log a year</span>
@@ -117,7 +120,7 @@
     <tbody>
     <tr><td>Type</td><td>Search names, categories and keys at once: <code>agents</code>, <code>theme</code>, <code>python</code>, <code>ctrl+r</code>. Accents don't matter. The counter says how many entries match.</td></tr>
     <tr><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Home</kbd> <kbd>End</kbd></td><td>Move through the list (the mouse wheel too)</td></tr>
-    <tr><td><kbd>Enter</kbd></td><td>Run the selected entry, as a <kbd>↵</kbd> next to it says. An action runs. A key of the script editor, Corral's R console or the variables pane is pressed there, with the focus moved to that pane: "Editor: run the whole file" presses <kbd>F5</kbd> in the editor. A key of Mirador or the table viewer opens that window, where the key works. The line at the bottom says which it will do (<code>Enter presses F5 in the script editor</code>). herdr's own keys are listed so you can find them; Enter leaves them be.</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Run the selected entry, as a <kbd>↵</kbd> next to it says. An action runs. A key of the script editor, Corral's R console or the variables pane is pressed there, with the focus moved to that pane: "Editor: run the whole file" presses <kbd>F5</kbd> in the editor. A key of Mirador opens Mirador, and one of the table viewer opens the variables, where a table opens in the viewer. The line at the bottom says which it will do (<code>Enter presses F5 in the script editor</code>). herdr's own keys are listed so you can find them; Enter leaves them be.</td></tr>
     <tr><td><kbd>Backspace</kbd></td><td>Delete a letter of the search</td></tr>
     <tr><td><kbd>Esc</kbd></td><td>Clear the search; with nothing typed, close the palette</td></tr>
     </tbody>
@@ -363,7 +366,7 @@
     <li><code>editor:</code> IDs are the editor's. The key is the whole shortcut (<code>ctrl+e</code>, <code>f6</code>, <code>ctrl+shift+enter</code>). Close the editor with <kbd>Ctrl</kbd>+<kbd>Q</kbd> and open it again to use it.</li>
     <li>The keys of the console, the variables pane, the tables and Mirador are part of Corral and can't be changed this way.</li>
     </ul>
-    <p>It refuses keys herdr already uses (<kbd>ctrl+b</kbd> <kbd>?</kbd> lists them) and keys another shortcut has, unless you add <code>--force</code> (from a terminal), which takes the key from the other shortcut. Your agent can read and change your shortcuts if you ask it.</p>
+    <p>It refuses keys herdr already uses (<kbd>ctrl+b</kbd> <kbd>?</kbd> lists them) and keys another shortcut has, unless you add <code>--force</code> (from a terminal): an editor key then moves from the other shortcut; a herdr key is written anyway, and the other binding keeps it too until you change that one. Your agent can read and change your shortcuts if you ask it.</p>
 
     <h3 id="terminals-that-drop-keys">Terminals that drop keys</h3>
     <p>From Warp, through herdr, only <kbd>Ctrl</kbd> plus a letter and the function keys reach the editor intact: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> arrives as <kbd>Enter</kbd>, and shortcuts with <kbd>Ctrl</kbd>+<kbd>Shift</kbd> or <kbd>Alt</kbd> are cut. That is why Corral's main keys are <kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd>, <kbd>F6</kbd>, <kbd>F7</kbd>, <kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd>. Windows Terminal keeps <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen unless you change it in its settings, so it never reaches the editor there.</p>

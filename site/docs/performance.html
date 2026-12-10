@@ -264,7 +264,7 @@
 
     <h2>Corral in Rust</h2>
     <picture data-themed><source srcset="../assets/charts/before-after-dark.svg" media="all"><img src="../assets/charts/before-after-light.svg" width="760" alt="Before and now, on a log scale: the time and memory of each piece of Corral; the values are in the tables below"></picture>
-    <p>The engines were already in Rust: herdr, Fresh, Ark, Air, Ruff and uv. Now all of Corral is one Rust binary, built from <code>rs/</code> with no dependencies. The only parts that aren't Rust are the R and Python code that runs in your sessions (<code>r/</code>, <code>py/</code>), the editor plugin, Mirador's page in the browser and the install script.</p>
+    <p>The engines were already in Rust: herdr, Fresh, Ark, Air, Ruff and uv. Now all of Corral is one Rust binary, built from <code>rs/</code> with no dependencies. The only parts that aren't Rust are the R and Python code that runs in your sessions (<code>r/</code>, <code>py/</code>), the editor plugin, Mirador's page in the browser, the install script, and two PowerShell scripts that show notices and bring windows forward on Windows (<code>lib/</code>).</p>
     <p>The first pieces to move to Rust were what runs on every key press, what Claude uses and the processes that stay open. These are the gains of that stage:</p>
     <table>
     <thead><tr><th>Piece</th><th>Rust</th><th>Before, in Python</th></tr></thead>
