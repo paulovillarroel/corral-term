@@ -567,7 +567,8 @@ fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     }
 }
 
-/// The change gives agents more room, or keeps less of the record: (from, to).
+/// The change gives agents more room, or keeps less of the record, or changes who reviews
+/// a script before you approve it: (from, to).
 fn loosens(cfg: &Value, key: &str, value: &str) -> Option<(String, String)> {
     let legacy = key == "agents" && cfg.get("agents").is_null() && crate::install::from_before_balanced();
     loosens_with(cfg, key, value, legacy)
@@ -582,6 +583,13 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         let default = if key == "audit_forward" { "off" } else { "line" };
         let current = raw.str().map(str::trim).filter(|v| !v.is_empty()).unwrap_or(default);
         return (current != value.trim()).then(|| (current.to_string(), value.to_string()));
+    }
+    // Any change of reviewer or of its model: one an agent chose could say anything, and
+    // another reviewer sends the script elsewhere.
+    if key == "review_agent" || key == "review_model" {
+        let unset = if key == "review_agent" { "auto" } else { "default" };
+        let current = raw.str().map(str::trim).filter(|v| !v.is_empty()).unwrap_or(unset);
+        return (current != value.trim()).then(|| (current.to_string(), value.trim().to_string()));
     }
     // The agents rule as eval applies it: settings that can't be read, or no setting on
     // an installation from before balanced, count as ask.
@@ -668,7 +676,17 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("agent_hint", "on") => m(tr("Agents: told at their start", "Agentes: avisados al arrancar"), tr("An agent started in a workspace with Corral's panes hears that the user's session is there, to run its code with corral eval.", "Un agente que arranca en un workspace con los paneles de Corral sabe que la sesión del usuario está ahí, para ejecutar su código con corral eval.")),
         ("agent_hint", "off") => m(tr("Agents: not told at their start", "Agentes: sin aviso al arrancar"), tr("Only their skill tells agents about Corral; they may run R or Python on their own, outside your console and the audit log.", "Solo su skill les habla de Corral; pueden ejecutar R o Python por su cuenta, fuera de tu consola y del registro de auditoría.")),
         ("approval_notice", "off") => m(tr("Approvals: no notice", "Aprobaciones: sin aviso"), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.")),
-        ("approval_review", "on") => m(tr("Approvals: reviewed first", "Aprobaciones: con revisión antes"), tr("When an agent asks you to approve a script, a second agent with clean context reviews its decisions first, and its verdict comes in the popup. It sends the script, and what its verification measured, to the model your Claude Code uses, and spends your account's tokens (about USD 0.08 a review). Never for a sensitive project.", "Cuando un agente te pide aprobar un script, un segundo agente con contexto limpio revisa antes sus decisiones, y su veredicto llega en la ventana. Envía el script, y lo que midió su verificación, al modelo que usa tu Claude Code, y gasta tokens de tu cuenta (cerca de USD 0,08 por revisión). Nunca en un proyecto sensible.")),
+        ("approval_review", "on") => m(tr("Approvals: reviewed first", "Aprobaciones: con revisión antes"), tr("When an agent asks you to approve a script, a second agent with clean context reviews its decisions first, and its verdict comes in the popup. It sends the script, and what its verification measured, to the reviewer's model (your Claude Code's, unless review_agent chooses agy or a command of yours), and spends your account's tokens (with Claude Code, about USD 0.08 a review). Never for a sensitive project.", "Cuando un agente te pide aprobar un script, un segundo agente con contexto limpio revisa antes sus decisiones, y su veredicto llega en la ventana. Envía el script, y lo que midió su verificación, al modelo del revisor (el de tu Claude Code, salvo que review_agent elija agy o un comando tuyo), y gasta tokens de tu cuenta (con Claude Code, cerca de USD 0,08 por revisión). Nunca en un proyecto sensible.")),
+        ("review_agent", "claude") => m(tr("Reviewer: Claude Code", "Revisor: Claude Code"), tr("A review sends the script, and what its verification measured, to Anthropic's model through your Claude Code, and spends your account's tokens (about USD 0.08 a review). review_model chooses the model; by default, your Claude Code's.", "Una revisión envía el script, y lo que midió su verificación, al modelo de Anthropic a través de tu Claude Code, y gasta tokens de tu cuenta (cerca de USD 0,08 por revisión). review_model elige el modelo; por defecto, el de tu Claude Code.")),
+        ("review_agent", "agy") => m(tr("Reviewer: Antigravity (agy)", "Revisor: Antigravity (agy)"), tr("A review sends the script, and what its verification measured, to Google's model through your agy and its Google account: Gemini 4 Neon at high effort, unless review_model names another (agy models lists them). It takes longer than Claude Code, a few minutes, and its conversation is deleted from agy's history once it answered.", "Una revisión envía el script, y lo que midió su verificación, al modelo de Google a través de tu agy y su cuenta de Google: Gemini 4 Neon con esfuerzo alto, salvo que review_model nombre otro (agy models los lista). Tarda más que Claude Code, unos minutos, y su conversación se borra del historial de agy cuando responde.")),
+        ("review_agent", "auto") => m(tr("Reviewer: Claude Code, else agy", "Revisor: Claude Code, si no agy"), tr("A review goes to Claude Code when it is installed, else to Antigravity (agy).", "Una revisión va a Claude Code si está instalado; si no, a Antigravity (agy).")),
+        ("review_agent", c) => Some((tr("Reviewer: your command", "Revisor: tu comando").into(), trf!(
+            "Corral runs {c} with the brief on its input, the reviewer's role in CORRAL_REVIEW_SYSTEM, the JSON its answer takes in CORRAL_REVIEW_SCHEMA and review_model in CORRAL_REVIEW_MODEL, and reads that JSON from its output. Where the script goes is up to it.",
+            "Corral corre {c} con el resumen en su entrada, el rol del revisor en CORRAL_REVIEW_SYSTEM, el JSON que toma su respuesta en CORRAL_REVIEW_SCHEMA y review_model en CORRAL_REVIEW_MODEL, y lee ese JSON de su salida. Adónde va el script depende de él."))),
+        ("review_model", "default") => m(tr("Reviewer's model: its own", "Modelo del revisor: el suyo"), tr("Claude Code's own model, or Gemini 4 Neon at high effort with agy.", "El modelo propio de Claude Code, o Gemini 4 Neon con esfuerzo alto con agy.")),
+        ("review_model", model) => Some((trf!("Reviewer's model: {model}", "Modelo del revisor: {model}"), tr(
+            "The reviewer runs with this model; it must be one your reviewer knows (agy models lists agy's; Claude Code takes its --model names). Choosing another reviewer puts its own model back.",
+            "El revisor corre con este modelo; debe ser uno que tu revisor conozca (agy models lista los de agy; Claude Code acepta los nombres de su --model). Elegir otro revisor vuelve a su modelo propio.").into())),
         ("approval_review", "off") => m(tr("Approvals: no review first", "Aprobaciones: sin revisión antes"), tr("An agent's request to approve a script reaches you with what its verification found, without a second agent's review; corral review and the palette still review one when you ask.", "La petición de un agente para aprobar un script te llega con lo que encontró su verificación, sin la revisión de un segundo agente; corral review y la paleta siguen revisando uno cuando lo pides.")),
         ("telemetry", "on") => m(tr("Anonymous count: on", "Conteo anónimo: activado"), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country), and once a week opening the workspace counts that Corral is in use (version, system, country, how long it has been installed and on how many days it was opened).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país), y una vez por semana, al abrir el espacio de trabajo, Corral cuenta que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días se abrió).")),
         ("telemetry", "off") => m(tr("Anonymous count: off", "Conteo anónimo: desactivado"), tr("Corral sends nothing when it installs, updates or stops, nor when you open the workspace, in any shell.", "Corral no envía nada al instalar, actualizar o detenerse, ni al abrir el espacio de trabajo, en ninguna shell.")),
@@ -813,6 +831,26 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    // The reviewer and its model: an agent's change waits for your yes (loosens_with). A
+    // model belongs to one reviewer, so choosing another reviewer puts its own model back.
+    if key == "review_agent" || key == "review_model" {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(trf!("{key} takes {}", "{key} acepta {}", if key == "review_agent" { "claude, agy, auto or a command" } else { "a model's name, or default" }));
+        }
+        let before = crate::review::Reviewer::chosen();
+        apply_confirmed(&[(key.as_str(), value)])?;
+        let mut cfg = env::config();
+        if key == "review_agent" && crate::review::Reviewer::chosen().tool != before.tool && !cfg.get("review_model").is_null() {
+            cfg.remove("review_model");
+            write_config(&cfg);
+        }
+        let now = crate::review::Reviewer::chosen();
+        let (title, body) = meaning_of(key, value).unwrap_or_default();
+        let body = if now.program().is_some() { body } else { format!("{body} {}", now.missing()) };
+        say(&title, &body);
+        return Ok(());
+    }
     if key == "plot_size" {
         let Some(size) = crate::mirador::plot_size(value) else {
             return Err(tr("plot_size takes window, or a size in pixels as WIDTHxHEIGHT (like 1000x650)",
@@ -937,6 +975,22 @@ mod harness_tests {
         assert!(meaning_of("audit_forward", "cat >> /srv/copy").is_some_and(|(_, body)| body.contains("cat >> /srv/copy")),
                 "the popup shows the command an agent asks to set");
         assert!(meaning_of("audit_forward_content", "digest").is_some_and(|(_, body)| body.contains(&p("none of its code", "nada de su código"))));
+    }
+
+    /// A reviewer an agent chose could say anything, and another one sends the script
+    /// elsewhere: any change of reviewer or model waits for you when an agent asks for it.
+    #[test]
+    fn changing_the_reviewer_asks_both_ways() {
+        assert_eq!(loosens(&cfg("{}"), "review_agent", "agy"), Some(("auto".into(), "agy".into())));
+        assert_eq!(loosens(&cfg(r#"{"review_agent":"agy"}"#), "review_agent", "claude"), Some(("agy".into(), "claude".into())));
+        assert_eq!(loosens(&cfg(r#"{"review_agent":"agy"}"#), "review_agent", "echo '{}'"), Some(("agy".into(), "echo '{}'".into())));
+        assert_eq!(loosens(&cfg(r#"{"review_agent":"agy"}"#), "review_agent", "agy"), None);
+        assert_eq!(loosens(&cfg("{}"), "review_agent", "auto"), None);
+        assert_eq!(loosens(&cfg("{}"), "review_model", "gemini-4-neon-low"), Some(("default".into(), "gemini-4-neon-low".into())));
+        assert_eq!(loosens(&cfg(r#"{"review_model":"x"}"#), "review_model", "default"), Some(("x".into(), "default".into())));
+        assert!(meaning_of("review_agent", "agy").is_some_and(|(_, body)| body.contains("Google")));
+        assert!(meaning_of("review_agent", "sh r.sh").is_some_and(|(_, body)| body.contains("CORRAL_REVIEW_SCHEMA")));
+        assert!(meaning_of("review_model", "gemini-4-neon-low").is_some_and(|(title, _)| title.contains("gemini-4-neon-low")));
     }
 
     /// Without the notice, a request that waits goes unseen until you look: turning it off

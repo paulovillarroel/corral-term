@@ -349,6 +349,19 @@ title = "Corral: no review before an agent asks me to approve"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "approval_review", "off"]
 
+# Who reviews: Claude Code, or Antigravity (agy) with Gemini.
+[[actions]]
+id = "reviewer-claude"
+title = "Corral: a review goes to Claude Code"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "claude"]
+
+[[actions]]
+id = "reviewer-agy"
+title = "Corral: a review goes to Antigravity (agy), Gemini 4 Neon High by default"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "review_agent", "agy"]
+
 [[actions]]
 id = "audit-30"
 title = "Corral: keep the audit log 30 days"
