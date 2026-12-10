@@ -391,6 +391,15 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
             report.check(ok, audit_name, trf!("{kept} here; {what} copied to \"{cmd}\"; {how}", "{kept} aquí; {what} copiadas a \"{cmd}\"; {how}"));
         }
     }
+    // Who reviews a script's decisions (corral config review_agent, review_model), and
+    // where that sends it.
+    let reviewer = crate::review::Reviewer::chosen();
+    let reviews = tr("reviewer", "revisor");
+    if reviewer.program().is_some() {
+        report.check(true, reviews, trf!("{}: a review sends the script to {}", "{}: una revisión envía el script a {}", reviewer.shown(), reviewer.sends_to()));
+    } else {
+        report.warn(reviews, reviewer.missing());
+    }
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
     // the first one installed, and how it treats its own shell commands, read here, in this
     // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval

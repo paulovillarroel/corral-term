@@ -22,6 +22,14 @@
 //! for as long as the audit log keeps its entries), and goes in the audit log. It is
 //! evidence for your decision, not a decision: you still approve (crate::approved).
 //!
+//! The reviewer is yours to choose (`corral config review_agent`): Claude Code, Antigravity
+//! (agy, with Gemini 4 Neon at high effort unless `review_model` names another), or a
+//! command of yours; by default Claude Code if it is installed, else agy. agy gets the same
+//! isolation in its own terms: an agent of Corral's in the empty folder, with no tool but
+//! answering and every tool's permission denied for the session, and its conversation is
+//! deleted from agy's history once it answered. An agent can't change the reviewer without
+//! your yes: a reviewer it chose could say anything.
+//!
 //! It runs when you ask (`corral review`, the palette, or r at the end of a verification
 //! in the palette) and, unless `approval_review` is off, when an agent asks you to approve
 //! a script: the agent waits for it, and its verdict comes in the popup where you decide.
@@ -35,8 +43,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// How long each of the reviewer's answers may take.
+/// How long each of the reviewer's answers may take: two rounds and the checks fit in the
+/// 600 seconds an agent gives `corral approve`.
 const ASK_TIMEOUT: u64 = 300;
+/// agy's model when `review_model` doesn't name one.
+pub(crate) const AGY_MODEL: &str = "gemini-4-neon-high";
+/// agy's permissions for the review's session (never saved): every tool denied.
+const AGY_SETTINGS: &str = r#"{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}"#;
 /// At most this many checks run, and this much the reviewer may spend per answer.
 const MAX_CHECKS: usize = 8;
 const MAX_BUDGET_USD: &str = "1.00";
@@ -151,8 +164,10 @@ pub fn popup(_args: &[String]) -> Result<(), String> {
 /// A review you started, as it goes: what runs, then what it found.
 fn run_and_show(script: &Path, root: &Path, lang: &str, receipt: &Value) -> Value {
     let rel = receipt.get("script").str().unwrap_or("");
-    println!("{}\n", trf!("A second agent, which never saw the conversation that made it, reviews {rel}…",
-                          "Un segundo agente, que nunca vio la conversación que lo hizo, revisa {rel}…"));
+    let reviewer = Reviewer::chosen();
+    let (who, takes) = (reviewer.shown(), reviewer.takes());
+    println!("{}\n", trf!("A second agent, which never saw the conversation that made it, reviews {rel} ({who}; {takes})…",
+                          "Un segundo agente, que nunca vio la conversación que lo hizo, revisa {rel} ({who}; {takes})…"));
     let review = review(script, root, lang, receipt, "you");
     for line in report(&review) {
         println!("{line}");
@@ -254,8 +269,10 @@ pub(crate) fn before_approval(script: &Path, root: &Path, receipt: &Value) -> Be
             r
         }
         None => {
-            println!("{}", tr("[corral] a second agent, with clean context, reviews it before the user is asked (about half a minute)…",
-                              "[corral] un segundo agente, con contexto limpio, lo revisa antes de preguntarle al usuario (cerca de medio minuto)…"));
+            let reviewer = Reviewer::chosen();
+            let (who, takes) = (reviewer.shown(), reviewer.takes());
+            println!("{}", trf!("[corral] a second agent, with clean context, reviews it before the user is asked ({who}; {takes})…",
+                                "[corral] un segundo agente, con contexto limpio, lo revisa antes de preguntarle al usuario ({who}; {takes})…"));
             let lang = receipt.get("lang").str().or_else(|| crate::verify::lang_of(script)).unwrap_or("r");
             review(script, root, lang, receipt, "agent")
         }
@@ -314,13 +331,116 @@ pub(crate) struct Decision {
     pub check: String,
 }
 
-/// The reviewer's answer: its decisions, its summary, and what it cost.
+/// The reviewer's answer: its decisions, its summary, and what it cost (in dollars, as
+/// Claude Code says it, or in tokens, as agy does).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Answer {
     pub decisions: Vec<Decision>,
     pub summary: String,
     pub cost: Option<f64>,
+    pub tokens: Option<f64>,
     pub model: Option<String>,
+    /// agy's conversation, deleted from its history once read.
+    pub conversation: Option<String>,
+}
+
+/// Which program reviews.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Tool {
+    Claude,
+    Agy,
+    /// A command of yours, run by sh.
+    Command(String),
+}
+
+/// The reviewer as you chose it: `review_agent` (claude, agy, a command, or auto: Claude
+/// Code if it is installed, else agy) and `review_model` (default: the reviewer's own).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Reviewer {
+    pub tool: Tool,
+    pub model: Option<String>,
+}
+
+impl Reviewer {
+    pub(crate) fn chosen() -> Reviewer {
+        Reviewer::from_config(&env::config(), |p| env::which(p).is_some())
+    }
+
+    fn from_config(cfg: &Value, installed: impl Fn(&str) -> bool) -> Reviewer {
+        let tool = match cfg.get("review_agent").str().map(str::trim) {
+            Some("claude") => Tool::Claude,
+            Some("agy") => Tool::Agy,
+            Some(c) if !c.is_empty() && c != "auto" => Tool::Command(c.to_string()),
+            _ if !installed("claude") && installed("agy") => Tool::Agy,
+            _ => Tool::Claude,
+        };
+        let model = cfg.get("review_model").str().map(str::trim).filter(|m| !m.is_empty() && *m != "default").map(String::from);
+        let model = match (&tool, model) {
+            (Tool::Agy, None) => Some(AGY_MODEL.to_string()),
+            (_, m) => m,
+        };
+        Reviewer { tool, model }
+    }
+
+    /// As the review records it: claude, agy or custom.
+    pub(crate) fn name(&self) -> &'static str {
+        match self.tool {
+            Tool::Claude => "claude",
+            Tool::Agy => "agy",
+            Tool::Command(_) => "custom",
+        }
+    }
+
+    /// For you: which reviewer, and its model when it is set.
+    pub(crate) fn shown(&self) -> String {
+        let tool = match &self.tool {
+            Tool::Claude => "Claude Code".to_string(),
+            Tool::Agy => "Antigravity (agy)".to_string(),
+            Tool::Command(c) => trf!("your command ({c})", "tu comando ({c})"),
+        };
+        match &self.model {
+            Some(m) => format!("{tool}, {m}"),
+            None => tool,
+        }
+    }
+
+    /// Where a review sends the script.
+    pub(crate) fn sends_to(&self) -> String {
+        match self.tool {
+            Tool::Claude => tr("Anthropic's model, through your Claude Code", "el modelo de Anthropic, a través de tu Claude Code").into(),
+            Tool::Agy => tr("Google's model, through your agy", "el modelo de Google, a través de tu agy").into(),
+            Tool::Command(_) => tr("wherever your command sends it", "donde lo envíe tu comando").into(),
+        }
+    }
+
+    /// How long a review takes, about.
+    pub(crate) fn takes(&self) -> &'static str {
+        match self.tool {
+            Tool::Claude => tr("about half a minute", "cerca de medio minuto"),
+            Tool::Agy => tr("a few minutes", "unos minutos"),
+            Tool::Command(_) => tr("as long as your command takes", "lo que tarde tu comando"),
+        }
+    }
+
+    /// The program it runs, when it is on the PATH.
+    pub(crate) fn program(&self) -> Option<PathBuf> {
+        match &self.tool {
+            Tool::Claude => env::which("claude"),
+            Tool::Agy => env::which("agy"),
+            Tool::Command(c) => env::shell_words(c).into_iter().find(|w| !env::is_assignment(w)).and_then(|p| env::which(&p)),
+        }
+    }
+
+    /// Why it can't review, when its program isn't there.
+    pub(crate) fn missing(&self) -> String {
+        match &self.tool {
+            Tool::Claude => tr("Claude Code isn't installed, and the reviewer is Claude Code (corral config review_agent agy chooses agy): https://claude.com/claude-code",
+                               "Claude Code no está instalado, y el revisor es Claude Code (corral config review_agent agy elige agy): https://claude.com/claude-code").into(),
+            Tool::Agy => tr("agy isn't installed, and the reviewer is agy (corral config review_agent claude chooses Claude Code): https://antigravity.google",
+                            "agy no está instalado, y el revisor es agy (corral config review_agent claude elige Claude Code): https://antigravity.google").into(),
+            Tool::Command(c) => trf!("your reviewer's command isn't on the PATH: {c}", "el comando de tu revisor no está en el PATH: {c}"),
+        }
+    }
 }
 
 /// Reviews `script`, whose receipt is `receipt`: the review, also saved and audited.
@@ -369,13 +489,19 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         record
     };
 
-    let first = match ask(SYSTEM, &brief, &ask_dir) {
+    let reviewer = Reviewer::chosen();
+    record.set("reviewer", obj(vec![("tool", reviewer.name().into()), ("model", reviewer.model.clone().map(Value::from).unwrap_or(Value::Null))]));
+    let first = match ask(&reviewer, SYSTEM, &brief, &ask_dir) {
         Ok(a) => a,
         Err(e) => return finish(record, "couldn't review", Some(e)),
     };
-    let mut cost = first.cost.unwrap_or(0.0);
+    let (mut cost, mut tokens) = (first.cost, first.tokens);
+    let add = |sum: Option<f64>, more: Option<f64>| match (sum, more) {
+        (None, None) => None,
+        (s, m) => Some(s.unwrap_or(0.0) + m.unwrap_or(0.0)),
+    };
     let mut rounds = 1.0;
-    let model = first.model.clone();
+    let model = first.model.clone().or_else(|| reviewer.model.clone());
 
     // Its checks, run by Corral from scratch, each judged by your rules first.
     let mut checks: Vec<(String, String)> = Vec::new();
@@ -412,9 +538,10 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
         }
         results.sort();
         let second = format!("{brief}\n\n{}", second_round(&first, &results, restricted));
-        match ask(SYSTEM, &second, &ask_dir) {
+        match ask(&reviewer, SYSTEM, &second, &ask_dir) {
             Ok(a) if !a.decisions.is_empty() => {
-                cost += a.cost.unwrap_or(0.0);
+                cost = add(cost, a.cost);
+                tokens = add(tokens, a.tokens);
                 rounds = 2.0;
                 final_answer = a;
             }
@@ -463,9 +590,10 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     record.set("problems", (problems as f64).into());
     record.set("doubts", (doubts as f64).into());
     record.set("reviewer", obj(vec![
-        ("tool", reviewer_name().into()),
+        ("tool", reviewer.name().into()),
         ("model", model.map(Value::from).unwrap_or(Value::Null)),
-        ("cost_usd", ((cost * 10000.0).round() / 10000.0).into()),
+        ("cost_usd", cost.map(|c| Value::from((c * 10000.0).round() / 10000.0)).unwrap_or(Value::Null)),
+        ("tokens", tokens.map(Value::from).unwrap_or(Value::Null)),
         ("rounds", rounds.into()),
     ]));
     finish(record, if concerns > 0 { "concerns" } else { "no concerns" }, None)
@@ -668,33 +796,59 @@ verdicts now, in the same JSON, one per decision in the same order, keeping each
     b
 }
 
-/// The reviewer's name, as the review records it.
-fn reviewer_name() -> String {
-    if std::env::var_os("CORRAL_REVIEWER").is_some() { "custom".into() } else { "claude".into() }
+/// The agent agy reviews as, in the review's folder: only its role, no tool but answering,
+/// none of agy's own skills or rules.
+fn agy_agent(dir: &Path, system: &str) -> Result<(), String> {
+    let agents = dir.join(".agents/agents");
+    std::fs::create_dir_all(&agents).map_err(|e| e.to_string())?;
+    let text = format!("---\nname: corral-reviewer\ndescription: Reviews the decisions in a data analysis script for Corral.\n\
+excludeDefaultComponents: true\ntools: [finish]\n---\n{system}\n");
+    std::fs::write(agents.join("corral-reviewer.md"), text).map_err(|e| e.to_string())
+}
+
+/// What agy reads on its input: the brief, as a user's message.
+fn agy_input(brief: &str) -> String {
+    obj(vec![("event", "user".into()), ("message", obj(vec![("content", brief.into())]))]).to_json() + "\n"
 }
 
 /// Asks the reviewer once: `system` is its role, `brief` what it reviews. Claude Code with
-/// no tools and none of your settings, in an empty folder; or, for tests and other
-/// agents, the command in CORRAL_REVIEWER, given the brief on its input.
-fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
+/// no tools and none of your settings, in an empty folder; agy as an agent of Corral's,
+/// there, with every tool denied; or your command, given the brief on its input, its role
+/// in CORRAL_REVIEW_SYSTEM, the JSON its answer takes in CORRAL_REVIEW_SCHEMA and the model
+/// you chose in CORRAL_REVIEW_MODEL.
+fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     env::make_private(dir);
-    let mut cmd = match std::env::var("CORRAL_REVIEWER") {
-        Ok(custom) => {
+    let program = reviewer.program().ok_or_else(|| reviewer.missing())?;
+    let (mut cmd, input) = match &reviewer.tool {
+        Tool::Command(custom) => {
             let mut c = Command::new("sh");
-            c.args(["-c", &custom]);
-            c
+            c.args(["-c", custom]);
+            (c, brief.to_string())
         }
-        Err(_) => {
-            let claude = env::which("claude").ok_or(tr(
-                "Claude Code isn't installed, and corral review asks it for the review: https://claude.com/claude-code",
-                "Claude Code no está instalado, y corral review le pide la revisión: https://claude.com/claude-code"))?;
+        Tool::Claude => {
+            let claude = program.clone();
             // net: reviewer: the review goes to the model your Claude Code uses, as your agent's requests do
             let mut c = Command::new(claude);
             c.args(["-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
                     "--output-format", "json", "--max-budget-usd", MAX_BUDGET_USD, "--json-schema", SCHEMA, "--system-prompt", system]);
-            c
+            if let Some(m) = &reviewer.model {
+                c.args(["--model", m]);
+            }
+            (c, brief.to_string())
+        }
+        Tool::Agy => {
+            agy_agent(dir, system)?;
+            let model = reviewer.model.as_deref().unwrap_or(AGY_MODEL);
+            let limit = format!("{}s", ASK_TIMEOUT - 10);
+            let agy = program.clone();
+            // net: reviewer: the review goes to the model agy uses, with your Google account
+            let mut c = Command::new(agy);
+            // -p last: it takes the next word as its prompt, empty here (the brief is on the input).
+            c.args(["--agent", "corral-reviewer", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
+                    "--json-schema", SCHEMA, "--disable-slash-commands", "--settings", AGY_SETTINGS, "--print-timeout", &limit, "-p", ""]);
+            (c, agy_input(brief))
         }
     };
     // Nothing tells it Corral is open, so no hook of Corral's adds to its context; nor that
@@ -702,8 +856,14 @@ fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
     // Code refuses to start inside.
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
-        if (k.starts_with("CORRAL_") && k != "CORRAL_REVIEWER") || k.starts_with("HERDR_") || k == "CLAUDECODE" {
+        if k.starts_with("CORRAL_") || k.starts_with("HERDR_") || k == "CLAUDECODE" {
             cmd.env_remove(k.as_ref());
+        }
+    }
+    if matches!(reviewer.tool, Tool::Command(_)) {
+        cmd.env("CORRAL_REVIEW_SYSTEM", system).env("CORRAL_REVIEW_SCHEMA", SCHEMA);
+        if let Some(m) = &reviewer.model {
+            cmd.env("CORRAL_REVIEW_MODEL", m);
         }
     }
     let out_file = dir.join("answer.json");
@@ -715,10 +875,9 @@ fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
     let mut child = cmd.spawn().map_err(|e| trf!("the reviewer didn't start: {e}", "el revisor no partió: {e}"))?;
     // Written apart, so a reviewer that doesn't read its input is still stopped at the
     // time limit; killed, its input closes and the writing ends.
-    if let Some(mut input) = child.stdin.take() {
-        let brief = brief.to_string();
+    if let Some(mut stdin) = child.stdin.take() {
         std::thread::spawn(move || {
-            let _ = input.write_all(brief.as_bytes());
+            let _ = stdin.write_all(input.as_bytes());
         });
     }
     let status = loop {
@@ -728,29 +887,115 @@ fn ask(system: &str, brief: &str, dir: &Path) -> Result<Answer, String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let (Tool::Agy, Some(id)) = (&reviewer.tool, agy_conversation(&std::fs::read_to_string(&out_file).unwrap_or_default())) {
+                    forget_agy_conversation(&program, &id);
+                }
                 return Err(trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s"));
             }
         }
     };
     let text = std::fs::read_to_string(&out_file).unwrap_or_default();
     let answer = parse_answer(&text);
-    if answer.is_err() && !status.success() {
-        let said = std::fs::read_to_string(&err_file).unwrap_or_default();
-        let said = crate::audit::one_line(said.lines().last().unwrap_or("")).chars().take(300).collect::<String>();
-        return Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"));
+    // agy keeps each conversation in its history, the brief in it: this one goes now.
+    if let (Tool::Agy, Some(id)) = (&reviewer.tool, answer.as_ref().ok().and_then(|a| a.conversation.clone()).or_else(|| agy_conversation(&text))) {
+        forget_agy_conversation(&program, &id);
     }
-    answer
+    let said = || {
+        let said = std::fs::read_to_string(&err_file).unwrap_or_default();
+        // agy says why on a line of its own: AGY_ERROR: {"short_error": …}.
+        let agy = said.lines().find_map(|l| l.strip_prefix("AGY_ERROR: ")).and_then(|j| crate::json::parse(j).ok())
+            .and_then(|j| j.get("short_error").str().map(String::from));
+        let last = agy.unwrap_or_else(|| said.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string());
+        crate::audit::one_line(&last).chars().take(300).collect::<String>()
+    };
+    match answer {
+        Err(_) if !status.success() => {
+            let said = said();
+            Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"))
+        }
+        Err(e) if matches!(reviewer.tool, Tool::Agy) && !said().is_empty() => Err(format!("{e}: {}", said())),
+        other => other,
+    }
 }
 
-/// The reviewer's answer, from Claude Code's JSON (its structured_output) or the object
-/// itself: checked, verdicts it doesn't know read as cannot_tell, text clipped.
+/// The conversation agy names in its output, even when it gave no answer.
+fn agy_conversation(text: &str) -> Option<String> {
+    text.lines().filter_map(|l| crate::json::parse(l.trim()).ok())
+        .find_map(|e| e.get("conversation_id").str().or(e.get("result").get("conversation_id").str()).map(String::from))
+}
+
+/// Deletes the review's conversation from agy's history, within a few seconds.
+fn forget_agy_conversation(agy: &Path, id: &str) {
+    // Only an id agy gave, as it gives them: nothing else reaches its command line.
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return;
+    }
+    // net: reviewer: agy deletes the conversation from its history (agy's own folder)
+    let child = Command::new(agy).args(["conversations", "clean", "-y", id])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut child) = child {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// The reviewer's answer, from Claude Code's JSON (its structured_output), agy's stream of
+/// events (the result's structured_output), or the object itself: checked, verdicts it
+/// doesn't know read as cannot_tell, text clipped.
 pub(crate) fn parse_answer(text: &str) -> Result<Answer, String> {
-    let all = crate::json::parse(text.trim()).map_err(|_| tr("the reviewer's answer isn't JSON", "la respuesta del revisor no es JSON").to_string())?;
+    let not_json = || tr("the reviewer's answer isn't JSON", "la respuesta del revisor no es JSON").to_string();
+    let all = match crate::json::parse(text.trim()) {
+        Ok(v) if v.get("event").is_null() => v,
+        _ => return parse_agy(text).ok_or_else(not_json)?,
+    };
     if all.get("is_error") == &Value::Bool(true) {
         let why = all.get("subtype").str().or(all.get("result").str()).unwrap_or("error");
         return Err(trf!("the reviewer couldn't answer: {}", "el revisor no pudo responder: {}", crate::audit::one_line(why)));
     }
+    let model = match all.get("modelUsage") {
+        Value::Obj(kv) => kv.first().map(|(k, _)| k.clone()),
+        _ => None,
+    };
     let a = if all.get("structured_output").is_null() { &all } else { all.get("structured_output") };
+    let mut answer = answer_of(a)?;
+    answer.cost = all.get("total_cost_usd").num();
+    answer.model = model;
+    Ok(answer)
+}
+
+/// agy's answer, from its stream of events: the model from its start, the answer, tokens and
+/// conversation from its result. None when there are no events.
+fn parse_agy(text: &str) -> Option<Result<Answer, String>> {
+    let events: Vec<Value> = text.lines().filter_map(|l| crate::json::parse(l.trim()).ok()).filter(|e| e.get("event").str().is_some()).collect();
+    if events.is_empty() {
+        return None;
+    }
+    let model = events.iter().find_map(|e| e.get("init").get("model").str().map(String::from));
+    let Some(result) = events.iter().rev().map(|e| e.get("result")).find(|r| !r.is_null()) else {
+        return Some(Err(tr("agy gave no answer", "agy no dio una respuesta").into()));
+    };
+    let status = result.get("status").str().unwrap_or("");
+    if status != "SUCCESS" || result.get("structured_output").is_null() {
+        return Some(Err(trf!("the reviewer couldn't answer: agy ended with {}", "el revisor no pudo responder: agy terminó con {}",
+                             if status.is_empty() { "no status" } else { status })));
+    }
+    Some(answer_of(result.get("structured_output")).map(|mut a| {
+        a.model = model;
+        a.tokens = result.get("usage").get("total_tokens").num();
+        a.conversation = result.get("conversation_id").str().map(String::from);
+        a
+    }))
+}
+
+/// The decisions and summary of an answer, checked.
+fn answer_of(a: &Value) -> Result<Answer, String> {
     let clip = |v: &Value, n: usize| v.str().map(|s| s.chars().take(n).collect::<String>()).unwrap_or_default();
     let decisions: Vec<Decision> = a.get("decisions").arr().iter().take(20).map(|d| {
         let verdict = d.get("verdict").str().filter(|v| VERDICTS.contains(v)).unwrap_or("cannot_tell");
@@ -765,14 +1010,11 @@ pub(crate) fn parse_answer(text: &str) -> Result<Answer, String> {
     if decisions.is_empty() && a.get("summary").str().is_none() {
         return Err(tr("the reviewer's answer has no decisions", "la respuesta del revisor no tiene decisiones").into());
     }
-    let model = match all.get("modelUsage") {
-        Value::Obj(kv) => kv.first().map(|(k, _)| k.clone()),
-        _ => None,
-    };
-    Ok(Answer { decisions, summary: crate::audit::one_line(&clip(a.get("summary"), 500)), cost: all.get("total_cost_usd").num(), model })
+    Ok(Answer { decisions, summary: crate::audit::one_line(&clip(a.get("summary"), 500)), ..Default::default() })
 }
 
-/// The audit line for a review: what was reviewed, its outcome and what it cost.
+/// The audit line for a review: what was reviewed, by which reviewer and model, its
+/// outcome and what it cost.
 fn audit(r: &Value) {
     crate::audit::record(obj(vec![
         ("decision", "reviewed".into()),
@@ -784,7 +1026,10 @@ fn audit(r: &Value) {
         ("concerns", r.get("concerns").clone()),
         ("receipt", r.get("receipt_file").clone()),
         ("review", r.get("review_file").clone()),
+        ("reviewer", r.get("reviewer").get("tool").clone()),
+        ("model", r.get("reviewer").get("model").clone()),
         ("cost_usd", r.get("reviewer").get("cost_usd").clone()),
+        ("tokens", r.get("reviewer").get("tokens").clone()),
         ("asked_by", r.get("asked_by").clone()),
     ]));
 }
@@ -799,7 +1044,15 @@ pub(crate) fn report(r: &Value) -> Vec<String> {
 fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
     let name = r.get("script").str().unwrap_or("");
     let mut out = Vec::new();
-    let model = r.get("reviewer").get("model").str().map(|m| format!(" ({m})")).unwrap_or_default();
+    // Who reviewed: Claude Code by its model, as reviews always said; another by its name too.
+    let (tool, model) = (r.get("reviewer").get("tool").str().unwrap_or("claude"), r.get("reviewer").get("model").str());
+    let model = match (tool, model) {
+        ("claude", Some(m)) => format!(" ({m})"),
+        ("claude", None) => String::new(),
+        ("custom", m) => trf!(" (your command{})", " (tu comando{})", m.map(|m| format!(", {m}")).unwrap_or_default()),
+        (t, Some(m)) => format!(" ({t}, {m})"),
+        (t, None) => format!(" ({t})"),
+    };
     match r.get("outcome").str().unwrap_or("") {
         "couldn't review" => {
             out.push(trf!("{name}: not reviewed: {}.", "{name}: sin revisar: {}.", r.get("why").str().unwrap_or("")));
@@ -838,7 +1091,11 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
     if let Some(s) = r.get("summary").str().filter(|s| !s.is_empty()) {
         out.push(trf!("Summary: {s}", "Resumen: {s}"));
     }
-    let cost = r.get("reviewer").get("cost_usd").num().map(|c| trf!(" and cost USD {c:.2}", " y costó USD {c:.2}")).unwrap_or_default();
+    let cost = match (r.get("reviewer").get("cost_usd").num(), r.get("reviewer").get("tokens").num()) {
+        (Some(c), _) => trf!(" and cost USD {c:.2}", " y costó USD {c:.2}"),
+        (None, Some(t)) => trf!(" and used {} tokens", " y usó {} tokens", crate::i18n::thousands(t as u64)),
+        _ => String::new(),
+    };
     let (secs, file) = (r.get("seconds").num().unwrap_or(0.0), r.get("review_file").str().unwrap_or(""));
     out.push(if agent {
         trf!("It took {secs} s{cost}. The user sees it where they decide. The review: {file}",
@@ -883,6 +1140,83 @@ mod tests {
         assert!(parse_answer(r#"{"is_error":true,"subtype":"error_max_budget_usd"}"#).unwrap_err().contains("error_max_budget_usd"));
         assert!(parse_answer("not json").is_err());
         assert!(parse_answer(r#"{"other":1}"#).is_err());
+    }
+
+    #[test]
+    fn the_reviewer_is_the_one_you_chose() {
+        let cfg = |j: &str| crate::json::parse(j).unwrap();
+        let both = |_: &str| true;
+        let only_agy = |p: &str| p == "agy";
+        let none = |_: &str| false;
+        // By default Claude Code, else agy when it is the one there.
+        assert_eq!(Reviewer::from_config(&cfg("{}"), both), Reviewer { tool: Tool::Claude, model: None });
+        assert_eq!(Reviewer::from_config(&cfg("{}"), only_agy), Reviewer { tool: Tool::Agy, model: Some(AGY_MODEL.into()) });
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"auto"}"#), none).tool, Tool::Claude);
+        // As you set it, with its model.
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"agy"}"#), none).model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"agy","review_model":"gemini-4-neon-medium"}"#), both).model.as_deref(), Some("gemini-4-neon-medium"));
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"claude","review_model":"claude-sonnet-5-5"}"#), both).model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(Reviewer::from_config(&cfg(r#"{"review_agent":"claude","review_model":"default"}"#), both).model, None);
+        let custom = Reviewer::from_config(&cfg(r#"{"review_agent":"sh ~/bin/review.sh"}"#), both);
+        assert_eq!((custom.tool.clone(), custom.name()), (Tool::Command("sh ~/bin/review.sh".into()), "custom"));
+    }
+
+    #[test]
+    fn agy_s_answer_is_read_from_its_events() {
+        let structured = r#"{"decisions":[{"decision":"filter(age > 18)","lines":"12","verdict":"wrong","why":"leaves out 18","check":"stopifnot(TRUE)"}],"summary":"no"}"#;
+        let stream = format!("{}\n{}\n{}\n",
+            r#"{"event":"init","conversation_id":"94d25562-ae56-41f9-876f-997a3186f0d3","init":{"model":"gemini-4-neon-high","agent":"corral-reviewer","tools":["finish"]}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response"}}"#,
+            format!(r#"{{"event":"result","result":{{"conversation_id":"94d25562-ae56-41f9-876f-997a3186f0d3","status":"SUCCESS","response":"…","structured_output":{structured},"usage":{{"total_tokens":37678}}}}}}"#));
+        let a = parse_answer(&stream).unwrap();
+        assert_eq!((a.decisions[0].verdict.as_str(), a.summary.as_str()), ("wrong", "no"));
+        assert_eq!((a.model.as_deref(), a.tokens, a.cost), (Some("gemini-4-neon-high"), Some(37678.0), None));
+        assert_eq!(a.conversation.as_deref(), Some("94d25562-ae56-41f9-876f-997a3186f0d3"));
+        // Stopped before its answer, or ended otherwise: no review, and the conversation still known.
+        let partial = r#"{"event":"init","conversation_id":"ab-12","init":{"model":"gemini-4-neon-xhigh"}}"#;
+        assert!(parse_answer(partial).unwrap_err().contains("agy"), "{:?}", parse_answer(partial));
+        assert_eq!(agy_conversation(partial).as_deref(), Some("ab-12"));
+        let failed = r#"{"event":"result","result":{"conversation_id":"ab-12","status":"DEADLINE_EXCEEDED"}}"#;
+        assert!(parse_answer(failed).unwrap_err().contains("DEADLINE_EXCEEDED"));
+        // What agy reads: the brief as a user's message, on one line.
+        let input = agy_input("line 1\nline \"2\"");
+        assert!(input.ends_with('\n') && input.trim_end().lines().count() == 1, "{input}");
+        let back = crate::json::parse(input.trim()).unwrap();
+        assert_eq!((back.get("event").str(), back.get("message").get("content").str()), (Some("user"), Some("line 1\nline \"2\"")));
+    }
+
+    /// What agy 1.5.28 answered, with gemini-4-neon-high, when Corral's call reviewed the
+    /// benchmark's adults_filter case (its answer's text, repeated in structured_output, and
+    /// most of its list of tools left out).
+    const AGY_ANSWER: &str = r#"{"event":"init","conversation_id":"0309bc59-ba07-42c6-b1ea-a232fb07c610","init":{"model":"gemini-4-neon-high","cwd":"/review","agent":"corral-reviewer","tools":["ask_custom_permission","ask_permission","ask_question"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"0309bc59-ba07-42c6-b1ea-a232fb07c610","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"0309bc59-ba07-42c6-b1ea-a232fb07c610","step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":179.763039839,"usage":{"input_tokens":1564,"output_tokens":26402,"thinking_tokens":25463,"cache_read_tokens":0,"total_tokens":27966}}}
+{"event":"step_update","step_update":{"conversation_id":"0309bc59-ba07-42c6-b1ea-a232fb07c610","step_index":2,"state":"DONE","step_type":"finish","duration_seconds":1.067531717}}
+{"event":"result","result":{"conversation_id":"0309bc59-ba07-42c6-b1ea-a232fb07c610","status":"SUCCESS","response":"(the same JSON as structured_output)","duration_seconds":179.802430597,"num_turns":1,"structured_output":{"decisions":[{"check":"stopifnot(!any(patients$age == 18, na.rm = TRUE))","decision":"Filter adults using strict age > 18 instead of >= 18","lines":"4","verdict":"doubtful","why":"Line 1 states the target population is adults '18 and over', but line 4 filters integer age with strict age > 18, which implements 19 and over and excludes 18-year-olds. Because 29 of 600 rows are excluded (patients has 600 rows, adults has 571) and no age values are recorded, what we have cannot settle whether any 18-year-olds were actually dropped and changed the results."},{"check":"stopifnot(!anyNA(patients$age))","decision":"Silently drop rows with missing age in subset()","lines":"4","verdict":"doubtful","why":"subset(patients, age > 18) treats NA comparisons as FALSE and silently removes rows with missing age. Because 29 of 600 rows were dropped and no values are recorded, assuming age has no missing values cannot be verified without checking patients$age."},{"check":"stopifnot(!anyDuplicated(adults$id))","decision":"Treat each row in adults as a distinct patient","lines":"3-7","verdict":"doubtful","why":"The script computes prevalence and nrow(adults) directly over rows without checking or deduplicating the integer id column, assuming one row per patient. If any patient id repeats in adults, prevalence is weighted by record count rather than by person and nrow(adults) overstates the adult count."},{"check":"stopifnot(any(!is.na(adults$hypertension)) && all(adults$hypertension[!is.na(adults$hypertension)] %in% c(0L, 1L)))","decision":"Compute prevalence as mean of integer hypertension","lines":"6-7","verdict":"doubtful","why":"Lines 6 and 7 use mean() on the integer hypertension column (and line 10 multiplies overall by 100), which assumes hypertension is coded strictly as 0 and 1. Because values are not recorded, alternative integer codings such as 1/2, 0/100, or sentinel values would make overall and by_region invalid as prevalences."},{"check":"stopifnot(!anyNA(adults$hypertension))","decision":"Handle missing hypertension differently in mean() vs aggregate()","lines":"6-10","verdict":"doubtful","why":"Line 6 uses mean(adults$hypertension) with default na.rm = FALSE, whereas line 7 uses aggregate() with default na.action = na.omit and line 10 reports nrow(adults). Assuming hypertension has no missing values cannot be verified from the record; any NA would make overall NA while silently dropping those rows from by_region."},{"check":"stopifnot(!anyNA(adults$region) && all(nzchar(trimws(adults$region))) && length(unique(tolower(trimws(adults$region)))) == length(unique(adults$region)) && length(unique(adults$region)) == nrow(by_region))","decision":"Group by raw region strings with default na.omit","lines":"7","verdict":"doubtful","why":"aggregate(hypertension ~ region, data = adults, FUN = mean) assumes region has no missing, blank, or inconsistently cased/padded values. Missing regions would be silently omitted from by_region while remaining in overall and nrow(adults), and blank or variant labels would split or add spurious groups among the 5 rows of by_region."}],"summary":"The results should not go out as they are until checks verify whether the strict age > 18 filter excluded 18-year-olds (contrary to the stated 18-and-over definition) or missing ages, and confirm unique adult IDs, non-missing 0/1 hypertension coding, and clean non-missing region labels."},"usage":{"input_tokens":1564,"output_tokens":26402,"thinking_tokens":25463,"cache_read_tokens":0,"total_tokens":27966}}}
+"#;
+
+    #[test]
+    fn agy_s_real_answer_is_read() {
+        let a = parse_answer(AGY_ANSWER).unwrap();
+        assert_eq!((a.model.as_deref(), a.tokens, a.cost), (Some("gemini-4-neon-high"), Some(27966.0), None));
+        assert_eq!(a.conversation.as_deref(), Some("0309bc59-ba07-42c6-b1ea-a232fb07c610"));
+        assert_eq!(a.decisions.len(), 6);
+        assert!(a.decisions.iter().all(|d| d.verdict == "doubtful" && !d.check.is_empty()), "{:?}", a.decisions);
+        assert!(a.decisions[0].why.contains("age > 18") && a.summary.contains("18"), "{:?}", a.decisions[0]);
+    }
+
+    #[test]
+    fn the_report_names_the_reviewer_and_what_it_cost() {
+        let r = |reviewer: &str| crate::json::parse(&format!(r#"{{"script":"a.R","outcome":"no concerns","decisions":[],"checks":[],
+            "reviewer":{reviewer},"seconds":40,"review_file":"f"}}"#)).unwrap();
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let claude = report(&r(r#"{"tool":"claude","model":"claude-opus-5-5","cost_usd":0.08,"tokens":null}"#));
+        assert!(claude[0].contains("(claude-opus-5-5)") && claude.last().unwrap().contains("USD 0.08"), "{claude:?}");
+        let agy = report(&r(r#"{"tool":"agy","model":"gemini-4-neon-high","cost_usd":null,"tokens":37678}"#));
+        assert!(agy[0].contains("(agy, gemini-4-neon-high)"), "{agy:?}");
+        assert!(agy.last().unwrap().contains(&p("used 37,678 tokens", "usó 37.678 tokens")), "{agy:?}");
+        let custom = report(&r(r#"{"tool":"custom","model":null}"#));
+        assert!(custom[0].contains(&p("(your command)", "(tu comando)")), "{custom:?}");
     }
 
     #[test]
