@@ -231,7 +231,7 @@
 
     <h3 id="corral-preview">corral preview</h3>
     <pre><code><span class="p">$ </span>corral preview report.qmd</code></pre>
-    <p>Quarto's preview of a document (<code>.qmd</code>, <code>.Rmd</code>, <code>.md</code>, <code>.ipynb</code>) in the browser, rendered again each time you save it. Quarto runs in the workspace's <code>quarto</code> tab, one preview per workspace; without a file, it previews the document the script editor shows, and outside herdr it runs in the terminal you are in. <code>--stop</code> stops it. An agent's preview follows your security profile as <code>corral eval</code> does (exit status 3 when it doesn't start), and so does each render after a save (<a href="quarto.html#rules">the preview and your security profile</a>). Corral doesn't install Quarto. See <a href="quarto.html#preview">Quarto's preview</a>.</p>
+    <p>Quarto's preview of a document (<code>.qmd</code>, <code>.Rmd</code>, <code>.md</code>, <code>.ipynb</code>) in the browser, rendered again each time you save it. Quarto runs in the workspace's <code>quarto</code> tab, one preview per workspace; without a file, it previews the document the script editor shows, and outside herdr it runs in the terminal you are in. <code>--stop</code> stops it. An agent's preview follows your security profile as <code>corral eval</code> does (exit status 3 when it doesn't start), and so does each render after a save (<a href="quarto.html#rules">the preview and your security profile</a>). It needs Quarto 1.9 or later, and Corral doesn't install it. See <a href="quarto.html#preview">Quarto's preview</a>.</p>
 
     <h3 id="corral-render">corral render</h3>
     <pre><code><span class="p">$ </span>corral render report.qmd
@@ -308,7 +308,7 @@
     <tr><td><code>corral _mirador</code></td><td>Mirador's server</td></tr>
     <tr><td><code>corral _table FILE</code></td><td>The table viewer in its popup (<code>--bench</code> times its queries, for <a href="performance.html">Performance</a>)</td></tr>
     <tr><td><code>corral _vars</code>, <code>_plots</code>, <code>_keys</code>, <code>_versions</code>, <code>_approve</code>, <code>_update</code>, <code>_news</code>, <code>_audit</code>, <code>_verify</code>, <code>_review</code></td><td>The popups: variables, plots, the palette, the versions window, an agent's request, the update, what's new, what the agents did (<code>_audit --summary</code>), a verification and a review of the script in <code>CORRAL_VERIFY_FILE</code> or <code>CORRAL_REVIEW_FILE</code></td></tr>
-    <tr><td><code>corral _preview FILE</code></td><td>What the <code>quarto</code> tab runs: Quarto's preview, with the browser opened on its address</td></tr>
+    <tr><td><code>corral _preview FILE</code></td><td>What the <code>quarto</code> tab runs: Quarto's preview on a private socket, with the browser opened on Corral's door to it</td></tr>
     <tr><td><code>corral _render</code></td><td>The render's popup: Quarto's render of <code>CORRAL_RENDER_FILE</code>, its messages, until Enter</td></tr>
     <tr><td><code>corral _problem</code></td><td>The popup that says why an action from the palette or a key couldn't be done: <code>CORRAL_PROBLEM_TITLE</code> and <code>CORRAL_PROBLEM_TEXT</code>, until Enter or Esc (<a href="keys.html#when-an-action-fails">When an action can't be done</a>)</td></tr>
     <tr><td><code>corral _lazygit</code></td><td>The lazygit popup: lazygit in <code>CORRAL_LAZYGIT_DIR</code>, the folder of the pane you were in</td></tr>
