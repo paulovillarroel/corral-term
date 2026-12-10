@@ -4897,24 +4897,40 @@ JSON
     assert!(audit.contains("\"reviewer\":\"agy\"") && audit.contains("\"tokens\":1334"), "{audit}");
 
     // An agent changes the reviewer only with the user's yes, and another reviewer drops
-    // the model chosen for the one before.
+    // the model chosen for the one before; the palette's entries set both at once.
     live.link_plugin();
     let saved = || std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap().replace([' ', '\n'], "");
     let mut seen = Vec::new();
-    let mut agent_sets = |value: &str, word: &str| std::thread::scope(|s| {
-        let setting = s.spawn(|| live.command("corral").args(["config", "review_agent", value]).stdin(Stdio::null()).output().unwrap());
-        let found = live.wait_popup(&seen);
-        let request = std::fs::read_to_string(&found).unwrap();
-        std::fs::write(field(&request, "decision").expect("no decision file"), word).unwrap();
-        seen.push(found);
-        (setting.join().unwrap(), request)
+    // One popup per setting changed, each answered with `word`.
+    let mut agent_sets = |value: &[&str], word: &str| std::thread::scope(|s| {
+        let setting = s.spawn(|| live.command("corral").args(["config", "review_agent"]).args(value).stdin(Stdio::null()).output().unwrap());
+        let mut requests = String::new();
+        for _ in 0..value.len() {
+            let found = live.wait_popup(&seen);
+            let request = std::fs::read_to_string(&found).unwrap();
+            std::fs::write(field(&request, "decision").expect("no decision file"), word).unwrap();
+            seen.push(found);
+            requests.push_str(&request);
+            if word == "refuse" {
+                break;
+            }
+        }
+        (setting.join().unwrap(), requests)
     });
-    let (out, request) = agent_sets("echo '{}'", "refuse");
+    let (out, request) = agent_sets(&["echo '{}'"], "refuse");
     assert!(!out.status.success() && request.contains("review_agent") && request.contains("CORRAL_REVIEW_SCHEMA"), "{request}");
     assert!(saved().contains("\"review_agent\":\"agy\"") && !saved().contains("echo"), "{}", saved());
-    let (out, _) = agent_sets("claude", "allow");
+    let (out, _) = agent_sets(&["claude"], "allow");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(saved().contains("\"review_agent\":\"claude\"") && !saved().contains("review_model"), "{}", saved());
+    // Both at once, as the palette's entries set them: an agent's change asks for each.
+    let (out, request) = agent_sets(&["agy", "gemini-4-neon-medium"], "allow");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(request.contains("review_agent") && request.contains("review_model") && request.contains("gemini-4-neon-medium"), "{request}");
+    assert!(saved().contains("\"review_agent\":\"agy\"") && saved().contains("\"review_model\":\"gemini-4-neon-medium\""), "{}", saved());
+    // Only claude or agy takes a model after it.
+    let out = live.command("corral").args(["config", "review_agent", "auto", "opus"]).stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("only review_agent claude or agy"), "{out:?}");
 }
 
 #[test]
