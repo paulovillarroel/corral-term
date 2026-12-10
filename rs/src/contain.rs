@@ -44,6 +44,7 @@ pub(crate) fn writes_only_in(cmd: &mut Command, allowed: &[PathBuf]) -> (Contain
 /// Made when they aren't there yet.
 pub(crate) fn uv_dirs(uv: &Path, at: &Path) -> Vec<PathBuf> {
     ["cache", "python"].iter().filter_map(|what| {
+        // net: local: uv only says where its folders are
         let out = Command::new(uv).args([*what, "dir"]).current_dir(at).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
         let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         (out.status.success() && dir.is_absolute()).then(|| {
