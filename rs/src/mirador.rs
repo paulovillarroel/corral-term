@@ -861,7 +861,9 @@ fn error(code: u16, msg: &str) -> Reply {
     json_reply(code, &obj(vec![("error", msg.into())]))
 }
 
-fn same(a: &str, b: &str) -> bool {
+/// Whether two tokens are the same, in constant time: how long it takes says nothing of
+/// how much of one matches.
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

@@ -814,9 +814,12 @@ fn fresh_under_test() -> String {
 }
 
 /// Quarto's preview: `corral preview FILE` opens a tab named quarto where Quarto runs
-/// (here a stand-in that prints Quarto's line with the address), and the browser opens on
-/// that address. The same document again only opens the browser again; another one takes
-/// the tab's place; without a file it previews what the editor shows; --stop closes it.
+/// (here a stand-in that prints Quarto's line with the address and serves on the socket
+/// Corral's script names), and the browser opens on Corral's door to it, which lets in only
+/// the token, then its cookie. The same document again only opens the browser again;
+/// another one takes the tab's place; without a file it previews what the editor shows;
+/// --stop closes it. A Quarto older than 1.9 is told to update; one that doesn't come to
+/// the socket is stopped.
 #[test]
 #[ignore]
 fn quarto_preview_runs_in_a_tab_of_its_own() {
@@ -829,18 +832,24 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         };
-        // Quarto's own lines, on stderr, colors and all; then it waits, as a preview does.
+        // Quarto's own lines, on stderr, colors and all; then it serves, as a preview does,
+        // on Corral's socket. A Quarto older than 1.9 doesn't know --preload; one whose
+        // server doesn't come to the socket (tcp.qmd) only waits.
         script("quarto", concat!(
-            "#!/bin/sh\nprintf '%s\\nQUARTO_R=%s\\n' \"$*\" \"$QUARTO_R\" > \"$(dirname \"$0\")/../quarto-args\"\n",
+            "#!/bin/sh\nprintf '%s\\nQUARTO_R=%s\\nDENO=%s\\nSOCKET=%s\\n' \"$*\" \"$QUARTO_R\" \"$QUARTO_DENO_EXTRA_OPTIONS\" \"$CORRAL_PREVIEW_SOCKET\" > \"$(dirname \"$0\")/../quarto-args\"\n",
             "case \"$*\" in *broken.qmd*) printf 'ERROR: broken\\n' >&2; exit 1 ;; esac\n",
-            "printf 'Output created: report.html\\n\\n\\033[32mWatching files for changes\\033[39m\\n",
-            "\\033[32mBrowse at \\033[39m\\033[4m\\033[32mhttp://localhost:4321/\\033[39m\\033[24m\\n' >&2\n",
-            "exec sleep 300\n"));
+            "case \"$*\" in *old.qmd*) printf \"error: unexpected argument '%s' found\\n\" \"$QUARTO_DENO_EXTRA_OPTIONS\" >&2; exit 1 ;; esac\n",
+            "printf 'Output created: report.html\\n\\n\\033[32mWatching files for changes\\033[39m\\n' >&2\n",
+            "case \"$*\" in *tcp.qmd*) printf 'Browse at http://localhost:4321/\\n' >&2; exec sleep 300 ;; esac\n",
+            "exec python3 -I \"$(dirname \"$0\")/quarto.py\"\n"));
+        std::fs::write(bin.join("quarto.py"), QUARTO_ON_A_SOCKET).unwrap();
         // The browser: it only writes down the address.
         script("opener", "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/../opened\"\n");
         std::fs::write(proj.join("report.qmd"), "---\ntitle: Report\n---\n\n```{r}\nx <- 1\n```\n").unwrap();
         std::fs::write(proj.join("other.qmd"), "---\ntitle: Other\n---\n").unwrap();
         std::fs::write(proj.join("broken.qmd"), "---\ntitle: Broken\n---\n").unwrap();
+        std::fs::write(proj.join("old.qmd"), "---\ntitle: Old\n---\n").unwrap();
+        std::fs::write(proj.join("tcp.qmd"), "---\ntitle: TCP\n---\n").unwrap();
         let run = proj.parent().unwrap().join("run");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -852,27 +861,56 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     let out = live.corral(&["preview", "report.qmd"]);
     assert!(out.status.success(), "corral preview: {}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("starts in the quarto tab"), "{}", String::from_utf8_lossy(&out.stdout));
-    wait_for(Duration::from_secs(30), "the browser on the preview's address", || opened().contains("http://localhost:4321/"));
+    // The browser gets the door's address, with its token, from a page only you can read.
+    wait_for(Duration::from_secs(30), "the browser on the preview's address", || opened().contains("127.0.0.1-"));
     assert_eq!(quarto_tabs(), 1);
     let args = std::fs::read_to_string(live.dir.join("quarto-args")).unwrap();
     let report = live.dir.join("proj/report.qmd");
     assert!(args.starts_with(&format!("preview {} --no-browser --no-watch-inputs\n", report.display())), "{args}");
-    // Quarto's messages show in the tab.
+    // Quarto's Deno loads Corral's script, which puts its server on a socket in a folder
+    // only you can open.
+    let folder = PathBuf::from(field(&entry(), "folder").unwrap_or_else(|| panic!("no folder in {}", entry())));
+    assert!(folder.starts_with(live.dir.join("state/corral")), "{}", folder.display());
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&folder).unwrap().permissions()) & 0o777, 0o700);
+    assert!(args.contains(&format!("DENO=--preload={}\n", folder.join("preview.js").display())), "{args}");
+    assert!(args.contains(&format!("SOCKET={}\n", folder.join("quarto.sock").display())), "{args}");
+    assert!(std::fs::read_to_string(folder.join("preview.js")).unwrap().contains("Deno.serve"));
+    let (port, token) = door_of(&field(&entry(), "url").unwrap_or_else(|| panic!("no url in {}", entry())));
+    // Quarto's messages show in the tab, its address replaced by the door's, without the token.
     let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from)
         .unwrap_or_else(|| panic!("no pane in {}", entry()));
-    live.wait_screen(&pane, &["Browse at http://localhost:4321/"]);
+    live.wait_screen(&pane, &["Watching files for changes", &format!("Browse at http://127.0.0.1:{port}/?token=…")]);
+    assert!(!live.screen(&pane).contains("localhost:4321") && !live.screen(&pane).contains(&token));
 
-    // The same document: the browser again, the same tab.
+    // Through the door: nothing without the token; the token gives its cookie and the
+    // page; another name for 127.0.0.1 (DNS rebinding) gets nothing, cookie or not.
+    let cookie = format!("Cookie: corral-preview-{port}={token}");
+    assert!(door_get(port, "/", &[]).starts_with("HTTP/1.1 403"));
+    assert!(door_get(port, "/quarto-render/", &[]).starts_with("HTTP/1.1 403"));
+    let welcome = door_get(port, &format!("/?token={token}"), &[]);
+    assert!(welcome.starts_with("HTTP/1.1 200") && welcome.contains(&format!("Set-Cookie: corral-preview-{port}={token}; Path=/; HttpOnly; SameSite=Strict")), "{welcome}");
+    let page = door_get(port, "/", &[&cookie]);
+    assert!(page.split_whitespace().nth(1) == Some("200") && page.ends_with("page /"), "{page}");
+    assert!(door_get(port, "/", &[&cookie, "Host: evil.example:80"]).starts_with("HTTP/1.1 403"));
+    let requests = std::fs::read_to_string(live.dir.join("requests")).unwrap();
+    assert_eq!(requests.matches("GET ").count(), 1, "{requests}");
+    assert!(!requests.contains(&token), "Quarto got the token: {requests}");
+
+    // The same document: the browser again, the same tab; the address said without its token.
     let out = live.corral(&["preview", "report.qmd"]);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("the preview of report.qmd: http://localhost:4321/"), "{}", String::from_utf8_lossy(&out.stdout));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(&format!("the preview of report.qmd: http://127.0.0.1:{port}/?token=…")) && !said.contains(&token), "{said}");
     wait_for(Duration::from_secs(10), "the browser again", || opened().lines().count() == 2);
     assert_eq!(quarto_tabs(), 1);
 
-    // Another document takes the tab's place: one preview per workspace.
+    // Another document takes the tab's place: one preview per workspace. The folder of
+    // the one before goes.
     live.corral(&["preview", "other.qmd"]);
     wait_for(Duration::from_secs(30), "the other document's preview", || opened().lines().count() == 3);
     assert!(std::fs::read_to_string(live.dir.join("quarto-args")).unwrap().contains("other.qmd"));
     assert_eq!(quarto_tabs(), 1);
+    assert!(!folder.exists(), "{} stayed", folder.display());
+    let folder = PathBuf::from(field(&entry(), "folder").unwrap());
 
     // Without a file: what the script editor shows, here its draft, which isn't a document.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -892,6 +930,7 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(quarto_tabs(), 0);
     assert!(!entry().contains(&live.workspace), "{}", entry());
+    assert!(!folder.exists(), "{} stayed", folder.display());
     let out = live.corral(&["preview", "--stop"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("no Quarto preview runs"), "{}", String::from_utf8_lossy(&out.stdout));
 
@@ -908,6 +947,22 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from).unwrap();
     live.wait_screen(&pane, &["ERROR: broken", "preview ended (exit status: 1)"]);
 
+    // A Quarto older than 1.9 doesn't know the option that loads Corral's script: it is
+    // told to update, and nothing previews.
+    live.corral(&["preview", "old.qmd"]);
+    wait_for(Duration::from_secs(30), "the old Quarto's preview noted as over", || entry().contains(&live.workspace) && !entry().contains("old.qmd"));
+    let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from).unwrap();
+    live.wait_screen(&pane, &["older than 1.9", "update Quarto"]);
+
+    // A Quarto whose server doesn't come to the socket (it would be on a port): stopped,
+    // and the tab says why. Corral gives it ten seconds.
+    live.corral(&["preview", "tcp.qmd"]);
+    wait_for(Duration::from_secs(40), "the preview that didn't come to the socket, stopped", || entry().contains(&live.workspace) && !entry().contains("tcp.qmd"));
+    let pane = entry().split("\"pane\":\"").nth(1).and_then(|r| r.split('"').next()).map(String::from).unwrap();
+    live.wait_screen(&pane, &["didn't open on Corral's private socket"]);
+    assert!(!live.screen(&pane).contains("localhost:4321"));
+    assert_eq!(opened().lines().count(), 4, "{}", opened());
+
     // The next preview takes that tab's place; with no layout open, closing Corral stops it.
     live.corral(&["preview", "report.qmd"]);
     wait_for(Duration::from_secs(30), "the preview once more", || opened().lines().count() == 5);
@@ -915,6 +970,141 @@ fn quarto_preview_runs_in_a_tab_of_its_own() {
     let out = live.corral(&["close"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Quarto's preview stopped"), "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(quarto_tabs(), 0);
+}
+
+/// Quarto's own preview (1.9 or later; without it the test says so and passes), as
+/// `corral _preview` runs it: Quarto listens on Corral's socket and on no port, so no port
+/// in its range (3000 to 8000) serves the document; only the door does, and only to the
+/// token, then its cookie, under the door's own name. A save renders it again (Corral asks
+/// on the socket), and the page's WebSocket gets through. Stopped, its folder goes.
+#[test]
+#[ignore]
+fn quarto_preview_is_private_with_quartos_own_server() {
+    use std::io::{Read, Write};
+    let version = Command::new("quarto").arg("--version").output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let numbers: Vec<u32> = version.split('.').filter_map(|n| n.parse().ok()).collect();
+    if numbers.len() < 2 || (numbers[0], numbers[1]) < (1, 9) {
+        eprintln!("skipped: this needs Quarto 1.9 or later (found {version:?})");
+        return;
+    }
+    let dir = PathBuf::from(format!("/tmp/corral-live-quarto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("doc")).unwrap();
+    let marker = format!("corral-marker-{}", std::process::id());
+    let doc = dir.join("doc/report.qmd");
+    std::fs::write(&doc, format!("---\ntitle: Report\n---\n\nFirst {marker}.\n")).unwrap();
+    let opener = dir.join("opener");
+    std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\n", dir.join("opened").display())).unwrap();
+    std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut preview = Command::new(corral_under_test());
+    preview.args(["_preview", doc.to_str().unwrap()]).current_dir(dir.join("doc"))
+        .env("XDG_STATE_HOME", dir.join("state")).env("CORRAL_BROWSER", &opener).env("CORRAL_LANG", "en")
+        .env("CORRAL_NO_TELEMETRY", "1").env("CORRAL_AGENT", "")
+        .env_remove("HERDR_ENV").env_remove("HERDR_PANE_ID").env_remove("HERDR_WORKSPACE_ID").env_remove("HERDR_PLUGIN_CONTEXT_JSON")
+        .env_remove("WSL_DISTRO_NAME")
+        .stdin(Stdio::null()).stdout(std::fs::File::create(dir.join("tab")).unwrap()).stderr(std::fs::File::create(dir.join("tab-err")).unwrap());
+    // A group of its own, as a tab's job is: Ctrl+C (SIGINT to the group) stops it at the end.
+    std::os::unix::process::CommandExt::process_group(&mut preview, 0);
+    let mut preview = preview.spawn().unwrap();
+    let state = dir.join("state/corral");
+    let page_file = || std::fs::read_dir(state.join("open")).ok()
+        .and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "html")));
+    wait_for(Duration::from_secs(120), "the browser on the preview", || page_file().is_some());
+    let page = std::fs::read_to_string(page_file().unwrap()).unwrap();
+    let url = page.split('"').find(|p| p.starts_with("http://127.0.0.1:")).unwrap_or_else(|| panic!("no address in {page}")).to_string();
+    let (port, token) = door_of(&url);
+    let cookie = format!("Cookie: corral-preview-{port}={token}");
+
+    // Quarto is on its socket, in a folder only you can open.
+    let folders: Vec<PathBuf> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("quarto-"))).collect();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert!(std::os::unix::net::UnixStream::connect(folders[0].join("quarto.sock")).is_ok());
+    // No port in Quarto's range serves the document.
+    for p in 3000..=8000u16 {
+        let Ok(mut c) = std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, p).into(), Duration::from_millis(200)) else { continue };
+        let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = write!(c, "GET / HTTP/1.1\r\nHost: localhost:{p}\r\nConnection: close\r\n\r\n");
+        let mut answer = Vec::new();
+        let _ = c.read_to_end(&mut answer);
+        assert!(!String::from_utf8_lossy(&answer).contains(&marker), "port {p} serves the document");
+    }
+    // Only the door does, and only to the token or its cookie, under its own name.
+    assert!(door_get(port, "/", &[]).starts_with("HTTP/1.1 403"));
+    assert!(door_get(port, "/quarto-render/", &[]).starts_with("HTTP/1.1 403"));
+    assert!(door_get(port, "/", &[&cookie, &format!("Host: evil.example:{port}")]).starts_with("HTTP/1.1 403"));
+    assert!(door_get(port, "/", &[&cookie, "Origin: https://evil.example"]).starts_with("HTTP/1.1 403"));
+    assert!(door_get(port, &format!("/?token={token}"), &[]).contains(&format!("Set-Cookie: corral-preview-{port}={token};")));
+    let first = door_get(port, "/", &[&cookie]);
+    assert!(first.starts_with("HTTP/1.1 200") && first.contains(&format!("First {marker}")), "{first}");
+
+    // The page's WebSocket, which reloads it, gets through.
+    let mut ws = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(ws, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+               Sec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:{port}\r\n{cookie}\r\n\r\n").unwrap();
+    let mut head = [0u8; 64];
+    let n = ws.read(&mut head).unwrap();
+    assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head[..n]));
+
+    // A save: Corral asks Quarto, on the socket, to render it again.
+    std::fs::write(&doc, format!("---\ntitle: Report\n---\n\nSecond {marker}.\n")).unwrap();
+    wait_for(Duration::from_secs(60), "the render after the save", || door_get(port, "/", &[&cookie]).contains(&format!("Second {marker}")));
+
+    // Ctrl+C: Quarto ends, and its folder goes.
+    Command::new("kill").args(["-INT", "--", &format!("-{}", preview.id())]).status().unwrap();
+    wait_for(Duration::from_secs(30), "the preview to end", || preview.try_wait().ok().flatten().is_some());
+    assert!(!folders[0].exists(), "{} stayed", folders[0].display());
+    let tab = std::fs::read_to_string(dir.join("tab")).unwrap();
+    assert!(tab.contains(&format!("Browse at http://127.0.0.1:{port}/?token=…")) && !tab.contains(&token), "{tab}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stand-in for Quarto's preview server where Corral's script puts it: HTTP on the
+/// Unix socket CORRAL_PREVIEW_SOCKET names. Each request's path goes in `renders` and the
+/// whole request in `requests`, next to its folder; it answers with "page PATH".
+const QUARTO_ON_A_SOCKET: &str = concat!(
+    "import http.server, os, socketserver, sys\n",
+    "here = os.path.dirname(os.path.abspath(sys.argv[0]))\n",
+    "class H(http.server.BaseHTTPRequestHandler):\n",
+    "    def do_GET(self):\n",
+    "        with open(os.path.join(here, '..', 'renders'), 'a') as f:\n",
+    "            f.write(self.path + '\\n')\n",
+    "        with open(os.path.join(here, '..', 'requests'), 'a') as f:\n",
+    "            f.write(self.requestline + '\\n' + str(self.headers))\n",
+    "        body = ('page ' + self.path).encode()\n",
+    "        self.send_response(200)\n",
+    "        self.send_header('Content-Length', str(len(body)))\n",
+    "        self.end_headers()\n",
+    "        self.wfile.write(body)\n",
+    "    def log_message(self, *args):\n",
+    "        pass\n",
+    "class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):\n",
+    "    daemon_threads = True\n",
+    "s = S(os.environ['CORRAL_PREVIEW_SOCKET'], H)\n",
+    "sys.stderr.write('\\033[32mBrowse at \\033[39m\\033[4m\\033[32mhttp://localhost:4321/\\033[39m\\033[24m\\n')\n",
+    "sys.stderr.flush()\n",
+    "s.serve_forever()\n");
+
+/// The port and the token of the door's address (http://127.0.0.1:PORT/?token=TOKEN).
+fn door_of(url: &str) -> (u16, String) {
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap_or_else(|| panic!("not the door's address: {url}"));
+    let port = rest.split('/').next().unwrap().parse().unwrap();
+    let token = rest.split("token=").nth(1).unwrap_or_else(|| panic!("no token in {url}")).to_string();
+    (port, token)
+}
+
+/// GET `path` from the door on 127.0.0.1:`port`, with `extra` headers (a Host among them
+/// takes the place of the door's own): the whole answer, head and body.
+fn door_get(port: u16, path: &str, extra: &[&str]) -> String {
+    use std::io::{Read, Write};
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the door isn't open");
+    let host = if extra.iter().any(|h| h.starts_with("Host:")) { String::new() } else { format!("Host: 127.0.0.1:{port}\r\n") };
+    let extra: String = extra.iter().map(|h| format!("{h}\r\n")).collect();
+    write!(c, "GET {path} HTTP/1.1\r\n{host}{extra}Connection: close\r\n\r\n").unwrap();
+    let mut all = Vec::new();
+    c.read_to_end(&mut all).unwrap();
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 /// Your rules on Quarto's preview, here balanced: an agent's preview of a document with
@@ -936,24 +1126,8 @@ fn quarto_preview_runs_what_your_rules_allow() {
             std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         };
         // Quarto's preview server, as far as Corral uses it: the address on stderr, and
-        // "rendered" for each request, written down.
-        std::fs::write(bin.join("quarto.py"), concat!(
-            "import http.server, os, sys\n",
-            "here = os.path.dirname(os.path.abspath(sys.argv[0]))\n",
-            "class H(http.server.BaseHTTPRequestHandler):\n",
-            "    def do_GET(self):\n",
-            "        with open(os.path.join(here, '..', 'renders'), 'a') as f:\n",
-            "            f.write(self.path + '\\n')\n",
-            "        self.send_response(200)\n",
-            "        self.send_header('Content-Length', '8')\n",
-            "        self.end_headers()\n",
-            "        self.wfile.write(b'rendered')\n",
-            "    def log_message(self, *args):\n",
-            "        pass\n",
-            "s = http.server.HTTPServer(('127.0.0.1', 0), H)\n",
-            "sys.stderr.write('Browse at http://127.0.0.1:%d/\\n' % s.server_address[1])\n",
-            "sys.stderr.flush()\n",
-            "s.serve_forever()\n")).unwrap();
+        // each request, written down, on Corral's socket.
+        std::fs::write(bin.join("quarto.py"), QUARTO_ON_A_SOCKET).unwrap();
         script("quarto", "#!/bin/sh\nexec python3 -I \"$(dirname \"$0\")/quarto.py\" \"$@\"\n");
         script("opener", "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/../opened\"\n");
         std::fs::write(proj.join("report.qmd"), "# Report\n\n```{r}\nd <- data.frame(x = 1:3)\nsummary(d)\n```\n").unwrap();
@@ -984,7 +1158,7 @@ fn quarto_preview_runs_what_your_rules_allow() {
     // Nothing high risk: the agent's preview starts without asking.
     let out = live.corral(&["preview", "report.qmd"]);
     assert!(out.status.success(), "corral preview: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    wait_for(Duration::from_secs(30), "the browser on the preview", || opened().contains("http://127.0.0.1:"));
+    wait_for(Duration::from_secs(30), "the browser on the preview", || opened().contains("127.0.0.1-"));
     no_popup("starting it");
     assert_eq!(renders(), 0);
 
