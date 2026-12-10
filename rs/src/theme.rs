@@ -678,7 +678,7 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("approval_notice", "off") => m(tr("Approvals: no notice", "Aprobaciones: sin aviso"), tr("A request that waits for your answer shows only its popup in herdr.", "Una petición que espera tu respuesta muestra solo su ventana en herdr.")),
         ("approval_review", "on") => m(tr("Approvals: reviewed first", "Aprobaciones: con revisión antes"), tr("When an agent asks you to approve a script, a second agent with clean context reviews its decisions first, and its verdict comes in the popup. It sends the script, and what its verification measured, to the reviewer's model (your Claude Code's, unless review_agent chooses agy or a command of yours), and spends your account's tokens (with Claude Code, about USD 0.08 a review). Never for a sensitive project.", "Cuando un agente te pide aprobar un script, un segundo agente con contexto limpio revisa antes sus decisiones, y su veredicto llega en la ventana. Envía el script, y lo que midió su verificación, al modelo del revisor (el de tu Claude Code, salvo que review_agent elija agy o un comando tuyo), y gasta tokens de tu cuenta (con Claude Code, cerca de USD 0,08 por revisión). Nunca en un proyecto sensible.")),
         ("review_agent", "claude") => m(tr("Reviewer: Claude Code", "Revisor: Claude Code"), tr("A review sends the script, and what its verification measured, to Anthropic's model through your Claude Code, and spends your account's tokens (about USD 0.08 a review). review_model chooses the model; by default, your Claude Code's.", "Una revisión envía el script, y lo que midió su verificación, al modelo de Anthropic a través de tu Claude Code, y gasta tokens de tu cuenta (cerca de USD 0,08 por revisión). review_model elige el modelo; por defecto, el de tu Claude Code.")),
-        ("review_agent", "agy") => m(tr("Reviewer: Antigravity (agy)", "Revisor: Antigravity (agy)"), tr("A review sends the script, and what its verification measured, to Google's model through your agy and its Google account: Gemini 4 Neon at high effort, unless review_model names another (agy models lists them). It takes longer than Claude Code, a few minutes, and its conversation is deleted from agy's history once it answered.", "Una revisión envía el script, y lo que midió su verificación, al modelo de Google a través de tu agy y su cuenta de Google: Gemini 4 Neon con esfuerzo alto, salvo que review_model nombre otro (agy models los lista). Tarda más que Claude Code, unos minutos, y su conversación se borra del historial de agy cuando responde.")),
+        ("review_agent", "agy") => m(tr("Reviewer: Antigravity (agy)", "Revisor: Antigravity (agy)"), tr("A review sends the script, and what its verification measured, to Google's model through your agy and its Google account: Gemini 4 Neon at high effort, unless review_model names another (agy models lists them). It takes longer than Claude Code, a few minutes, and Corral asks agy to delete its conversation from its history once it answered (the report says when agy doesn't).", "Una revisión envía el script, y lo que midió su verificación, al modelo de Google a través de tu agy y su cuenta de Google: Gemini 4 Neon con esfuerzo alto, salvo que review_model nombre otro (agy models los lista). Tarda más que Claude Code, unos minutos, y Corral le pide a agy borrar su conversación del historial cuando responde (el informe dice cuando agy no lo hace).")),
         ("review_agent", "auto") => m(tr("Reviewer: Claude Code, else agy", "Revisor: Claude Code, si no agy"), tr("A review goes to Claude Code when it is installed, else to Antigravity (agy).", "Una revisión va a Claude Code si está instalado; si no, a Antigravity (agy).")),
         ("review_agent", c) => Some((tr("Reviewer: your command", "Revisor: tu comando").into(), trf!(
             "Corral runs {c} with the brief on its input, the reviewer's role in CORRAL_REVIEW_SYSTEM, the JSON its answer takes in CORRAL_REVIEW_SCHEMA and review_model in CORRAL_REVIEW_MODEL, and reads that JSON from its output. Where the script goes is up to it.",
@@ -699,6 +699,11 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
 /// settings are read again, and a loosening the user hasn't approved (a rule changed
 /// meanwhile, from the palette say) asks again. What else changed meanwhile stays.
 pub(crate) fn apply_confirmed(changes: &[(&str, &str)]) -> Result<(), String> {
+    apply_confirmed_dropping(changes, &[])
+}
+
+/// apply_confirmed, removing the settings in `drop` in the same save.
+pub(crate) fn apply_confirmed_dropping(changes: &[(&str, &str)], drop: &[&str]) -> Result<(), String> {
     let mut approved: Vec<(String, String, String)> = Vec::new();
     loop {
         let mut cfg = env::config();
@@ -709,6 +714,9 @@ pub(crate) fn apply_confirmed(changes: &[(&str, &str)]) -> Result<(), String> {
         if pending.is_empty() || by_the_user() {
             for &(k, v) in changes {
                 cfg.set(k, v.into());
+            }
+            for k in drop {
+                cfg.remove(k);
             }
             return try_write_config(&cfg).map_err(|e| trf!("couldn't save the settings: {e}", "no pude guardar los ajustes: {e}"));
         }
@@ -838,13 +846,13 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         if value.is_empty() {
             return Err(trf!("{key} takes {}", "{key} acepta {}", if key == "review_agent" { "claude, agy, auto or a command" } else { "a model's name, or default" }));
         }
-        let before = crate::review::Reviewer::chosen();
-        apply_confirmed(&[(key.as_str(), value)])?;
-        let mut cfg = env::config();
-        if key == "review_agent" && crate::review::Reviewer::chosen().tool != before.tool && !cfg.get("review_model").is_null() {
-            cfg.remove("review_model");
-            write_config(&cfg);
-        }
+        // Saved with the change, or not at all, so agy never gets Claude's model.
+        let installed = |p: &str| env::which(p).is_some();
+        let mut next = env::config();
+        let before = crate::review::Reviewer::from_config(&next, installed).tool;
+        next.set(key.as_str(), value.into());
+        let other = key == "review_agent" && crate::review::Reviewer::from_config(&next, installed).tool != before;
+        apply_confirmed_dropping(&[(key.as_str(), value)], if other { &["review_model"] } else { &[] })?;
         let now = crate::review::Reviewer::chosen();
         let (title, body) = meaning_of(key, value).unwrap_or_default();
         let body = if now.program().is_some() { body } else { format!("{body} {}", now.missing()) };
