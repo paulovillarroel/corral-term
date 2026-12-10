@@ -3725,6 +3725,70 @@ fn herdr_names_the_agent_waiting_while_its_request_waits() {
     assert!(left, "with approval_notice off, herdr named the agent as waiting, or its name unread");
 }
 
+/// herdr's popup is modal for the whole session: a question from an agent in a workspace
+/// you aren't looking at would cover the project in view. It waits for you there: the
+/// sidebar names the agent as needing you and no popup opens until you go to its
+/// workspace. With approval_notice off nothing would tell you, so it opens at once.
+#[test]
+#[ignore]
+fn a_question_from_another_workspace_waits_until_you_go_there() {
+    let live = Live::start("away");
+    live.link_plugin();
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let agent = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    // Claude Code as herdr sees it, as in herdr_names_the_agent_waiting_while_its_request_waits.
+    let claude = live.dir.join("agent/claude");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::fs::write(&claude, "#!/bin/sh\nprintf 'ready\\n'\nwhile read -r line; do :; done\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    live.run("herdr", &["pane", "run", &agent, &claude.display().to_string()]);
+    wait_for(Duration::from_secs(10), "herdr seeing claude in the pane",
+             || field(&live.run("herdr", &["pane", "get", &agent]), "agent").as_deref() == Some("claude"));
+    let named = || live.command("herdr").args(["pane", "get", &agent]).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .and_then(|get| field(&get, "display_agent"));
+    // The popup for a request, by its process (the plugin's, with the request in its environment).
+    let popup_up = |request: &Path| {
+        let name = request.file_name().unwrap().to_string_lossy().to_string();
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| std::fs::read(e.path().join("environ"))
+            .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v.starts_with(b"CORRAL_REQUEST=") && v.ends_with(name.as_bytes()))))
+    };
+    let in_view = |w: &str| live.run("herdr", &["workspace", "get", w]).contains(r#""focused":true"#);
+    let created = live.run("herdr", &["workspace", "create", "--label", "other", "--focus"]);
+    let other = field(&created, "workspace_id").unwrap_or_else(|| panic!("no workspace in {created}"));
+    live.run("herdr", &["workspace", "focus", &other]);
+    assert!(in_view(&other) && !in_view(&live.workspace), "the agent's workspace is still in view");
+    let ask = |answer: &str, meanwhile: &dyn Fn(&Path)| {
+        std::thread::scope(|s| {
+            let asking = s.spawn(|| live.command("corral").env("HERDR_PANE_ID", &agent).args(["eval", "z <- 1"])
+                .stdin(Stdio::null()).output().unwrap());
+            let request = live.wait_popup(&[]);
+            meanwhile(&request);
+            live.answer_popup(&[], answer);
+            asking.join().unwrap()
+        })
+    };
+
+    live.config(r#"{"agents":"ask","update_check":"off"}"#);
+    let out = ask("run", &|request: &Path| {
+        wait_for(Duration::from_secs(10), "the agent named as needing you", || named().as_deref() == Some("claude · needs you"));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!popup_up(request), "the popup opened over another workspace");
+        live.run("herdr", &["workspace", "focus", &live.workspace]);
+        wait_for(Duration::from_secs(10), "the popup, once in the agent's workspace", || popup_up(request));
+    });
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    wait_for(Duration::from_secs(10), "the agent's own name back", || named().is_none());
+
+    // Without notices, at once, wherever you are.
+    live.run("herdr", &["workspace", "focus", &other]);
+    live.config(r#"{"agents":"ask","update_check":"off","approval_notice":"off"}"#);
+    let out = ask("refuse", &|request: &Path| {
+        wait_for(Duration::from_secs(10), "the popup with notices off", || popup_up(request));
+    });
+    assert!(!out.status.success(), "a refused request ran");
+}
+
 /// A request answered at once tells nothing outside its popup; one that waits gets a
 /// notice on the desktop (notify-send here) after 3 seconds, not before, asking for the
 /// desktop's sound.
