@@ -39,20 +39,20 @@ pub(crate) fn writes_only_in(cmd: &mut Command, allowed: &[PathBuf]) -> (Contain
     imp::writes_only_in(cmd, allowed)
 }
 
-/// Where uv keeps its cache and the Pythons it installs, as it resolves them in `at`: its
-/// variables and your own uv.toml (a cache-dir), with `at` a folder of Corral's, so a
-/// project's uv.toml, which could name any folder, opens none. A Python run writes there.
-/// Made when they aren't there yet.
-pub(crate) fn uv_dirs(uv: &Path, at: &Path) -> Vec<PathBuf> {
-    ["cache", "python"].iter().filter_map(|what| {
+/// Where uv keeps its cache and the Pythons it installs (cache, python), from its variables
+/// alone: no uv.toml counts, the project's nor one above `at`, since one could name any
+/// folder. A Python run writes there. Made when they aren't there yet.
+pub(crate) fn uv_dirs(uv: &Path, at: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let dir = |what: &str| {
         // net: local: uv only says where its folders are
-        let out = Command::new(uv).args([*what, "dir"]).current_dir(at).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        let out = Command::new(uv).args([what, "dir", "--no-config"]).current_dir(at).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
         let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         (out.status.success() && dir.is_absolute()).then(|| {
             let _ = std::fs::create_dir_all(&dir);
             dir
         })
-    }).collect()
+    };
+    (dir("cache"), dir("python"))
 }
 
 /// The folders a verification's run may write in, besides its own (`own`: the copy's, its
@@ -84,7 +84,16 @@ pub(crate) fn verify_allowed(own: &[&Path], root: &Path, linked: &[&str]) -> Vec
         folders.extend(home.as_ref().map(|h| h.join("Library/Caches")));
         folders.push(PathBuf::from("/private/var/folders"));
     }
-    folders.extend(linked.iter().filter(|l| **l != ".git").map(|l| root.join(l)));
+    // A tool folder the copy links to, unless it is the project itself, a folder above it or
+    // its .git: writing there would be writing the project.
+    let real_root = std::fs::canonicalize(root).ok();
+    for l in linked.iter().filter(|l| **l != ".git") {
+        let Ok(target) = std::fs::canonicalize(root.join(l)) else { continue };
+        if real_root.as_ref().is_some_and(|r| r.starts_with(&target) || target.starts_with(r.join(".git"))) {
+            continue;
+        }
+        folders.push(target);
+    }
     let mut real: Vec<PathBuf> = folders.into_iter().filter_map(|f| std::fs::canonicalize(f).ok()).filter(|f| f.is_dir()).collect();
     real.sort();
     real.dedup();
@@ -412,15 +421,21 @@ mod tests {
         for d in [&run, &root.join(".git"), &root.join(".venv")] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // Links that would open the project: to itself, to the folder above it, into its .git.
+        std::os::unix::fs::symlink(&root, root.join("venv")).unwrap();
+        std::os::unix::fs::symlink(&base.0, root.join("renv")).unwrap();
         let allowed = verify_allowed(&[&run], &root, &[".git", "renv", ".venv", "venv"]);
         let real = |p: &Path| std::fs::canonicalize(p).unwrap();
         assert!(allowed.contains(&real(&run)) && allowed.contains(&real(&root.join(".venv"))), "{allowed:?}");
-        assert!(!allowed.contains(&real(&root.join(".git"))) && !allowed.contains(&real(&root)), "{allowed:?}");
+        assert!(!allowed.contains(&real(&root.join(".git"))) && !allowed.contains(&real(&root)) && !allowed.contains(&real(&base.0)), "{allowed:?}");
+        std::fs::remove_file(root.join("venv")).unwrap();
+        std::os::unix::fs::symlink(root.join(".git"), root.join("venv")).unwrap();
+        assert!(!verify_allowed(&[&run], &root, &["venv"]).contains(&real(&root.join(".git"))));
         assert!(allowed.contains(&PathBuf::from("/dev")), "{allowed:?}");
     }
 
-    /// uv's folders as uv names them, the one a uv.toml sets included; nothing from a uv that
-    /// fails or names no full path.
+    /// uv's folders as uv names them with no config file; nothing from a uv that fails or
+    /// names no full path.
     #[test]
     fn uv_s_folders_are_where_uv_says() {
         let base = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-uvdirs-{}", std::process::id())));
@@ -428,10 +443,13 @@ mod tests {
         let cache = base.0.join("from-uv-toml");
         std::fs::write(&uv, format!("#!/bin/sh\n[ \"$1\" = cache ] && echo {}\n[ \"$1\" = python ] && echo relative\nexit 0\n", cache.display())).unwrap();
         std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        assert_eq!(uv_dirs(&uv, &base.0), vec![cache.clone()]);
+        assert_eq!(uv_dirs(&uv, &base.0), (Some(cache.clone()), None));
         assert!(cache.is_dir());
         std::fs::write(&uv, "#!/bin/sh\necho /somewhere; exit 2\n").unwrap();
-        assert!(uv_dirs(&uv, &base.0).is_empty());
+        assert_eq!(uv_dirs(&uv, &base.0), (None, None));
+        // No config file counts: uv is asked with --no-config.
+        std::fs::write(&uv, "#!/bin/sh\n[ \"$3\" = --no-config ] && echo /from-no-config\n").unwrap();
+        assert_eq!(uv_dirs(&uv, &base.0).0, Some(PathBuf::from("/from-no-config")));
     }
 
     /// With Landlock (WSL 2 and current Linux kernels have it) or sandbox-exec (macOS), a
