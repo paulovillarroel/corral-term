@@ -6,8 +6,12 @@
 //! same each time. It runs in a tab of the workspace named quarto, where its messages
 //! and errors show; `--stop` closes that tab. Corral doesn't install Quarto.
 //!
-//! The tab runs `corral _preview FILE`, which starts `quarto preview` and opens the
-//! address it prints in the browser, as Mirador opens (WSL, macOS and Linux alike).
+//! The tab runs `corral _preview FILE`, which starts `quarto preview` and opens it in the
+//! browser, as Mirador opens (WSL, macOS and Linux alike). Quarto's preview server has no
+//! token, so it doesn't listen on a port: a script Corral has Quarto's Deno load first
+//! puts it on a Unix socket in a folder only you can open, and the browser reaches it
+//! through Corral's door (proxy.rs), on 127.0.0.1 with a token and the Host check, as
+//! Mirador. That takes Quarto 1.9 or later (Deno 2.4, which loads such a script).
 //! A document with Python chunks and no R ones renders with the Python and packages of
 //! Corral's Python console, plus what Quarto needs to run them (nbclient, ipykernel, pyyaml),
 //! through uv as the console does; one with R chunks, with the R the console runs.
@@ -22,12 +26,13 @@ use crate::i18n::tr;
 use crate::json::{obj, Value};
 use crate::{env, herdr};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The label of the tab the preview runs in.
 const TAB: &str = "quarto";
@@ -135,10 +140,12 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     let old = running(&ws)?;
     if let Some((_, entry)) = &old {
         if entry.get("file").str() == Some(shown.as_str()) {
-            // The same document: its preview is there, in the browser again.
+            // The same document: its preview is there, in the browser again. Its address
+            // is said without the token, which only the browser gets.
             match entry.get("url").str() {
                 Some(url) => {
                     crate::plots::open_app_window(url);
+                    let url = crate::plots::without_token(url);
                     println!("{}", trf!("the preview of {name}: {url}", "la vista previa de {name}: {url}"));
                 }
                 None => println!("{}", trf!("the preview of {name} is still starting, in the quarto tab; it opens in the browser when it's ready",
@@ -155,6 +162,8 @@ pub fn preview(args: &[String]) -> Result<(), String> {
     if let Some((tab, _)) = &old {
         herdr::cli(&["tab", "close", tab])?;
     }
+    // The folder of the preview before, ended or just closed, goes with its entry.
+    remove_folder(&with_previews(|all| all.get(&ws).clone()));
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(env::home);
     let made = herdr::cli(&["tab", "create", "--workspace", &ws, "--label", TAB, "--cwd", &dir.to_string_lossy(), "--no-focus"])?;
     let tab = made.get("tab").get("tab_id").str().map(String::from);
@@ -289,10 +298,84 @@ fn running(ws: &str) -> Result<Option<(String, Value)>, String> {
 /// Stop the preview of `ws`, closing its tab; false when none runs. A tab herdr didn't
 /// close stays noted, for the next --stop.
 pub fn stop_in(ws: &str) -> Result<bool, String> {
-    let Some((tab, _)) = running(ws)? else { return Ok(false) };
+    let Some((tab, entry)) = running(ws)? else { return Ok(false) };
     herdr::cli(&["tab", "close", &tab])?;
+    remove_folder(&entry);
     forget(ws);
     Ok(true)
+}
+
+/// The names in a preview's private folder: Quarto's socket, and the script that puts
+/// Quarto's server there.
+const SOCKET: &str = "quarto.sock";
+const SCRIPT: &str = "preview.js";
+
+/// A new folder only you can open (0700), for one preview: Quarto's socket and the
+/// script that puts it there. In Corral's folder when its path is short enough for a
+/// socket's address, and plain enough for Quarto's launcher, which splits its Deno
+/// options on spaces; else one with a short path, as Ark's sockets get. Folders of
+/// previews that ended without removing theirs go after a day.
+fn private_folder() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = env::state_dir();
+    env::make_private(&state);
+    sweep_folders(&state);
+    let plain = |d: &Path| d.to_str().is_some_and(|d| d.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)));
+    let fits = |d: &Path| plain(d) && d.as_os_str().len() + 1 + SOCKET.len() <= crate::ark::SOCKET_PATH_MAX;
+    let dir = state.join(format!("quarto-{}", env::random_hex(4)));
+    if fits(&dir) && std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok() {
+        return Ok(dir);
+    }
+    match crate::ark::short_socket_dir() {
+        Some(dir) if fits(&dir) => Ok(dir),
+        other => {
+            if let Some(dir) = other {
+                let _ = std::fs::remove_dir(dir);
+            }
+            Err(tr("couldn't make a private folder for Quarto's preview (Corral's folder has too long a path, and neither the runtime folder nor /tmp would take one); Corral doesn't leave the preview on a port other users could reach",
+                   "no pude crear una carpeta privada para la vista previa de Quarto (la carpeta de Corral tiene una ruta demasiado larga, y ni la carpeta de ejecución ni /tmp aceptaron una); Corral no deja la vista previa en un puerto al que otros usuarios podrían llegar").into())
+        }
+    }
+}
+
+/// Remove the private folders, in Corral's, of previews that ended without removing
+/// theirs (their tab closed while Quarto ran) more than a day ago: nothing answers on
+/// their socket.
+fn sweep_folders(state: &Path) {
+    let Ok(entries) = std::fs::read_dir(state) else { return };
+    for dir in entries.flatten().map(|e| e.path()) {
+        let ours = dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("quarto-")) && dir.is_dir();
+        let old = std::fs::metadata(&dir).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(86400));
+        if ours && old && std::os::unix::net::UnixStream::connect(dir.join(SOCKET)).is_err() {
+            remove_dir_of(&dir);
+        }
+    }
+}
+
+/// Remove the private folder a preview's entry names, if it is one of Corral's.
+fn remove_folder(entry: &Value) {
+    let Some(dir) = entry.get("folder").str().map(PathBuf::from) else { return };
+    if dir.is_absolute() && dir.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("quarto-") || n.starts_with("corral-") }) {
+        remove_dir_of(&dir);
+    }
+}
+
+/// A preview's folder, with only what Corral puts in it.
+fn remove_dir_of(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(SOCKET));
+    let _ = std::fs::remove_file(dir.join(SCRIPT));
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// Quarto's Deno options (QUARTO_DENO_EXTRA_OPTIONS, which its launcher passes on):
+/// yours, and Corral's script, loaded before Quarto.
+fn deno_options(yours: Option<&str>, script: &Path) -> String {
+    let preload = format!("--preload={}", script.display());
+    match yours.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) => format!("{o} {preload}"),
+        None => preload,
+    }
 }
 
 fn forget(ws: &str) {
@@ -635,9 +718,10 @@ fn stamp(file: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
 }
 
 /// Watch the document while Quarto previews it, and after each save the gate allows,
-/// have Quarto render it again. `seen`: the file as it was when the gate read it;
-/// `rendered`: what of it Quarto rendered last (written).
-fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::SystemTime>, u64)>, mut rendered: String, url: Arc<Mutex<Option<String>>>) {
+/// have Quarto render it again, asking it on `socket` once it is `ready`. `seen`: the
+/// file as it was when the gate read it; `rendered`: what of it Quarto rendered last
+/// (written).
+fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::SystemTime>, u64)>, mut rendered: String, socket: PathBuf, ready: Arc<AtomicBool>) {
     let notebook = file.extension().is_some_and(|e| e == "ipynb");
     loop {
         std::thread::sleep(Duration::from_millis(300));
@@ -662,13 +746,10 @@ fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::Syst
             println!("\n{said}");
             continue;
         }
-        // Quarto's address comes with its first render; a save before that waits for it.
-        let address = loop {
-            if let Some(u) = url.lock().ok().and_then(|u| u.clone()) {
-                break u;
-            }
+        // Quarto's server comes with its first render; a save before that waits for it.
+        while !ready.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(200));
-        };
+        }
         // The popup can wait minutes: render only what the gate read, still allowed with
         // the scripts it runs as they are now; anything newer is judged first.
         let same = std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str());
@@ -677,40 +758,22 @@ fn watch(file: PathBuf, mut gate: Gate, mut seen: Option<(Option<std::time::Syst
             continue;
         }
         rendered = changed;
-        if let Err(e) = render_again(&address) {
+        if let Err(e) = crate::proxy::render_again(&socket) {
             println!("\n{}", trf!("Corral: couldn't ask Quarto to render again ({e}); stop the preview and start it again",
                                   "Corral: no pude pedirle a Quarto que renderice de nuevo ({e}); detén la vista previa y vuelve a iniciarla"));
         }
     }
 }
 
-/// Ask Quarto's preview server to render the document again, at its /quarto-render/
-/// address (RStudio asks the same way); the browser reloads when it's done.
-fn render_again(url: &str) -> Result<(), String> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    let host = url.strip_prefix("http://").and_then(|r| r.split('/').next()).filter(|h| !h.is_empty())
-        .ok_or_else(|| url.to_string())?;
-    let addresses: Vec<_> = host.to_socket_addrs().map_err(|e| e.to_string())?.collect();
-    // net: local: Quarto's own preview server, on this machine
-    let mut s = addresses.iter().find_map(|a| TcpStream::connect_timeout(a, Duration::from_secs(2)).ok())
-        .ok_or_else(|| trf!("nothing answers at {host}", "nada responde en {host}"))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-    write!(s, "GET /quarto-render/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
-    let mut head = [0u8; 64];
-    let n = s.read(&mut head).map_err(|e| e.to_string())?;
-    let head = String::from_utf8_lossy(&head[..n]);
-    let status = head.lines().next().unwrap_or("").to_string();
-    if status.split_whitespace().nth(1) == Some("200") { Ok(()) } else { Err(status) }
-}
-
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
+    fn getpgrp() -> i32;
 }
 const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
 
 /// `corral _preview FILE`, in the quarto tab: Quarto's preview of FILE, its messages
-/// shown as they come, and the browser opened on the address it prints.
+/// shown as they come, and the browser opened on Corral's door to it.
 pub fn serve(args: &[String]) -> Result<(), String> {
     let file = PathBuf::from(args.first().ok_or(usage())?);
     print!("\x1b[H\x1b[2J\x1b[3J"); // the command corral typed goes away
@@ -719,13 +782,23 @@ pub fn serve(args: &[String]) -> Result<(), String> {
 }
 
 fn run(file: &Path) -> Result<(), String> {
-    let ended = quarto_until_it_ends(file);
+    let ended = private_folder().and_then(|folder| {
+        update_mine(|all, ws| {
+            let mut entry = all.get(ws).clone();
+            entry.set("folder", folder.to_string_lossy().as_ref().into());
+            all.set(ws, entry);
+        });
+        let ended = quarto_until_it_ends(file, &folder);
+        remove_dir_of(&folder);
+        ended
+    });
     // However it ended, Quarto stopping or never starting, nothing previews now: its tab
     // keeps Quarto's messages until the next preview takes its place or --stop closes it.
     update_mine(|all, ws| {
         let mut entry = all.get(ws).clone();
         entry.remove("file");
         entry.remove("url");
+        entry.remove("folder");
         all.set(ws, entry);
     });
     let status = ended?;
@@ -740,13 +813,18 @@ fn run(file: &Path) -> Result<(), String> {
 }
 
 /// Quarto's preview of `file`, its messages shown as they come and the browser opened
-/// on the address it prints, until it ends.
-fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String> {
+/// on Corral's door to it, until it ends. Quarto's server listens on a socket in
+/// `folder`, a private folder of this preview's.
+fn quarto_until_it_ends(file: &Path, folder: &Path) -> Result<std::process::ExitStatus, String> {
     let file = file.to_path_buf();
     let seen = stamp(&file);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let dir = folder_of(&file);
+    let (socket, script) = (folder.join(SOCKET), folder.join(SCRIPT));
+    env::write_private(&script, crate::proxy::SHIM.as_bytes()).map_err(|e| format!("{}: {e}", script.display()))?;
     let mut cmd = command(&file, &dir, languages(&file, &text), Job::Preview, None);
+    let yours = std::env::var("QUARTO_DENO_EXTRA_OPTIONS").ok();
+    cmd.env("QUARTO_DENO_EXTRA_OPTIONS", deno_options(yours.as_deref(), &script)).env("CORRAL_PREVIEW_SOCKET", &socket);
     cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| trf!("couldn't start Quarto: {e}", "no pude iniciar Quarto: {e}"))?;
     // Ctrl+C in the tab stops Quarto; this one stays to say so (after starting Quarto,
@@ -756,37 +834,92 @@ fn quarto_until_it_ends(file: &Path) -> Result<std::process::ExitStatus, String>
         signal(SIGINT, SIG_IGN);
     }
     // Quarto renders again only when Corral asks, after each save your rules let run.
-    let address: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let ready = Arc::new(AtomicBool::new(false));
     {
-        let (file, gate, rendered, address) = (file.clone(), Gate::new(&file, &text), written(&file, &text), address.clone());
-        std::thread::spawn(move || watch(file, gate, seen, rendered, address));
+        let (file, gate, rendered, socket, ready) = (file.clone(), Gate::new(&file, &text), written(&file, &text), socket.clone(), ready.clone());
+        std::thread::spawn(move || watch(file, gate, seen, rendered, socket, ready));
     }
-    let mut opened = false;
+    let (mut opened, mut old_quarto, mut failed) = (false, false, None);
     if let Some(err) = child.stderr.take() {
         let mut reader = BufReader::new(err);
         let mut line = Vec::new();
         let mut out = std::io::stderr();
         while reader.read_until(b'\n', &mut line).map(|n| n > 0).unwrap_or(false) {
-            let _ = out.write_all(&line);
-            let _ = out.flush();
-            if !opened {
-                if let Some(url) = browse_url(&String::from_utf8_lossy(&line)) {
-                    opened = true;
-                    if let Ok(mut a) = address.lock() {
-                        *a = Some(url.clone());
-                    }
-                    update_mine(|all, ws| {
-                        let mut entry = all.get(ws).clone();
-                        entry.set("url", url.as_str().into());
-                        all.set(ws, entry);
-                    });
-                    crate::plots::open_app_window(&url);
-                }
-            }
+            let said = String::from_utf8_lossy(&line).into_owned();
             line.clear();
+            // Quarto's own address leads nowhere: its server is on the socket, and
+            // Corral's door takes the address's place.
+            if let Some(url) = browse_url(&said).filter(|_| !opened) {
+                opened = true;
+                match open_door(&url, &socket, &mut child) {
+                    Ok(address) => {
+                        println!("{}", trf!("Browse at {} (its key goes only to the browser Corral opens)",
+                                            "La vista previa está en {} (su clave va solo al navegador que abre Corral)",
+                                            crate::plots::without_token(&address)));
+                        ready.store(true, Ordering::Release);
+                        update_mine(|all, ws| {
+                            let mut entry = all.get(ws).clone();
+                            entry.set("url", address.as_str().into());
+                            all.set(ws, entry);
+                        });
+                        crate::plots::open_app_window(&address);
+                    }
+                    Err(e) => {
+                        // Its messages after this are of its stopping.
+                        stop_quarto(&mut child);
+                        failed = Some(e);
+                        break;
+                    }
+                }
+                continue;
+            }
+            // Deno before 2.4 (Quarto before 1.9) doesn't know --preload.
+            old_quarto |= !opened && said.contains("'--preload");
+            let _ = out.write_all(said.as_bytes());
+            let _ = out.flush();
         }
     }
-    child.wait().map_err(|e| e.to_string())
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if old_quarto {
+        return Err(tr("Corral: this Quarto is older than 1.9, whose preview Corral can keep from other users and web pages; update Quarto (https://quarto.org/docs/download/) to preview here. corral render works with it",
+                      "Corral: este Quarto es anterior a la 1.9, cuya vista previa Corral puede proteger de otros usuarios y de páginas web; actualiza Quarto (https://quarto.org/docs/download/) para verla aquí. corral render funciona con él").into());
+    }
+    Ok(status)
+}
+
+/// Corral's door to the Quarto whose address is `url`, once Quarto listens on `socket`:
+/// the address that lets the browser in (Quarto's page, with the door's token). An error
+/// when Quarto's server doesn't come to the socket while Quarto runs, as when it opened
+/// its port instead.
+fn open_door(url: &str, socket: &Path, child: &mut Child) -> Result<String, String> {
+    // Quarto prints its address just before it listens.
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(socket).is_err() {
+        if Instant::now() > until || child.try_wait().ok().flatten().is_some() {
+            return Err(tr("Corral: Quarto's preview didn't open on Corral's private socket, so Corral stopped it rather than leave it on a port other users and web pages could reach. Quarto 1.9 or later opens there: if yours is, tell Corral's authors which version it is",
+                          "Corral: la vista previa de Quarto no se abrió en el socket privado de Corral, así que Corral la detuvo en vez de dejarla en un puerto al que otros usuarios y páginas web podrían llegar. Quarto 1.9 o posterior se abre ahí: si el tuyo lo es, cuéntales a los autores de Corral qué versión es").into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let door = crate::proxy::Door::open(socket)?;
+    let path = url.strip_prefix("http://").and_then(|r| r.find('/').map(|at| &r[at..])).unwrap_or("/");
+    Ok(door.address(path))
+}
+
+/// Stop Quarto as Ctrl+C does: SIGINT to this process's group (it ignores SIGINT), Quarto
+/// and what it started (its launcher doesn't exec Deno), when this process leads the
+/// group, as in a tab or a terminal; else Quarto's launcher alone.
+fn stop_quarto(child: &mut Child) {
+    // SAFETY: getpgrp has no arguments and can't fail.
+    let group = unsafe { getpgrp() };
+    if group == std::process::id() as i32 {
+        env::kill_group(group, SIGINT);
+    } else {
+        let _ = child.kill();
+    }
 }
 
 /// The command that previews or renders `file` (in the format `to`, else the ones it
@@ -1126,5 +1259,42 @@ mod tests {
         for f in ["a.R", "a.py", "a.sql", "a", "a.html"] {
             assert!(!previews(Path::new(f)), "{f}");
         }
+    }
+
+    /// Quarto's Deno loads Corral's script after the options you gave it, if any.
+    #[test]
+    fn quartos_deno_loads_corrals_script_after_your_options() {
+        let script = Path::new("/s/corral/quarto-1a2b/preview.js");
+        assert_eq!(deno_options(None, script), "--preload=/s/corral/quarto-1a2b/preview.js");
+        assert_eq!(deno_options(Some("  "), script), "--preload=/s/corral/quarto-1a2b/preview.js");
+        assert_eq!(deno_options(Some("--v8-flags=--max-old-space-size=4096"), script),
+                   "--v8-flags=--max-old-space-size=4096 --preload=/s/corral/quarto-1a2b/preview.js");
+    }
+
+    /// Only a folder of Corral's goes with a preview's entry, and only what Corral put in
+    /// it: a folder named otherwise, or holding more, stays.
+    #[test]
+    fn only_a_previews_own_folder_goes() {
+        let base = std::env::temp_dir().join(format!("corral-folders-{}", env::random_hex(4)));
+        let entry = |dir: &Path| obj(vec![("folder", dir.to_string_lossy().as_ref().into())]);
+        let ours = base.join("quarto-00ff");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::write(ours.join(SCRIPT), "x").unwrap();
+        std::fs::write(ours.join(SOCKET), "").unwrap();
+        remove_folder(&entry(&ours));
+        assert!(!ours.exists());
+        let other = base.join("project");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(SCRIPT), "x").unwrap();
+        remove_folder(&entry(&other));
+        assert!(other.join(SCRIPT).exists());
+        let fuller = base.join("quarto-1100");
+        std::fs::create_dir_all(&fuller).unwrap();
+        std::fs::write(fuller.join("notes.txt"), "x").unwrap();
+        remove_folder(&entry(&fuller));
+        assert!(fuller.join("notes.txt").exists());
+        remove_folder(&entry(Path::new("quarto-relative")));
+        remove_folder(&Value::Null);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

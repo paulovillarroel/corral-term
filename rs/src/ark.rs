@@ -159,7 +159,7 @@ pub(crate) fn r_env(ark: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 /// A socket address holds 107 bytes; Ark adds ":N", Jupyter's client "-N".
-const SOCKET_PATH_MAX: usize = 100;
+pub(crate) const SOCKET_PATH_MAX: usize = 100;
 
 /// Where Ark's sockets go, named BASE:N. Next to the connection file, in Corral's own
 /// folder (700), so only this user's processes reach them. When that path is too long
@@ -199,7 +199,7 @@ fn no_private_sockets() -> String {
 /// under a parent nobody else can swap it out of: that parent and every folder above it
 /// belong to us or to root, and others can't write to them unless they are sticky (as
 /// /tmp is). Candidates: $XDG_RUNTIME_DIR, $TMPDIR, /tmp.
-fn short_socket_dir() -> Option<PathBuf> {
+pub(crate) fn short_socket_dir() -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let me = crate::os::euid();
     let parents = [std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), Some(std::env::temp_dir()), Some(PathBuf::from("/tmp"))];

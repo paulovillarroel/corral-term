@@ -668,7 +668,7 @@ fn no_browser(url: &str) -> (String, String) {
 
 /// `url` with its token (the `token` parameter of Mirador's, httpgd's or Python's plot
 /// server's address) as `…`, for where the token mustn't go.
-fn without_token(url: &str) -> String {
+pub(crate) fn without_token(url: &str) -> String {
     let Some((base, rest)) = url.split_once('?') else { return url.to_string() };
     let (query, fragment) = match rest.split_once('#') {
         Some((q, f)) => (q, format!("#{f}")),

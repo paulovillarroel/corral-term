@@ -27,6 +27,7 @@ mod permissions;
 mod plots;
 mod problem;
 mod profile;
+mod proxy;
 mod quarto;
 mod risk;
 mod send;
