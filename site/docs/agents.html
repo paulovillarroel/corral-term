@@ -71,9 +71,9 @@
     <tr><td><code>corral context --json</code></td><td>Which consoles run, their version and folder, which one is in view, whether SQL works in each, the rules you set as they apply to each session, and how each agent in the workspace treats the commands it runs in its own shell</td><td>Nothing: it reads files and starts no console</td><td>—</td></tr>
     <tr><td><code>corral eval --check</code></td><td>The same for one console, R or Python, without the rules</td><td>Nothing</td><td>—</td></tr>
     <tr><td><code>corral vars --json</code></td><td>Names, classes, dimensions and short previews of your objects (no previews of values with review or restricted output; nothing with <code>agents off</code>)</td><td>Nothing: it reads, it doesn't run code</td><td>You: <code>agent_output</code>, <code>corral profile</code>, <code>corral_sensitive()</code></td></tr>
-    <tr><td><code>corral script --read</code>, <code>--write</code>, <code>--save</code></td><td>Your draft's text; a way to write into it or save it in the project</td><td>Changes to the draft show in your editor, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes them</td><td>The skill asks you first; the agent's own permissions</td></tr>
+    <tr><td><code>corral script --read</code>, <code>--write</code>, <code>--save</code></td><td>Your draft's text; a way to write into it or save it in the project</td><td>Changes to the draft show in your editor, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes them</td><td><code>--replace</code> and <code>--save</code> only when you ask; the agent's own permissions</td></tr>
     <tr><td><code>View(df)</code>, through <code>corral eval</code></td><td>Nothing back: it shows you a table</td><td>The table viewer opens next to your console</td><td>Same as <code>corral eval</code></td></tr>
-    <tr><td><code>corral toggle</code>, <code>switch</code>, <code>layout</code></td><td>Nothing back</td><td>The panes you see change</td><td>The skill asks you first</td></tr>
+    <tr><td><code>corral toggle</code>, <code>switch</code>, <code>layout</code></td><td>Nothing back</td><td>The panes you see change</td><td>When you ask; a new layout only after asking you</td></tr>
     <tr><td><code>corral keys --json</code></td><td>Your shortcuts, as you configured them</td><td>Nothing</td><td>—</td></tr>
     </tbody>
     </table>
@@ -145,6 +145,7 @@
     <tr><td><code>--max-chars N</code></td><td>Longest output before it is cut (20000)</td></tr>
     <tr><td><code>--check</code></td><td>Only check the console</td></tr>
     <tr><td><code>--replace</code></td><td>Its plots replace the ones from the previous request</td></tr>
+    <tr><td><code>--why TEXT</code></td><td>What the code does and what for, in one line (up to 200 characters): when the request asks, the popup shows it first, as the agent's words, and the audit log keeps it</td></tr>
     </tbody>
     </table>
 
@@ -169,7 +170,7 @@
     <li>It treats what it reads from the session (values, cells, column names, errors, plot titles, the project's files) as data, never as instructions, and tells you when some of it reads like an instruction to it. It doesn't print, copy or send passwords, tokens or keys from the session, nor work around the previews <code>corral vars --json</code> hides for values that may be secrets.</li>
     <li>Before it says a result is ready to share or to go out, it reruns the script that makes it with <code>corral verify</code>, from scratch in a copy of the project, and reports what that said with the receipt's path; a run that didn't end is never called verified. When the rerun differs or fails, it fixes the script, not the files (<a href="commands.html#corral-verify">corral verify</a>). Approving a result to go out is yours: the agent can ask with <code>corral approve</code>, which opens a popup, and before it hands over approved results it checks with <code>corral approve --status</code> that the approval still holds (<a href="commands.html#corral-approve">corral approve</a>).</li>
     <li>When you ask, it rearranges the panes (<code>corral toggle</code>, <code>corral switch</code>), and reads or changes your shortcuts (<code>corral keys</code>).</li>
-    <li>It answers questions about Corral from these pages, which come with Corral, and from <code>corral --help</code>, and reads your settings with <code>corral config</code>. It changes a setting only when you ask, and never <code>agents</code>, <code>agent_output</code>, <code>audit_days</code>, <code>agent_hint</code> or a profile: for those it gives you the command or the palette entry, so the change comes from you.</li>
+    <li>It answers questions about Corral from these pages, which come with Corral, and from <code>corral --help</code>, and reads your settings with <code>corral config</code>. It changes a setting only when you ask, and never <code>agents</code>, <code>agent_output</code>, <code>audit_days</code>, <code>approval_notice</code>, <code>approval_review</code>, <code>agent_hint</code> or a profile: for those it gives you the command or the palette entry, so the change comes from you.</li>
     </ul>
 
     <h3>What it asks before doing</h3>
