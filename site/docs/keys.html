@@ -79,9 +79,9 @@
     </figure>
 <h2>The palette</h2>
     <p><kbd>ctrl+b</kbd> <kbd>space</kbd>, from any pane, opens Corral's palette: every shortcut and action in one list, grouped by part of the IDE and by what it does. Each entry starts with its category (<code>Layout:</code>, <code>Editor:</code>, <code>Console:</code>, <code>Results:</code>, <code>Agent:</code>, <code>Theme:</code>…), so typing a category lists just that, and so does a group's name (<code>security</code>). Settings show which value is in effect with "●". Type a few letters to narrow it down, and press <kbd>Enter</kbd> to run an action.</p>
-    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 26 of 137 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
+    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 30 of 141 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
       <div class="tui-bar"><span>Corral: shortcuts</span><span>ctrl+b space</span></div>
-      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">26 of 137</span>
+      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">30 of 141</span>
 <span style="color:#5c5c5c;">──────────────────────────────────────────────────────────────────────────────────────────────────</span>
   <span style="color:#a0a0a0;font-weight:700;">SECURITY</span>
 <span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;"> </span><span style="color:#ffffff;background:#343434;">Open profile: run without asking, full results </span><span style="color:#5c5c5c;background:#343434;">↵</span><span style="background:#343434;">                                               </span>
@@ -307,6 +307,10 @@
     <tr><td>Audit: keep the log 30 days</td><td><code>corral config audit_days 30</code></td></tr>
     <tr><td>Audit: keep the log 90 days (the default)</td><td><code>corral config audit_days 90</code></td></tr>
     <tr><td>Audit: keep the log a year</td><td><code>corral config audit_days 365</code></td></tr>
+    <tr><td>Audit: copy each new line to the system log, where programs running as you can't change it</td><td><code>corral config audit_forward system</code></td></tr>
+    <tr><td>Audit: no copy, only the log on this machine</td><td><code>corral config audit_forward off</code></td></tr>
+    <tr><td>Audit: copies get each whole line, the agents' code included</td><td><code>corral config audit_forward_content line</code></td></tr>
+    <tr><td>Audit: copies get only each line's fingerprint (SHA-256), none of its code</td><td><code>corral config audit_forward_content digest</code></td></tr>
     <tr><td>What your agent sees (consoles, SQL, its rules)</td><td><code>corral context</code>, in a window</td></tr>
     <tr><td>Agent: Claude Code in its pane</td><td><code>corral config agent claude</code></td></tr>
     <tr><td>Agent: Codex in its pane</td><td><code>corral config agent codex</code></td></tr>
