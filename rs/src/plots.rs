@@ -777,8 +777,10 @@ fn notice_command(title: &str, body: &str) -> Option<Command> {
             c.args(["-l", "JavaScript", "-e", MAC_NOTICE, title, body]);
             Some(c)
         } else if (std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()) && env::which("notify-send").is_some() {
+            // The desktop's sound for a new message, as macOS's and Windows' notices have
+            // one: a desktop that doesn't play sounds for notifications leaves it out.
             let mut c = Command::new("notify-send");
-            c.args(["--app-name=Corral", title, body]);
+            c.args(["--app-name=Corral", "--hint=string:sound-name:message-new-instant", title, body]);
             Some(c)
         } else {
             None

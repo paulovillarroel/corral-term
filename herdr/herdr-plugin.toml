@@ -323,7 +323,7 @@ title = "Corral: ask again for what this session allowed"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "profile", "--forget"]
 
-# A notice outside herdr (and its sound) when an approval waits 10 seconds.
+# A notice outside herdr (and its sound) when an approval waits 3 seconds.
 [[actions]]
 id = "approval-notice-on"
 title = "Corral: tell me when an approval waits"
