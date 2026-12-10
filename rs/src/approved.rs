@@ -630,9 +630,7 @@ mod tests {
     /// A receipt that wasn't verified, or whose files aren't in the project, can't be approved.
     #[test]
     fn only_a_verified_run_whose_files_are_there_is_approvable() {
-        let d = std::env::temp_dir().join(format!("corral-approved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-approved-{}", std::process::id())));
         std::fs::write(d.join("a.R"), "x").unwrap();
         let listing = crate::verify::list_whole(&d).unwrap().files;
         let (p, (s, t)) = listing.iter().next().unwrap();

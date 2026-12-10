@@ -2228,12 +2228,9 @@ mod tests {
         (r.iter().filter(|x| x.asks).map(|x| x.text.clone()).collect(), r.iter().filter(|x| !x.asks).map(|x| x.text.clone()).collect())
     }
 
-    /// A folder for a test, empty.
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("corral-risk-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A folder for a test, empty, removed when the test ends.
+    fn folder(name: &str) -> crate::testdir::Gone {
+        crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-risk-{}-{name}", std::process::id())))
     }
 
     #[test]
@@ -2331,7 +2328,6 @@ mod tests {
         if std::fs::metadata(dir.join("data/raw.csv")).unwrap().created().is_ok() {
             assert!(!judge("write.csv(d, \"data/raw.csv\")", "r", place).0.is_empty(), "a later change hid that it was there before");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2402,7 +2398,6 @@ mod tests {
         // Quarto's inline code runs too, Python's with the imports before it.
         std::fs::write(dir.join("status.qmd"), "```{python}\nimport requests\n```\n\nStatus: `{python} requests.get('https://example.com/s').status_code`.\n").unwrap();
         assert!(judge("quarto::quarto_render(\"status.qmd\")", "r", place).0.iter().any(|a| a.contains("requests.get (status.qmd)")));
-        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())));
     }
 
@@ -2561,7 +2556,6 @@ mod tests {
             std::hint::black_box(reasons_in("source(\"analysis.R\")", "r", place));
         }
         println!("r      source() of a 1000-line script: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0 / 20.0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
