@@ -685,8 +685,8 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
             "Corral corre {c} con el resumen en su entrada, el rol del revisor en CORRAL_REVIEW_SYSTEM, el JSON que toma su respuesta en CORRAL_REVIEW_SCHEMA y review_model en CORRAL_REVIEW_MODEL, y lee ese JSON de su salida. Adónde va el script depende de él."))),
         ("review_model", "default") => m(tr("Reviewer's model: its own", "Modelo del revisor: el suyo"), tr("Claude Code's own model, or Gemini 4 Neon at high effort with agy.", "El modelo propio de Claude Code, o Gemini 4 Neon con esfuerzo alto con agy.")),
         ("review_model", model) => Some((trf!("Reviewer's model: {model}", "Modelo del revisor: {model}"), tr(
-            "The reviewer runs with this model; it must be one your reviewer knows (agy models lists agy's; Claude Code takes its --model names). Choosing another reviewer puts its own model back.",
-            "El revisor corre con este modelo; debe ser uno que tu revisor conozca (agy models lista los de agy; Claude Code acepta los nombres de su --model). Elegir otro revisor vuelve a su modelo propio.").into())),
+            "The reviewer review_agent names runs with this model; it must be one that reviewer knows (agy models lists agy's; Claude Code takes its --model names). Choosing another reviewer puts its own model back.",
+            "El revisor que nombra review_agent corre con este modelo; debe ser uno que ese revisor conozca (agy models lista los de agy; Claude Code acepta los nombres de su --model). Elegir otro revisor vuelve a su modelo propio.").into())),
         ("approval_review", "off") => m(tr("Approvals: no review first", "Aprobaciones: sin revisión antes"), tr("An agent's request to approve a script reaches you with what its verification found, without a second agent's review; corral review and the palette still review one when you ask.", "La petición de un agente para aprobar un script te llega con lo que encontró su verificación, sin la revisión de un segundo agente; corral review y la paleta siguen revisando uno cuando lo pides.")),
         ("telemetry", "on") => m(tr("Anonymous count: on", "Conteo anónimo: activado"), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country), and once a week opening the workspace counts that Corral is in use (version, system, country, how long it has been installed and on how many days it was opened).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país), y una vez por semana, al abrir el espacio de trabajo, Corral cuenta que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días se abrió).")),
         ("telemetry", "off") => m(tr("Anonymous count: off", "Conteo anónimo: desactivado"), tr("Corral sends nothing when it installs, updates or stops, nor when you open the workspace, in any shell.", "Corral no envía nada al instalar, actualizar o detenerse, ni al abrir el espacio de trabajo, en ninguna shell.")),
@@ -699,11 +699,12 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
 /// settings are read again, and a loosening the user hasn't approved (a rule changed
 /// meanwhile, from the palette say) asks again. What else changed meanwhile stays.
 pub(crate) fn apply_confirmed(changes: &[(&str, &str)]) -> Result<(), String> {
-    apply_confirmed_dropping(changes, &[])
+    apply_confirmed_then(changes, |_, _| {})
 }
 
-/// apply_confirmed, removing the settings in `drop` in the same save.
-pub(crate) fn apply_confirmed_dropping(changes: &[(&str, &str)], drop: &[&str]) -> Result<(), String> {
+/// apply_confirmed, with `then` adjusting the settings in the same save, told what they
+/// were when that save read them.
+pub(crate) fn apply_confirmed_then(changes: &[(&str, &str)], then: impl Fn(&Value, &mut Value)) -> Result<(), String> {
     let mut approved: Vec<(String, String, String)> = Vec::new();
     loop {
         let mut cfg = env::config();
@@ -712,12 +713,11 @@ pub(crate) fn apply_confirmed_dropping(changes: &[(&str, &str)], drop: &[&str]) 
             .filter(|(k, _, from, to)| !approved.iter().any(|(ak, af, at)| ak == k && af == from && at == to))
             .collect();
         if pending.is_empty() || by_the_user() {
+            let read = cfg.clone();
             for &(k, v) in changes {
                 cfg.set(k, v.into());
             }
-            for k in drop {
-                cfg.remove(k);
-            }
+            then(&read, &mut cfg);
             return try_write_config(&cfg).map_err(|e| trf!("couldn't save the settings: {e}", "no pude guardar los ajustes: {e}"));
         }
         for (k, v, from, to) in pending {
@@ -846,16 +846,25 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         if value.is_empty() {
             return Err(trf!("{key} takes {}", "{key} acepta {}", if key == "review_agent" { "claude, agy, auto or a command" } else { "a model's name, or default" }));
         }
-        // Saved with the change, or not at all, so agy never gets Claude's model.
+        // A model goes with the reviewer you named: with auto, either can review.
+        let named = |cfg: &Value| matches!(cfg.get("review_agent").str().map(str::trim), Some(c) if !c.is_empty() && c != "auto");
+        if key == "review_model" && value != "default" && !named(&env::config()) {
+            return Err(tr("review_model goes with the reviewer you name: corral config review_agent claude (or agy) first",
+                          "review_model va con el revisor que nombras: primero corral config review_agent claude (o agy)").into());
+        }
+        // Another reviewer drops the model, in the same save and judged on the settings that
+        // save read, so agy never gets Claude's model and a model set meanwhile for the same
+        // reviewer stays.
         let installed = |p: &str| env::which(p).is_some();
-        let mut next = env::config();
-        let before = crate::review::Reviewer::from_config(&next, installed).tool;
-        next.set(key.as_str(), value.into());
-        let other = key == "review_agent" && crate::review::Reviewer::from_config(&next, installed).tool != before;
-        apply_confirmed_dropping(&[(key.as_str(), value)], if other { &["review_model"] } else { &[] })?;
+        apply_confirmed_then(&[(key.as_str(), value)], |read, cfg| {
+            let tool = |c: &Value| crate::review::Reviewer::from_config(c, installed).tool;
+            if key == "review_agent" && tool(read) != tool(cfg) {
+                cfg.remove("review_model");
+            }
+        })?;
         let now = crate::review::Reviewer::chosen();
         let (title, body) = meaning_of(key, value).unwrap_or_default();
-        let body = if now.program().is_some() { body } else { format!("{body} {}", now.missing()) };
+        let body = if now.found() == Some(false) { format!("{body} {}", now.missing()) } else { body };
         say(&title, &body);
         return Ok(());
     }
