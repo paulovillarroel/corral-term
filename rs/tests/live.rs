@@ -3725,6 +3725,60 @@ fn herdr_names_the_agent_waiting_while_its_request_waits() {
     assert!(left, "with approval_notice off, herdr named the agent as waiting, or its name unread");
 }
 
+/// A request answered at once tells nothing outside its popup; one that waits gets a
+/// notice on the desktop (notify-send here) after 3 seconds, not before, asking for the
+/// desktop's sound.
+#[test]
+#[ignore]
+fn a_request_that_waits_tells_the_desktop_after_3_seconds() {
+    // macOS's notifications have no stand-in: none on the machine running the tests.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let live = Live::start("waitnotice");
+    live.link_plugin();
+    live.config(r#"{"agents":"ask","update_check":"off"}"#);
+    let told = live.dir.join("told");
+    let notifier = live.dir.join("bin/notify-send");
+    std::fs::write(&notifier, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n", told.display())).unwrap();
+    std::fs::set_permissions(&notifier, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let notice = || std::fs::read_to_string(&told).unwrap_or_default();
+    // A request, answered `after` it shows; when the notice came, if it did.
+    let ask = |after: Duration| {
+        std::thread::scope(|s| {
+            let asking = s.spawn(|| live.command("corral").env("DISPLAY", ":99").env_remove("WAYLAND_DISPLAY")
+                .args(["eval", "z <- 1"]).stdin(Stdio::null()).output().unwrap());
+            live.wait_popup(&[]);
+            let start = Instant::now();
+            let mut came = None;
+            while start.elapsed() < after {
+                if came.is_none() && !notice().is_empty() {
+                    came = Some(start.elapsed());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            live.answer_popup(&[], "run");
+            let out = asking.join().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            came
+        })
+    };
+
+    // Answered at once: nothing, then or after.
+    assert_eq!(ask(Duration::ZERO), None);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(notice().is_empty(), "a request answered at once still told the desktop: {}", notice());
+
+    // Left waiting: told after 3 seconds (within 8, for a loaded machine), with the
+    // desktop's sound and without the code.
+    let came = ask(Duration::from_secs(8)).expect("no notice on the desktop within 8 seconds of the request");
+    assert!(came >= Duration::from_millis(2500), "the notice came after {came:?}, before 3 seconds");
+    let text = notice();
+    assert!(text.contains("Corral: an agent is waiting for you") && text.contains("It wants to run code in your R console. Answer in herdr."), "{text}");
+    assert!(text.contains("--hint=string:sound-name:message-new-instant"), "{text}");
+    assert!(!text.contains("z <- 1"), "the notice showed the code: {text}");
+}
+
 /// An agent that runs its commands in a terminal of its own still can't loosen the
 /// harness by itself: from a pane herdr sees an agent in, it asks, and so it does from a
 /// Corral console's pane, where an agent's request runs. From your own terminal it doesn't.
