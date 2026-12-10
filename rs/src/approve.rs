@@ -23,7 +23,8 @@
 use crate::env;
 use crate::i18n::tr;
 use crate::json::Value;
-use crate::term::{clip, out, visible, wrap, Screen};
+use crate::problem::fold;
+use crate::term::{cells, clip, out, visible, wrap, Screen};
 use crate::vars::Colors;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -104,6 +105,27 @@ fn type_into(note: &str, key: &str) -> Option<String> {
         (Some(c), None) if !c.is_control() => Some(note.to_string()),
         _ => None,
     }
+}
+
+/// Words to read on the popup (the agent's line, Corral's reasons) in at most `max` rows
+/// of `w` columns, wrapped at word boundaries as the code isn't. When they need more,
+/// the last row ends after a whole word with " …".
+fn words_in_rows(text: &str, w: usize, max: usize) -> Vec<String> {
+    let mut rows = fold(text, w.max(1));
+    if rows.len() > max {
+        rows.truncate(max);
+        if let Some(last) = rows.last_mut() {
+            let mut cut = last.clone();
+            while cells(&cut) + 2 > w {
+                match cut.rfind(' ') {
+                    Some(i) => cut.truncate(i),
+                    None => break,
+                }
+            }
+            *last = if cells(&cut) + 2 <= w { format!("{cut} …") } else { clip(&format!("{last} …"), w) };
+        }
+    }
+    rows
 }
 
 /// Who asks: the agent herdr sees in that pane, and the pane; or nobody's pane.
@@ -292,25 +314,14 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // The reasons wrap over up to four rows, so every one shows on a narrow popup; with
     // the hidden-character warning too, the code starts that many rows lower.
     const WHY_ROWS: usize = 4;
-    // The agent's words take up to two rows, above the reasons.
-    const PURPOSE_ROWS: usize = 2;
+    // The agent's words take up to four rows, above the reasons: a full line (what the
+    // code does, and the risky step with why it is needed) on a narrow popup.
+    const PURPOSE_ROWS: usize = 4;
     loop {
         let (cols, rows) = scr.size();
         let w = cols.saturating_sub(4);
-        let mut why_rows = why.as_ref().map(|t| wrap(t, w.max(1))).unwrap_or_default();
-        if why_rows.len() > WHY_ROWS {
-            why_rows.truncate(WHY_ROWS);
-            if let Some(last) = why_rows.last_mut() {
-                *last = clip(&format!("{last} …"), w);
-            }
-        }
-        let mut purpose_rows = purpose.as_ref().map(|t| wrap(t, w.max(1))).unwrap_or_default();
-        if purpose_rows.len() > PURPOSE_ROWS {
-            purpose_rows.truncate(PURPOSE_ROWS);
-            if let Some(last) = purpose_rows.last_mut() {
-                *last = clip(&format!("{last} …"), w);
-            }
-        }
+        let why_rows = why.as_ref().map(|t| words_in_rows(t, w, WHY_ROWS)).unwrap_or_default();
+        let purpose_rows = purpose.as_ref().map(|t| words_in_rows(t, w, PURPOSE_ROWS)).unwrap_or_default();
         let extra = purpose_rows.len() + (why_rows.len() + usize::from(hidden)).max(1) - 1;
         let area = rows.saturating_sub(7 + extra).max(1);
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
@@ -496,6 +507,20 @@ pub fn run(_args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent's line and Corral's reasons wrap at whole words, in their rows at most,
+    /// and one cut short ends after a whole word with " …".
+    #[test]
+    fn words_wrap_whole_and_say_when_there_is_more() {
+        assert_eq!(words_in_rows("Overwrites out.csv, which the weekly report reads", 20, 4),
+                   ["Overwrites out.csv,", "which the weekly", "report reads"]);
+        assert_eq!(words_in_rows("one two three four five six", 9, 2), ["one two", "three …"]);
+        // A full last row gives up its last word for the mark.
+        assert_eq!(words_in_rows("alpha beta gamma delta", 10, 1), ["alpha …"]);
+        // A word longer than the row is cut, as nothing else fits.
+        assert_eq!(words_in_rows("abcdefghijklmnop", 5, 1), ["abcd…"]);
+        assert!(words_in_rows("", 20, 4).iter().all(|r| r.is_empty()));
+    }
 
     /// What you type about a refusal: text and backspace, never a named key or a control
     /// character, and no more than eval passes on.

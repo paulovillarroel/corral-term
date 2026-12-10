@@ -184,7 +184,7 @@ fn layout(title: &str, text: &str, width: usize) -> Vec<(bool, String)> {
 /// row; a word longer than a row is cut. Columns as the terminal draws them (term::cells):
 /// a CJK character takes two, and a row counted in characters would pass the popup's edge,
 /// where the terminal wraps it onto the next row, which then draws over it.
-fn fold(line: &str, cols: usize) -> Vec<String> {
+pub(crate) fn fold(line: &str, cols: usize) -> Vec<String> {
     let indent = &line[..line.len() - line.trim_start().len()];
     // An indentation wider than half a row keeps half of it: the rest of the row is the words'.
     let indent = if cells(indent) * 2 <= cols { indent.to_string() } else { " ".repeat(cols / 2) };
