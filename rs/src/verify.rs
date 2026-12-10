@@ -14,9 +14,12 @@
 //! r/verify.R and py/verify.py run the script and record what corral eval records about a
 //! request: the checks (stopifnot, assert), the warnings, random numbers and seeds, the
 //! packages. Corral lists the copy before and after, and compares each file the script
-//! wrote with the project's: the same, different, or not there. It lists your project
-//! before and after too: a script that writes there by a full path gets past the copy, and
-//! the receipt says so.
+//! wrote with the project's: the same, different, or not there. The run can write only in
+//! its copy, its temporary files, the caches and the tools' folders it links (crate::
+//! contain): a script that writes elsewhere, by a full path or one built from a config
+//! outside the project, gets an error there, and the run fails naming the file. Where that
+//! can't be had, the receipt says so, and Corral lists your project before and after: a
+//! full path to it gets past the copy, and the receipt says that too.
 //!
 //! The receipt (state_dir/verify/<id>.json, the run's output in <id>.log) says it all, with
 //! one of four results:
@@ -198,9 +201,10 @@ pub(crate) fn shown_path(script: &Path, root: &Path) -> String {
 
 /// An agent's run runs the script's code, so its rules apply as to `corral eval` and to
 /// a render (crate::quarto): on runs it, off refuses, balanced asks only about what is high
-/// risk, and ask (or a sensitive project) always asks. The copy keeps the project's files
-/// from it, but not a full path, the network or system commands, so nothing is left out of
-/// the judging. When they don't let it run, it says why and exits 3; nothing ran.
+/// risk, and ask (or a sensitive project) always asks. The copy and containment
+/// (crate::contain) keep its writes in its own folders, so overwriting files asks only
+/// where the run can't be contained; the network and system commands are judged as in a
+/// console. When they don't let it run, it says why and exits 3; nothing ran.
 /// Otherwise, the rule that let it run, what asked and the code judged, for the audit log
 /// and for verify(), which runs only that code.
 fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<String>, String) {
@@ -208,8 +212,9 @@ fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<Stri
     let access = if rules.sensitive && rules.access != "off" { "ask" } else { rules.access };
     let code = std::fs::read_to_string(script).unwrap_or_default();
     let place = crate::risk::Place { folder: Some(root), since: None };
+    let contained = crate::contain::available().is_ok();
     let why: Vec<String> = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, &code, place)).0
-        .into_iter().filter(|r| r.asks && !in_the_copy(r, root)).map(|r| r.text).collect();
+        .into_iter().filter(|r| r.asks && !(contained && r.kind == "files") && !in_the_copy(r, root)).map(|r| r.text).collect();
     let entry = |decision: &str, note: Option<&str>| {
         let mut e = audit_entry(decision, script, &code, access, &why);
         if let Some(n) = note {
@@ -263,10 +268,10 @@ fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<Stri
 
 /// What asks in a console but stays in the copy here: overwriting files the script names
 /// by a path inside the project (`write.csv → results/table1.csv`), and ending the
-/// session or clearing its objects, which is a run's own R or Python. A full path, a
-/// path with `..` or a deletion whose files Corral can't name still asks, and so does a
-/// path through a link in the project (`raw.csv` → a file elsewhere): the copy keeps the
-/// link, so the write would reach where it points.
+/// session or clearing its objects, which is a run's own R or Python. Where the run can't
+/// be contained, a full path, a path with `..` or a path through a link in the project
+/// (`raw.csv` → a file elsewhere: the copy keeps the link) still asks; a deletion whose
+/// files Corral can't name always does.
 fn in_the_copy(r: &crate::risk::Reason, root: &Path) -> bool {
     let through_link = |p: &str| {
         let mut at = root.to_path_buf();
@@ -345,6 +350,10 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
     let id = sortable_id();
     let run = dir.join(format!("run-{id}"));
     let copy = run.join("project");
+    // Its temporary files, in a folder of its own: in the system's temporary folder, where
+    // a path stays short (a Unix socket's can't pass 107 characters, and Python's
+    // multiprocessing makes one there), else in the run's.
+    let tmp = private_tmp(&id).unwrap_or_else(|| run.join("tmp"));
     let rel = shown_path(script, root);
     let mut receipt = obj(vec![
         ("receipt", 1.0.into()),
@@ -373,6 +382,7 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
             receipt.set("why", w.into());
         }
         let _ = std::fs::remove_dir_all(&run);
+        let _ = std::fs::remove_dir_all(&tmp);
         if let Err(e) = env::write_private(&receipt_file, receipt.to_json_pretty(2).as_bytes()) {
             // Never a pass without its record, nor a path to a receipt that isn't there.
             receipt.set("status", "unverified".into());
@@ -446,11 +456,26 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
         (Ok(o), Ok(e)) => (o, e),
         _ => return finish(receipt, "unverified", Some(tr("couldn't write the log", "no pude escribir el registro").into())),
     };
+    // The run writes only in its own folders (the copy, its temporary files), the caches and
+    // the tools' folders the copy links to (crate::contain): a script that writes elsewhere
+    // by a full path, or by one built from a config outside the project, is stopped there,
+    // as by a file it may not write, and the receipt names what it tried.
+    if std::fs::create_dir_all(&tmp).is_ok() {
+        cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
+    }
+    let allowed = crate::contain::verify_allowed(&[&run, &tmp], root, LINKED);
+    let (contained, kept) = crate::contain::writes_only_in(&mut cmd, &allowed);
+    match &contained {
+        Ok(how) => receipt.set("contained", (*how).into()),
+        Err(why) => receipt.set("not_contained", why.as_str().into()),
+    }
     // Its own process group: what the script starts (a cluster's workers) stops with it.
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.current_dir(&copy).stdin(Stdio::null()).stdout(out).stderr(err);
     let ran = Instant::now();
-    let child = match cmd.spawn() {
+    let spawned = cmd.spawn();
+    drop(kept);
+    let child = match spawned {
         Ok(c) => c,
         Err(e) => {
             let what = if lang == "r" { "R" } else { "uv" };
@@ -505,6 +530,23 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
         }
     }
 
+    // What containment kept it from writing, as R or Python said it: the paths in its
+    // error, warnings and last lines that are outside what it may write, and that you could.
+    if contained.is_ok() {
+        let mut said = String::new();
+        said += receipt.get("error").str().unwrap_or("");
+        for w in receipt.get("warnings").arr().iter().filter_map(|w| w.str()) {
+            said += "\n";
+            said += w;
+        }
+        said += "\n";
+        said += &last_lines(&log_file, 200).join("\n");
+        let outside = crate::contain::kept_out(&said, &allowed);
+        if !outside.is_empty() {
+            receipt.set("kept_out", Value::Arr(outside.into_iter().map(Value::from).collect()));
+        }
+    }
+    let kept_out: Vec<String> = receipt.get("kept_out").arr().iter().filter_map(|p| p.str().map(String::from)).collect();
     let failed_check = receipt.get("checks").arr().iter().find(|c| c.get("ok") == &Value::Bool(false))
         .and_then(|c| c.get("check").str()).map(String::from);
     let differ = receipt.get("outputs").arr().iter().filter(|o| o.get("project").str() == Some("differs")).count();
@@ -513,6 +555,14 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
         let why = trf!("stopped at the time limit, after {timeout} s (corral verify --timeout SECONDS)",
                        "detenido al llegar al límite de tiempo, a los {timeout} s (corral verify --timeout SEGUNDOS)");
         return finish(receipt, "unverified", Some(why));
+    }
+    // A run that wanted to write outside isn't what runs in the project, even when it got to
+    // its end: the error or warning it got is containment's, and its file went nowhere.
+    if started_up && !kept_out.is_empty() {
+        let paths = kept_out.join(", ");
+        return finish(receipt, "failed", Some(trf!(
+            "it tried to write outside its copy of the project ({paths}), which a verification doesn't allow: have it write its results inside the project",
+            "intentó escribir fuera de su copia del proyecto ({paths}), lo que una verificación no permite: haz que escriba sus resultados dentro del proyecto")));
     }
     if outcome.is_null() {
         if !started_up {
@@ -540,6 +590,15 @@ fn verify_run(script: &Path, root: &Path, lang: &str, timeout: u64, live: bool, 
                                                     "archivos que escribió difieren de los del proyecto ({differ} de {of})")));
     }
     finish(receipt, "verified", None)
+}
+
+/// A new folder only you can open, for a run's temporary files: corral-verify-<the end of
+/// its id> in the system's temporary folder. None when it can't be made (or was there).
+fn private_tmp(id: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let short = &id[id.len().saturating_sub(7)..];
+    let dir = std::env::temp_dir().join(format!("corral-verify-{short}"));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok().map(|_| dir)
 }
 
 /// Why list_whole failed, in words.
@@ -916,9 +975,13 @@ pub(crate) fn report(r: &Value, agent: bool, kept: Option<&str>) -> Vec<String> 
             tr("with the Python and packages uv gives the console", "con el Python y los paquetes que uv le da a la consola")
         };
         let ran = r.get("seconds").num().map(|s| trf!("; it took {s} s", "; tardó {s} s")).unwrap_or_default();
-        out.push(trf!("Ran in a copy of {root} ({} files, {bytes}, copied in {secs} s), {setup}, without your session's objects{ran}.",
-                      "Corrió en una copia de {root} ({} archivos, {bytes}, copiados en {secs} s), {setup}, sin los objetos de tu sesión{ran}.",
+        let only = if r.get("contained").str().is_some() { tr(", able to write only there", ", pudiendo escribir solo allí") } else { "" };
+        out.push(trf!("Ran in a copy of {root} ({} files, {bytes}, copied in {secs} s){only}, {setup}, without your session's objects{ran}.",
+                      "Corrió en una copia de {root} ({} archivos, {bytes}, copiados en {secs} s){only}, {setup}, sin los objetos de tu sesión{ran}.",
                       copy as u64));
+    }
+    if let Some(why) = r.get("not_contained").str() {
+        out.push(trf!("It could write outside its copy: {why}.", "Podía escribir fuera de su copia: {why}."));
     }
     let (held, failed) = crate::audit::check_counts(r);
     if held + failed > 0 {

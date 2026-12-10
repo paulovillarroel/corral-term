@@ -402,6 +402,12 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         None => report.check(true, reviews, trf!("{}: sh runs it, so Corral can't check it is there before a review",
                                                  "{}: lo corre sh, así que Corral no puede comprobar que esté antes de una revisión", reviewer.shown())),
     }
+    // Whether a verification's run can be kept from writing outside its copy (crate::contain).
+    let verify = "corral verify";
+    match crate::contain::available() {
+        Ok(how) => report.check(true, verify, trf!("writes only in its copy ({how})", "escribe solo en su copia ({how})")),
+        Err(why) => report.warn(verify, trf!("{why}: a script can write outside its copy", "{why}: un script puede escribir fuera de su copia")),
+    }
     // The agent the layout opens: as you set it (CORRAL_AGENT, corral config agent), else
     // the first one installed, and how it treats its own shell commands, read here, in this
     // folder (crate::permissions). One that runs them unchecked gets a !: only corral eval

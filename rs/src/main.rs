@@ -8,6 +8,7 @@ mod approved;
 mod ark;
 mod audit;
 mod console;
+mod contain;
 mod context;
 mod duckdb;
 mod editor;
