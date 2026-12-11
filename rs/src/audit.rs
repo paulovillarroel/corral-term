@@ -613,8 +613,8 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
         out.push(trf!("and {} more files", "y {} archivos más", n as u64));
     }
     if let Some(from) = code_from_outside(e) {
-        out.push(trf!("written with code from outside the project ({from}): no script in the project makes them again",
-                      "escritos con código de fuera del proyecto ({from}): ningún script del proyecto los vuelve a hacer"));
+        out.push(trf!("its code runs a script from outside the project ({from}): the project's scripts may not make these files again",
+                      "su código corre un script de fuera del proyecto ({from}): puede que los scripts del proyecto no vuelvan a hacer estos archivos"));
     }
     out
 }
@@ -1263,8 +1263,8 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         let file = first.get("files").arr().iter().find(|f| matches!(f.get("change").str(), Some("new" | "changed")))
             .and_then(|f| f.get("path").str()).map(one_line).unwrap_or_default();
         let from = code_from_outside(first).unwrap_or_default();
-        out += &trf!("! {} wrote the project's files with code from outside it, such as {file} with {from}: no script in the project makes them again; corral audit --changes\n",
-                     "! {} escribieron archivos del proyecto con código de fuera de él, como {file} con {from}: ningún script del proyecto los vuelve a hacer; corral audit --changes\n", foreign.len());
+        out += &trf!("! {} wrote the project's files with code that runs a script from outside it, such as {file} with {from}: the project's scripts may not make them again; corral audit --changes\n",
+                     "! {} escribieron archivos del proyecto con código que corre un script de fuera de él, como {file} con {from}: puede que los scripts del proyecto no vuelvan a hacerlos; corral audit --changes\n", foreign.len());
     }
     let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some_and(|w| w != "partial")).count();
     if unlisted > 0 {
@@ -1543,13 +1543,13 @@ mod tests {
         let wrote = e(r#"{"decision":"ran","lang":"r","code":"source('/tmp/a/table.R')","status":"ok","time":"2026-12-10 10:00:00",
             "code_outside":["/tmp/a/table.R"],"files":[{"path":"results/t.xlsx","change":"new","size":2048}]}"#);
         let lines = file_lines(&wrote);
-        assert_eq!(lines[1], p("written with code from outside the project (/tmp/a/table.R): no script in the project makes them again",
-                               "escritos con código de fuera del proyecto (/tmp/a/table.R): ningún script del proyecto los vuelve a hacer"));
+        assert_eq!(lines[1], p("its code runs a script from outside the project (/tmp/a/table.R): the project's scripts may not make these files again",
+                               "su código corre un script de fuera del proyecto (/tmp/a/table.R): puede que los scripts del proyecto no vuelvan a hacer estos archivos"));
         let nothing = e(r#"{"decision":"ran","lang":"r","code":"source('/tmp/a/look.R')","status":"ok","time":"2026-12-10 10:01:00","code_outside":["/tmp/a/look.R"]}"#);
         assert!(file_lines(&nothing).is_empty());
         let d = digest("t", &[&wrote, &nothing]);
-        assert!(d.contains(&p("! 1 wrote the project's files with code from outside it, such as results/t.xlsx with /tmp/a/table.R: no script in the project makes them again; corral audit --changes",
-                              "! 1 escribieron archivos del proyecto con código de fuera de él, como results/t.xlsx con /tmp/a/table.R: ningún script del proyecto los vuelve a hacer; corral audit --changes")), "{d}");
+        assert!(d.contains(&p("! 1 wrote the project's files with code that runs a script from outside it, such as results/t.xlsx with /tmp/a/table.R: the project's scripts may not make them again; corral audit --changes",
+                              "! 1 escribieron archivos del proyecto con código que corre un script de fuera de él, como results/t.xlsx con /tmp/a/table.R: puede que los scripts del proyecto no vuelvan a hacerlos; corral audit --changes")), "{d}");
     }
 
     /// What agents did outside Corral is counted apart from their requests: the commands that

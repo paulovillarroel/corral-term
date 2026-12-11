@@ -4440,24 +4440,27 @@ fn a_result_written_by_code_from_outside_the_project_is_marked() {
     std::fs::create_dir_all(&away).unwrap();
     std::fs::write(away.join("table.R"), "dir.create('results', showWarnings = FALSE)\nwrite.csv(data.frame(a = 1:3), 'results/t2.csv', row.names = FALSE)\n").unwrap();
     std::fs::write(away.join("more.R"), "write.csv(data.frame(c = 1), 'results/t4.csv', row.names = FALSE)\n").unwrap();
-    let table = std::fs::canonicalize(away.join("table.R")).unwrap().display().to_string();
+    let table = away.join("table.R").display().to_string();
     let (code, text) = live.eval(&[&format!("source('{}')", away.join("table.R").display())]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("[corral] file: results/t2.csv: new, 10 B")
-            && text.contains(&format!("[corral] file: written with code from outside the project ({table})")), "{text}");
+            && text.contains(&format!("[corral] file: its code runs a script from outside the project ({table})")), "{text}");
     std::fs::write(live.dir.join("proj/make.R"), "write.csv(data.frame(b = 1), 'results/t3.csv', row.names = FALSE)\n").unwrap();
     let (code, text) = live.eval(&["source('make.R')"]);
     assert!(code == 0 && text.contains("results/t3.csv: new") && !text.contains("outside the project"), "{text}");
     let more = away.join("more.R").display().to_string();
     let (code, text) = live.eval(&["--file", &more]);
-    assert!(code == 0 && text.contains("results/t4.csv: new") && text.contains("written with code from outside the project ("), "{text}");
+    assert!(code == 0 && text.contains("results/t4.csv: new") && text.contains(&format!("runs a script from outside the project ({more})")), "{text}");
+    // Code given in the arguments runs instead of --file's: the file isn't named.
+    let (code, text) = live.eval(&["--file", &more, "write.csv(data.frame(d = 1), 'results/t5.csv', row.names = FALSE)"]);
+    assert!(code == 0 && text.contains("results/t5.csv: new") && !text.contains("outside the project"), "{text}");
     let log = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert!(lines[0].contains(&format!(r#""code_outside":["{table}"]"#)) && !lines[1].contains("code_outside"), "{log}");
     let summary = live.run("corral", &["audit", "--summary"]);
-    assert!(summary.contains(&format!("! 2 wrote the project's files with code from outside it, such as results/t2.csv with {table}")), "{summary}");
+    assert!(summary.contains(&format!("! 2 wrote the project's files with code that runs a script from outside it, such as results/t2.csv with {table}")), "{summary}");
     let changes = live.run("corral", &["audit", "--changes"]);
-    assert!(changes.matches("written with code from outside the project").count() == 2, "{changes}");
+    assert!(changes.matches("runs a script from outside the project").count() == 2, "{changes}");
 }
 
 /// What the session and the project's folder measured about each request, in the audit

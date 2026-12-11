@@ -753,6 +753,13 @@ fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: u
 /// "b.R")); in Python, %run clean.py and runpy.run_path("clean.py"). None when one can't
 /// be read from the code alone.
 fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> {
+    scripts_named(calls, read, python, true)
+}
+
+/// The scripts a request runs, as written. `strict`, for judging what they do: None when
+/// one can't be read from the code alone, or reads the scripts it runs from its own folder
+/// (chdir). Otherwise, for naming where its code came from: those that can be read.
+fn scripts_named(calls: &Calls, read: &Read, python: bool, strict: bool) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for call in &calls.list {
         let short = call.name.rsplit("::").next().unwrap_or(&call.name);
@@ -761,12 +768,16 @@ fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> 
             continue;
         }
         // chdir = TRUE reads the scripts it runs from its own folder.
-        if call.args.iter().any(|a| a.name.as_deref() == Some("chdir")) {
+        if strict && call.args.iter().any(|a| a.name.as_deref() == Some("chdir")) {
             return None;
         }
         let file = call.args.iter().find(|a| matches!(a.name.as_deref(), Some("file" | "path_name")))
-            .or_else(|| call.args.iter().find(|a| a.name.is_none()))?;
-        out.extend(paths_of(calls, read, file, python)?);
+            .or_else(|| call.args.iter().find(|a| a.name.is_none()));
+        match file.and_then(|f| paths_of(calls, read, f, python)) {
+            Some(paths) => out.extend(paths),
+            None if strict => return None,
+            None => {}
+        }
     }
     if python {
         // Each line with where it starts, in characters, for its own quoted name.
@@ -780,26 +791,33 @@ fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> 
             }
             let words: Vec<&str> = rest.split_whitespace().collect();
             // -m runs a module by name, -d and -p run it under a debugger or profiler.
-            if words.iter().any(|w| matches!(*w, "-m" | "-d" | "-p")) {
-                return None;
-            }
-            let path = words.iter().find(|w| !w.starts_with('-'))?;
-            if *path == "\"\"" {
-                // A quoted name: the string at that place on this line.
-                let within = line.find("\"\"")?;
-                let index = calls.holes.binary_search(&(start + line[..within].chars().count())).ok()?;
-                out.push(read.strings.get(index)?.clone());
+            let named = if words.iter().any(|w| matches!(*w, "-m" | "-d" | "-p")) {
+                None
             } else {
-                out.push(path.to_string());
+                words.iter().find(|w| !w.starts_with('-')).and_then(|path| if *path == "\"\"" {
+                    // A quoted name: the string at that place on this line.
+                    let within = line.find("\"\"")?;
+                    let index = calls.holes.binary_search(&(start + line[..within].chars().count())).ok()?;
+                    read.strings.get(index).cloned()
+                } else {
+                    Some(path.to_string())
+                })
+            };
+            match named {
+                Some(p) => out.push(p),
+                None if strict => return None,
+                None => {}
             }
         }
     }
     Some(out)
 }
 
-/// The scripts a request runs from outside `folder` (the console's), by their full paths:
-/// code no file of the project keeps, so no script in it makes what they write again. Only
-/// those named by a path Corral can read; one built as the code runs can't be told.
+/// The scripts a request's code runs from outside `folder` (the console's), by their full
+/// paths as written (not through the links on the way): code no file of the project keeps,
+/// so the project's scripts may not make what they write again. Only those named by a path
+/// Corral can read; one built as the code runs can't be told. Read from the code: a script
+/// in a branch that doesn't run counts too.
 pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<String> {
     if lang == "sql" {
         return Vec::new();
@@ -807,18 +825,40 @@ pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<Stri
     let python = lang == "python";
     let read = read_code(code, python);
     let calls = Calls::new(&read, python);
-    let Some(paths) = scripts_run(&calls, &read, python) else { return Vec::new() };
-    let root = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let paths = scripts_named(&calls, &read, python, false).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     for p in paths {
-        let Some(path) = resolve_path(Some(folder), &p) else { continue };
-        let real = std::fs::canonicalize(&path).unwrap_or(path);
-        let shown = real.display().to_string();
-        if !real.starts_with(&root) && !out.contains(&shown) {
+        let Some(path) = resolve_path(Some(folder), &p).map(|p| lexical(&p)) else { continue };
+        let shown = path.display().to_string();
+        if is_outside(&path, folder) && !out.contains(&shown) {
             out.push(shown);
         }
     }
     out
+}
+
+/// A path without its `.` and with each `..` taking the folder before it, as written: not
+/// through the links on the way.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Whether a file is outside a folder, where both really are (through links).
+pub(crate) fn is_outside(file: &Path, folder: &Path) -> bool {
+    let root = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    !std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf()).starts_with(root)
 }
 
 /// The paths an argument names: a string, file.path() or here() of strings, or (R) a
@@ -2568,13 +2608,18 @@ mod tests {
         std::fs::write(dir.join("R/clean.R"), "x <- 1\n").unwrap();
         std::fs::write(away.join("table.R"), "x <- 1\n").unwrap();
         std::fs::write(away.join("t.py"), "x = 1\n").unwrap();
-        let real = |p: std::path::PathBuf| vec![std::fs::canonicalize(p).unwrap().display().to_string()];
-        let (table, py) = (real(away.join("table.R")), real(away.join("t.py")));
+        // As written, not through the links on the way (macOS's /tmp is one).
+        let (table, py) = (vec![away.join("table.R").display().to_string()], vec![away.join("t.py").display().to_string()]);
         let o = |code: &str, lang: &str| scripts_outside(code, lang, &dir);
         assert_eq!(o(&format!("source('{}')", away.join("table.R").display()), "r"), table);
         assert_eq!(o(&format!("source('../corral-outside-away-{}/table.R')\nsource('R/clean.R')", std::process::id()), "r"), table);
         assert_eq!(o(&format!("import runpy\nrunpy.run_path('{}')", away.join("t.py").display()), "python"), py);
         assert_eq!(o(&format!("%run {}", away.join("t.py").display()), "python"), py);
+        // Another script whose path is built as it runs, a chdir, or %run -m doesn't hide one
+        // that can be read.
+        assert_eq!(o(&format!("source('{}'); source(p)", away.join("table.R").display()), "r"), table);
+        assert_eq!(o(&format!("source('{}', chdir = TRUE)", away.join("table.R").display()), "r"), table);
+        assert_eq!(o(&format!("%run -m tool\n%run {}", away.join("t.py").display()), "python"), py);
         // The project's own scripts, one whose path is built as it runs, and SQL: none.
         for (code, lang) in [("source('R/clean.R')", "r"), ("source(p)", "r"), ("SELECT 1", "sql"), ("x <- 1", "r")] {
             assert!(o(code, lang).is_empty(), "{code}");
