@@ -87,8 +87,9 @@ fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, noting: bo
         (bare(keys(short(), why_short)), String::new()),
     ];
     let width = |(keys, tail): &(Vec<(String, String)>, String)| -> usize {
-        keys.iter().map(|(k, x)| k.chars().count() + if x.is_empty() { 0 } else { 1 + x.chars().count() }).sum::<usize>()
-            + 3 * keys.len().saturating_sub(1) + tail.chars().count()
+        // In terminal cells: a script's name in `a`'s words can have wide characters.
+        keys.iter().map(|(k, x)| cells(k) + if x.is_empty() { 0 } else { 1 + cells(x) }).sum::<usize>()
+            + 3 * keys.len().saturating_sub(1) + cells(tail)
     };
     let last = forms.len() - 1;
     forms.into_iter().enumerate().find(|(i, f)| width(f) <= w || *i == last).map(|(_, f)| f).unwrap()
@@ -607,6 +608,11 @@ mod tests {
         let mid = choices_layout(100, "run it", "refuse", Some("Sys.getenv (functions/common.R), .env (functions/common.R)"), true, "").0;
         assert_eq!(mid[1].0, "a");
         assert!(!mid[1].1.contains("Sys.getenv") && !mid[1].1.is_empty(), "{mid:?}");
+        // Measured in cells: a name of wide characters that fits by count but not on screen.
+        let wide_name = format!("sys.source (functions/{}.R)", "漢".repeat(30));
+        let (keys, tail) = choices_layout(140, "run it", "refuse", Some(&wide_name), true, "");
+        let row = keys.iter().map(|(k, x)| if x.is_empty() { k.clone() } else { format!("{k} {x}") }).collect::<Vec<_>>().join("   ") + &tail;
+        assert!(cells(&row) <= 140, "{row}");
         for w in [100, 60, 40, 25, 12] {
             let (ask, keys, room) = note_layout(w);
             assert!(ask.chars().count() + keys.chars().count() + room + 1 <= w.max(1) || room == 0, "{w}");
