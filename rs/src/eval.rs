@@ -325,8 +325,8 @@ pub(crate) fn ask_user(edir: &Path, rid: &str, entrypoint: &str, request: Value)
     ask_user_for(edir, rid, entrypoint, request).map(|answer| matches!(split_answer(&answer).0, "run" | "run-session" | "share" | "allow"))
 }
 
-/// As ask_user, with the answer's word: run, run-session (run it, and allow its kinds
-/// for the rest of the session), refuse, share, keep, allow.
+/// As ask_user, with the answer's word: run, run-session (run it, and allow what it asked
+/// about for the rest of the session), refuse, share, keep, allow.
 fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) -> Result<String, NoAnswer> {
     let job = if request.get("render") == &Value::Bool(true) {
         Some("render")
@@ -526,7 +526,7 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
 #[derive(PartialEq, Debug)]
 pub(crate) enum Approval {
     Run,
-    /// Run it, and stop asking about its kinds of risk for the rest of the session.
+    /// Run it, and stop asking about what it asked about for the rest of the session.
     RunForSession,
     /// Refused, with what the user wrote about why, if anything (the popup's `r`).
     Refused(Option<String>),
@@ -554,9 +554,10 @@ fn approval_from(answer: &str, offered: bool) -> Approval {
     }
 }
 
-/// Ask before the code runs. `offer`: the kinds of risk the popup's `a` would allow for
-/// the rest of the session (empty: no `a`); `purpose`: what the agent says it does.
-fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[&str],
+/// Ask before the code runs. `offer`: what the popup's `a` would allow for the rest of
+/// the session, as grants (crate::risk::grants; empty: no `a`); `purpose`: what the agent
+/// says it does.
+fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[String],
            purpose: Option<&str>) -> Result<Approval, String> {
     let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
     if let Some(p) = purpose {
@@ -565,9 +566,9 @@ fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, wh
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    let words: Vec<&str> = offer.iter().filter_map(|k| crate::risk::allowable(k)).collect();
+    let words = crate::profile::allows_words(offer);
     if !words.is_empty() {
-        request.set("allow", words.join(tr(" and ", " e ")).into());
+        request.set("allow", words.into());
     }
     ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
@@ -800,19 +801,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let found = if access == "balanced" { judged } else { Vec::new() };
     let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
-    let (skipped, asking): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = risky.iter().partition(|r| allows.iter().any(|a| a == r.kind));
+    // What the session allows stops asking; what is new still does, and the popup names only it.
+    let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
+    for r in &risky {
+        let (left, used) = crate::risk::still_asks(r, &allows);
+        asking.extend(left);
+        applied.extend(used);
+    }
     if access == "balanced" {
         o.risk = Some(risky.iter().map(|r| r.text.clone()).collect());
         o.noted = noted.iter().map(|r| r.text.clone()).collect();
-        o.allowed = skipped.iter().map(|r| r.kind.to_string()).collect();
+        o.allowed = applied;
     }
     let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
     // `a` only when all it asks about can be allowed: never for one that also deletes.
-    let offer: Vec<&str> = if !asking.is_empty() && asking.iter().all(|r| crate::risk::allowable(r.kind).is_some()) {
-        asking.iter().map(|r| r.kind).collect()
-    } else {
-        Vec::new()
-    };
+    let offer: Vec<String> = asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default();
     if access == "ask" || !why.is_empty() {
         o.asked = true;
         o.why = why.clone();
@@ -820,7 +823,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(Approval::Run) => {}
             Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer, o.session_started) {
                 // The request runs either way (the user said yes); only a saved grant is recorded.
-                Ok(()) => o.granted = offer.iter().map(|k| k.to_string()).collect(),
+                Ok(()) => o.granted = offer.clone(),
                 Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                       &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
                                             "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),

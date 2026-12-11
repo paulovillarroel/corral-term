@@ -7,8 +7,9 @@
 //!   terminal would hide or cut stays out of sight.
 //!   Enter or y runs it; n, Esc or q refuses. r refuses too, with a line you write about
 //!   why, which the agent reads, so its next request can take another way. When all it
-//!   asks about can be allowed for the rest of the session (overwriting files), a runs it and
-//!   stops asking about those until the session ends.
+//!   asks about can be allowed for the rest of the session (crate::risk::grants:
+//!   overwriting files, or the same credentials, script, command or address again), a
+//!   runs it and stops asking about those until the session ends.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
 //!   gets only its structure.
@@ -61,27 +62,29 @@ fn note_layout(w: usize) -> (&'static str, &'static str, usize) {
 }
 
 /// The last row's choices, (key, words) each, and what follows them, in the widest form
-/// that fits `w`: the words get shorter, then go, and what follows goes too.
+/// that fits `w`: the words get shorter, then go, and what follows goes too. `a` names
+/// what it stops asking about while it fits (the same things the reason above lists).
 fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, noting: bool, more: &str) -> (Vec<(String, String)>, String) {
-    let long = allow.map(|what| trf!("run it, and allow {what} this session", "ejecutarlo y autorizar {what} en esta sesión"));
-    let full: Vec<(&str, String)> = [
-        Some(("Enter", yes.to_string())),
-        long.map(|l| ("a", l)),
-        Some(("n", no.to_string())),
-        noting.then(|| ("r", tr("refuse, saying why", "rechazar diciendo por qué").to_string())),
-    ].into_iter().flatten().collect();
-    let short = |key: &str, words: &str| -> String {
-        match key {
-            "a" => tr("allow this session", "autorizar en esta sesión").into(),
-            "r" => tr("say why", "decir por qué").into(),
-            _ => words.into(),
-        }
+    let keys = |a: Option<String>, r: &str| -> Vec<(String, String)> {
+        [
+            Some(("Enter".to_string(), yes.to_string())),
+            a.map(|a| ("a".to_string(), a)),
+            Some(("n".to_string(), no.to_string())),
+            noting.then(|| ("r".to_string(), r.to_string())),
+        ].into_iter().flatten().collect()
     };
+    let (why_long, why_short) = (tr("refuse, saying why", "rechazar diciendo por qué"), tr("say why", "decir por qué"));
+    let named = allow.map(|what| trf!("run it, and don't ask again about {what} this session",
+                                      "ejecutarlo y no volver a preguntar por {what} en esta sesión"));
+    let unnamed = || allow.map(|_| tr("run it, and don't ask again this session", "ejecutarlo y no volver a preguntar en esta sesión").to_string());
+    let short = || allow.map(|_| tr("don't ask again", "no volver a preguntar").to_string());
+    let bare = |k: Vec<(String, String)>| k.into_iter().map(|(k, _)| (k, String::new())).collect();
     let forms: Vec<(Vec<(String, String)>, String)> = vec![
-        (full.iter().map(|(k, x)| (k.to_string(), x.clone())).collect(), more.to_string()),
-        (full.iter().map(|(k, x)| (k.to_string(), short(k, x))).collect(), more.to_string()),
-        (full.iter().map(|(k, x)| (k.to_string(), short(k, x))).collect(), String::new()),
-        (full.iter().map(|(k, _)| (k.to_string(), String::new())).collect(), String::new()),
+        (keys(named, why_long), more.to_string()),
+        (keys(unnamed(), why_long), more.to_string()),
+        (keys(short(), why_short), more.to_string()),
+        (keys(short(), why_short), String::new()),
+        (bare(keys(short(), why_short)), String::new()),
     ];
     let width = |(keys, tail): &(Vec<(String, String)>, String)| -> usize {
         keys.iter().map(|(k, x)| k.chars().count() + if x.is_empty() { 0 } else { 1 + x.chars().count() }).sum::<usize>()
@@ -598,6 +601,12 @@ mod tests {
             assert!(r.starts_with("Enter") && r.contains("   n") && r.contains("   r"), "{w}: {r}");
         }
         assert!(row(120).contains("refuse, saying why") || crate::i18n::es());
+        // `a` names what it allows while it fits, then says only that it stops asking.
+        let wide = choices_layout(200, "run it", "refuse", Some("sys.source (functions/canal.R)"), true, "").0;
+        assert!(wide[1].1.contains("sys.source (functions/canal.R)"), "{wide:?}");
+        let mid = choices_layout(100, "run it", "refuse", Some("Sys.getenv (functions/common.R), .env (functions/common.R)"), true, "").0;
+        assert_eq!(mid[1].0, "a");
+        assert!(!mid[1].1.contains("Sys.getenv") && !mid[1].1.is_empty(), "{mid:?}");
         for w in [100, 60, 40, 25, 12] {
             let (ask, keys, room) = note_layout(w);
             assert!(ask.chars().count() + keys.chars().count() + room + 1 <= w.max(1) || room == 0, "{w}");

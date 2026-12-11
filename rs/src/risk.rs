@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reason {
     pub kind: &'static str,
+    /// What the kind does, in words: the start of `text` ("deletes files").
+    pub words: &'static str,
     pub text: String,
     pub asks: bool,
     /// What was found, each named as in `text` ("lm", "lm (analysis.R)").
@@ -93,20 +95,88 @@ fn merged(found: Vec<Found>) -> Vec<Reason> {
         }
     }
     out.sort_by_key(|(k, a, _)| (!*a, *k as u8));
-    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), text: format!("{}: {}", kind.words(), what.join(", ")), asks, what }).collect()
+    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), words: kind.words(), text: format!("{}: {}", kind.words(), what.join(", ")), asks, what }).collect()
 }
 
-/// The kinds you can allow for the rest of a session from the popup, and what the popup
-/// calls them: only changing files that were there before the session, which an analysis
-/// that updates its own outputs repeats. Everything else asks every time: deleting files,
-/// system commands, the network, installing packages (each one is code from someone
-/// else, so you see which before it comes in), credentials, sending data out, hidden
-/// code, ending the session and SQL that changes or deletes existing data.
+/// The kinds you can allow as a whole for the rest of a session from the popup (its
+/// `a`), and what the popup calls them: only changing files that were there before the
+/// session, which an analysis that updates its own outputs repeats with files of every
+/// name. Others are allowed thing by thing (allowable_by_item), and the rest ask every time.
 pub fn allowable(kind: &str) -> Option<&'static str> {
     match kind {
         "files" => Some(tr("overwriting files", "sobrescribir archivos")),
         _ => None,
     }
+}
+
+/// Whether the popup's `a` can allow a thing found, one by one, as the popup names it:
+/// the same call from the same script ("sys.source (functions/canal.R)"), the same
+/// credentials file, command or address, stops asking for the rest of the session, and
+/// anything new asks. An agent that runs the project's own helpers asks about them once,
+/// not at every request. What can't be undone asks every time: deleting files,
+/// installing or removing packages (each one is code from someone else, so you see which
+/// before it comes in) and ending the session, whose names don't say what they act on,
+/// so "the same" would be any file or any package; and, for the same reason, SQL that
+/// deletes or replaces data or installs or loads an extension, which is named by its
+/// statement alone (DELETE, on any table).
+fn allowable_by_item(kind: &str, what: &str) -> bool {
+    match kind {
+        "secrets" | "dynamic" | "system" | "network" | "exports" => true,
+        "database" => {
+            // A statement found in a script is named with it: "DELETE (etl.R)".
+            let statement = what.split(" (").next().unwrap_or(what);
+            !SQL_ASKS_EVERY_TIME.contains(&statement)
+        }
+        _ => false,
+    }
+}
+
+/// SQL statements the popup's `a` never allows (allowable_by_item).
+const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR REPLACE TABLE", "INSTALL", "FORCE", "LOAD"];
+
+/// What the popup's `a` allows for a reason that asks, as the session keeps it: its kind,
+/// when that is allowed as a whole ("files"), or each thing it found, with its kind
+/// ("dynamic: sys.source (functions/canal.R)"). None when it can't be allowed.
+pub fn grants(r: &Reason) -> Option<Vec<String>> {
+    if allowable(r.kind).is_some() {
+        Some(vec![r.kind.to_string()])
+    } else if r.what.iter().all(|w| allowable_by_item(r.kind, w)) {
+        Some(r.what.iter().map(|w| grant(r.kind, w)).collect())
+    } else {
+        None
+    }
+}
+
+fn grant(kind: &str, what: &str) -> String {
+    format!("{kind}: {what}")
+}
+
+/// What a grant allows, in words: "overwriting files", or the thing found ("sys.source
+/// (functions/canal.R)"). None for one that can't be given (a file edited by hand, or
+/// left by an older Corral), which then allows nothing.
+pub fn grant_words(g: &str) -> Option<String> {
+    if let Some(words) = allowable(g) {
+        return Some(words.to_string());
+    }
+    let (kind, what) = g.split_once(": ")?;
+    (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| what.to_string())
+}
+
+/// What of a reason still asks, given what the session allows (`allows`, as grants):
+/// None when all of it is allowed, or the reason with only what isn't, so the popup says
+/// what is new. And the grants that applied, for the audit log.
+pub fn still_asks(r: &Reason, allows: &[String]) -> (Option<Reason>, Vec<String>) {
+    let allowed = |g: &str| allows.iter().any(|a| a == g);
+    if allowable(r.kind).is_some() && allowed(r.kind) {
+        return (None, vec![r.kind.to_string()]);
+    }
+    let (done, left): (Vec<&String>, Vec<&String>) = r.what.iter().partition(|w| allowable_by_item(r.kind, w) && allowed(&grant(r.kind, w)));
+    let applied = done.iter().map(|w| grant(r.kind, w)).collect();
+    if left.is_empty() {
+        return (None, applied);
+    }
+    let what: Vec<String> = left.into_iter().cloned().collect();
+    (Some(Reason { text: format!("{}: {}", r.words, what.join(", ")), what, ..r.clone() }), applied)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2993,10 +3063,72 @@ mod tests {
     }
 
     #[test]
-    fn only_writing_files_can_be_allowed_for_a_session() {
+    fn only_writing_files_can_be_allowed_as_a_whole() {
         let allowed: Vec<&str> = ["files", "deletes", "system", "network", "packages", "environment", "database", "secrets",
                                   "exports", "dynamic", "destroys", "bias"].into_iter().filter(|k| allowable(k).is_some()).collect();
         assert_eq!(allowed, ["files"]);
         assert_eq!(reasons("install.packages('dplyr')", "r")[0].kind, "packages");
+    }
+
+    /// The popup's `a` on a request: what it allows, by the reasons that ask.
+    fn granted(code: &str) -> Option<Vec<String>> {
+        reasons(code, "r").iter().filter(|r| r.asks).map(grants).collect::<Option<Vec<_>>>().map(|g| g.concat())
+    }
+
+    #[test]
+    fn the_same_thing_can_be_allowed_and_what_cant_be_undone_cant() {
+        // Overwriting, as a whole; credentials, code Corral can't see, a command, an
+        // address, SQL and sending data out, thing by thing.
+        let files = Reason { kind: "files", words: "changes files", text: String::new(), asks: true, what: vec!["write.csv → a.csv".into()] };
+        assert_eq!(grants(&files), Some(vec!["files".to_string()]));
+        assert_eq!(granted("key <- Sys.getenv('API_TOKEN')"), Some(vec!["secrets: Sys.getenv".to_string()]));
+        assert_eq!(granted("f <- 'x.R'; sys.source(f, envir = e)"), Some(vec!["dynamic: sys.source".to_string()]));
+        assert_eq!(granted("download.file(u, 'x.csv'); clipr::write_clip(d)"),
+                   Some(vec!["network: download.file".to_string(), "exports: clipr::write_clip".to_string()]));
+        // Deleting, packages and ending the session ask every time, and so does a request
+        // that also does one of those.
+        for code in ["unlink('out', recursive = TRUE)", "install.packages('dplyr')", "q('no')", "rm(list = ls())",
+                     "key <- Sys.getenv('API_TOKEN'); unlink('out')"] {
+            assert_eq!(granted(code), None, "{code}");
+        }
+        // SQL by its statement, except one that deletes or replaces data or installs an extension.
+        let sql = |code: &str| reasons(code, "sql").iter().filter(|r| r.asks).map(grants).collect::<Option<Vec<_>>>().map(|g| g.concat());
+        assert_eq!(sql("UPDATE visits SET region = 'X' WHERE id = 3"), Some(vec!["database: UPDATE".to_string()]));
+        assert_eq!(sql("ATTACH 'other.duckdb' AS o"), Some(vec!["database: ATTACH".to_string()]));
+        for code in ["DELETE FROM visits WHERE id = 3", "DROP TABLE visits", "CREATE OR REPLACE TABLE v AS SELECT 1", "INSTALL spatial",
+                     "UPDATE visits SET x = 1; DELETE FROM visits"] {
+            assert_eq!(sql(code), None, "{code}");
+        }
+        assert_eq!(grant_words("database: DELETE (etl.R)"), None);
+        assert!(grant_words("database: UPDATE (etl.R)").is_some());
+        for g in ["files", "secrets: Sys.getenv", "dynamic: sys.source (functions/canal.R)"] {
+            assert!(grant_words(g).is_some(), "{g}");
+        }
+        for g in ["deletes: unlink", "packages: install.packages", "network", "dynamic: ", "secrets"] {
+            assert_eq!(grant_words(g), None, "{g}");
+        }
+        assert_eq!(grant_words("dynamic: sys.source (functions/canal.R)").as_deref(), Some("sys.source (functions/canal.R)"));
+    }
+
+    #[test]
+    fn what_is_allowed_stops_asking_and_what_is_new_still_asks() {
+        let r = Reason { kind: "secrets", words: "reads credentials or secret files", text: String::new(), asks: true,
+                         what: vec!["Sys.getenv (functions/common.R)".into(), ".env (functions/common.R)".into()] };
+        let both = vec!["secrets: Sys.getenv (functions/common.R)".to_string(), "secrets: .env (functions/common.R)".to_string()];
+        assert_eq!(still_asks(&r, &both), (None, both.clone()));
+        // One of them allowed: the other asks, and the popup names only it.
+        let (left, applied) = still_asks(&r, &both[..1]);
+        let left = left.expect("a new thing found should ask");
+        assert_eq!(left.text, "reads credentials or secret files: .env (functions/common.R)");
+        assert_eq!(left.what, [".env (functions/common.R)"]);
+        assert_eq!(applied, &both[..1]);
+        // Another kind's grant, or another script's, allows nothing here.
+        let other = vec!["dynamic: Sys.getenv (functions/common.R)".to_string(), "secrets: Sys.getenv".to_string()];
+        assert_eq!(still_asks(&r, &other).0.map(|r| r.what.len()), Some(2));
+        // A kind that can't be allowed asks whatever the session holds.
+        let del = Reason { kind: "deletes", words: "deletes files", text: "deletes files: unlink".into(), asks: true, what: vec!["unlink".into()] };
+        assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()]).0, Some(del.clone()));
+        let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()] };
+        assert_eq!(still_asks(&over, &["files".to_string()]), (None, vec!["files".to_string()]));
     }
 }

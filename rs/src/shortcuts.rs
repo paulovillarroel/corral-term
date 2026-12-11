@@ -742,8 +742,8 @@ fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64
                     continue;
                 }
                 let what = crate::profile::allows_words(allows);
-                e.desc = trf!("Requests: ask again before {what} (allowed for this session)",
-                              "Peticiones: volver a preguntar antes de {what} (permitido en esta sesión)");
+                e.desc = trf!("Requests: ask again about {what} (allowed for this session)",
+                              "Peticiones: volver a preguntar por {what} (permitido en esta sesión)");
             }
             // Only after an update: the version it replaced, by name.
             "update-previous" => {
