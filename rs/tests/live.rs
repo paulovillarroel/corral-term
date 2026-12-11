@@ -1878,10 +1878,12 @@ fn a_newer_version_is_offered_once_a_week() {
     let curl = live.dir.join("bin/curl");
     std::fs::write(&curl, "#!/bin/sh\nexit 22\n").unwrap();
     std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    // The Enter that ran the command, still on its way, doesn't answer it: the popup
-    // waits a second after it opens, and after any other key, so typing never installs.
+    // Keys typed for another pane don't answer it: the Enter that ran the command, still on
+    // its way as the popup opens, and an Enter right after another key, mid-sentence.
     live.run("herdr", &["pane", "run", &pane, "corral _update-offer"]);
     live.wait_screen(&pane, &["Enter install it now"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    live.run("herdr", &["pane", "send-keys", &pane, "x", "enter"]);
     std::thread::sleep(Duration::from_millis(1500));
     assert!(live.screen(&pane).contains("Enter  install it now"), "a stray key answered: {}", live.screen(&pane));
     live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
