@@ -35,8 +35,31 @@ const sentBack = new Set();
 // their parent's.
 const children = new Set();
 const parents = new Map();
-// Each session's shell commands and file reads since its last turn ended, up to 500.
+// Each session's shell commands and file reads since its last turn ended: up to 500 and
+// 256 KB in all, so that what the hook gets stays well under the 1 MB it reads; the rest
+// are counted, and Corral's record says so.
 const calls = new Map();
+const sizes = new Map();
+const dropped = new Map();
+const MAX_CALLS = 500;
+const MAX_BYTES = 256 * 1024;
+
+// Adds calls to a session's turn, within the limits.
+function keep(id, list) {
+  const kept = calls.get(id) ?? [];
+  let used = sizes.get(id) ?? 0;
+  for (const call of list) {
+    const size = Buffer.byteLength(JSON.stringify(call));
+    if (kept.length < MAX_CALLS && used + size <= MAX_BYTES) {
+      kept.push(call);
+      used += size;
+    } else {
+      dropped.set(id, (dropped.get(id) ?? 0) + 1);
+    }
+  }
+  calls.set(id, kept);
+  sizes.set(id, used);
+}
 
 // The paragraph for the agent, or "" when there is none.
 function hint() {
@@ -53,15 +76,16 @@ function hint() {
   });
 }
 
-// The review of the turn that just ended, as the hooks answer: {decision, reason,
-// systemMessage}, or null when there is nothing to say. A review takes up to 6 minutes.
+// The review of the turn that just ended, as the hooks answer: out is {decision, reason,
+// systemMessage}, or null when there is nothing to say; ran says whether Corral ran to its
+// end. A review takes up to 6 minutes.
 function turnReview(input) {
   return new Promise((resolve) => {
     const child = execFile(corral, ["_turn-review", "opencode"], { timeout: 360000 }, (err, stdout) => {
       try {
-        resolve(stdout.trim() ? JSON.parse(stdout) : null);
+        resolve({ out: stdout.trim() ? JSON.parse(stdout) : null, ran: !err });
       } catch {
-        resolve(null);
+        resolve({ out: null, ran: !err });
       }
     });
     child.stdin?.on("error", () => {});
@@ -82,15 +106,28 @@ export const CorralStartHook = async ({ client, directory }) => ({
     if (event?.type !== "session.idle" || !id || children.has(id)) return;
     const again = sentBack.delete(id);
     const turn = calls.get(id) ?? [];
+    const lost = dropped.get(id) ?? 0;
     calls.delete(id);
-    const out = await turnReview({
+    sizes.delete(id);
+    dropped.delete(id);
+    const { out, ran } = await turnReview({
       hook_event_name: "session.idle",
       session_id: id,
       cwd: directory,
       prompt: asked.get(id) ?? "",
       stop_hook_active: again,
       tool_calls: turn,
+      tool_calls_dropped: lost,
     });
+    // Corral didn't run to its end: the calls wait for the next turn's end, before the
+    // ones made since (Corral records each call once).
+    if (!ran) {
+      const since = calls.get(id) ?? [];
+      calls.delete(id);
+      sizes.delete(id);
+      dropped.set(id, (dropped.get(id) ?? 0) + lost);
+      keep(id, [...turn, ...since]);
+    }
     if (!out) return;
     if (out.decision === "block" && typeof out.reason === "string") {
       sentBack.add(id);
@@ -109,14 +146,14 @@ export const CorralStartHook = async ({ client, directory }) => ({
   "tool.execute.before": async (input, output) => {
     const tool = input?.tool;
     if (!["bash", "read", "grep"].includes(tool)) return;
-    const id = parents.get(input?.sessionID) ?? input?.sessionID ?? "";
+    // A subagent's calls are its root session's turn, however deep it is.
+    let id = input?.sessionID ?? "";
+    for (let hops = 0; parents.has(id) && hops < 50; hops++) id = parents.get(id);
     const args = {};
     for (const k of ["command", "filePath", "path", "include"]) {
       if (typeof output?.args?.[k] === "string") args[k] = output.args[k];
     }
-    const list = calls.get(id) ?? [];
-    if (list.length < 500) list.push({ id: String(input?.callID ?? ""), tool, args });
-    calls.set(id, list);
+    keep(id, [{ id: String(input?.callID ?? ""), tool, args }]);
   },
   // The user's words, for the review's brief: not Corral's own message after a review.
   "chat.message": async (input, output) => {

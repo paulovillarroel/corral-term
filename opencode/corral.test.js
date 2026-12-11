@@ -72,3 +72,30 @@ test("passes the turn's shell commands and file reads, a subagent's too, to the 
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "t1" } } });
   assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls, []);
 });
+
+test("a deeper subagent's calls are its root session's, and the turn's size is bounded", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  const before = hooks["tool.execute.before"];
+  await hooks.event({ event: { type: "session.created", properties: { info: { id: "kid", parentID: "root" } } } });
+  await hooks.event({ event: { type: "session.created", properties: { info: { id: "grandkid", parentID: "kid" } } } });
+  await before({ tool: "bash", sessionID: "grandkid", callID: "g1" }, { args: { command: "head data/a.csv" } });
+  const long = "x".repeat(100 * 1024);
+  for (const n of [1, 2, 3]) await before({ tool: "bash", sessionID: "root", callID: `big${n}` }, { args: { command: long } });
+  writeFileSync(say, "");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } });
+  const input = JSON.parse(readFileSync(given, "utf8"));
+  assert.deepEqual(input.tool_calls.map((c) => c.id), ["g1", "big1", "big2"]);
+  assert.equal(input.tool_calls_dropped, 1);
+});
+
+test("when Corral doesn't run, the turn's calls wait for the next turn's end", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  const before = hooks["tool.execute.before"];
+  await before({ tool: "bash", sessionID: "r1", callID: "a1" }, { args: { command: "head data/a.csv" } });
+  writeFileSync(say, "fail");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "r1" } } });
+  await before({ tool: "read", sessionID: "r1", callID: "a2" }, { args: { filePath: "data/b.csv" } });
+  writeFileSync(say, "");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "r1" } } });
+  assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls.map((c) => c.id), ["a1", "a2"]);
+});

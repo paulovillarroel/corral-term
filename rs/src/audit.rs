@@ -1156,7 +1156,8 @@ fn outside_lines(entries: &[&Value]) -> String {
             files.push(f);
         }
     }
-    if ran.is_empty() && files.is_empty() {
+    let unread: f64 = entries.iter().filter_map(|e| e.get("unread").num()).sum();
+    if ran.is_empty() && files.is_empty() && unread < 1.0 {
         return String::new();
     }
     let some = |items: &[&str]| {
@@ -1175,9 +1176,13 @@ fn outside_lines(entries: &[&Value]) -> String {
         out += &trf!("Outside Corral: {} data files the agents opened themselves ({})\n",
                      "Fuera de Corral: {} archivos de datos que los agentes abrieron por su cuenta ({})\n", files.len(), some(&files));
     }
+    if unread >= 1.0 {
+        out += &trf!("Outside Corral: {} tool calls of the agents' weren't read, too many in one turn\n",
+                     "Fuera de Corral: {} llamadas de los agentes no se leyeron, demasiadas en un turno\n", unread as u64);
+    }
     if entries.iter().any(|e| e.get("sensitive") == &Value::Bool(true)) {
-        out += tr("! In a sensitive project: what they showed reached the model without Corral's rules\n",
-                  "! En un proyecto sensible: lo que mostraron llegó al modelo sin las reglas de Corral\n");
+        out += tr("! In a sensitive project: whatever they returned went to the model without Corral's rules\n",
+                  "! En un proyecto sensible: lo que hayan devuelto llegó al modelo sin las reglas de Corral\n");
     }
     out += tr("Each one is in corral audit, as outside.\n", "Cada uno está en corral audit, como outside.\n");
     out
@@ -1528,6 +1533,10 @@ mod tests {
         let d = digest("t", &[&sensitive]);
         assert!(d.contains(&p("No agent requests.", "No hay peticiones de agentes.")) && d.contains("(data/q.csv)")
                 && d.contains(&p("! In a sensitive project", "! En un proyecto sensible")), "{d}");
+        let unread = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","unread":40,"code":"40 tool calls not read","time":"2026-12-09 21:55:00"}"#);
+        let d = digest("t", &[&unread]);
+        assert!(d.contains(&p("Outside Corral: 40 tool calls of the agents' weren't read, too many in one turn",
+                              "Fuera de Corral: 40 llamadas de los agentes no se leyeron, demasiadas en un turno")), "{d}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each
