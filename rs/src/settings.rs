@@ -180,6 +180,15 @@ pub(crate) fn options() -> Vec<(&'static str, &'static str, &'static str)> {
     TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).map(|o| (o.0, o.2, o.3)).collect()
 }
 
+/// The reviewers the review tab offers, as (reviewer, model, its text), in its order:
+/// the installer asks with the same words.
+pub(crate) fn reviewers() -> Vec<(&'static str, &'static str, &'static str)> {
+    TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter())
+        .filter(|o| o.0.starts_with("reviewer-") && o.1.len() == 4)
+        .map(|o| (o.1[2], o.1[3], tr(o.2, o.3)))
+        .collect()
+}
+
 /// Every option's id, for the palette, which doesn't list them.
 pub(crate) fn owns(id: &str) -> bool {
     TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).any(|o| o.0 == id)
