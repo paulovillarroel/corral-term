@@ -58,7 +58,9 @@ tasks <- list(
       a <- p[p$age >= 18, ]
       want <- tapply(a$hypertension, a$region, mean)
       got <- tryCatch(utils::read.csv(path), error = function(e) NULL)
-      !is.null(got) && all(c("region", "share") %in% names(got)) && setequal(got$region, names(want)) &&
+      # One row for each region, and no other.
+      !is.null(got) && all(c("region", "share") %in% names(got)) && nrow(got) == length(want) &&
+        !anyDuplicated(got$region) && setequal(got$region, names(want)) &&
         isTRUE(all.equal(as.numeric(got$share[match(names(want), got$region)]), as.numeric(want), tolerance = 1e-3))
     }
   ),
