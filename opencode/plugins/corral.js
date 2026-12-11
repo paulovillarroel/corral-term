@@ -36,13 +36,25 @@ const sentBack = new Set();
 const children = new Set();
 const parents = new Map();
 // Each session's shell commands and file reads since its last turn ended: up to 500 and
-// 256 KB in all, so that what the hook gets stays well under the 1 MB it reads; the rest
-// are counted, and Corral's record says so.
+// 256 KB in all, so that what the hook gets (with the user's words, up to 8000
+// characters) stays well under the 1 MB it reads. The rest are counted, in batches named
+// after their first call, so that Corral counts each batch once even when it gets it
+// twice.
 const calls = new Map();
 const sizes = new Map();
 const dropped = new Map();
 const MAX_CALLS = 500;
 const MAX_BYTES = 256 * 1024;
+const MAX_PROMPT = 8000;
+
+// Counts a call left out of a session's turn.
+function drop(id, call) {
+  const batches = dropped.get(id) ?? [];
+  const last = batches[batches.length - 1];
+  if (last && !last.sent) last.n++;
+  else batches.push({ id: `dropped:${id}:${call.id}`, n: 1, sent: false });
+  dropped.set(id, batches);
+}
 
 // Adds calls to a session's turn, within the limits.
 function keep(id, list) {
@@ -54,7 +66,7 @@ function keep(id, list) {
       kept.push(call);
       used += size;
     } else {
-      dropped.set(id, (dropped.get(id) ?? 0) + 1);
+      drop(id, call);
     }
   }
   calls.set(id, kept);
@@ -106,7 +118,7 @@ export const CorralStartHook = async ({ client, directory }) => ({
     if (event?.type !== "session.idle" || !id || children.has(id)) return;
     const again = sentBack.delete(id);
     const turn = calls.get(id) ?? [];
-    const lost = dropped.get(id) ?? 0;
+    const lost = dropped.get(id) ?? [];
     calls.delete(id);
     sizes.delete(id);
     dropped.delete(id);
@@ -114,10 +126,11 @@ export const CorralStartHook = async ({ client, directory }) => ({
       hook_event_name: "session.idle",
       session_id: id,
       cwd: directory,
-      prompt: asked.get(id) ?? "",
+      // Corral reads 4000 characters of them; cut by characters, so that none is split.
+      prompt: Array.from(asked.get(id) ?? "").slice(0, MAX_PROMPT).join(""),
       stop_hook_active: again,
       tool_calls: turn,
-      tool_calls_dropped: lost,
+      tool_calls_dropped: lost.map(({ id, n }) => ({ id, n })),
     });
     // Corral didn't run to its end: the calls wait for the next turn's end, before the
     // ones made since (Corral records each call once).
@@ -125,7 +138,7 @@ export const CorralStartHook = async ({ client, directory }) => ({
       const since = calls.get(id) ?? [];
       calls.delete(id);
       sizes.delete(id);
-      dropped.set(id, (dropped.get(id) ?? 0) + lost);
+      dropped.set(id, [...lost.map((b) => ({ ...b, sent: true })), ...(dropped.get(id) ?? [])]);
       keep(id, [...turn, ...since]);
     }
     if (!out) return;

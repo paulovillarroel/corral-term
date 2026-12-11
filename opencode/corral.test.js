@@ -85,7 +85,7 @@ test("a deeper subagent's calls are its root session's, and the turn's size is b
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } });
   const input = JSON.parse(readFileSync(given, "utf8"));
   assert.deepEqual(input.tool_calls.map((c) => c.id), ["g1", "big1", "big2"]);
-  assert.equal(input.tool_calls_dropped, 1);
+  assert.deepEqual(input.tool_calls_dropped, [{ id: "dropped:root:big3", n: 1 }]);
 });
 
 test("when Corral doesn't run, the turn's calls wait for the next turn's end", async () => {
@@ -98,4 +98,32 @@ test("when Corral doesn't run, the turn's calls wait for the next turn's end", a
   writeFileSync(say, "");
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "r1" } } });
   assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls.map((c) => c.id), ["a1", "a2"]);
+});
+
+test("a batch of calls left out keeps its name when it is passed again, and a later one gets its own", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  const before = hooks["tool.execute.before"];
+  const long = "x".repeat(200 * 1024);
+  for (const n of [1, 2]) await before({ tool: "bash", sessionID: "d1", callID: `c${n}` }, { args: { command: long } });
+  writeFileSync(say, "fail");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "d1" } } });
+  assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls_dropped, [{ id: "dropped:d1:c2", n: 1 }]);
+  await before({ tool: "bash", sessionID: "d1", callID: "c3" }, { args: { command: long } });
+  writeFileSync(say, "");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "d1" } } });
+  const input = JSON.parse(readFileSync(given, "utf8"));
+  assert.deepEqual(input.tool_calls.map((c) => c.id), ["c1"]);
+  assert.deepEqual(input.tool_calls_dropped, [{ id: "dropped:d1:c2", n: 1 }, { id: "dropped:d1:c3", n: 1 }]);
+});
+
+test("the user's long words are cut, by characters, so that the turn's calls still reach Corral", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  await hooks["chat.message"]({ sessionID: "w1" }, { parts: [{ type: "text", text: "é😀".repeat(450 * 1024) }] });
+  await hooks["tool.execute.before"]({ tool: "read", sessionID: "w1", callID: "r1" }, { args: { filePath: "data/a.csv" } });
+  writeFileSync(say, "");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "w1" } } });
+  const input = JSON.parse(readFileSync(given, "utf8"));
+  assert.equal(Array.from(input.prompt).length, 8000);
+  assert.ok(input.prompt.endsWith("😀"));
+  assert.deepEqual(input.tool_calls.map((c) => c.id), ["r1"]);
 });
