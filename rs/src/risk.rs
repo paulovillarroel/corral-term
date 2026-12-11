@@ -95,7 +95,26 @@ fn merged(found: Vec<Found>) -> Vec<Reason> {
         }
     }
     out.sort_by_key(|(k, a, _)| (!*a, *k as u8));
-    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), words: kind.words(), text: format!("{}: {}", kind.words(), what.join(", ")), asks, what }).collect()
+    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), words: kind.words(), text: line(kind.words(), &what), asks, what }).collect()
+}
+
+/// A reason's line: what its kind does, and each thing found as it shows (shown).
+fn line(words: &str, what: &[String]) -> String {
+    format!("{words}: {}", what.iter().map(|w| shown(w)).collect::<Vec<_>>().join(", "))
+}
+
+/// The longest a thing found shows in a reason's line and in what a session allows.
+const SHOWN_MAX: usize = 80;
+
+/// A thing found as it shows: whole up to SHOWN_MAX characters, then cut with "…". An
+/// address or a command can be long; `what`, and a grant, keep it whole, so two that
+/// start alike are told apart.
+fn shown(what: &str) -> String {
+    if what.chars().count() <= SHOWN_MAX {
+        what.to_string()
+    } else {
+        format!("{}…", what.chars().take(SHOWN_MAX - 1).collect::<String>())
+    }
 }
 
 /// The kinds you can allow as a whole for the rest of a session from the popup (its
@@ -118,7 +137,8 @@ pub fn allowable(kind: &str) -> Option<&'static str> {
 /// before it comes in) and ending the session, whose names don't say what they act on,
 /// so "the same" would be any file or any package; and, for the same reason, SQL that
 /// deletes or replaces data or installs or loads an extension, which is named by its
-/// statement alone (DELETE, on any table).
+/// statement alone (DELETE, on any table), and the R and Python calls that remove or
+/// replace a table.
 fn allowable_by_item(kind: &str, what: &str) -> bool {
     match kind {
         "secrets" | "dynamic" | "system" | "network" | "exports" => true,
@@ -132,7 +152,9 @@ fn allowable_by_item(kind: &str, what: &str) -> bool {
 }
 
 /// SQL statements the popup's `a` never allows (allowable_by_item).
-const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR REPLACE TABLE", "INSTALL", "FORCE", "LOAD"];
+const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR REPLACE TABLE", "INSERT OR REPLACE", "INSTALL", "FORCE",
+                                        "LOAD", "dbRemoveTable", "dbWriteTable(overwrite = TRUE)", ".to_sql(replace)",
+                                        ".write_database(replace)"];
 
 /// What the popup's `a` allows for a reason that asks, as the session keeps it: its kind,
 /// when that is allowed as a whole ("files"), or each thing it found, with its kind
@@ -159,7 +181,7 @@ pub fn grant_words(g: &str) -> Option<String> {
         return Some(words.to_string());
     }
     let (kind, what) = g.split_once(": ")?;
-    (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| what.to_string())
+    (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| shown(what))
 }
 
 /// What of a reason still asks, given what the session allows (`allows`, as grants):
@@ -176,7 +198,7 @@ pub fn still_asks(r: &Reason, allows: &[String]) -> (Option<Reason>, Vec<String>
         return (None, applied);
     }
     let what: Vec<String> = left.into_iter().cloned().collect();
-    (Some(Reason { text: format!("{}: {}", r.words, what.join(", ")), what, ..r.clone() }), applied)
+    (Some(Reason { text: line(r.words, &what), what, ..r.clone() }), applied)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -710,7 +732,7 @@ fn beyond_names(calls: &Calls, read: &Read, python: bool, place: Place) -> Findi
         if !python && opens {
             for arg in &call.args {
                 if let Some(p) = calls.literal(read, arg).filter(|p| p.trim_start().starts_with('|')) {
-                    out.push((Kind::System, format!("{short}(\"{}\")", p.trim().chars().take(30).collect::<String>())));
+                    out.push((Kind::System, format!("{short}(\"{}\")", p.trim())));
                 }
             }
         }
@@ -1200,11 +1222,10 @@ fn is_secret_path(s: &str) -> bool {
 fn string_findings(strings: &[String], out: &mut Findings) {
     for s in strings {
         if is_secret_path(s) {
-            out.push((Kind::Secrets, s.trim().chars().take(40).collect()));
+            out.push((Kind::Secrets, s.trim().to_string()));
         }
         if is_url(s) {
-            let shown: String = s.trim().chars().take(40).collect();
-            out.push((Kind::Network, shown));
+            out.push((Kind::Network, s.trim().to_string()));
         } else if let Some(word) = sql_change(s, true) {
             out.push((Kind::Database, word));
         }
@@ -1942,11 +1963,11 @@ fn sql_findings(code: &str) -> Findings {
     }
     for s in &strings {
         if is_url(s) {
-            out.push((Kind::Network, s.trim().chars().take(40).collect()));
+            out.push((Kind::Network, s.trim().to_string()));
         }
         // read_csv('~/.aws/credentials'), COPY t FROM '.env': reading credentials, as in R and Python.
         if is_secret_path(s) {
-            out.push((Kind::Secrets, s.trim().chars().take(40).collect()));
+            out.push((Kind::Secrets, s.trim().to_string()));
         }
     }
     out
@@ -3096,9 +3117,24 @@ mod tests {
         assert_eq!(sql("UPDATE visits SET region = 'X' WHERE id = 3"), Some(vec!["database: UPDATE".to_string()]));
         assert_eq!(sql("ATTACH 'other.duckdb' AS o"), Some(vec!["database: ATTACH".to_string()]));
         for code in ["DELETE FROM visits WHERE id = 3", "DROP TABLE visits", "CREATE OR REPLACE TABLE v AS SELECT 1", "INSTALL spatial",
-                     "UPDATE visits SET x = 1; DELETE FROM visits"] {
+                     "UPDATE visits SET x = 1; DELETE FROM visits", "INSERT OR REPLACE INTO t VALUES (1)"] {
             assert_eq!(sql(code), None, "{code}");
         }
+        // Removing or replacing a table from R or Python, too.
+        for code in ["DBI::dbRemoveTable(con, 'scratch')", "DBI::dbWriteTable(con, 't', d, overwrite = TRUE)"] {
+            assert_eq!(granted(code), None, "{code}");
+        }
+        for code in ["df.to_sql('t', con, if_exists='replace')", "df.write_database('t', uri, if_table_exists='replace')"] {
+            let found = reasons(code, "python");
+            assert!(found.iter().any(|r| r.asks), "{code}");
+            assert_eq!(found.iter().filter(|r| r.asks).map(grants).collect::<Option<Vec<_>>>(), None, "{code}");
+        }
+        // An address or a command is kept whole: two that start alike are two things.
+        let monthly = |y: u32| format!("d <- read.csv('https://data.example.org/exports/monthly/regions/{y}.csv')");
+        assert_ne!(granted(&monthly(2025)), granted(&monthly(2026)));
+        let long = format!("https://data.example.org/{}/x.csv", "a".repeat(100));
+        let r = &reasons(&format!("download.file('{long}', 'x.csv')"), "r")[0];
+        assert!(r.what.contains(&long) && r.text.ends_with('…') && r.text.chars().count() < 140, "{}", r.text);
         assert_eq!(grant_words("database: DELETE (etl.R)"), None);
         assert!(grant_words("database: UPDATE (etl.R)").is_some());
         for g in ["files", "secrets: Sys.getenv", "dynamic: sys.source (functions/canal.R)"] {
