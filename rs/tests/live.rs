@@ -3663,6 +3663,32 @@ fn enter_in_the_palette_presses_the_key_in_its_pane() {
     assert!(pane.contains("\"focused\":true"), "the editor doesn't have the focus: {pane}");
 }
 
+/// The settings window, as herdr's: its tabs, each setting with the option in effect
+/// ticked; Enter applies the one selected, as `corral config` does, and the tick moves.
+/// Tab goes to the next tab. The palette lists only actions, and one for the window.
+#[test]
+#[ignore]
+fn the_settings_window_applies_what_you_choose() {
+    let live = Live::start("settings");
+    live.config(r#"{"update_check":"off"}"#);
+    // Inline in a pane of its own: the popup herdr opens takes no typing here.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, "corral _settings audit"]);
+    live.wait_screen(&pane, &["settings", "agents", "review", "Keep the audit log", "90 days (the default) ✓"]);
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    live.wait_screen(&pane, &["30 days ✓"]);
+    let config = std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap();
+    assert!(config.replace(' ', "").contains(r#""audit_days":"30""#), "{config}");
+    assert!(!live.screen(&pane).contains("90 days (the default) ✓"), "{}", live.screen(&pane));
+    // Tab: the next tab, layout.
+    live.run("herdr", &["pane", "send-keys", &pane, "tab"]);
+    live.wait_screen(&pane, &["A new layout starts with", "Python"]);
+    // The palette: no settings, one entry that opens them.
+    let palette = live.run("corral", &["keys", "--json"]);
+    assert!(palette.contains("herdr:settings") && !palette.contains("herdr:audit-30") && !palette.contains("herdr:agents-ask"), "{palette}");
+}
+
 /// After an update the palette offers the version it replaced, read from the install
 /// record, and herdr takes the plugin's action for it; without one there is no entry.
 #[test]
@@ -3682,21 +3708,21 @@ fn the_palette_offers_the_version_an_update_replaced() {
     assert!(json.contains("back to Corral 0.3.8"), "{json}");
 }
 
-/// The palette says what is in effect, with a real herdr and console: the global profile,
+/// The settings say what is in effect, with a real herdr and console: the global profile,
 /// and the console's project by its folder's name, the one in effect there when it is
-/// stricter. Its action acts on that same folder.
+/// stricter. Its option acts on that same folder.
 #[test]
 #[ignore]
-fn the_palette_says_what_is_in_effect() {
+fn the_settings_say_what_is_in_effect() {
     let live = Live::start("palette");
     let proj = std::fs::canonicalize(live.dir.join("proj")).unwrap();
     let entry = |json: &str, id: &str| -> Option<String> {
-        let at = json.find(&format!(r#""id": "herdr:{id}""#))?;
+        let at = json.find(&format!(r#""id": "setting:{id}""#))?;
         let start = json[..at].rfind('{')?;
         Some(json[start..at + json[at..].find('}')?].to_string())
     };
     live.config(r#"{"agents":"ask","agent_output":"full","update_check":"off"}"#);
-    let json = live.run("corral", &["keys", "--json"]);
+    let json = live.run("corral", &["settings", "--json"]);
     let standard = entry(&json, "profile-standard").unwrap();
     assert!(standard.contains(r#""in_effect": "active""#), "{standard}");
     let project = entry(&json, "profile-project-sensitive").unwrap();
@@ -3704,7 +3730,7 @@ fn the_palette_says_what_is_in_effect() {
     assert!(entry(&json, "profile-project-clear").is_none(), "nothing to remove: {json}");
 
     live.config(&format!(r#"{{"agents":"ask","agent_output":"full","update_check":"off","projects":{{"{}":"sensitive"}}}}"#, proj.display()));
-    let json = live.run("corral", &["keys", "--json"]);
+    let json = live.run("corral", &["settings", "--json"]);
     // The console runs by the project's sensitive profile; standard stays the global one.
     for (id, state) in [("profile-project-sensitive", "active"), ("profile-sensitive", "active"), ("profile-standard", "global"),
                         ("output-structure", "active"), ("output-full", "global"), ("agents-ask", "active")] {
@@ -3717,11 +3743,11 @@ fn the_palette_says_what_is_in_effect() {
     let other_dir = live.dir.join("other");
     std::fs::create_dir_all(&other_dir).unwrap();
     let other = field(&live.run("herdr", &["workspace", "create", "--cwd", other_dir.to_str().unwrap()]), "workspace_id").expect("no workspace");
-    let out = live.command("corral").env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", &other).args(["keys", "--json"]).output().unwrap();
+    let out = live.command("corral").env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", &other).args(["settings", "--json"]).output().unwrap();
     let json = String::from_utf8_lossy(&out.stdout);
     assert!(entry(&json, "profile-project-sensitive").is_none(), "another workspace's project: {json}");
     assert!(entry(&json, "profile-standard").unwrap().contains(r#""in_effect": "active""#), "{json}");
-    // The palette runs it as a herdr action, `corral profile --project --clear`: that folder's
+    // The settings window runs `corral profile --project --clear`, as the user: that folder's
     // profile goes (from an agent, loosening it would wait for the user's approval).
     let out = live.command("corral").env("HERDR_PLUGIN_ID", "corral").args(["profile", "--project", "--clear"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

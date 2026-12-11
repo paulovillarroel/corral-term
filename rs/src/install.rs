@@ -3283,7 +3283,7 @@ fn count_uninstall(in_place: bool) {
 /// The install count is off with CORRAL_NO_TELEMETRY=1 or DO_NOT_TRACK=1, or with
 /// `corral config telemetry off`, which holds where no .bashrc is read too (an
 /// agent's shell, a script), and with the sensitive profile.
-fn telemetry_off() -> bool {
+pub(crate) fn telemetry_off() -> bool {
     let set = |var: &str| std::env::var(var).is_ok_and(|v| !v.is_empty() && v != "0");
     set("CORRAL_NO_TELEMETRY") || set("DO_NOT_TRACK") || env::config().get("telemetry").str() == Some("off")
         || crate::profile::local_only(None)
