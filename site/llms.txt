@@ -15,6 +15,7 @@ Start with Concepts: it names every part of Corral, how the parts relate and whi
 - [Working with agents](https://corral-term.dev/docs/agents.html): `corral eval`, Corral's skill, reading variables, writing in the draft
 - [The harness](https://corral-term.dev/docs/harness.html): the two ways an agent can run code, the life of a request, the rerun from scratch and the approval before a result goes out, and who decides what
 - [The agentic workflow](https://corral-term.dev/docs/workflow.html): who does what, where your attention goes, reviewing what ran, and approving what goes out
+- [The second agent's review](https://corral-term.dev/docs/review.html): the stages of the workflow, the review of each turn and the one before an approval, what the reviewer reads, its verdicts, who reviews and what it found
 - [Security profiles](https://corral-term.dev/docs/profiles.html): open, balanced, standard and sensitive
 - [Security model](https://corral-term.dev/docs/security.html): approval, restricted output, the audit log and its limits
 - [Threat model](https://corral-term.dev/docs/threats.html): what Corral protects, from whom and how

@@ -24,6 +24,7 @@ const NAV = [
   ["Harness and security", [
     ["harness.html", "The harness"],
     ["workflow.html", "The agentic workflow"],
+    ["review.html", "The second agent's review"],
     ["profiles.html", "Security profiles"],
     ["agents.html", "Working with agents"],
     ["security.html", "Security model"],
