@@ -2140,11 +2140,47 @@ fn statement_looks(statement: &str, python: bool) -> bool {
     }
     let rhs = rhs.trim();
     // Python joins a path with /: let it through in a read, not in arithmetic.
-    let read_text: String = if python { rhs.replace('/', ",") } else { rhs.to_string() };
+    let read_text: String = if python { path_joins(rhs) } else { rhs.to_string() };
     let calls = called(&read_text, python);
     let reads = calls.first().is_some_and(|f| (if python { PY_READ } else { R_READ }).contains(&f.as_str()) && f != "c");
     (reads && looks(&read_text, python, if python { PY_READ } else { R_READ }))
         || looks(rhs, python, if python { PY_LOOK } else { R_LOOK })
+}
+
+/// Python code with each / that joins a path made a comma: one next to a string (read_code
+/// leaves "") or a Path(…), as in Path("data") / "x.csv" or DATA / "x.csv". Any other / is
+/// arithmetic, cases / pop, and stays.
+fn path_joins(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let path_call_ends_at = |close: usize| {
+        let mut depth = 0i32;
+        for k in (0..=close).rev() {
+            match c[k] {
+                ')' => depth += 1,
+                '(' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let name: String = c[..k].iter().rev().take_while(|x| x.is_alphanumeric() || **x == '_' || **x == '.')
+                            .collect::<Vec<_>>().into_iter().rev().collect();
+                        return name == "Path" || name.ends_with(".Path");
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    c.iter().enumerate().map(|(i, &ch)| {
+        if ch != '/' {
+            return ch;
+        }
+        let before = (0..i).rev().find(|&k| !c[k].is_whitespace());
+        let after = (i + 1..c.len()).find(|&k| !c[k].is_whitespace());
+        let after_text: String = after.map(|k| c[k..].iter().take(5).collect()).unwrap_or_default();
+        let joins = before.is_some_and(|k| c[k] == '"' || (c[k] == ')' && path_call_ends_at(k)))
+            || after.is_some_and(|k| c[k] == '"') || after_text == "Path(";
+        if joins { ',' } else { '/' }
+    }).collect()
 }
 
 /// The statement split at its assignment's =, outside any call's arguments.
@@ -2232,9 +2268,13 @@ fn sql_only_looks(code: &str) -> bool {
             return true;
         }
         let s = s.replace("count(*)", "n");
+        let padded = format!(" {s} ");
+        // The top rows by a column answer a question: the five regions with the most cases.
+        let ranks = padded.contains(" order by ") && padded.contains(" limit ");
         first == "select" && !s.contains('(') && !s.chars().any(|c| matches!(c, '<' | '>' | '=' | '+' | '-' | '/' | '|' | '%'))
             && ![" where ", " join ", " group ", " having ", " union ", " qualify ", " window ", " using ", " sample ", " case "]
-                .iter().any(|w| format!(" {s} ").contains(w))
+                .iter().any(|w| padded.contains(w))
+            && !ranks
     })
 }
 
@@ -2262,15 +2302,21 @@ mod tests {
                      "df['age'].describe()", "df.isna().sum()", "df.columns", "df['region'].value_counts()", "len(df)"] {
             assert!(only_looks("python", code), "{code}");
         }
+        for code in ["import pandas as pd\ndf = pd.read_csv(DATA / 'x.csv')", "df = pd.read_parquet(str(Path(root) / 'data' / 'x.parquet'))",
+                     "df = pd.read_csv(pathlib.Path('d') / name)"] {
+            assert!(only_looks("python", code), "{code}");
+        }
         for code in ["df = df[df.age > 18]", "df['age'].mean()", "df.groupby('region').size()", "df['x'] = 1", "share = a / len(df)",
-                     "for c in df.columns:\n    print(c)", "df = df.dropna()", "df.to_csv('out.csv')", "df.sample(5)"] {
+                     "for c in df.columns:\n    print(c)", "df = df.dropna()", "df.to_csv('out.csv')", "df.sample(5)",
+                     "ratio = str(cases / pop)", "p = Path(cases / pop)", "x = str(a) / b"] {
             assert!(!only_looks("python", code), "{code}");
         }
         for code in ["DESCRIBE patients", "SELECT * FROM patients LIMIT 10", "select count(*) from patients;", "SHOW TABLES"] {
             assert!(only_looks("sql", code), "{code}");
         }
+        assert!(only_looks("sql", "SELECT * FROM patients ORDER BY id"));
         for code in ["SELECT * FROM patients WHERE age > 18", "SELECT region, count(*) FROM p GROUP BY region", "SELECT avg(age) FROM p",
-                     "SELECT a.* FROM a JOIN b USING (id)", "DELETE FROM p"] {
+                     "SELECT a.* FROM a JOIN b USING (id)", "DELETE FROM p", "SELECT region, rate FROM summary ORDER BY rate DESC LIMIT 5"] {
             assert!(!only_looks("sql", code), "{code}");
         }
     }
