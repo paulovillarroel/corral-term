@@ -797,6 +797,30 @@ fn scripts_run(calls: &Calls, read: &Read, python: bool) -> Option<Vec<String>> 
     Some(out)
 }
 
+/// The scripts a request runs from outside `folder` (the console's), by their full paths:
+/// code no file of the project keeps, so no script in it makes what they write again. Only
+/// those named by a path Corral can read; one built as the code runs can't be told.
+pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<String> {
+    if lang == "sql" {
+        return Vec::new();
+    }
+    let python = lang == "python";
+    let read = read_code(code, python);
+    let calls = Calls::new(&read, python);
+    let Some(paths) = scripts_run(&calls, &read, python) else { return Vec::new() };
+    let root = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let Some(path) = resolve_path(Some(folder), &p) else { continue };
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        let shown = real.display().to_string();
+        if !real.starts_with(&root) && !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    out
+}
+
 /// The paths an argument names: a string, file.path() or here() of strings, or (R) a
 /// name a for loop takes from strings.
 fn paths_of(calls: &Calls, read: &Read, arg: &Arg, python: bool) -> Option<Vec<String>> {
@@ -2533,6 +2557,30 @@ mod tests {
         if std::fs::metadata(dir.join("data/raw.csv")).unwrap().created().is_ok() {
             assert!(!judge("write.csv(d, \"data/raw.csv\")", "r", place).0.is_empty(), "a later change hid that it was there before");
         }
+    }
+
+    #[test]
+    fn scripts_run_from_outside_the_folder_are_named() {
+        let dir = std::env::temp_dir().join(format!("corral-outside-{}", std::process::id()));
+        let away = std::env::temp_dir().join(format!("corral-outside-away-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("R")).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::write(dir.join("R/clean.R"), "x <- 1\n").unwrap();
+        std::fs::write(away.join("table.R"), "x <- 1\n").unwrap();
+        std::fs::write(away.join("t.py"), "x = 1\n").unwrap();
+        let real = |p: std::path::PathBuf| vec![std::fs::canonicalize(p).unwrap().display().to_string()];
+        let (table, py) = (real(away.join("table.R")), real(away.join("t.py")));
+        let o = |code: &str, lang: &str| scripts_outside(code, lang, &dir);
+        assert_eq!(o(&format!("source('{}')", away.join("table.R").display()), "r"), table);
+        assert_eq!(o(&format!("source('../corral-outside-away-{}/table.R')\nsource('R/clean.R')", std::process::id()), "r"), table);
+        assert_eq!(o(&format!("import runpy\nrunpy.run_path('{}')", away.join("t.py").display()), "python"), py);
+        assert_eq!(o(&format!("%run {}", away.join("t.py").display()), "python"), py);
+        // The project's own scripts, one whose path is built as it runs, and SQL: none.
+        for (code, lang) in [("source('R/clean.R')", "r"), ("source(p)", "r"), ("SELECT 1", "sql"), ("x <- 1", "r")] {
+            assert!(o(code, lang).is_empty(), "{code}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&away);
     }
 
     #[test]
