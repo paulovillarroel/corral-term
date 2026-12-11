@@ -2133,12 +2133,88 @@ fn is_start_hook(h: &Value) -> bool {
     path == "corral" || path.ends_with("/corral")
 }
 
-/// Whether `cfg` has a shape Corral can add its hook to without losing anything: no
-/// hooks yet, or hooks as an object whose SessionStart, if there, is a list.
+/// Whether `cfg` has a shape Corral can add its hooks to without losing anything: no
+/// hooks yet, or hooks as an object whose SessionStart, Stop and AfterAgent, where there,
+/// are lists.
 fn hooks_shape_ok(cfg: &Value) -> bool {
     matches!(cfg, Value::Obj(_))
         && (cfg.get("hooks").is_null() || matches!(cfg.get("hooks"), Value::Obj(_)))
-        && (cfg.get("hooks").get("SessionStart").is_null() || matches!(cfg.get("hooks").get("SessionStart"), Value::Arr(_)))
+        && ["SessionStart", "Stop", "AfterAgent"].iter().all(|e| cfg.get("hooks").get(e).is_null() || matches!(cfg.get("hooks").get(e), Value::Arr(_)))
+}
+
+/// The event at the end of an agent's turn, as each one names it.
+fn turn_event(agent: &str) -> &'static str {
+    if agent == "Gemini CLI" { "AfterAgent" } else { "Stop" }
+}
+
+/// The command Corral's end-of-turn hook runs: `corral _turn-review` for the agent, quiet
+/// when Corral is gone (crate::turn).
+fn turn_hook_command(agent: &str) -> String {
+    let word = match agent { "Codex" => "codex", "Gemini CLI" => "gemini", _ => "claude" };
+    format!("{} _turn-review {word} 2>/dev/null || true", env::sh_quote(&bin().join("corral").to_string_lossy()))
+}
+
+/// Whether a hook is Corral's end-of-turn hook, from this install or an earlier one: a
+/// `corral` binary as sh_quote gives its path, then ` _turn-review` and the agent's name.
+fn is_turn_hook(h: &Value) -> bool {
+    let Some(c) = h.get("command").str().map(str::trim) else { return false };
+    let c = c.strip_suffix("2>/dev/null || true").map(str::trim_end).unwrap_or(c);
+    let Some((bin, agent)) = c.rsplit_once(" _turn-review ") else { return false };
+    if !matches!(agent, "claude" | "codex" | "gemini") {
+        return false;
+    }
+    is_start_hook(&json::obj(vec![("command", format!("{bin} context --agent-start").into())]))
+}
+
+/// `cfg` with Corral's end-of-turn hook for `agent` too, in a group of its own, with time
+/// for a review (seconds in Claude Code and Codex, milliseconds in Gemini CLI); an older
+/// one goes, one already as it should be stays where it is.
+fn with_turn_hook(cfg: &Value, agent: &str) -> Value {
+    let event = turn_event(agent);
+    let command = turn_hook_command(agent);
+    let ours = |h: &Value| h.get("command").str() == Some(command.as_str());
+    let clean = without_hooks_in(cfg, event, |h| is_turn_hook(h) && !ours(h));
+    if clean.get("hooks").get(event).arr().iter().flat_map(|g| g.get("hooks").arr().iter()).any(ours) {
+        return clean;
+    }
+    let timeout = if agent == "Gemini CLI" { TURN_HOOK_SECONDS * 1000 } else { TURN_HOOK_SECONDS };
+    let mut hook = vec![("type", "command".into()), ("command", command.as_str().into()), ("timeout", (timeout as f64).into())];
+    if agent == "Gemini CLI" {
+        hook.insert(0, ("name", "corral-turn-review".into()));
+    }
+    let group = json::obj(vec![("hooks", Value::Arr(vec![json::obj(hook)]))]);
+    let mut out = clean;
+    let mut hooks = match out.get("hooks") {
+        v @ Value::Obj(_) => v.clone(),
+        _ => Value::obj(),
+    };
+    let mut list = hooks.get(event).arr().to_vec();
+    list.push(group);
+    hooks.set(event, Value::Arr(list));
+    out.set("hooks", hooks);
+    out
+}
+
+/// The agents whose files hold Corral's end-of-turn hook, and opencode when Corral's plugin
+/// is linked: where `corral doctor` says the review of a turn runs.
+pub(crate) fn turn_hooked() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = hook_places().into_iter().filter(|(p, agent)| {
+        std::fs::read_to_string(p).ok().and_then(|t| json::parse(&t).ok()).is_some_and(|cfg| {
+            cfg.get("hooks").get(turn_event(agent)).arr().iter().flat_map(|g| g.get("hooks").arr().iter()).any(is_turn_hook)
+        })
+    }).map(|(_, agent)| agent).collect();
+    if opencode_plugin().is_some_and(|at| is_corral_opencode_link(&at)) {
+        out.push("opencode");
+    }
+    out
+}
+
+/// How long an end-of-turn hook may take: a review's one answer (300 s) and the rest.
+const TURN_HOOK_SECONDS: u64 = 360;
+
+/// `cfg` without Corral's hooks: the start hook and the end-of-turn one.
+fn without_corral_hooks(cfg: &Value) -> Value {
+    ["Stop", "AfterAgent"].iter().fold(without_start_hook(cfg), |c, e| without_hooks_in(&c, e, is_turn_hook))
 }
 
 /// `cfg` with Corral's start hook running `command` in hooks.SessionStart, in a group of
@@ -2176,8 +2252,13 @@ fn without_start_hook(cfg: &Value) -> Value {
 
 /// `cfg` without the SessionStart hooks `drop` picks, as without_start_hook says.
 fn without_hooks(cfg: &Value, drop: impl Fn(&Value) -> bool) -> Value {
+    without_hooks_in(cfg, "SessionStart", drop)
+}
+
+/// `cfg` without the hooks of `event` that `drop` picks.
+fn without_hooks_in(cfg: &Value, event: &str, drop: impl Fn(&Value) -> bool) -> Value {
     let mut out = cfg.clone();
-    let Value::Arr(groups) = cfg.get("hooks").get("SessionStart") else { return out };
+    let Value::Arr(groups) = cfg.get("hooks").get(event) else { return out };
     if !groups.iter().any(|g| g.get("hooks").arr().iter().any(&drop)) {
         return out;
     }
@@ -2195,9 +2276,9 @@ fn without_hooks(cfg: &Value, drop: impl Fn(&Value) -> bool) -> Value {
     }).collect();
     let mut hooks = cfg.get("hooks").clone();
     if kept.is_empty() {
-        hooks.remove("SessionStart");
+        hooks.remove(event);
     } else {
-        hooks.set("SessionStart", Value::Arr(kept));
+        hooks.set(event, Value::Arr(kept));
     }
     if matches!(&hooks, Value::Obj(items) if items.is_empty()) {
         out.remove("hooks");
@@ -2279,13 +2360,15 @@ fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), Str
 /// alone, with the line to add; Codex runs a new hook only once you trust it in /hooks.
 fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     let command = hook_command();
+    // What to add by hand where Corral can't: both hooks.
+    let by_hand = |agent: &str| trf!("a SessionStart hook that runs {command}, and a {} hook that runs {}",
+                                     "un hook SessionStart que ejecute {command}, y un hook {} que ejecute {}", turn_event(agent), turn_hook_command(agent));
     let mut placed: Vec<Value> = Vec::new();
     let mut created: Vec<Value> = before.get("hooks_created").arr().to_vec();
     for (cfg_path, agent) in hook_places() {
         let at = short(&cfg_path);
         if agent == "Codex" && codex_hooks_in_toml() {
-            step(&trf!("Codex: its hooks are in config.toml, so I left them alone; to tell it when Corral is open, add a SessionStart hook there that runs {command}",
-                       "Codex: sus hooks están en config.toml, así que no los toqué; para avisarle cuando Corral está abierto, agrega ahí un hook SessionStart que ejecute {command}"), State::Warn);
+            step(&trf!("Codex: its hooks are in config.toml, so I left them alone; add there {}", "Codex: sus hooks están en config.toml, así que no los toqué; agrega ahí {}", by_hand(agent)), State::Warn);
             continue;
         }
         let exists = cfg_path.exists();
@@ -2294,19 +2377,18 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
             match text.as_deref().and_then(|t| json::parse(t).ok()) {
                 Some(v) if hooks_shape_ok(&v) => v,
                 _ => {
-                    step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); to tell it when Corral is open, add a SessionStart hook that runs {command}",
-                               "{agent}: no toqué {at} (no es JSON simple, o tiene hooks de otra forma); para avisarle cuando Corral está abierto, agrega un hook SessionStart que ejecute {command}"), State::Warn);
+                    step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); add {}", "{agent}: no toqué {at} (no es JSON simple, o tiene hooks de otra forma); agrega {}", by_hand(agent)), State::Warn);
                     continue;
                 }
             }
         } else {
             Value::obj()
         };
-        let new = with_start_hook(&cfg, &command, agent == "Gemini CLI");
+        // At its start, and at the end of each turn (crate::turn).
+        let new = with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent);
         if new != cfg {
             if exists && !backup(&cfg_path, saved) {
-                step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; to tell it when Corral is open, add a SessionStart hook that runs {command}",
-                           "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; para avisarle cuando Corral está abierto, agrega un hook SessionStart que ejecute {command}"), State::Warn);
+                step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; add {}", "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; agrega {}", by_hand(agent)), State::Warn);
                 continue;
             }
             if let Some(dir) = cfg_path.parent().filter(|_| !exists) {
@@ -2323,10 +2405,11 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         }
         placed.push(Value::from(cfg_path.to_string_lossy().as_ref()));
         let told = if agent == "Codex" {
-            trf!("Codex: told at its start when Corral is open (a hook in {at}; trust it once in Codex with /hooks)",
-                 "Codex: avisado al arrancar cuando Corral está abierto (un hook en {at}; confía en él una vez en Codex con /hooks)")
+            trf!("Codex: told at its start when Corral is open, and each turn reviewed at its end when needed (hooks in {at}; trust them once in Codex with /hooks)",
+                 "Codex: avisado al arrancar cuando Corral está abierto, y cada turno revisado al terminar cuando hace falta (hooks en {at}; confía en ellos una vez en Codex con /hooks)")
         } else {
-            trf!("{agent}: told at its start when Corral is open (a hook in {at})", "{agent}: avisado al arrancar cuando Corral está abierto (un hook en {at})")
+            trf!("{agent}: told at its start when Corral is open, and each turn reviewed at its end when needed (hooks in {at})",
+                 "{agent}: avisado al arrancar cuando Corral está abierto, y cada turno revisado al terminar cuando hace falta (hooks en {at})")
         };
         step(&told, State::Ok);
     }
@@ -2402,7 +2485,7 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
     for cfg_path in places {
         let Ok(text) = std::fs::read_to_string(&cfg_path) else { continue };
         let Ok(cfg) = json::parse(&text) else { continue };
-        let clean = without_start_hook(&cfg);
+        let clean = without_corral_hooks(&cfg);
         if clean == cfg {
             continue;
         }
@@ -2416,10 +2499,10 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
             write_settings(&cfg_path, Some(&text), &(clean.to_json_pretty(2) + "\n"))
         };
         match removed {
-            Ok(()) => step(&trf!("{at}: Corral's start hook", "{at}: el hook de inicio de Corral"), State::Ok),
-            // Left there, it runs nothing: its command is quiet when Corral is gone.
-            Err(e) => step(&trf!("{at}: Corral's start hook is still there ({e}); take out the SessionStart hook that runs corral context --agent-start",
-                                 "{at}: el hook de inicio de Corral sigue ahí ({e}); quita el hook SessionStart que ejecuta corral context --agent-start"), State::Warn),
+            Ok(()) => step(&trf!("{at}: Corral's hooks", "{at}: los hooks de Corral"), State::Ok),
+            // Left there, they run nothing: their commands are quiet when Corral is gone.
+            Err(e) => step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start and corral _turn-review",
+                                 "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start y corral _turn-review"), State::Warn),
         }
     }
 }
@@ -4218,6 +4301,38 @@ mod tests {
         let left = without_start_hook(&shared);
         assert_eq!(left.get("hooks").get("SessionStart").arr()[0].get("hooks").arr().len(), 1);
         assert_eq!(left.get("hooks").get("SessionStart").arr()[0].get("hooks").arr()[0].get("command").str(), Some("echo hi"));
+    }
+
+    /// The end-of-turn hook goes in each agent's own event with time for a review, once,
+    /// next to yours; an older one is replaced, and uninstalling takes both of Corral's out.
+    #[test]
+    fn the_turn_hook_goes_in_each_agent_s_event() {
+        let yours = json::parse(r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#).unwrap();
+        let claude = with_turn_hook(&yours, "Claude Code");
+        let stops = claude.get("hooks").get("Stop").arr();
+        assert_eq!(stops.len(), 2, "{}", claude.to_json());
+        assert_eq!(stops[0], yours.get("hooks").get("Stop").arr()[0]);
+        let ours = &stops[1].get("hooks").arr()[0];
+        assert!(ours.get("command").str().is_some_and(|c| c.ends_with(" _turn-review claude 2>/dev/null || true")) && ours.get("timeout").num() == Some(360.0));
+        assert!(is_turn_hook(ours));
+        assert_eq!(with_turn_hook(&claude, "Claude Code"), claude, "once");
+        let gemini = with_turn_hook(&Value::obj(), "Gemini CLI");
+        let g = &gemini.get("hooks").get("AfterAgent").arr()[0].get("hooks").arr()[0];
+        assert!(g.get("name").str() == Some("corral-turn-review") && g.get("timeout").num() == Some(360_000.0)
+                && g.get("command").str().is_some_and(|c| c.contains("_turn-review gemini")));
+        assert!(with_turn_hook(&Value::obj(), "Codex").get("hooks").get("Stop").arr()[0].get("hooks").arr()[0]
+                .get("command").str().is_some_and(|c| c.contains("_turn-review codex")));
+        // An older install's goes; yours and the start hook stay until uninstalling.
+        let old = json::parse(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/old place/corral' _turn-review claude"}]}]}}"#).unwrap();
+        let new = with_turn_hook(&old, "Claude Code");
+        assert_eq!(new.get("hooks").get("Stop").arr().len(), 1);
+        assert!(!new.to_json().contains("old place"));
+        let both = with_turn_hook(&with_start_hook(&yours, HOOK, false), "Claude Code");
+        assert_eq!(without_corral_hooks(&both), yours);
+        for not_ours in ["say _turn-review claude", "corral _turn-review someone", "corral review x"] {
+            assert!(!is_turn_hook(&json::obj(vec![("command", not_ours.into())])), "{not_ours}");
+        }
+        assert!(!hooks_shape_ok(&json::parse(r#"{"hooks":{"Stop":{"command":"x"}}}"#).unwrap()));
     }
 
     #[test]

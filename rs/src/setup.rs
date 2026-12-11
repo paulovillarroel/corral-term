@@ -402,6 +402,19 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         None => report.check(true, reviews, trf!("{}: sh runs it, so Corral can't check it is there before a review",
                                                  "{}: lo corre sh, así que Corral no puede comprobar que esté antes de una revisión", reviewer.shown())),
     }
+    // Whether an agent's turn is reviewed at its end, and in which agents (crate::turn).
+    let turns = tr("turn review", "revisión del turno");
+    if !crate::turn::on() {
+        report.check(true, turns, tr("off: an agent's turn reaches you without a review (corral config turn_review on)",
+                                     "desactivada: el turno de un agente te llega sin revisión (corral config turn_review on)").into());
+    } else {
+        match crate::install::turn_hooked() {
+            h if h.is_empty() => report.warn(turns, tr("on, but no agent has Corral's end-of-turn hook: corral install adds it",
+                                                       "activada, pero ningún agente tiene el hook de fin de turno de Corral: corral install lo agrega").into()),
+            h => report.check(true, turns, trf!("a turn that did more than look at the data, in {}; it sends that code and your request to the reviewer",
+                                                "un turno que hizo más que mirar los datos, en {}; envía ese código y tu pedido al revisor", h.join(", "))),
+        }
+    }
     // Whether a verification's run can be kept from writing outside its copy (crate::contain).
     let verify = "corral verify";
     match crate::contain::available() {
