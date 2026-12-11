@@ -97,7 +97,7 @@
     <div class="hero-text">
       <div class="eyebrow">Pair programming for data science · R, Python and SQL</div>
       <h1>An agentic Data Science IDE that opens in <em>milliseconds.</em></h1>
-      <p class="lead">You and your AI agent share one live session, where you work in R, Python and SQL: the agent does the work, you direct and decide, and by default it asks only before what is high risk. Blazing fast and ultralight: a whole workspace ready in about 400 milliseconds, about 155 MB in use, steady all day, even with massive data. Built for sensitive data.</p>
+      <p class="lead">You and your AI agent share one live session, where you work in R, Python and SQL: the agent does the work, you direct and decide, and by default it asks only before what is high risk. A second agent, with clean context, reviews its work before it answers you and before you approve a result to go out. Blazing fast and ultralight: a whole workspace ready in about 400 milliseconds, about 155 MB in use, steady all day, even with massive data. Built for sensitive data.</p>
       <div class="install">
         <code>curl -LsSf <span class="nw">https://corral-term.dev/install.sh</span> | sh</code>
         <button class="copy" type="button">Copy</button>
@@ -175,6 +175,7 @@
         <ul class="points">
           <li><b>In plain sight<span class="sr-only">: </span></b><span>you watch each request run in your console, one at a time</span></li>
           <li><b>Your call<span class="sr-only">: </span></b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
+          <li><b>Reviewed<span class="sr-only">: </span></b><span>a second agent reads each turn that did more than look at the data, and each script it asks you to approve (<a href="#review">below</a>)</span></li>
           <li><b>What it sees<span class="sr-only">: </span></b><span>full results, your review first, or only their structure</span></li>
           <li><b>Profiles<span class="sr-only">: </span></b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
           <li><b>It knows the rules<span class="sr-only">: </span></b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
@@ -187,6 +188,43 @@
       <figure class="browser harness-shot">
         <div class="browser-bar"><i></i><i></i><i></i><span>Corral: approve the agent's code</span></div>
         <img src="assets/shots/harness.webp" width="1760" height="966" loading="lazy" alt="Corral's approval popup over the IDE in the balanced profile: Claude Code's request, which saves the monthly totals over output/monthly.csv, asks because it changes a file that was there before the session (write.csv → output/monthly.csv); the exact code, which agent asks, what it will see back, and Enter to run it, a to run it and allow overwriting files for the rest of the session, n to refuse, or r to refuse saying why">
+      </figure>
+    </div>
+  </section>
+
+  <section class="showcase" id="review">
+    <div class="mirador-grid">
+      <div class="show-text">
+        <div class="section-label"><span>Evidence</span><span>not the agent's word</span></div>
+        <h2>Checked before it reaches you, and before it goes out.</h2>
+        <p>The agent that did the work is anchored on its own choices: it wrote the filter, so the filter looks right to it. Corral doesn't take its word for it. It reruns the script behind a result from scratch and keeps a receipt, and a second agent, which never saw your conversation and gets only what Corral recorded, reads the work with clean context and says, for each decision, whether it holds. Its verdict is evidence for your decision, never the decision.</p>
+        <ul class="points">
+          <li><b>Each turn<span class="sr-only">: </span></b><span>when your agent did more than look at the data (a filter, a join, a model, a file written), a second agent reviews the code it ran before it answers you; a concern goes back to the agent, which fixes it or says why the decision holds</span></li>
+          <li><b>From scratch<span class="sr-only">: </span></b><span><code>corral verify</code> reruns the script in a copy of the project and a fresh R or Python: whether it ran to its end, whether its checks held, and whether each file it wrote is the project's</span></li>
+          <li><b>Before you approve<span class="sr-only">: </span></b><span>when the agent asks you to approve a result, the second agent reviews its verified script, Corral runs the checks it proposes from scratch, and its verdicts come in the popup where you decide</span></li>
+          <li><b>It holds<span class="sr-only">: </span></b><span>your approval is tied to the project's files by SHA-256: when the script, the data or a result changes, <code>corral approve --status</code> says it no longer holds</span></li>
+          <li><b>Your choice of reviewer<span class="sr-only">: </span></b><span>Claude Code, or Google's Gemini through Antigravity, with the model you pick in the settings window, or a command of yours; it can be another provider than your agent's, and your account pays: with Claude Code, about USD 0.03 a turn and USD 0.08 a script</span></li>
+          <li><b>Measured<span class="sr-only">: </span></b><span>on Corral's benchmark it found the 13 planted errors before an approval, and 36 of 39 in agents' turns, with one false alarm in 21 clean turns: an error becomes less likely to go out, not impossible</span></li>
+        </ul>
+        <p class="more-links"><a href="docs/review.html">The second agent's review</a><a href="docs/review.html#choose">Choose the reviewer</a><a href="docs/harness.html#before-it-goes-out">Before it goes out</a></p>
+      </div>
+      <figure class="tui-shot review-shot" role="img" aria-label="A script's rerun from scratch and its review: corral verify says scripts/monthly.R is verified, having run from start to end in a fresh R with every check held and its files the same as the project's; then a second agent, Claude Code with Opus, reviews it before you approve it: the totals by month and region hold, with a check Corral ran from scratch that held, and reading the dates as day and month is doubtful, since every date fits both orders; it took 21 seconds and cost USD 0.08, and it is evidence for your decision">
+        <div class="tui-bar"><span>corral verify scripts/monthly.R</span><span>from scratch</span></div>
+        <pre>scripts/monthly.R: <span style="color:#99ffe4;">verified</span>. It ran from start to end in a
+fresh R 4.6.1; every check held; the files it wrote
+that the project has are the same there.</pre>
+        <div class="tui-bar"><span>before you approve it</span><span>a second agent</span></div>
+        <pre>scripts/monthly.R: reviewed by a second agent (opus):
+1 doubt.
+  <span style="color:#99ffe4;">✓ holds</span>: totals by month and region (line 14)
+      Each order is counted once: the join repeats
+      no rows.
+      Its check, run by Corral from scratch: held
+  <span style="color:#ffc799;">? doubtful</span>: dates read as day/month (line 6)
+      Every date fits both orders; the data can't
+      settle it.
+<span style="color:#8c8c8c;">It took 21 s and cost USD 0.08. It's evidence for
+your decision; you still decide.</span></pre>
       </figure>
     </div>
   </section>
@@ -515,6 +553,7 @@
         <li><b>Seen, and your call<span class="sr-only">: </span></b><span>every request is typed in your console; by default, only those Corral reads as high risk wait for your approval and say why</span></li>
         <li><b>Light<span class="sr-only">: </span></b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
         <li><b>Where it fits<span class="sr-only">: </span></b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
+        <li><b>Evidence<span class="sr-only">: </span></b><span>a rerun from scratch and a second agent's review, not the agent's word for it</span></li>
       </ul>
       <p class="more-links"><a href="docs/philosophy.html">Why Corral</a></p>
     </div>
