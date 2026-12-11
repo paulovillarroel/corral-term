@@ -2508,10 +2508,10 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
 }
 
 /// With several agents installed and none chosen: the agent pane opens the first one
-/// installed, and the palette changes it. With CORRAL_ASK=1, in a terminal, it asks once
+/// installed, and Settings changes it. With CORRAL_ASK=1, in a terminal, it asks once
 /// instead (the answer comes from /dev/tty, since the install line reads its script from
 /// a pipe), and Enter keeps the first one installed. The install record remembers
-/// that it asked, so an update doesn't ask again; the palette changes it later.
+/// that it asked, so an update doesn't ask again; Settings changes it later.
 fn ask_agent(before: &Value, done: &mut Value) {
     use std::io::{BufRead, Write};
     if before.get("agent_asked") == &Value::Bool(true) {
@@ -2525,7 +2525,7 @@ fn ask_agent(before: &Value, done: &mut Value) {
     if found.len() < 2 {
         return;
     }
-    // Without CORRAL_ASK, the first one installed; the palette changes it.
+    // Without CORRAL_ASK, the first one installed; Settings changes it.
     if !asks() || !std::io::stdout().is_terminal() {
         step(&trf!("the agent pane opens the first agent installed, {} now (Settings changes it: agents)",
                    "el panel del agente abre el primer agente instalado, {} ahora (Ajustes lo cambia: agentes)", found[0].1), State::Ok);
@@ -2553,6 +2553,83 @@ fn ask_agent(before: &Value, done: &mut Value) {
         }
         None => step(&trf!("the agent pane opens the first agent installed, {} now (Settings changes it: agents)",
                            "el panel del agente abre el primer agente instalado, {} ahora (Ajustes lo cambia: agentes)", found[0].1), State::Ok),
+    }
+}
+
+/// Who reviews your agents' work, asked once, on a first installation in a terminal,
+/// with the questions before anything installs: the reviewers installed, each with its
+/// models, in the words of the settings window's review tab. Enter keeps auto (Claude
+/// Code if it is installed, else agy), and so does any answer that isn't a number listed.
+/// Not when you already chose one, nor on an update, nor without a terminal: Settings
+/// (review) or `corral config review_agent` choose it then. True when it asked, for the
+/// install record.
+fn ask_reviewer(before: &Value) -> bool {
+    use std::io::{BufRead, Write};
+    if before.get("reviewer_asked") == &Value::Bool(true) {
+        return true;
+    }
+    let options = reviewer_options(|p| which(p).is_some());
+    if !reviewer_question_due(before, &env::config(), &options) || !can_ask() {
+        return false;
+    }
+    let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else { return false };
+    let s = style();
+    println!("\n  {}{}{}", s.bold, tr("Who reviews your agents' work? A second agent, apart from the one that works:",
+                                         "¿Quién revisa el trabajo de tus agentes? Un segundo agente, aparte del que trabaja:"), s.off);
+    println!("  {}", tr("it can be another provider than your agent's, and it gets the code and Corral's record, never the conversation.",
+                        "puede ser otro proveedor que el de tu agente, y recibe el código y el registro de Corral, nunca la conversación."));
+    for (i, (_, _, text)) in options.iter().enumerate() {
+        println!("    {}. {text}", i + 1);
+    }
+    print!("  {}", trf!("Number, or Enter for {}: ", "Número, o Enter para {}: ", options[0].2));
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::BufReader::new(tty).read_line(&mut answer);
+    let mut cfg = env::config();
+    if set_reviewer(&answer, &options, &mut cfg) {
+        theme::write_config(&cfg);
+    }
+    true
+}
+
+/// Whether the question is for this installation: the first one, with no reviewer chosen
+/// (auto chosen counts) and at least one installed.
+fn reviewer_question_due(before: &Value, cfg: &Value, options: &[(&str, &str, &str)]) -> bool {
+    before.get("version").is_null() && !cfg.get("review_agent").str().is_some_and(|v| !v.trim().is_empty()) && !options.is_empty()
+}
+
+/// The answer into the settings, as `corral config review_agent REVIEWER MODEL` saves it
+/// (`default`: no review_model). False when it keeps auto, and the settings don't change.
+fn set_reviewer(answer: &str, options: &[(&'static str, &'static str, &'static str)], cfg: &mut Value) -> bool {
+    let Some(&(reviewer, model, _)) = chosen_reviewer(answer, options) else { return false };
+    cfg.set("review_agent", reviewer.into());
+    if model == "default" {
+        cfg.remove("review_model");
+    } else {
+        cfg.set("review_model", model.into());
+    }
+    true
+}
+
+/// The review tab's options whose reviewer is installed.
+fn reviewer_options(installed: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    crate::settings::reviewers().into_iter().filter(|(tool, _, _)| installed(tool)).collect()
+}
+
+/// The option a number names; None for Enter, or anything else.
+fn chosen_reviewer<'a>(answer: &str, options: &'a [(&'static str, &'static str, &'static str)]) -> Option<&'a (&'static str, &'static str, &'static str)> {
+    answer.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| options.get(i))
+}
+
+/// Who reviews, in the installation's steps: the reviewer and where a review sends the
+/// code, or what is missing, and that Settings changes it.
+fn reviewer_step() {
+    let reviewer = crate::review::Reviewer::chosen();
+    match reviewer.found() {
+        Some(false) => step(&trf!("{} (Settings changes it: review)", "{} (Ajustes lo cambia: revisión)", reviewer.missing()), State::Warn),
+        _ => step(&trf!("reviewer: {}; a review sends the code to {} (Settings changes it: review)",
+                        "revisor: {}; una revisión envía el código a {} (Ajustes lo cambia: revisión)",
+                        reviewer.shown(), reviewer.sends_to()), State::Ok),
     }
 }
 
@@ -3101,6 +3178,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     }
     // The questions, together, before anything is installed: after them it runs on its own.
     let want_r = r_question();
+    let reviewer_asked = ask_reviewer(&env::read_json(&manifest()));
     update_yours();
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
@@ -3177,6 +3255,10 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     agent_hooks(&before, &mut done, &mut saved);
     opencode_hook(&dest, &before, &mut done);
     ask_agent(&before, &mut done);
+    if reviewer_asked {
+        done.set("reviewer_asked", true.into());
+    }
+    reviewer_step();
     let path_in_rc = path_step(&mut saved);
     theme::apply();
     step(tr("herdr's theme colors in the editor, the console and Mirador", "colores del tema de herdr en el editor, la consola y Mirador"), State::Ok);
@@ -5309,5 +5391,45 @@ mod tests {
         let body = usage_body("wsl", "month", Some(3));
         assert_eq!(body, format!(r#"{{"kind":"active","version":"{VERSION}","system":"wsl","age":"month","days":3}}"#));
         assert_eq!(usage_body("macos", "week", None), format!(r#"{{"kind":"active","version":"{VERSION}","system":"macos","age":"week"}}"#));
+    }
+
+    /// The installer asks who reviews with the review tab's options, only the installed
+    /// reviewers', Claude Code's first: Enter, or anything that isn't a number listed, keeps auto.
+    #[test]
+    fn the_reviewer_question_offers_what_is_installed() {
+        let both = reviewer_options(|_| true);
+        assert_eq!(both.len(), 8, "{both:?}");
+        assert_eq!((both[0].0, both[0].1), ("claude", "default"));
+        assert!(both.iter().any(|o| o.0 == "agy" && o.1 == "gemini-4-neon-low"), "{both:?}");
+        let agy = reviewer_options(|p| p == "agy");
+        assert!(agy.len() == 4 && agy.iter().all(|o| o.0 == "agy") && agy[0].1 == "default", "{agy:?}");
+        assert!(reviewer_options(|_| false).is_empty());
+        assert_eq!(chosen_reviewer("2\n", &both).map(|o| (o.0, o.1)), Some(("claude", "opus")));
+        assert_eq!(chosen_reviewer(" 5 ", &both).map(|o| (o.0, o.1)), Some(("agy", "default")));
+        for keeps_auto in ["\n", "", "0", "9", "claude", "-1"] {
+            assert!(chosen_reviewer(keeps_auto, &both).is_none(), "{keeps_auto:?}");
+        }
+    }
+
+    /// Asked on a first installation only, when nothing chose a reviewer and one is
+    /// installed; the answer saves both settings as corral config does, Enter neither.
+    #[test]
+    fn the_reviewer_question_is_for_a_first_install_and_saves_the_answer() {
+        let both = reviewer_options(|_| true);
+        let empty = json::parse("{}").unwrap();
+        assert!(reviewer_question_due(&empty, &empty, &both));
+        assert!(!reviewer_question_due(&json::parse(r#"{"version":"0.4.1"}"#).unwrap(), &empty, &both), "an update");
+        assert!(!reviewer_question_due(&empty, &json::parse(r#"{"review_agent":"auto"}"#).unwrap(), &both), "chosen");
+        assert!(reviewer_question_due(&empty, &json::parse(r#"{"review_agent":" "}"#).unwrap(), &both));
+        assert!(!reviewer_question_due(&empty, &empty, &[]), "none installed");
+
+        let mut cfg = json::parse(r#"{"agents":"balanced","review_model":"opus"}"#).unwrap();
+        assert!(!set_reviewer("\n", &both, &mut cfg));
+        assert_eq!(cfg.to_json(), r#"{"agents":"balanced","review_model":"opus"}"#);
+        assert!(set_reviewer("7", &both, &mut cfg));
+        assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("agy"), Some("gemini-4-neon-medium")));
+        assert!(set_reviewer("1", &both, &mut cfg));
+        assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("claude"), None));
+        assert_eq!(cfg.get("agents").str(), Some("balanced"));
     }
 }
