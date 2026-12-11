@@ -5402,4 +5402,26 @@ JSON
     assert_eq!(reviews(), 1);
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     assert!(audit.lines().any(|l| l.contains("older <- subset") && l.contains(r#""sensitive":true"#)), "{audit}");
+
+    // Code still running when corral eval stopped waiting isn't reviewed while it runs, and
+    // once it ended, the session's rules are read again: it may have gone into the project.
+    let eval_py = |timeout: &str, code: &str| live.command("corral").env("HERDR_PANE_ID", &live.agent)
+        .args(["eval", "--lang", "python", "--timeout", timeout, code]).stdin(Stdio::null()).output().unwrap().status.code();
+    assert_eq!(eval_py("180", "print('ready')"), Some(0));
+    next_turn();
+    assert_eq!(eval_py("1", "import time\ntime.sleep(4)\nw = 4 * 4"), Some(2));
+    assert_eq!(hook(input(false)), "");
+    assert_eq!(reviews(), 1);
+    std::thread::sleep(Duration::from_secs(4));
+    next_turn();
+    assert_eq!(eval_py("1", "import os, time\ntime.sleep(2)\nos.chdir('clinic')\nz = 3 * 3"), Some(2));
+    std::thread::sleep(Duration::from_secs(3));
+    // The hook reads the rules itself: the mark a view of the session may have left goes.
+    for d in std::fs::read_dir(live.dir.join("state/corral/sessions")).unwrap().flatten() {
+        if std::fs::read_to_string(d.path().join("meta.json")).ok().and_then(|m| field(&m, "lang")).as_deref() == Some("python") {
+            let _ = std::fs::remove_file(d.path().join("sensitive"));
+        }
+    }
+    assert_eq!(hook(input(false)), "");
+    assert_eq!(reviews(), 1);
 }

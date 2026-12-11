@@ -941,6 +941,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let mut e = audit_entry(&o, &code, access, output_mode, "ran");
         e.set("status", "timeout".into());
+        // Its result lands in the session's eval folder once it ends (crate::turn looks).
+        e.set("request", rid.as_str().into());
         audit::record(e);
         let secs = o.timeout;
         if output_mode == "full" {
