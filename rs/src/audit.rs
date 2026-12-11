@@ -1145,16 +1145,56 @@ fn others_line(entries: &[&Value]) -> String {
     trf!("Besides: {}\n", "Además: {}\n", parts.join(", "))
 }
 
+/// What agents did outside Corral (crate::outside), as their own records of their tool
+/// calls show it: commands that ran R, Python or DuckDB in their shell, and data files they
+/// opened themselves.
+fn outside_lines(entries: &[&Value]) -> String {
+    let ran: Vec<&str> = entries.iter().filter(|e| !e.get("runs").arr().is_empty()).filter_map(|e| e.get("code").str()).collect();
+    let mut files: Vec<&str> = Vec::new();
+    for f in entries.iter().flat_map(|e| e.get("reads").arr().iter().filter_map(Value::str)) {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    if ran.is_empty() && files.is_empty() {
+        return String::new();
+    }
+    let some = |items: &[&str]| {
+        let shown: Vec<String> = items.iter().take(2).map(|c| {
+            let c = one_line(c);
+            if c.chars().count() > 40 { c.chars().take(39).collect::<String>() + "…" } else { c }
+        }).collect();
+        shown.join("; ") + if items.len() > 2 { "; …" } else { "" }
+    };
+    let mut out = String::new();
+    if !ran.is_empty() {
+        out += &trf!("Outside Corral: {} commands of the agents' ran R, Python or DuckDB in their own shell ({})\n",
+                     "Fuera de Corral: {} comandos de los agentes corrieron R, Python o DuckDB en su propia shell ({})\n", ran.len(), some(&ran));
+    }
+    if !files.is_empty() {
+        out += &trf!("Outside Corral: {} data files the agents opened themselves ({})\n",
+                     "Fuera de Corral: {} archivos de datos que los agentes abrieron por su cuenta ({})\n", files.len(), some(&files));
+    }
+    if entries.iter().any(|e| e.get("sensitive") == &Value::Bool(true)) {
+        out += tr("! In a sensitive project: what they showed reached the model without Corral's rules\n",
+                  "! En un proyecto sensible: lo que mostraron llegó al modelo sin las reglas de Corral\n");
+    }
+    out += tr("Each one is in corral audit, as outside.\n", "Cada uno está en corral audit, como outside.\n");
+    out
+}
+
 /// The digest of `entries`, oldest first, under `title`.
 fn digest(title: &str, entries: &[&Value]) -> String {
     let mut out = format!("{title}\n");
     // `corral audit --last N` counts every entry in the log, so its hint below counts them all.
     let logged = entries.len();
-    let (others, requests): (Vec<&Value>, Vec<&Value>) = entries.iter().copied().partition(|e| other_kind(e).is_some());
+    let (outside, entries): (Vec<&Value>, Vec<&Value>) = entries.iter().copied().partition(|e| e.get("decision").str() == Some("outside"));
+    let (others, requests): (Vec<&Value>, Vec<&Value>) = entries.into_iter().partition(|e| other_kind(e).is_some());
     let entries: &[&Value] = &requests;
     if entries.is_empty() {
         out += tr("\nNo agent requests.\n", "\nNo hay peticiones de agentes.\n");
         out += &others_line(&others);
+        out += &outside_lines(&outside);
         return out;
     }
     let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..16)).unwrap_or("").to_string();
@@ -1188,6 +1228,7 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     }
     out += "\n";
     out += &others_line(&others);
+    out += &outside_lines(&outside);
     let changed = entries.iter().filter(|e| executed(e) && !change_lines(e).is_empty()).count();
     if changed > 0 {
         out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
@@ -1464,6 +1505,29 @@ mod tests {
         // Without requests, they still show.
         let d = digest("t", &[&verify]);
         assert!(d.contains(&p("No agent requests.", "No hay peticiones de agentes.")) && d.contains("corral verify"), "{d}");
+    }
+
+    /// What agents did outside Corral is counted apart from their requests: the commands that
+    /// ran R or Python, the data files opened (each once), and in a sensitive project a mark.
+    #[test]
+    fn the_summary_says_what_agents_did_outside_corral() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = |s: &str| json::parse(s).unwrap();
+        let ran = e(r#"{"decision":"ran","access":"balanced","lang":"r","code":"x","status":"ok","time":"2026-12-09 21:50:00"}"#);
+        let script = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"t1","code":"Rscript analysis.R","runs":["Rscript"],"time":"2026-12-09 21:51:00"}"#);
+        let peek = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"t2","code":"head -5 data/p.csv","reads":["data/p.csv"],"time":"2026-12-09 21:52:00"}"#);
+        let read = e(r#"{"decision":"outside","lang":"read","agent_pane":"w1:p2","call":"t3","code":"data/p.csv","reads":["data/p.csv"],"time":"2026-12-09 21:53:00"}"#);
+        let d = digest("t", &[&ran, &script, &peek, &read]);
+        assert!(d.contains(&p("1 requests, at 21:50: 1 ran without asking", "1 peticiones, a las 21:50: 1 sin preguntar")), "{d}");
+        assert!(d.contains(&p("Outside Corral: 1 commands of the agents' ran R, Python or DuckDB in their own shell (Rscript analysis.R)",
+                              "Fuera de Corral: 1 comandos de los agentes corrieron R, Python o DuckDB en su propia shell (Rscript analysis.R)")), "{d}");
+        assert!(d.contains(&p("Outside Corral: 1 data files the agents opened themselves (data/p.csv)",
+                              "Fuera de Corral: 1 archivos de datos que los agentes abrieron por su cuenta (data/p.csv)")), "{d}");
+        assert!(!d.contains("! ") && !d.contains(&p("didn't run", "no corrieron")), "{d}");
+        let sensitive = e(r#"{"decision":"outside","lang":"read","agent_pane":"w1:p2","call":"t4","code":"data/q.csv","reads":["data/q.csv"],"sensitive":true,"time":"2026-12-09 21:54:00"}"#);
+        let d = digest("t", &[&sensitive]);
+        assert!(d.contains(&p("No agent requests.", "No hay peticiones de agentes.")) && d.contains("(data/q.csv)")
+                && d.contains(&p("! In a sensitive project", "! En un proyecto sensible")), "{d}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each

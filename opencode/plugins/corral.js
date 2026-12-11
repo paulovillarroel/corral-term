@@ -16,6 +16,10 @@
 // session going idle isn't the end of a turn. When the
 // review has concerns, it sends them to the session as a new message, which the agent
 // answers; its line for the user shows as a toast. A turn reviewed once isn't again.
+//
+// opencode keeps no transcript a hook can read, as the others do: the plugin passes the
+// turn's shell commands and file reads (its subagents' too) as tool_calls, for Corral to
+// record what the agent ran or opened outside it.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +31,12 @@ const told = new Map();
 // The user's last words in each session, and the sessions sent back after a review.
 const asked = new Map();
 const sentBack = new Set();
-// Subagents' sessions: one going idle isn't the end of the user's turn.
+// Subagents' sessions: one going idle isn't the end of the user's turn. Their calls are
+// their parent's.
 const children = new Set();
+const parents = new Map();
+// Each session's shell commands and file reads since its last turn ended, up to 500.
+const calls = new Map();
 
 // The paragraph for the agent, or "" when there is none.
 function hint() {
@@ -67,15 +75,21 @@ export const CorralStartHook = async ({ client, directory }) => ({
     // After a compaction, the next request asks again: the consoles or agent_hint may have changed.
     if (event?.type === "session.compacted") told.delete(id);
     const info = event?.properties?.info;
-    if ((event?.type === "session.created" || event?.type === "session.updated") && info?.parentID) children.add(info.id);
+    if ((event?.type === "session.created" || event?.type === "session.updated") && info?.parentID) {
+      children.add(info.id);
+      parents.set(info.id, info.parentID);
+    }
     if (event?.type !== "session.idle" || !id || children.has(id)) return;
     const again = sentBack.delete(id);
+    const turn = calls.get(id) ?? [];
+    calls.delete(id);
     const out = await turnReview({
       hook_event_name: "session.idle",
       session_id: id,
       cwd: directory,
       prompt: asked.get(id) ?? "",
       stop_hook_active: again,
+      tool_calls: turn,
     });
     if (!out) return;
     if (out.decision === "block" && typeof out.reason === "string") {
@@ -90,6 +104,19 @@ export const CorralStartHook = async ({ client, directory }) => ({
       const variant = out.decision === "block" ? "warning" : "info";
       await client.tui.showToast({ body: { message: out.systemMessage, variant } }).catch(() => {});
     }
+  },
+  // The turn's shell commands and file reads, as they start: only the fields Corral reads.
+  "tool.execute.before": async (input, output) => {
+    const tool = input?.tool;
+    if (!["bash", "read", "grep"].includes(tool)) return;
+    const id = parents.get(input?.sessionID) ?? input?.sessionID ?? "";
+    const args = {};
+    for (const k of ["command", "filePath", "path", "include"]) {
+      if (typeof output?.args?.[k] === "string") args[k] = output.args[k];
+    }
+    const list = calls.get(id) ?? [];
+    if (list.length < 500) list.push({ id: String(input?.callID ?? ""), tool, args });
+    calls.set(id, list);
   },
   // The user's words, for the review's brief: not Corral's own message after a review.
   "chat.message": async (input, output) => {
