@@ -72,6 +72,7 @@ Corral's docs come with it. `corral --version` prints Corral's folder (`corral X
 | `agents.html` | Working with agents, and what this skill does |
 | `harness.html` | The two ways an agent can run code, the life of a request and who decides what |
 | `workflow.html` | The agentic workflow: who does what, where the user's attention goes, reviewing what ran |
+| `review.html` | The second agent's review: of each turn and before an approval, what it reads, its verdicts, who reviews |
 | `profiles.html` | The security profiles and what each one asks about |
 | `security.html` | What Corral enforces around agents |
 | `threats.html` | The threat model |
