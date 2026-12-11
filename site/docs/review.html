@@ -271,7 +271,7 @@ brief=$(cat)
 your-model --system "$CORRAL_REVIEW_SYSTEM" --schema "$CORRAL_REVIEW_SCHEMA" "$brief"</code></pre>
     <pre><code><span class="p">$ </span>chmod +x ~/bin/review
 <span class="p">$ </span>corral config review_agent '~/bin/review'</code></pre>
-    <p>It has five minutes to answer. An exit with an error, or an answer that isn't that JSON, makes a review that couldn't review, which says the last line your command wrote to its error output; a verdict other than the four counts as <code>cannot_tell</code>. What it is given is the same brief Claude Code or agy gets; where it goes is up to your command, and <code>corral doctor</code> can't check it before a review, since <code>sh</code> runs it.</p>
+    <p>It has five minutes to answer. Its answer counts when its standard output is that JSON, whatever its exit status; a verdict other than the four counts as <code>cannot_tell</code>. When the output isn't that JSON, the review couldn't review: it says the last line your command wrote to its error output when the command exited with an error, and only that the answer isn't JSON when it exited without one. What it is given is the same brief Claude Code or agy gets; where it goes is up to your command, and <code>corral doctor</code> can't check it before a review, since <code>sh</code> runs it.</p>
 
     <h2 id="not-reviewed">When there is no review</h2>
     <ul>
