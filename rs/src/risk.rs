@@ -152,7 +152,7 @@ fn allowable_by_item(kind: &str, what: &str) -> bool {
 }
 
 /// SQL statements the popup's `a` never allows (allowable_by_item).
-const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR REPLACE TABLE", "INSERT OR REPLACE", "INSTALL", "FORCE",
+const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR REPLACE TABLE", "INSERT OR REPLACE", "MERGE … DELETE", "INSTALL", "FORCE",
                                         "LOAD", "dbRemoveTable", "dbWriteTable(overwrite = TRUE)", ".to_sql(replace)",
                                         ".write_database(replace)"];
 
@@ -2153,6 +2153,8 @@ fn copy_way(first: &str, words: &[String]) -> String {
         "CREATE" if words.windows(3).any(|w| w == ["CREATE", "OR", "REPLACE"]) && has("TABLE") => "CREATE OR REPLACE TABLE".into(),
         "INSERT" if words.windows(3).any(|w| w == ["INSERT", "OR", "REPLACE"]) => "INSERT OR REPLACE".into(),
         "INSERT" if updates_on_conflict => "INSERT … ON CONFLICT DO UPDATE".into(),
+        // WHEN MATCHED THEN DELETE: it deletes rows, so it asks every time (SQL_ASKS_EVERY_TIME).
+        "MERGE" if has("DELETE") => "MERGE … DELETE".into(),
         _ => first.to_string(),
     }
 }
@@ -3116,8 +3118,10 @@ mod tests {
         let sql = |code: &str| reasons(code, "sql").iter().filter(|r| r.asks).map(grants).collect::<Option<Vec<_>>>().map(|g| g.concat());
         assert_eq!(sql("UPDATE visits SET region = 'X' WHERE id = 3"), Some(vec!["database: UPDATE".to_string()]));
         assert_eq!(sql("ATTACH 'other.duckdb' AS o"), Some(vec!["database: ATTACH".to_string()]));
+        assert_eq!(sql("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = s.x"), Some(vec!["database: MERGE".to_string()]));
         for code in ["DELETE FROM visits WHERE id = 3", "DROP TABLE visits", "CREATE OR REPLACE TABLE v AS SELECT 1", "INSTALL spatial",
-                     "UPDATE visits SET x = 1; DELETE FROM visits", "INSERT OR REPLACE INTO t VALUES (1)"] {
+                     "UPDATE visits SET x = 1; DELETE FROM visits", "INSERT OR REPLACE INTO t VALUES (1)",
+                     "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED AND s.gone THEN DELETE WHEN MATCHED THEN UPDATE SET x = s.x"] {
             assert_eq!(sql(code), None, "{code}");
         }
         // Removing or replacing a table from R or Python, too.
