@@ -737,6 +737,34 @@ fn fact_lines(e: &Value) -> Vec<String> {
     out
 }
 
+/// What Corral recorded of an entry's request, for a reviewer (crate::turn): shape changes,
+/// files, checks, warnings and unseeded random numbers. A check's message and a warning's
+/// text only when neither the user's rules now (`restricted`) nor the request's own output
+/// kept values from agents.
+pub(crate) fn recorded_for_review(e: &Value, restricted: bool) -> Vec<String> {
+    let hide = restricted || values_kept(e);
+    let mut out = change_lines(e);
+    out.extend(file_lines(e));
+    out.extend(e.get("checks").arr().iter().filter_map(|c| {
+        let label = one_line(c.get("check").str()?);
+        Some(match (c.get("ok"), c.get("why").str().filter(|_| !hide)) {
+            (Value::Bool(true), _) => trf!("check held: {label}", "comprobación cumplida: {label}"),
+            (_, Some(why)) if one_line(why) != label => trf!("check failed: {label} ({})", "comprobación fallida: {label} ({})", one_line(why)),
+            _ => trf!("check failed: {label}", "comprobación fallida: {label}"),
+        })
+    }));
+    let warnings = e.get("warnings").arr();
+    if hide && !warnings.is_empty() {
+        out.push(trf!("{} warning(s), whose text the user's rules keep from agents", "{} advertencia(s), cuyo texto las reglas del usuario guardan de los agentes", warnings.len()));
+    } else {
+        out.extend(warnings.iter().filter_map(|w| w.str()).take(20).map(|w| trf!("warning: {}", "advertencia: {}", one_line(w))));
+    }
+    if e.get("random").str() == Some("unseeded") {
+        out.push(tr("random numbers with no seed set in the session", "números aleatorios sin semilla fijada en la sesión").into());
+    }
+    out
+}
+
 /// Everything measured about an entry's request, for the reports and the script: shape
 /// changes, files, the checks that held, and the session's facts.
 fn measured_lines(e: &Value) -> Vec<String> {

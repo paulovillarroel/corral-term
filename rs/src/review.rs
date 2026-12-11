@@ -694,7 +694,7 @@ fn lines_of(code: &str, name: &str) -> Vec<usize> {
 }
 
 /// A script's text with its line numbers, cut when long.
-fn numbered(code: &str) -> String {
+pub(crate) fn numbered(code: &str) -> String {
     let mut out = String::new();
     let total = code.lines().count();
     for (i, line) in code.lines().enumerate() {
@@ -863,7 +863,7 @@ fn agy_input(brief: &str) -> String {
 /// in CORRAL_REVIEW_SYSTEM, the JSON its answer takes in CORRAL_REVIEW_SCHEMA and the model
 /// you chose in CORRAL_REVIEW_MODEL.
 /// A conversation agy didn't delete goes in `kept`, whether it answered or not.
-fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, kept: &mut Vec<String>) -> Result<Answer, String> {
+pub(crate) fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, kept: &mut Vec<String>) -> Result<Answer, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     env::make_private(dir);
