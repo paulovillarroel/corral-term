@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **`a` on the approval popup stops asking about the same for the rest of the session.** In the balanced profile, an agent that runs the project's own helpers asked about them again at every request: the same script Corral can't read, run from a helper with `sys.source()`, or the same environment variables and `.env` file read by the helper that connects to a database. `a` was offered only for overwriting files, so each one took its own yes: on a real audit log, 52 approvals over 6 console sessions, 34 of them in one session for 8 distinct things. Now `a` is offered whenever all a request asks about can be allowed, and it allows the same thing again, as the popup names it: the same call in the same script, credentials, command, address or SQL statement; anything new still asks, and the popup names only what is new. On that log, 52 approvals would have been 11. What can't be undone asks every time: deleting files, installing or removing packages, ending the session or clearing its objects, and SQL that deletes or replaces data or installs or loads an extension, whose names don't say what they act on. Overwriting files is still allowed as a whole. The key now says what it does ("run it, and don't ask again this session"), and `corral profile`, `corral context`, the palette and the audit log name each thing allowed ([Allow it for the rest of the session](https://corral-term.dev/docs/profiles.html#allow-session)).
+
 ## 0.4.3
 
 When a newer Corral is out, opening the workspace now offers it, once a week at most, and Enter installs it right there; `corral config update_check quiet` only tells you. The review of an agent's turn never sends a sensitive session's code, covers blocks that were still running, and reviews turns that only seemed to look at the data, such as dropping columns or taking the top rows.
