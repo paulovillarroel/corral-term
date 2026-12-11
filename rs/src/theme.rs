@@ -552,7 +552,7 @@ fn config_usage() -> &'static str {
 /// whether agents hear that the session is there (off, they may work around it unseen).
 fn harness_rank(key: &str, value: Option<&str>) -> Option<i64> {
     match key {
-        "approval_notice" | "agent_hint" | "approval_review" => Some(match value { Some("off") => 1, _ => 0 }),
+        "approval_notice" | "agent_hint" | "approval_review" | "turn_review" => Some(match value { Some("off") => 1, _ => 0 }),
         // On by name is consent to the weekly count even where the installer never
         // said it: more than the default.
         "telemetry" => Some(match value { Some("off") => 0, None => 1, _ => 2 }),
@@ -599,7 +599,7 @@ fn loosens_with(cfg: &Value, key: &str, value: &str, from_before_balanced: bool)
         raw.str().map(String::from).or_else(|| raw.num().map(|n| format!("{n}"))).or_else(|| (!raw.is_null()).then(|| raw.to_json()))
     };
     let (before, after) = (harness_rank(key, current.as_deref())?, harness_rank(key, Some(value))?);
-    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "agent_hint" | "approval_review" => "on".into(), "telemetry" => "default".into(), _ => "90".into() });
+    let shown = current.unwrap_or_else(|| match key { "agents" => "balanced".into(), "agent_output" => "full".into(), "approval_notice" | "agent_hint" | "approval_review" | "turn_review" => "on".into(), "telemetry" => "default".into(), _ => "90".into() });
     (after > before).then(|| (shown, value.to_string()))
 }
 
@@ -688,6 +688,8 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
             "The reviewer review_agent names runs with this model; it must be one that reviewer knows (agy models lists agy's; Claude Code takes its --model names). Choosing another reviewer puts its own model back.",
             "El revisor que nombra review_agent corre con este modelo; debe ser uno que ese revisor conozca (agy models lista los de agy; Claude Code acepta los nombres de su --model). Elegir otro revisor vuelve a su modelo propio.").into())),
         ("approval_review", "off") => m(tr("Approvals: no review first", "Aprobaciones: sin revisión antes"), tr("An agent's request to approve a script reaches you with what its verification found, without a second agent's review; corral review and the palette still review one when you ask.", "La petición de un agente para aprobar un script te llega con lo que encontró su verificación, sin la revisión de un segundo agente; corral review y la paleta siguen revisando uno cuando lo pides.")),
+        ("turn_review", "on") => m(tr("Agents' turns: reviewed at their end", "Turnos de los agentes: revisados al terminar"), tr("When the code an agent ran for your request does more than look at the data (it filters, joins, recodes, computes a result, fits a model, writes a file…), a second agent with clean context reviews it from Corral's record before the agent answers you, and what it finds goes back to the agent. It sends that code, what Corral recorded of it and your request to the reviewer's model (review_agent), and spends your account's tokens (with Claude Code, about USD 0.03 a turn reviewed). Turns that only look at data (head, names, a summary, reading a file) aren't reviewed. Never for a sensitive project.", "Cuando el código que un agente corrió para tu pedido hace más que mirar los datos (filtra, cruza, recodifica, calcula un resultado, ajusta un modelo, escribe un archivo…), un segundo agente con contexto limpio lo revisa desde el registro de Corral antes de que el agente te responda, y lo que encuentra vuelve al agente. Envía ese código, lo que Corral registró de él y tu pedido al modelo del revisor (review_agent), y gasta tokens de tu cuenta (con Claude Code, cerca de USD 0,03 por turno revisado). Los turnos que solo miran datos (head, names, un resumen, leer un archivo) no se revisan. Nunca en un proyecto sensible.")),
+        ("turn_review", "off") => m(tr("Agents' turns: not reviewed", "Turnos de los agentes: sin revisión"), tr("What an agent does for your request reaches you without a second agent's review; scripts are still reviewed when you ask, and before an agent's request to approve one.", "Lo que un agente hace para tu pedido te llega sin la revisión de un segundo agente; los scripts se siguen revisando cuando lo pides, y antes de que un agente pida aprobar uno.")),
         ("telemetry", "on") => m(tr("Anonymous count: on", "Conteo anónimo: activado"), tr("The installer counts each install, update or stop with one anonymous ping (version, system and country), and once a week opening the workspace counts that Corral is in use (version, system, country, how long it has been installed and on how many days it was opened).", "El instalador cuenta cada instalación, actualización o detención con un ping anónimo (versión, sistema y país), y una vez por semana, al abrir el espacio de trabajo, Corral cuenta que se está usando (versión, sistema, país, hace cuánto está instalado y cuántos días se abrió).")),
         ("telemetry", "off") => m(tr("Anonymous count: off", "Conteo anónimo: desactivado"), tr("Corral sends nothing when it installs, updates or stops, nor when you open the workspace, in any shell.", "Corral no envía nada al instalar, actualizar o detenerse, ni al abrir el espacio de trabajo, en ninguna shell.")),
         _ => None,
@@ -946,7 +948,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
                                          ("images", &["auto", "kitty", "symbols"]), ("mirador_window", &["right", "free"]),
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "off"]),
-                                         ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("approval_review", &["on", "off"]), ("agent_hint", &["on", "off"]),
+                                         ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("approval_review", &["on", "off"]), ("turn_review", &["on", "off"]), ("agent_hint", &["on", "off"]),
                                          ("editor_buttons", &["on", "off"]), ("audit_forward_content", &["line", "digest"])];
     if let Some((_, values)) = allowed.iter().find(|(k, _)| k == key) {
         if !values.contains(&value.as_str()) {
@@ -1096,6 +1098,9 @@ mod harness_tests {
     /// An agent can't turn off the review that comes before its own requests to approve.
     #[test]
     fn turning_the_approval_review_off_is_loosening() {
+        assert_eq!(loosens(&cfg("{}"), "turn_review", "off"), Some(("on".into(), "off".into())));
+        assert_eq!(loosens(&cfg(r#"{"turn_review":"off"}"#), "turn_review", "on"), None);
+        assert!(meaning_of("turn_review", "on").is_some_and(|(_, body)| body.contains("USD")));
         assert_eq!(loosens(&cfg("{}"), "approval_review", "off"), Some(("on".into(), "off".into())));
         assert_eq!(loosens(&cfg(r#"{"approval_review":"off"}"#), "approval_review", "on"), None);
         assert!(meaning_of("approval_review", "on").is_some_and(|(_, body)| body.contains("USD")));
