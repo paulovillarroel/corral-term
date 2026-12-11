@@ -505,8 +505,8 @@ pub(crate) fn confirm_setting(key: &str, from: &str, to: &str, meaning: &str) ->
     match answer {
         Ok(true) => Ok(()),
         Ok(false) => Err(trf!("the user refused to set {key} to {to}; it stays {from}", "el usuario rechazó poner {key} en {to}; sigue en {from}")),
-        Err(_) => Err(trf!("{key} stays {from}: an agent loosening it needs the user's approval, and they couldn't be asked; they can change it in the palette (ctrl+b space)",
-                           "{key} sigue en {from}: que un agente lo afloje necesita la aprobación del usuario, y no se le pudo preguntar; puede cambiarlo en la paleta (ctrl+b space)")),
+        Err(_) => Err(trf!("{key} stays {from}: an agent loosening it needs the user's approval, and they couldn't be asked; they can change it in Settings (ctrl+b space → Settings)",
+                           "{key} sigue en {from}: que un agente lo afloje necesita la aprobación del usuario, y no se le pudo preguntar; puede cambiarlo en Ajustes (ctrl+b space → Ajustes)")),
     }
 }
 
