@@ -244,18 +244,24 @@ fn turn_blocks(log: &str, pane: &str, since: &str, last: Option<&str>) -> Vec<Va
 }
 
 /// Whether a block ran in a sensitive session: its record says so (crate::eval), the
-/// session carries the mark, or its rules say so now, where it is (code that kept running
-/// after corral eval stopped waiting may have taken it into a sensitive project).
+/// session carries the mark, or its rules say so now, where it is or where it last was
+/// when its console has ended (code that kept running after corral eval stopped waiting
+/// may have taken it into a sensitive project). A block that kept running, in a session
+/// Corral can no longer read, counts as sensitive: where it went isn't known.
 fn in_sensitive_session(blocks: &[Value]) -> bool {
-    let live = env::sessions();
     blocks.iter().any(|e| {
         if e.get("sensitive") == &Value::Bool(true) {
             return true;
         }
         let Some(id) = safe_name(e.get("session")) else { return false };
         let dir = env::state_dir().join("sessions").join(id);
-        dir.join("sensitive").exists()
-            || live.iter().find(|s| s.get("id").str() == Some(id)).is_some_and(|meta| crate::profile::session_rules(&dir, meta).sensitive)
+        if dir.join("sensitive").exists() {
+            return true;
+        }
+        match std::fs::read_to_string(dir.join("meta.json")).ok().and_then(|t| crate::json::parse(&t).ok()) {
+            Some(meta) => crate::profile::session_rules(&dir, &meta).sensitive,
+            None => e.get("status").str() == Some("timeout"),
+        }
     })
 }
 
@@ -702,6 +708,9 @@ mod tests {
         let e = |extra: &str| crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", "d <- subset(d, age > 18)", extra)).unwrap();
         assert!(in_sensitive_session(&[e(""), e(r#","sensitive":true"#)]));
         assert!(!in_sensitive_session(&[e(""), e(r#","session":"../../etc""#)]));
+        // One that kept running, in a session Corral can't read now: where it went isn't known.
+        assert!(in_sensitive_session(&[e(r#","session":"no-such-session-x1","status":"timeout""#)]));
+        assert!(!in_sensitive_session(&[e(r#","session":"no-such-session-x1""#)]));
     }
 
     /// A block still running waits for a later turn; once it ended, that turn reviews it
