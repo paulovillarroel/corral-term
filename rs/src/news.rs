@@ -387,7 +387,12 @@ pub fn run_due(args: &[String]) -> Result<(), String> {
     if due().is_none() || !claim() {
         return Ok(());
     }
-    open_claimed("news", &claim_file())
+    let opened = crate::vars::open_popup("news", &[]);
+    // Not opened: let the next layout try. Only this helper's claim is taken back.
+    if opened.is_err() && std::fs::read_to_string(claim_file()).is_ok_and(|c| c == mine()) {
+        let _ = std::fs::remove_file(claim_file());
+    }
+    opened
 }
 
 /// Wait for the layout that started this helper (`pid`, its process) to finish arranging
@@ -400,16 +405,6 @@ pub(crate) fn after_layout(pid: Option<&String>) {
         }
     }
     std::thread::sleep(Duration::from_millis(300));
-}
-
-/// Open the popup `entrypoint` with `claim` taken. Not opened: the claim goes back, so the
-/// next layout tries; only this helper's claim, never another's.
-pub(crate) fn open_claimed(entrypoint: &str, claim: &std::path::Path) -> Result<(), String> {
-    let opened = crate::vars::open_popup(entrypoint, &[]);
-    if opened.is_err() && std::fs::read_to_string(claim).is_ok_and(|c| c == mine()) {
-        let _ = std::fs::remove_file(claim);
-    }
-    opened
 }
 
 /// What this helper writes in its claim.
@@ -428,7 +423,7 @@ fn claim() -> bool {
     claim_at(&claim_file())
 }
 
-pub(crate) fn claim_at(path: &std::path::Path) -> bool {
+fn claim_at(path: &std::path::Path) -> bool {
     use std::io::Write;
     let take = || std::fs::OpenOptions::new().write(true).create_new(true).open(path)
         .is_ok_and(|mut f| f.write_all(mine().as_bytes()).is_ok());
