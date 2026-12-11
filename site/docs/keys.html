@@ -267,7 +267,7 @@
     <tr><td>Audit: what agents checked</td><td><code>corral audit --checks</code>, in a window: each <code>stopifnot()</code> and <code>assert</code> agents' requests ran, held or failed, request by request (<a href="security.html#audit-log">Audit log</a>)</td></tr>
     <tr><td>Audit: what agents changed in the data and files</td><td><code>corral audit --changes</code>, in a window: how many rows and columns each request changed, and the project's files it wrote, request by request (<a href="security.html#audit-log">Audit log</a>)</td></tr>
     <tr><td>Audit: what agents did without asking</td><td><code>corral audit --noted</code>, in a window: what each request that ran without asking did, as the balanced profile noted it (files written, rows dropped, samples, what was found in the scripts they ran), with the data's changes and its code's first line (<a href="profiles.html#noted">what is noted</a>)</td></tr>
-    <tr><td>Requests: ask again before <i>overwriting files</i> (allowed for this session)</td><td><code>corral profile --forget</code>; only while the console in view allows something for the rest of its session (<a href="profiles.html#allow-session">allow it for the rest of the session</a>)</td></tr>
+    <tr><td>Requests: ask again about <i>overwriting files</i> (allowed for this session)</td><td><code>corral profile --forget</code>; only while the console in view allows something for the rest of its session (<a href="profiles.html#allow-session">allow it for the rest of the session</a>)</td></tr>
     <tr><td>What your agent sees (consoles, SQL, its rules)</td><td><code>corral context</code>, in a window</td></tr>
     </tbody>
     </table>
