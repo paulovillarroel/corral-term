@@ -1118,6 +1118,7 @@ fn other_kind(e: &Value) -> Option<&'static str> {
         Some("approve") => Some("approve"),
         Some("review") => Some("review"),
         Some("setting") => Some("setting"),
+        Some("turn") => Some("turn"),
         _ => None,
     }
 }
@@ -1126,7 +1127,7 @@ fn other_kind(e: &Value) -> Option<&'static str> {
 fn others_line(entries: &[&Value]) -> String {
     let count = |kind: &str| entries.iter().filter(|e| other_kind(e) == Some(kind)).count();
     let mut parts = Vec::new();
-    for (kind, n) in ["verify", "approve", "review", "setting"].map(|k| (k, count(k))) {
+    for (kind, n) in ["verify", "approve", "review", "turn", "setting"].map(|k| (k, count(k))) {
         if n == 0 {
             continue;
         }
@@ -1134,6 +1135,7 @@ fn others_line(entries: &[&Value]) -> String {
             "verify" => trf!("{n} requests to rerun a script from scratch (corral verify)", "{n} pedidos de volver a correr un script desde cero (corral verify)"),
             "approve" => trf!("{n} approvals of results to go out (corral approve)", "{n} aprobaciones de resultados para salir (corral approve)"),
             "review" => trf!("{n} reviews by a second agent (corral review)", "{n} revisiones de un segundo agente (corral review)"),
+            "turn" => trf!("{n} reviews of an agent's turn", "{n} revisiones del turno de un agente"),
             _ => trf!("{n} requests to change a setting", "{n} pedidos de cambiar un ajuste"),
         });
     }
@@ -1434,8 +1436,9 @@ mod tests {
         assert!(!read.contains("52817") && !read.contains("61000") && read.contains("x > 0") && read.contains("\"warnings_not_shown\":1"), "{read}");
     }
 
-    /// A rerun from scratch, an approval of results, a second agent's review and a change to
-    /// a setting are counted apart: not as requests, nor as requests that didn't run.
+    /// A rerun from scratch, an approval of results, a second agent's review (of a script or
+    /// of a turn) and a change to a setting are counted apart: not as requests, nor as
+    /// requests that didn't run.
     #[test]
     fn the_summary_counts_verify_approve_and_review_apart() {
         let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
@@ -1445,11 +1448,12 @@ mod tests {
         let unanswered = e(r#"{"decision":"not approved","lang":"verify","code":"x","time":"2026-12-09 00:05:00"}"#);
         let approve = e(r#"{"decision":"approved","lang":"approve","time":"2026-12-09 00:24:43"}"#);
         let review = e(r#"{"decision":"reviewed","lang":"review","outcome":"concerns","time":"2026-12-09 11:28:23"}"#);
-        let d = digest("t", &[&verify, &unanswered, &approve, &review, &ran]);
+        let turn = e(r#"{"decision":"reviewed","lang":"turn","outcome":"no concerns","agent_pane":"w1:p2","time":"2026-12-09 21:51:00"}"#);
+        let d = digest("t", &[&verify, &unanswered, &approve, &review, &ran, &turn]);
         assert!(d.contains(&p("1 requests, at 21:50: 1 ran without asking, 0 approved by you\n",
                               "1 peticiones, a las 21:50: 1 sin preguntar, 0 aprobadas por ti\n")), "{d}");
-        assert!(d.contains(&p("Besides: 2 requests to rerun a script from scratch (corral verify), 1 approvals of results to go out (corral approve), 1 reviews by a second agent (corral review)",
-                              "Además: 2 pedidos de volver a correr un script desde cero (corral verify), 1 aprobaciones de resultados para salir (corral approve), 1 revisiones de un segundo agente (corral review)")), "{d}");
+        assert!(d.contains(&p("Besides: 2 requests to rerun a script from scratch (corral verify), 1 approvals of results to go out (corral approve), 1 reviews by a second agent (corral review), 1 reviews of an agent's turn",
+                              "Además: 2 pedidos de volver a correr un script desde cero (corral verify), 1 aprobaciones de resultados para salir (corral approve), 1 revisiones de un segundo agente (corral review), 1 revisiones del turno de un agente")), "{d}");
         assert!(!d.contains(&p("didn't run", "no corrieron")) && !d.contains(&p("Your decisions", "Tus decisiones")), "{d}");
         // The hint to earlier decisions counts every entry, as `corral audit --last` does.
         let refused = e(r#"{"decision":"refused","access":"ask","lang":"r","code":"x","time":"2026-12-09 21:00:00"}"#);
