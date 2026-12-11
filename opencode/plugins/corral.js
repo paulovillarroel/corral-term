@@ -12,7 +12,8 @@
 // Nor has it a hook at the end of a turn that can send the agent back to work, as the
 // others' Stop and AfterAgent do. When a session goes idle, this plugin runs `corral
 // _turn-review opencode` with what those hooks get (the session, its folder, the user's
-// last words, and whether this turn was already sent back after a review). When the
+// last words, and whether this turn was already sent back after a review); a subagent's
+// session going idle isn't the end of a turn. When the
 // review has concerns, it sends them to the session as a new message, which the agent
 // answers; its line for the user shows as a toast. A turn reviewed once isn't again.
 import { execFile } from "node:child_process";
@@ -26,6 +27,8 @@ const told = new Map();
 // The user's last words in each session, and the sessions sent back after a review.
 const asked = new Map();
 const sentBack = new Set();
+// Subagents' sessions: one going idle isn't the end of the user's turn.
+const children = new Set();
 
 // The paragraph for the agent, or "" when there is none.
 function hint() {
@@ -63,7 +66,9 @@ export const CorralStartHook = async ({ client, directory }) => ({
     const id = event?.properties?.sessionID ?? "";
     // After a compaction, the next request asks again: the consoles or agent_hint may have changed.
     if (event?.type === "session.compacted") told.delete(id);
-    if (event?.type !== "session.idle" || !id) return;
+    const info = event?.properties?.info;
+    if ((event?.type === "session.created" || event?.type === "session.updated") && info?.parentID) children.add(info.id);
+    if (event?.type !== "session.idle" || !id || children.has(id)) return;
     const again = sentBack.delete(id);
     const out = await turnReview({
       hook_event_name: "session.idle",
