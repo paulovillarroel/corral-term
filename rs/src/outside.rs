@@ -29,6 +29,10 @@ const SHELL_DEPTH: usize = 3;
 const INTERPRETERS: &[&str] = &["Rscript", "R", "radian", "ipython", "ipython3", "jupyter", "duckdb"];
 /// Programs that run another in a project's environment (`uv run python …`).
 const RUNNERS: &[&str] = &["uv", "poetry", "pixi", "pdm", "hatch", "conda", "mamba", "micromamba", "rye", "pipenv"];
+/// Their options that take a value, as a separate word.
+const RUNNER_VALUES: &[&str] = &["--with", "--with-requirements", "--with-editable", "--python", "-p", "--project", "--directory",
+    "--env-file", "--extra", "--group", "--package", "--index", "--index-url", "-n", "--name", "--prefix", "--cwd", "-e",
+    "--environment", "--manifest-path"];
 /// Programs that show what a file holds.
 const READERS: &[&str] = &["cat", "head", "tail", "less", "more", "bat", "batcat", "tac", "nl", "awk", "gawk", "mawk", "sed",
     "cut", "paste", "join", "grep", "egrep", "fgrep", "rg", "ag", "column", "sort", "uniq", "csvlook", "csvcut", "csvstat",
@@ -172,7 +176,7 @@ pub(crate) fn found(call: &Call) -> Found {
                 f.runs.push(p);
             }
             if READERS.contains(&base(&words[0])) {
-                f.reads.extend(operands(&words).into_iter().filter(|a| is_data(a)).cloned());
+                f.reads.extend(operands(&words).into_iter().filter(|a| is_data(a)));
             }
         }
     }
@@ -181,17 +185,51 @@ pub(crate) fn found(call: &Call) -> Found {
     f
 }
 
-/// A reader's files: its words after the options, and after the pattern or program that
-/// grep, awk, sed or jq take first (unless given with -e or -f).
-fn operands(words: &[String]) -> Vec<&String> {
+/// A reader's files: its words that aren't options, what an option of grep, awk, sed or
+/// jq takes (-A 2, -e PATTERN, -v x=1), the pattern or program those take first (unless
+/// one came with -e or -f), or where its output goes (`> out.csv`). A file it reads from
+/// its input (`< data.csv`) is one.
+fn operands(words: &[String]) -> Vec<String> {
     let program = base(&words[0]);
-    let mut rest: Vec<&String> = words[1..].iter().filter(|a| !a.starts_with('-')).collect();
     let pattern_first = matches!(program, "grep" | "egrep" | "fgrep" | "rg" | "ag" | "awk" | "gawk" | "mawk" | "sed" | "jq");
-    let given = words[1..].iter().any(|a| matches!(a.as_str(), "-e" | "-f" | "--regexp" | "--file" | "--expression"));
-    if pattern_first && !given && !rest.is_empty() {
-        rest.remove(0);
+    let gives = |o: &str| matches!(o, "-e" | "-f" | "--regexp" | "--file" | "--expression" | "--from-file")
+        || ["--regexp=", "--file=", "--expression="].iter().any(|p| o.starts_with(p));
+    let takes = |o: &str| gives(o) || matches!(o, "-A" | "-B" | "-C" | "-m" | "-v" | "-F" | "-g" | "-t" | "-T" | "-j" | "-M" | "-l"
+        | "--glob" | "--type" | "--max-count" | "--after-context" | "--before-context" | "--context" | "--arg" | "--argjson");
+    let (mut out, mut given, mut i) = (Vec::new(), false, 1);
+    while let Some(w) = words.get(i).map(String::as_str) {
+        i += 1;
+        if let Some(target) = redirected_output(w) {
+            // `> out.csv` names its file in the next word, `>out.csv` in its own.
+            i += usize::from(target.is_empty());
+        } else if w.starts_with("<<") {
+            i += usize::from(matches!(w, "<<" | "<<-"));
+        } else if let Some(file) = w.strip_prefix('<') {
+            match file {
+                "" => out.extend(words.get(i).cloned()),
+                f => out.push(f.to_string()),
+            }
+            i += usize::from(file.is_empty());
+        } else if w.starts_with('-') && w != "-" {
+            given |= pattern_first && gives(w);
+            i += usize::from(pattern_first && takes(w) && !w.contains('='));
+        } else {
+            out.push(w.to_string());
+        }
     }
-    rest
+    if pattern_first && !given && !out.is_empty() {
+        out.remove(0);
+    }
+    out
+}
+
+/// Where a word sends a command's output, when it is a redirection: `>`, `>>`, `2>`, `&>`
+/// or `>|`, with its file ("" when the file is the next word).
+fn redirected_output(word: &str) -> Option<&str> {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = rest.strip_prefix('&').unwrap_or(rest).strip_prefix('>')?;
+    let rest = rest.strip_prefix('>').unwrap_or(rest);
+    Some(rest.strip_prefix('|').unwrap_or(rest))
 }
 
 /// The simple commands a command line runs, each as its words, as they run: without the
@@ -229,31 +267,61 @@ fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// The text without the bodies of its here-documents (`<<EOF` … `EOF`).
+/// The text without the bodies of its here-documents (`<<EOF` … `EOF`): a `<<` outside
+/// quotes starts one (`print(1 << 2)` in quoted code doesn't), and `<<<` is a string.
 fn without_heredocs(cmd: &str) -> String {
-    let mut out = Vec::new();
-    let mut ends: Vec<String> = Vec::new();
-    for line in cmd.lines() {
-        if let Some(end) = ends.first() {
-            if line.trim() == end {
-                ends.remove(0);
-            }
-            continue;
-        }
+    let mut out: Vec<&str> = Vec::new();
+    let (mut single, mut double) = (false, false);
+    let mut lines = cmd.lines();
+    while let Some(line) = lines.next() {
         out.push(line);
-        let mut rest = line;
-        while let Some(i) = rest.find("<<") {
-            let after = &rest[i + 2..];
-            if after.starts_with('<') {
-                rest = &after[1..];
+        let mut ends: Vec<String> = Vec::new();
+        let c: Vec<char> = line.chars().collect();
+        let (mut i, mut escaped) = (0, false);
+        while i < c.len() {
+            let ch = c[i];
+            i += 1;
+            if escaped {
+                escaped = false;
                 continue;
             }
-            let word: String = after.trim_start_matches('-').trim_start().trim_start_matches(['\'', '"'])
-                .chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if !word.is_empty() {
-                ends.push(word);
+            match ch {
+                '\\' if !single => escaped = true,
+                '\'' if !double => single = !single,
+                '"' if !single => double = !double,
+                '<' if !single && !double && c.get(i) == Some(&'<') => {
+                    i += 1;
+                    if c.get(i) == Some(&'<') {
+                        i += 1;
+                        continue;
+                    }
+                    if c.get(i) == Some(&'-') {
+                        i += 1;
+                    }
+                    while c.get(i).is_some_and(|x| x.is_whitespace()) {
+                        i += 1;
+                    }
+                    let quote = c.get(i).copied().filter(|q| matches!(q, '\'' | '"'));
+                    i += usize::from(quote.is_some());
+                    let word: String = c[i..].iter().take_while(|x| x.is_alphanumeric() || **x == '_').collect();
+                    i += word.chars().count();
+                    if quote.is_some() && c.get(i) == quote.as_ref() {
+                        i += 1;
+                    }
+                    if !word.is_empty() {
+                        ends.push(word);
+                    }
+                }
+                _ => {}
             }
-            rest = after;
+        }
+        // The bodies, in order, up to the line that ends each.
+        for end in ends {
+            for body in lines.by_ref() {
+                if body.trim() == end {
+                    break;
+                }
+            }
         }
     }
     out.join("\n")
@@ -350,7 +418,16 @@ fn is_script(word: &str) -> bool {
 fn runs(words: &[String]) -> Option<String> {
     let program = base(&words[0]);
     if RUNNERS.contains(&program) && words.get(1).map(String::as_str) == Some("run") {
-        return words[2..].iter().find(|w| is_interpreter(base(w)) || is_script(w)).map(|w| format!("{program} run {}", base(w)));
+        // The command after the runner's options, judged as it would be alone.
+        let mut i = 2;
+        while let Some(o) = words.get(i).filter(|w| w.starts_with('-')) {
+            i += if RUNNER_VALUES.contains(&o.as_str()) { 2 } else { 1 };
+        }
+        let command = words.get(i..).filter(|c| !c.is_empty())?;
+        if is_script(&command[0]) {
+            return Some(format!("{program} run {}", base(&command[0])));
+        }
+        return runs(command).map(|r| format!("{program} run {r}"));
     }
     if is_script(program) && words[0].contains('/') {
         return Some(program.to_string());
@@ -394,6 +471,18 @@ fn recorded_ids(log: &str, pane: &str) -> HashSet<String> {
 /// ended, each call once (the turn it continues after a review is read again), and returns
 /// the entries.
 pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, root: Option<&Path>) -> Vec<Value> {
+    // Calls opencode's plugin couldn't pass (too many in one turn): counted, so that the
+    // record says it is incomplete.
+    if let Some(n) = input.get("tool_calls_dropped").num().filter(|n| *n >= 1.0) {
+        crate::audit::record(obj(vec![
+            ("decision", "outside".into()),
+            ("lang", "shell".into()),
+            ("agent", agent.into()),
+            ("agent_pane", pane.into()),
+            ("unread", n.into()),
+            ("code", format!("{n} tool calls not read: too many in one turn").into()),
+        ]));
+    }
     let seen = recorded_ids(log, pane);
     let calls: Vec<(Call, Found)> = turn_calls(input).into_iter()
         .filter(|c| !seen.contains(&c.id))
@@ -441,7 +530,8 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
 }
 
 /// The line for the user at the end of a turn in a sensitive project, when the agent did
-/// something outside Corral: its values reached the model without Corral's rules.
+/// something outside Corral: whatever those calls returned went to the model without
+/// Corral's rules. Corral reads the calls the agent made, not whether each one worked.
 pub(crate) fn line_for_user(entries: &[Value]) -> Option<Value> {
     if entries.is_empty() {
         return None;
@@ -459,8 +549,8 @@ pub(crate) fn line_for_user(entries: &[Value]) -> Option<Value> {
         did.push(trf!("opened data files itself ({}{more})", "abrió archivos de datos por su cuenta ({}{more})", shown.join(", ")));
     }
     let and = tr(" and ", " y ");
-    let line = trf!("! In this sensitive project the agent {}: what they showed reached the model without Corral's rules. corral audit --summary",
-                    "! En este proyecto sensible el agente {}: lo que mostraron llegó al modelo sin las reglas de Corral. corral audit --summary",
+    let line = trf!("! In this sensitive project the agent {}: whatever they returned went to the model without Corral's rules. corral audit --summary",
+                    "! En este proyecto sensible el agente {}: lo que hayan devuelto llegó al modelo sin las reglas de Corral. corral audit --summary",
                     did.join(and));
     Some(obj(vec![("systemMessage", line.into())]))
 }
@@ -493,6 +583,10 @@ mod tests {
             ("awk -F, '{print $1}' data/x.csv | sort | uniq -c", &[], &["data/x.csv"]),
             ("sed -n 1,5p data/x.tsv", &[], &["data/x.tsv"]),
             ("grep -e age -e sex data/x.csv", &[], &["data/x.csv"]),
+            ("python3 -c 'print(1 << 2)'\nhead data/p.csv", &["python3"], &["data/p.csv"]),
+            ("head < data/p.csv", &[], &["data/p.csv"]),
+            ("uv run --with pandas script.py", &["uv run script.py"], &[]),
+            ("conda run -n env Rscript a.R", &["conda run Rscript"], &[]),
         ];
         for (cmd, runs, reads) in cases {
             let f = shell(cmd);
@@ -512,6 +606,9 @@ mod tests {
             "uv run pytest", "R CMD check .", "head -5 R/clean.R", "cat package.json", "grep -n pattern notes.txt",
             "echo 'Rscript a.R; head data/x.csv'",
             "grep -n 'sas7bdat\\|\"xlsx\"\\|\\.xlsx' rs/src/*.rs", "rg -l '\\.csv$' R/", "grep data.csv notes.md",
+            "cat notes.md > results.csv", "head -3 notes.md >> out.tsv", "grep -e data.csv notes.md", "grep -A 2 data.csv notes.md",
+            "uv run python -m pip install pandas", "uv run python --version", "uv run which python", "uv run pytest",
+            "cat <<'EOF' > data/new.csv\na,b\nEOF", "awk -v f=x.csv '{print}' notes.md",
         ] {
             assert_eq!(shell(cmd), Found::default(), "{cmd}");
         }
