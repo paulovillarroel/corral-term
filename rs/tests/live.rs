@@ -5236,3 +5236,83 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
     live.config(r#"{"agents":"balanced","update_check":"off","agent_hint":"off"}"#);
     assert_eq!(start(live.command("corral").env("HERDR_ENV", "1")), "");
 }
+
+/// An agent's turn, from the chat: the blocks its pane ran with corral eval since its last
+/// turn ended, reviewed at its end (the agent's Stop hook runs corral _turn-review) when
+/// one did more than look. The concerns go back to the agent once; a turn that only
+/// explored, the turn it continues after a review, and a turn with turn_review off aren't
+/// reviewed.
+#[test]
+#[ignore]
+fn an_agent_s_turn_is_reviewed_at_its_end() {
+    let live = Live::start_full("turn", &[], |proj| {
+        std::fs::write(proj.join("patients.csv"), "age,hypertension\n17,0\n18,1\n19,0\n40,1\n").unwrap();
+    });
+    live.config_reviewed(r#"{"agents":"on","agent_output":"full","update_check":"off"}"#);
+    // The reviewer: keeps each brief it is given, and finds the filter wrong.
+    let briefs = live.dir.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    std::fs::write(live.dir.join("reviewer.sh"), format!(r#"n=$(ls {b} | wc -l); cat > {b}/brief-$((n + 1)).txt
+cat <<JSON
+{{"decisions":[{{"decision":"subset(age > 18)","lines":"block 1, line 1","verdict":"wrong","why":"it leaves out those aged 18","check":""}},
+{{"decision":"mean of the 0/1 column","lines":"block 2, line 1","verdict":"holds","why":"a share","check":""}}],"summary":"not as it is"}}
+JSON
+"#, b = briefs.display())).unwrap();
+    // What the user typed, as Claude Code's transcript keeps it.
+    let transcript = live.dir.join("transcript.jsonl");
+    std::fs::write(&transcript, concat!(
+        r#"{"type":"user","message":{"role":"user","content":"What share of adults (18 and over) have hypertension?"}}"#, "\n",
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Let me look."}]}}"#, "\n")).unwrap();
+    let eval = |code: &str| {
+        let out = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["eval", code]).stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{code}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let input = |again: bool| format!(r#"{{"session_id":"s1","transcript_path":"{}","cwd":"{}","stop_hook_active":{again}}}"#,
+                                      transcript.display(), live.dir.join("proj").display());
+    let hook = |input: String| {
+        let mut child = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["_turn-review", "claude"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let reviews = || std::fs::read_dir(&briefs).unwrap().count();
+    // The audit log keeps times to the second: the next turn starts in a later one.
+    let next_turn = || std::thread::sleep(Duration::from_millis(1100));
+
+    // A turn that only read and looked: not reviewed, at no cost.
+    eval("patients <- read.csv('patients.csv')");
+    eval("head(patients)\nnames(patients)\nnrow(patients)");
+    assert_eq!(hook(input(false)), "");
+    assert_eq!(reviews(), 0);
+
+    // A turn that filtered and computed: reviewed, and the agent hears the concern.
+    next_turn();
+    eval("adults <- subset(patients, age > 18)");
+    eval("mean(adults$hypertension)");
+    let out = hook(input(false));
+    assert!(out.contains(r#""decision":"block""#) && out.contains("subset(age > 18) (block 1, line 1): it leaves out those aged 18"), "{out}");
+    assert!(out.contains("systemMessage") && !out.contains("mean of the 0/1 column"), "{out}");
+    assert_eq!(reviews(), 1);
+    // Its brief: the user's words and this turn's blocks, numbered, with what Corral recorded.
+    let brief = std::fs::read_to_string(briefs.join("brief-1.txt")).unwrap();
+    assert!(brief.contains("What share of adults (18 and over) have hypertension?"), "{brief}");
+    assert!(brief.contains("## Block 1 (R, ") && brief.contains("1 | adults <- subset(patients, age > 18)") && brief.contains("adults: new, 2 × 2"), "{brief}");
+    assert!(!brief.contains("head(patients)") && !brief.contains("Let me look"), "the last turn's blocks and the agent's words aren't in it: {brief}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.contains(r#""lang":"turn""#) && audit.contains(r#""outcome":"concerns""#), "{audit}");
+
+    // The turn the agent continues after the review isn't reviewed again.
+    next_turn();
+    eval("adults <- subset(patients, age >= 18)");
+    assert_eq!(hook(input(true)), "");
+    assert_eq!(reviews(), 1);
+
+    // Off: no review.
+    live.config_reviewed(r#"{"agents":"on","agent_output":"full","update_check":"off","turn_review":"off"}"#);
+    next_turn();
+    eval("mean(patients$hypertension)");
+    assert_eq!(hook(input(false)), "");
+    assert_eq!(reviews(), 1);
+}
