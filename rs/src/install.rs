@@ -1798,10 +1798,14 @@ fn without_keys_block(text: &str) -> String {
 
 /// Bindings to renamed herdr actions, moved to the new names.
 fn with_renamed_actions(text: &str) -> String {
-    let renamed = RENAMED_ACTIONS.iter().fold(text.to_string(), |t, (old, new)| t.replace(old, new));
     // A setting's options left the palette for the settings window: a binding of yours
-    // to one opens the window, where that option is.
-    crate::settings::ids().fold(renamed, |t, id| t.replace(&format!("\"corral.{id}\""), "\"corral.settings\""))
+    // to one opens the window, where that option is (after the old names became new ones).
+    let renames = RENAMED_ACTIONS.iter().map(|(old, new)| (old.trim_matches('"').to_string(), new.trim_matches('"').to_string()))
+        .chain(crate::settings::ids().map(|id| (format!("corral.{id}"), "corral.settings".to_string())));
+    // Both of TOML's quotes: "corral.keys" and 'corral.keys'.
+    renames.fold(text.to_string(), |t, (old, new)| {
+        ['"', '\''].iter().fold(t, |t, q| t.replace(&format!("{q}{old}{q}"), &format!("{q}{new}{q}")))
+    })
 }
 
 /// Corral's keys in herdr's config, between two markers. Keys the user already
@@ -2588,22 +2592,35 @@ fn ask_reviewer(before: &Value) -> bool {
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::BufReader::new(tty).read_line(&mut answer);
+    // Read again: what was chosen while the question waited stays.
     let mut cfg = env::config();
     if set_reviewer(&answer, &options, &mut cfg) {
-        theme::write_config(&cfg);
+        if let Err(e) = theme::try_write_config(&cfg) {
+            step(&trf!("couldn't save who reviews ({e}); Settings chooses it (review)", "no pude guardar quién revisa ({e}); Ajustes lo elige (revisión)"), State::Warn);
+            return false;
+        }
     }
     true
 }
 
-/// Whether the question is for this installation: the first one, with no reviewer chosen
-/// (auto chosen counts) and at least one installed.
+/// Whether a reviewer is chosen (auto chosen counts).
+fn reviewer_chosen(cfg: &Value) -> bool {
+    cfg.get("review_agent").str().is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether the question is for this installation: the first one, with settings it can
+/// read (an answer must not replace ones it can't), no reviewer chosen and at least one installed.
 fn reviewer_question_due(before: &Value, cfg: &Value, options: &[(&str, &str, &str)]) -> bool {
-    before.get("version").is_null() && !cfg.get("review_agent").str().is_some_and(|v| !v.trim().is_empty()) && !options.is_empty()
+    before.get("version").is_null() && !env::config_unreadable(cfg) && !reviewer_chosen(cfg) && !options.is_empty()
 }
 
 /// The answer into the settings, as `corral config review_agent REVIEWER MODEL` saves it
-/// (`default`: no review_model). False when it keeps auto, and the settings don't change.
+/// (`default`: no review_model). False when it keeps auto, or a reviewer was chosen
+/// meanwhile, or the settings can't be read: then they don't change.
 fn set_reviewer(answer: &str, options: &[(&'static str, &'static str, &'static str)], cfg: &mut Value) -> bool {
+    if env::config_unreadable(cfg) || reviewer_chosen(cfg) {
+        return false;
+    }
     let Some(&(reviewer, model, _)) = chosen_reviewer(answer, options) else { return false };
     cfg.set("review_agent", reviewer.into());
     if model == "default" {
@@ -5074,6 +5091,9 @@ mod tests {
         // A setting's options went to the settings window, the old theme names too.
         let text = "command = \"corral.tema-herdr\"\ncommand = \"corral.agents-ask\"\ncommand = \"corral.audit\"\n";
         assert_eq!(with_renamed_actions(text), "command = \"corral.settings\"\ncommand = \"corral.settings\"\ncommand = \"corral.audit\"\n");
+        // TOML's single quotes too.
+        let text = "command = 'corral.agents-ask'\ncommand = 'corral.atajos'\ncommand = 'corral.audit-30x'\n";
+        assert_eq!(with_renamed_actions(text), "command = 'corral.settings'\ncommand = 'corral.keys'\ncommand = 'corral.audit-30x'\n");
     }
 
     #[test]
@@ -5428,14 +5448,24 @@ mod tests {
         assert!(!reviewer_question_due(&empty, &json::parse(r#"{"review_agent":"auto"}"#).unwrap(), &both), "chosen");
         assert!(reviewer_question_due(&empty, &json::parse(r#"{"review_agent":" "}"#).unwrap(), &both));
         assert!(!reviewer_question_due(&empty, &empty, &[]), "none installed");
+        let unreadable = json::parse(&format!(r#"{{"{}":true}}"#, env::UNREADABLE)).unwrap();
+        assert!(!reviewer_question_due(&empty, &unreadable, &both), "settings it can't read");
 
-        let mut cfg = json::parse(r#"{"agents":"balanced","review_model":"opus"}"#).unwrap();
+        let start = r#"{"agents":"balanced","review_model":"opus"}"#;
+        let mut cfg = json::parse(start).unwrap();
         assert!(!set_reviewer("\n", &both, &mut cfg));
-        assert_eq!(cfg.to_json(), r#"{"agents":"balanced","review_model":"opus"}"#);
+        assert_eq!(cfg.to_json(), start);
         assert!(set_reviewer("7", &both, &mut cfg));
         assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("agy"), Some("gemini-4-neon-medium")));
+        assert_eq!(cfg.get("agents").str(), Some("balanced"));
+        let mut cfg = json::parse(start).unwrap();
         assert!(set_reviewer("1", &both, &mut cfg));
         assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("claude"), None));
-        assert_eq!(cfg.get("agents").str(), Some("balanced"));
+        // Chosen while the question waited, or settings it can't read: they stay.
+        let mut chosen = json::parse(r#"{"review_agent":"agy"}"#).unwrap();
+        assert!(!set_reviewer("2", &both, &mut chosen));
+        assert_eq!(chosen.to_json(), r#"{"review_agent":"agy"}"#);
+        let mut bad = unreadable.clone();
+        assert!(!set_reviewer("2", &both, &mut bad));
     }
 }
