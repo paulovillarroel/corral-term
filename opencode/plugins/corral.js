@@ -168,10 +168,11 @@ export const CorralStartHook = async ({ client, directory }) => ({
     }
     keep(id, [{ id: String(input?.callID ?? ""), tool, args }]);
   },
-  // The user's words, for the review's brief: not Corral's own message after a review.
+  // The user's words, for the review's brief: not Corral's own message after a review. A
+  // message with none (a file alone) leaves none, not the last message's.
   "chat.message": async (input, output) => {
     const text = (output?.parts ?? []).filter((p) => p?.type === "text" && !p.synthetic).map((p) => p.text).join("\n").trim();
-    if (text && !text.startsWith("[corral]")) asked.set(input?.sessionID ?? "", text);
+    if (!text.startsWith("[corral]")) asked.set(input?.sessionID ?? "", text);
   },
   "experimental.chat.system.transform": async (input, output) => {
     const id = input?.sessionID ?? "";
