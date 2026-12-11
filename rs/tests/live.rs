@@ -5424,10 +5424,21 @@ JSON
     next_turn();
     assert_eq!(eval_py("1", "import os, time\ntime.sleep(2)\nos.chdir('clinic')\nz = 3 * 3"), Some(2));
     std::thread::sleep(Duration::from_secs(3));
-    // The hook reads the rules itself: the mark a view of the session may have left goes.
+    // The hook reads the rules itself, where the session last was when its console has
+    // ended since: the mark a view of the session may have left goes, and so does Python.
     for d in std::fs::read_dir(live.dir.join("state/corral/sessions")).unwrap().flatten() {
-        if std::fs::read_to_string(d.path().join("meta.json")).ok().and_then(|m| field(&m, "lang")).as_deref() == Some("python") {
+        let meta = std::fs::read_to_string(d.path().join("meta.json")).unwrap_or_default();
+        if field(&meta, "lang").as_deref() == Some("python") {
             let _ = std::fs::remove_file(d.path().join("sensitive"));
+            let pid = field(&meta, "pid").and_then(|p| p.parse::<i64>().ok()).expect("python's pid");
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            for _ in 0..50 {
+                if !alive(pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!alive(pid), "python still running");
         }
     }
     assert_eq!(hook(input(false)), "");
