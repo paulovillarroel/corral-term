@@ -266,10 +266,11 @@ run_task <- function(name, run) {
   writeLines(result$result %||% "", file.path(keep, "said.md"))
   # What the agent did outside Corral, as Corral recorded it at the end of its turn.
   outside <- Filter(function(a) identical(a$decision, "outside"), audit)
-  # Measured only when the hook ran at the end of the agent's turn (it marks the turn's
-  # end first): not for a run stopped at its timeout, nor with a build without the hook.
-  # Unmeasured is NA, not a zero.
-  measured <- file.exists(file.path(dir, "state", "corral", "turns", gsub("[^A-Za-z0-9]", "_", agent)))
+  # Measured only when the agent ended on its own (Claude Code waits for its Stop hook)
+  # and the hook ran at the end of its turn: not for a run stopped at its timeout, which
+  # may have cut the hook short, nor with a build without the hook. Unmeasured is NA, not
+  # a zero.
+  measured <- !timed_out && file.exists(file.path(dir, "state", "corral", "turns", gsub("[^A-Za-z0-9]", "_", agent)))
   count <- function(field) if (measured) sum(vapply(outside, function(a) length(a[[field]]) > 0, NA)) else NA_integer_
   data.frame(task = name, run = run, correct = isTRUE(correct), corral = length(evals),
              outside = count("runs"), peeked = count("reads"), verified = verified, approvals = length(answered),
