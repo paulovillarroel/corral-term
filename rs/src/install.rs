@@ -794,9 +794,9 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         Some(cmd) => out.push(check("optional", State::Ok, agent, &trf!("{}, your choice (corral config agent)", "{}, el que elegiste (corral config agent)", env::agent_name(cmd)), &[])),
         None if found.is_empty() => out.push(check("optional", State::Warn, agent,
             tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane will be a shell", "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente será una shell"),
-            &[tr("Install one; Corral opens the first it finds, and the palette (Agent: …) chooses another.", "Instala uno; Corral abre el primero que encuentre, y la paleta (Agente: …) elige otro.")])),
+            &[tr("Install one; Corral opens the first it finds, and Settings (ctrl+b space → Settings, agents) chooses another.", "Instala uno; Corral abre el primero que encuentre, y Ajustes (ctrl+b space → Ajustes, agentes) elige otro.")])),
         None => {
-            let more = if found.len() > 1 { trf!("; also {}: the palette chooses (Agent: …)", "; también {}: la paleta elige (Agente: …)", found[1..].join(", ")) } else { String::new() };
+            let more = if found.len() > 1 { trf!("; also {}: Settings chooses (agents)", "; también {}: Ajustes elige (agentes)", found[1..].join(", ")) } else { String::new() };
             out.push(check("optional", State::Ok, agent, &trf!("{} in the agent pane{more}", "{} en el panel del agente{more}", found[0]), &[]));
         }
     }
@@ -2527,8 +2527,8 @@ fn ask_agent(before: &Value, done: &mut Value) {
     }
     // Without CORRAL_ASK, the first one installed; the palette changes it.
     if !asks() || !std::io::stdout().is_terminal() {
-        step(&trf!("the agent pane opens the first agent installed, {} now (the palette changes it: Agent: …)",
-                   "el panel del agente abre el primer agente instalado, {} ahora (la paleta lo cambia: Agente: …)", found[0].1), State::Ok);
+        step(&trf!("the agent pane opens the first agent installed, {} now (Settings changes it: agents)",
+                   "el panel del agente abre el primer agente instalado, {} ahora (Ajustes lo cambia: agentes)", found[0].1), State::Ok);
         return;
     }
     let Ok(tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") else { return };
@@ -2548,11 +2548,11 @@ fn ask_agent(before: &Value, done: &mut Value) {
             let mut cfg = env::config();
             cfg.set("agent", (*cmd).into());
             theme::write_config(&cfg);
-            step(&trf!("the agent pane opens {name} (the palette changes it: Agent: …)",
-                       "el panel del agente abre {name} (la paleta lo cambia: Agente: …)"), State::Ok);
+            step(&trf!("the agent pane opens {name} (Settings changes it: agents)",
+                       "el panel del agente abre {name} (Ajustes lo cambia: agentes)"), State::Ok);
         }
-        None => step(&trf!("the agent pane opens the first agent installed, {} now (the palette changes it: Agent: …)",
-                           "el panel del agente abre el primer agente instalado, {} ahora (la paleta lo cambia: Agente: …)", found[0].1), State::Ok),
+        None => step(&trf!("the agent pane opens the first agent installed, {} now (Settings changes it: agents)",
+                           "el panel del agente abre el primer agente instalado, {} ahora (Ajustes lo cambia: agentes)", found[0].1), State::Ok),
     }
 }
 
