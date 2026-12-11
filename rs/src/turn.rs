@@ -105,7 +105,8 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     if !on() || input.get("stop_hook_active") == &Value::Bool(true) {
         return said;
     }
-    let blocks = turn_blocks(&log, &pane, &since, last.as_deref());
+    // A block still running isn't reviewed: where its code takes the session isn't known yet.
+    let blocks: Vec<Value> = turn_blocks(&log, &pane, &since, last.as_deref()).into_iter().filter(run_ended).collect();
     let Some(root) = root else { return said };
     if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
         return said;
@@ -184,7 +185,7 @@ pub(crate) fn tail(path: &Path, max: u64) -> String {
 
 /// The blocks `pane`'s agent ran in a console since its last turn ended: requests in R,
 /// Python or SQL that ran (to their end, to an error, or still running when corral eval
-/// stopped waiting). The turn starts after `last`, the log's last line when the one before
+/// stopped waiting: run_ended says whether they have since). The turn starts after `last`, the log's last line when the one before
 /// it ended, by the log's own order: a time can go back (an hour when the clocks change).
 /// When the log no longer has that line, after `since` by time.
 fn turn_blocks(log: &str, pane: &str, since: &str, last: Option<&str>) -> Vec<Value> {
@@ -206,14 +207,37 @@ fn turn_blocks(log: &str, pane: &str, since: &str, last: Option<&str>) -> Vec<Va
         .collect()
 }
 
-/// Whether a block ran in a sensitive session: its record says so (crate::eval), or the
-/// session carries the mark now (a later request moved it into a sensitive project).
+/// Whether a block ran in a sensitive session: its record says so (crate::eval), the
+/// session carries the mark, or its rules say so now, where it is (code that kept running
+/// after corral eval stopped waiting may have taken it into a sensitive project).
 fn in_sensitive_session(blocks: &[Value]) -> bool {
+    let live = env::sessions();
     blocks.iter().any(|e| {
-        e.get("sensitive") == &Value::Bool(true)
-            || e.get("session").str().filter(|id| !id.is_empty() && !id.contains('/') && !id.starts_with('.'))
-                .is_some_and(|id| env::state_dir().join("sessions").join(id).join("sensitive").exists())
+        if e.get("sensitive") == &Value::Bool(true) {
+            return true;
+        }
+        let Some(id) = safe_name(e.get("session")) else { return false };
+        let dir = env::state_dir().join("sessions").join(id);
+        dir.join("sensitive").exists()
+            || live.iter().find(|s| s.get("id").str() == Some(id)).is_some_and(|meta| crate::profile::session_rules(&dir, meta).sensitive)
     })
+}
+
+/// Whether a block's run has ended: one still running when corral eval stopped waiting has
+/// its result in its session's eval folder once it ends.
+fn run_ended(e: &Value) -> bool {
+    if e.get("status").str() != Some("timeout") {
+        return true;
+    }
+    match (safe_name(e.get("session")), safe_name(e.get("request"))) {
+        (Some(sid), Some(rid)) => env::state_dir().join("sessions").join(sid).join("eval").join(format!("{rid}.json")).exists(),
+        _ => false,
+    }
+}
+
+/// A name from the audit log that can be a file's: no path in it.
+fn safe_name(v: &Value) -> Option<&str> {
+    v.str().filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))
 }
 
 /// What in a block makes the turn worth a review, by Corral's own record: the decisions its
@@ -368,7 +392,7 @@ Each block's lines are numbered.\n", shown.len());
         }
         match e.get("status").str() {
             Some("error") => b += "It ended in an error.\n",
-            Some("timeout") => b += "It was still running when corral eval stopped waiting for it: Corral has no record of what it did.\n",
+            Some("timeout") => b += "It was still running when corral eval stopped waiting for it, and has ended since: Corral has no record of what it did.\n",
             _ => {}
         }
     }
@@ -404,10 +428,12 @@ fn code_fits(shown: &[&Value]) -> Vec<bool> {
     fits
 }
 
-/// How many of a turn's blocks the reviewer doesn't get the code of.
+/// How many of a turn's blocks the reviewer doesn't get all the code of: past MAX_BLOCKS,
+/// past the code budget, or cut by numbered.
 fn unseen(blocks: &[Value]) -> usize {
     let shown = shown_blocks(blocks);
-    blocks.len() - shown.len() + code_fits(&shown).iter().filter(|f| !**f).count()
+    let cut = |e: &Value| crate::review::numbered_cut(e.get("code").str().unwrap_or("")).1;
+    blocks.len() - shown.len() + shown.iter().zip(code_fits(&shown)).filter(|(e, fits)| !fits || cut(e)).count()
 }
 
 /// The review of a turn's blocks, recorded and audited.
@@ -519,7 +545,7 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
     let who = who(r);
     let unseen = match r.get("unseen").num().unwrap_or(0.0) as usize {
         0 => String::new(),
-        n => trf!(" It didn't get the code of {n} block(s), too long for the review.", " No recibió el código de {n} bloque(s), demasiado largo para la revisión."),
+        n => trf!(" It didn't get all the code of {n} block(s), too long for the review.", " No recibió todo el código de {n} bloque(s), demasiado largo para la revisión."),
     };
     match r.get("outcome").str() {
         Some("concerns") => {
@@ -634,6 +660,17 @@ mod tests {
         assert!(!in_sensitive_session(&[e(""), e(r#","session":"../../etc""#)]));
     }
 
+    /// A block still running when corral eval stopped waiting is left out until its result
+    /// is there; the others have ended.
+    #[test]
+    fn a_block_still_running_waits() {
+        let e = |extra: &str| crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", "fit <- lm(y ~ x, d)", extra)).unwrap();
+        assert!(run_ended(&e("")) && run_ended(&e(r#","status":"error""#)));
+        assert!(!run_ended(&e(r#","status":"timeout""#)));
+        assert!(!run_ended(&e(r#","status":"timeout","session":"no-such-session-x1","request":"101010-abcdef""#)));
+        assert!(!run_ended(&e(r#","status":"timeout","session":"..","request":"x""#)));
+    }
+
     /// A review only for a turn that did more than look: exploration costs nothing.
     #[test]
     fn only_a_decision_asks_for_a_review() {
@@ -707,6 +744,10 @@ mod tests {
         let b = brief(None, &blocks, root, false);
         assert!(b.matches("subset(d, age > 18)").count() == 2 && b.matches("past what the brief holds").count() == 1, "{b}");
         assert_eq!(unseen(&blocks), 1);
+        // Past the lines a brief shows of one block, it counts too.
+        let many = crate::json::parse(&entry("2026-12-10 10:08:00", "p", "r", &"x\n".repeat(2001), "")).unwrap();
+        assert_eq!(unseen(std::slice::from_ref(&many)), 1);
+        assert_eq!(unseen(&[crate::json::parse(&entry("2026-12-10 10:08:00", "p", "r", &"x\n".repeat(2000), "")).unwrap()]), 0);
         let timed_out = crate::json::parse(&entry("2026-12-10 10:07:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout""#)).unwrap();
         assert!(brief(None, &[timed_out], root, false).contains("still running when corral eval stopped waiting"));
     }

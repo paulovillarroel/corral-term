@@ -695,16 +695,21 @@ fn lines_of(code: &str, name: &str) -> Vec<usize> {
 
 /// A script's text with its line numbers, cut when long.
 pub(crate) fn numbered(code: &str) -> String {
+    numbered_cut(code).0
+}
+
+/// As numbered, and whether it cut the script.
+pub(crate) fn numbered_cut(code: &str) -> (String, bool) {
     let mut out = String::new();
     let total = code.lines().count();
     for (i, line) in code.lines().enumerate() {
         if i >= SCRIPT_LINES || out.len() >= SCRIPT_BYTES {
             out += &format!("… (cut here: the script has {total} lines)\n");
-            break;
+            return (out, true);
         }
         out += &format!("{:>4} | {line}\n", i + 1);
     }
-    out
+    (out, false)
 }
 
 /// What the reviewer is given: the script, what Corral found in it, what the run measured,
