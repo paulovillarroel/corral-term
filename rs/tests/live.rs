@@ -5412,7 +5412,15 @@ JSON
     assert_eq!(eval_py("1", "import time\ntime.sleep(4)\nw = 4 * 4"), Some(2));
     assert_eq!(hook(input(false)), "");
     assert_eq!(reviews(), 1);
+    // Once it ended, the next turn to end reviews it, though that turn ran nothing.
     std::thread::sleep(Duration::from_secs(4));
+    let out = hook(input(false));
+    assert!(out.contains(r#""decision":"block""#), "{out}");
+    assert_eq!(reviews(), 2);
+    let brief = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
+    assert!(brief.contains("w = 4 * 4") && brief.contains("started in an earlier turn"), "{brief}");
+    assert_eq!(hook(input(false)), "", "reviewed once");
+    assert_eq!(reviews(), 2);
     next_turn();
     assert_eq!(eval_py("1", "import os, time\ntime.sleep(2)\nos.chdir('clinic')\nz = 3 * 3"), Some(2));
     std::thread::sleep(Duration::from_secs(3));
@@ -5423,5 +5431,5 @@ JSON
         }
     }
     assert_eq!(hook(input(false)), "");
-    assert_eq!(reviews(), 1);
+    assert_eq!(reviews(), 2);
 }
