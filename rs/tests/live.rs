@@ -3676,7 +3676,20 @@ fn the_settings_window_applies_what_you_choose() {
     let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
     live.run("herdr", &["pane", "run", &pane, "corral _settings audit"]);
     live.wait_screen(&pane, &["settings", "agents", "review", "Keep the audit log", "90 days (the default) ✓"]);
-    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    // Enter on the one ticked saves it: the default, which nothing had saved.
+    let config = || std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap().replace(' ', "");
+    assert!(!config().contains("audit_days"), "{}", config());
+    for key in ["down", "enter"] {
+        live.run("herdr", &["pane", "send-keys", &pane, key]);
+    }
+    let saved = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        config().contains(r#""audit_days":"90""#)
+    });
+    assert!(saved, "{}", config());
+    for key in ["up", "enter"] {
+        live.run("herdr", &["pane", "send-keys", &pane, key]);
+    }
     live.wait_screen(&pane, &["30 days ✓"]);
     let config = std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap();
     assert!(config.replace(' ', "").contains(r#""audit_days":"30""#), "{config}");

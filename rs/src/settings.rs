@@ -189,9 +189,15 @@ pub(crate) fn reviewers() -> Vec<(&'static str, &'static str, &'static str)> {
         .collect()
 }
 
+/// Every option's id: a key or a herdr binding for one, from before they left the
+/// palette, opens the settings window instead.
+pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
+    TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).map(|o| o.0)
+}
+
 /// Every option's id, for the palette, which doesn't list them.
 pub(crate) fn owns(id: &str) -> bool {
-    TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).any(|o| o.0 == id)
+    ids().any(|o| o == id)
 }
 
 /// What one tab shows, in order: a setting's heading, then its options (indexes into the entries).
@@ -321,8 +327,9 @@ fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut
             Line::Blank => {}
             Line::Option(i) => {
                 let e = &view.entries[*i];
+                // The tick after the text, never cut by it.
                 let mark = if e.current().is_empty() { String::new() } else { format!(" {}", tick(e.current())) };
-                let text = clip(&format!("{}{mark}", e.desc()), cols.saturating_sub(8));
+                let text = format!("{}{mark}", clip(e.desc(), cols.saturating_sub(8 + crate::term::width(&mark))));
                 if n == sel {
                     f += &format!("\x1b[{y};1H{}\x1b[2K {}▸{RESET}{}  {}{text}\x1b[K{RESET}", c.sel_bg, c.accent, c.sel_bg, c.text);
                 } else {
@@ -344,9 +351,14 @@ fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut
     out(&f);
 }
 
+/// This program, by its path: `console::program()` quotes it for a shell.
+fn me() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| "corral".into())
+}
+
 /// Run what applies an option, as `corral …`: what it says, or why it couldn't.
 fn apply(args: &[String]) -> Result<String, String> {
-    let output = Command::new(crate::console::program()).args(args)
+    let output = Command::new(me()).args(args)
         .stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped()).output()
         .map_err(|e| trf!("couldn't run corral: {e}", "no pude ejecutar corral: {e}"))?;
     let said = |b: &[u8]| String::from_utf8_lossy(b).lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").to_string();
@@ -407,10 +419,9 @@ pub fn popup(tab: Option<&str>) -> Result<(), String> {
             "enter" if !read_only => {
                 let Some(Line::Option(i)) = lines.get(sel) else { continue };
                 let e = &view.entries[*i];
+                // Even the one ticked: what is in effect isn't always what is saved (auto's
+                // reviewer, a profile inherited from a folder above, DO_NOT_TRACK), and Enter saves it.
                 let Some(args) = e.args().map(<[String]>::to_vec) else { continue };
-                if e.current() == "●" {
-                    continue;
-                }
                 match apply(&args) {
                     Ok(said) => {
                         // Another language: the window again, in it, on the same tab.
@@ -437,7 +448,7 @@ pub fn popup(tab: Option<&str>) -> Result<(), String> {
 /// The window again, as a new program, so it reads the language just chosen.
 fn reopen(tab: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let e = Command::new(crate::console::program()).args(["_settings", tab]).exec();
+    let e = Command::new(me()).args(["_settings", tab]).exec();
     Err(trf!("couldn't open the settings again: {e}", "no pude abrir los ajustes otra vez: {e}"))
 }
 
