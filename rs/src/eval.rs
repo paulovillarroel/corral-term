@@ -54,6 +54,9 @@ struct Opts {
     /// The models it fits and the tests it runs, by their calls (lm, t.test, .fit), with
     /// `agents balanced` or `on`: `corral audit --summary` counts them.
     models: Vec<String>,
+    /// The scripts it runs from outside the console's folder (source, runpy, %run, or
+    /// itself given with --file): code no file of the project keeps.
+    code_outside: Vec<String>,
     /// Kinds of risk it didn't ask about, because the user allowed them for the session.
     allowed: Vec<String>,
     /// Kinds the user allowed for the rest of the session on this request (the popup's `a`).
@@ -78,7 +81,7 @@ fn usage() -> &'static str {
 
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
-                       max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(),
+                       max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(), code_outside: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), purpose: None, session: None,
                        session_started: None };
     let mut it = args.iter();
@@ -274,6 +277,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if !o.models.is_empty() {
         e.set("models", list(&o.models));
+    }
+    if !o.code_outside.is_empty() {
+        e.set("code_outside", list(&o.code_outside));
     }
     if !o.allowed.is_empty() {
         e.set("allowed", list(&o.allowed));
@@ -768,6 +774,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // there before).
     let cwd = crate::profile::live_cwd(&session).or_else(|| session.get("cwd").str().map(PathBuf::from));
     let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started };
+    if let Some(dir) = cwd.as_deref() {
+        o.code_outside = crate::risk::scripts_outside(&written, &written_lang, dir);
+        if let Some(f) = o.file.as_deref().and_then(|f| std::fs::canonicalize(f).ok()) {
+            if !f.starts_with(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+                o.code_outside.insert(0, f.display().to_string());
+            }
+        }
+    }
     // With `on` nothing asks, so all of it is only noted, for `corral audit --noted`.
     let judged = if access == "balanced" || access == "on" { crate::risk::reasons_in(&written, &written_lang, place) } else { Vec::new() };
     if access == "on" {

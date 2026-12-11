@@ -612,7 +612,19 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
     if let Some(n) = e.get("files_more").num() {
         out.push(trf!("and {} more files", "y {} archivos más", n as u64));
     }
+    if let Some(from) = code_from_outside(e) {
+        out.push(trf!("written with code from outside the project ({from}): no script in the project makes them again",
+                      "escritos con código de fuera del proyecto ({from}): ningún script del proyecto los vuelve a hacer"));
+    }
     out
+}
+
+/// The scripts outside the project an entry's request ran (crate::risk::scripts_outside),
+/// when it wrote or changed the project's files with them.
+fn code_from_outside(e: &Value) -> Option<String> {
+    let scripts: Vec<String> = e.get("code_outside").arr().iter().filter_map(Value::str).map(one_line).collect();
+    let wrote = e.get("files").arr().iter().any(|f| matches!(f.get("change").str(), Some("new" | "changed")));
+    (wrote && !scripts.is_empty()).then(|| scripts.join(", "))
 }
 
 /// One line for each check an entry's request ran (stopifnot in R, assert in Python),
@@ -1245,6 +1257,15 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{} wrote, changed or removed files in the project ({} files): corral audit --changes\n",
                      "{} escribieron, cambiaron o borraron archivos del proyecto ({} archivos): corral audit --changes\n", wrote.len(), n as u64);
     }
+    let foreign: Vec<&&Value> = entries.iter().filter(|e| executed(e) && code_from_outside(e).is_some()).collect();
+    if !foreign.is_empty() {
+        let first = foreign[0];
+        let file = first.get("files").arr().iter().find(|f| matches!(f.get("change").str(), Some("new" | "changed")))
+            .and_then(|f| f.get("path").str()).map(one_line).unwrap_or_default();
+        let from = code_from_outside(first).unwrap_or_default();
+        out += &trf!("! {} wrote the project's files with code from outside it, such as {file} with {from}: no script in the project makes them again; corral audit --changes\n",
+                     "! {} escribieron archivos del proyecto con código de fuera de él, como {file} con {from}: ningún script del proyecto los vuelve a hacer; corral audit --changes\n", foreign.len());
+    }
     let unlisted = entries.iter().filter(|e| executed(e) && e.get("files_unmeasured").str().is_some_and(|w| w != "partial")).count();
     if unlisted > 0 {
         out += &trf!("{unlisted} ran where the project's files couldn't be listed (too many, too slow to list, or unreadable): what they wrote isn't known\n",
@@ -1510,6 +1531,25 @@ mod tests {
         // Without requests, they still show.
         let d = digest("t", &[&verify]);
         assert!(d.contains(&p("No agent requests.", "No hay peticiones de agentes.")) && d.contains("corral verify"), "{d}");
+    }
+
+    /// Files a request wrote with a script from outside the project are marked: in the
+    /// lines that list them (for the agent, --changes and the script) and in the summary. A
+    /// script outside that wrote nothing isn't.
+    #[test]
+    fn files_written_by_code_from_outside_the_project_are_marked() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = |s: &str| json::parse(s).unwrap();
+        let wrote = e(r#"{"decision":"ran","lang":"r","code":"source('/tmp/a/table.R')","status":"ok","time":"2026-12-10 10:00:00",
+            "code_outside":["/tmp/a/table.R"],"files":[{"path":"results/t.xlsx","change":"new","size":2048}]}"#);
+        let lines = file_lines(&wrote);
+        assert_eq!(lines[1], p("written with code from outside the project (/tmp/a/table.R): no script in the project makes them again",
+                               "escritos con código de fuera del proyecto (/tmp/a/table.R): ningún script del proyecto los vuelve a hacer"));
+        let nothing = e(r#"{"decision":"ran","lang":"r","code":"source('/tmp/a/look.R')","status":"ok","time":"2026-12-10 10:01:00","code_outside":["/tmp/a/look.R"]}"#);
+        assert!(file_lines(&nothing).is_empty());
+        let d = digest("t", &[&wrote, &nothing]);
+        assert!(d.contains(&p("! 1 wrote the project's files with code from outside it, such as results/t.xlsx with /tmp/a/table.R: no script in the project makes them again; corral audit --changes",
+                              "! 1 escribieron archivos del proyecto con código de fuera de él, como results/t.xlsx con /tmp/a/table.R: ningún script del proyecto los vuelve a hacer; corral audit --changes")), "{d}");
     }
 
     /// What agents did outside Corral is counted apart from their requests: the commands that
