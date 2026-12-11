@@ -144,7 +144,7 @@
     <p>The reviewer starts clean on purpose. What it gets, Corral writes from its own record: the code that ran or was verified, what Corral's classifier found in it, and what Corral measured. What the working agent says about its work isn't part of it.</p>
     <ul>
       <li><strong>Never your conversation with the agent, nor its summary.</strong> The turn review gets your request in your words, and nothing else of the conversation (a skill's text the agent loaded, or a summary of the conversation, isn't yours, and isn't sent).</li>
-      <li><strong>No values from your data.</strong> Shapes, names and counts. When your rules give agents full output, it also gets the text of the warnings and of a failed check's message, which can carry a value, as the agent does.</li>
+      <li><strong>No values from your data, beyond what is written in the code and your request.</strong> Shapes, names and counts; a value the code or your request spells out (a patient's identifier in a filter, a threshold) goes with them, whatever your rules. When your rules give agents full output, it also gets the text of the warnings and of a failed check's message, which can carry a value, as the agent does.</li>
       <li><strong>No tools, none of your settings.</strong> Claude Code runs with no tools and none of your settings, hooks, MCP servers, memory or project files, in an empty folder, each answer capped at USD 1. With agy, Antigravity runs an agent of Corral's whose only tool is its answer, with every permission denied, and Corral then asks agy to delete its conversation; when agy doesn't, the report says so and gives the command to delete it.</li>
       <li><strong>Five minutes at most.</strong> A reviewer that doesn't answer in five minutes is stopped, and the review says it couldn't review.</li>
     </ul>
@@ -190,7 +190,7 @@
 
     <h2 id="limits">What it can't do</h2>
     <ul>
-      <li><strong>It is a model's reading.</strong> The second agent can miss an error, and call a sound choice doubtful. It sees the code and what Corral measured, not your conversation nor your data's values (with full output, the text of warnings and of a failed check's message, which can carry one).</li>
+      <li><strong>It is a model's reading.</strong> The second agent can miss an error, and call a sound choice doubtful. It sees the code and what Corral measured, not your conversation nor your data's values, beyond what the code and your request spell out (and with full output, the text of warnings and of a failed check's message, which can carry one).</li>
       <li><strong>It doesn't decide.</strong> Its verdict is evidence for your decision: a review with no concerns doesn't approve anything, and one with problems doesn't stop you from approving.</li>
       <li><strong>It reviews what Corral recorded.</strong> The code that went through <code>corral eval</code>, or the script as verified. What the agent did with its own tools, and the choices it made in the conversation without running code, aren't in it.</li>
       <li><strong>It sends code to a model.</strong> The code it reviews, and for a turn your request, go to the reviewer's provider: Anthropic through your Claude Code, Google through your agy, or wherever your command sends them (<a href="security.html#network">every connection Corral makes</a>).</li>
