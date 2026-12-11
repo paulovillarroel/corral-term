@@ -116,6 +116,22 @@ test("a batch of calls left out keeps its name when it is passed again, and a la
   assert.deepEqual(input.tool_calls_dropped, [{ id: "dropped:d1:c2", n: 1 }, { id: "dropped:d1:c3", n: 1 }]);
 });
 
+test("a message with no words of the user's leaves none, not the last message's; Corral's own leaves theirs", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  const idle = async () => {
+    writeFileSync(say, "");
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "m1" } } });
+    return JSON.parse(readFileSync(given, "utf8")).prompt;
+  };
+  await hooks["chat.message"]({ sessionID: "m1" }, { parts: [{ type: "text", text: "Mean age by region" }] });
+  assert.equal(await idle(), "Mean age by region");
+  await hooks["chat.message"]({ sessionID: "m1" }, { parts: [{ type: "file", url: "file:///p/plot.png" }, { type: "text", text: "Called the Read tool", synthetic: true }] });
+  assert.equal(await idle(), "");
+  await hooks["chat.message"]({ sessionID: "m1" }, { parts: [{ type: "text", text: "Share of adults" }] });
+  await hooks["chat.message"]({ sessionID: "m1" }, { parts: [{ type: "text", text: "[corral] Corral reviewed this turn" }] });
+  assert.equal(await idle(), "Share of adults");
+});
+
 test("the user's long words are cut, by characters, so that the turn's calls still reach Corral", async () => {
   const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
   await hooks["chat.message"]({ sessionID: "w1" }, { parts: [{ type: "text", text: "é😀".repeat(450 * 1024) }] });
