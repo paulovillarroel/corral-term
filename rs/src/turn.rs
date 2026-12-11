@@ -284,13 +284,18 @@ fn safe_name(v: &Value) -> Option<&str> {
 
 /// What in a block makes the turn worth a review, by Corral's own record: the decisions its
 /// classifier names (dropping, inventing or sampling data; a model or a test), a table that
-/// was there with other rows or columns after it, or the project's files it wrote.
+/// was there with other rows or columns after it, or that isn't a table after it (d[, 1]
+/// keeps one column as a vector), or the project's files it wrote.
 fn decisions_in(e: &Value, root: &Path) -> Vec<String> {
     let mut out = named_decisions(e, root);
     let size = |c: &Value, k: &str, i: usize| c.get(k).arr().get(i).and_then(Value::num);
     let changed = |c: &Value, i: usize| matches!((size(c, "before", i), size(c, "after", i)), (Some(b), Some(a)) if a != b);
     for c in e.get("changes").arr() {
         let Some(n) = c.get("name").str() else { continue };
+        if size(c, "before", 1).is_some() && size(c, "after", 1).is_none() {
+            out.push(format!("{n} isn't the table it was"));
+            continue;
+        }
         if changed(c, 0) {
             out.push(format!("rows of {n} changed"));
         }
@@ -776,6 +781,13 @@ mod tests {
         let dropped = e("d <- d[, 1:3]", r#","changes":[{"name":"d","before":[1000,7],"after":[1000,3]}]"#);
         assert!(crate::risk::only_looks("r", "d <- d[, 1:3]") && needs_review(std::slice::from_ref(&dropped), root));
         assert_eq!(review_reasons(&[dropped], root), ["block 1: columns of d changed"]);
+        // One column kept as a vector: the record has no shape of a table after it.
+        let vector = e("d <- d[,1]", r#","changes":[{"name":"d","before":[1000,7],"after":null}]"#);
+        assert!(crate::risk::only_looks("r", "d <- d[,1]"));
+        assert_eq!(review_reasons(&[vector], root), ["block 1: d isn't the table it was"]);
+        let series = crate::json::parse(&entry("2026-12-10 10:00:00", "p", "python", "df = df['age']", r#","changes":[{"name":"df","before":[1000,7],"after":null}]"#)).unwrap();
+        assert!(crate::risk::only_looks("python", "df = df['age']") && needs_review(&[series], root));
+        assert!(!needs_review(&[e("x <- 1:3", r#","changes":[{"name":"x","before":null,"after":null}]"#)], root));
     }
 
     #[test]
