@@ -37,8 +37,14 @@ fn state() -> PathBuf {
     env::state_dir().join("update-offer.json")
 }
 
-fn claim_file() -> PathBuf {
-    env::state_dir().join("update-offer.claim")
+/// This helper's turn to open the offer: the first to make the claim for this offer and
+/// this day. Its name comes from when the offer last showed (`offered`, which every helper
+/// read before the popup wrote a new one), so two layouts opened at once make the same
+/// name and only one makes it: no claim from another week is ever taken over. A popup that
+/// never drew leaves its claim, and the next day tries again. Older claims go.
+fn claim(dir: &Path, offered: Option<f64>, day: u64) -> Option<PathBuf> {
+    let mark = dir.join(format!("update-offer-claim-{}-{day}", offered.map_or(0, |t| t.max(0.0) as u64)));
+    crate::install::make_mark(dir, "update-offer-claim-", &mark).then_some(mark)
 }
 
 /// Whether to offer a newer version: update_check on (quiet and off say so without the
@@ -54,22 +60,26 @@ fn due_with(setting: Option<&str>, newer: bool, published: bool, offered: Option
     }
 }
 
-/// The newer version to offer, opening the workspace in `folder`, if the offer is due. Not
-/// while what's new is due: that popup opens first, and this one waits for another opening.
-fn due(folder: Option<&Path>) -> Option<String> {
-    let newer = crate::install::newer_version()?;
-    if crate::profile::local_only(folder) || crate::news::due_now() {
-        return None;
+/// When the offer last showed, from its file.
+fn last_offered() -> Option<f64> {
+    env::read_json(&state()).get("offered").num()
+}
+
+/// Whether the offer is due, opening the workspace in `folder`, given when it last showed.
+/// Not while what's new is due: that popup opens first, and this one waits for another
+/// opening.
+fn due(folder: Option<&Path>, offered: Option<f64>) -> bool {
+    if crate::install::newer_version().is_none() || crate::profile::local_only(folder) || crate::news::due_now() {
+        return false;
     }
     let setting = env::config().get("update_check").str().map(String::from);
-    let offered = env::read_json(&state()).get("offered").num();
-    due_with(setting.as_deref(), true, crate::install::published(), offered, crate::install::now_secs()).then_some(newer)
+    due_with(setting.as_deref(), true, crate::install::published(), offered, crate::install::now_secs())
 }
 
 /// Opening the workspace in `folder` calls this: when the offer is due, it starts `corral
 /// _update-offer-due` without waiting for it, so the layout never waits for the popup.
 pub fn show_when_due(folder: &Path) {
-    if due(Some(folder)).is_none() {
+    if !due(Some(folder), last_offered()) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
@@ -84,10 +94,17 @@ pub fn show_when_due(folder: &Path) {
 pub fn run_due(args: &[String]) -> Result<(), String> {
     crate::news::after_layout(args.first());
     let folder = args.get(1).map(PathBuf::from);
-    if due(folder.as_deref()).is_none() || !crate::news::claim_at(&claim_file()) {
+    let offered = last_offered();
+    if !due(folder.as_deref(), offered) {
         return Ok(());
     }
-    crate::news::open_claimed("update-offer", &claim_file())
+    let Some(claim) = claim(&env::state_dir(), offered, crate::install::now_secs() / 86_400) else { return Ok(()) };
+    let opened = crate::vars::open_popup("update-offer", &[]);
+    // Not opened (another popup was up): the next layout tries.
+    if opened.is_err() {
+        let _ = std::fs::remove_file(&claim);
+    }
+    opened
 }
 
 /// Shown: Esc, or closing the popup any other way, leaves it for a week.
@@ -200,6 +217,23 @@ mod tests {
         assert!(!due_with(Some("off"), true, true, None, now));
         assert!(!due_with(None, false, true, None, now), "nothing newer");
         assert!(!due_with(None, true, false, None, now), "from a copy of the repository: git updates it");
+    }
+
+    /// Two helpers for the same offer make the same claim, and only one gets it, even with
+    /// a claim from last week still there; the next week's claim, or the next day's after a
+    /// popup that never drew, is a new name, and older claims go.
+    #[test]
+    fn one_helper_opens_each_offer() {
+        let dir = std::env::temp_dir().join(format!("corral-offer-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let claim_in = |offered: Option<f64>, day: u64| claim(&dir, offered, day).is_some();
+        assert!(claim_in(Some(1_000.0), 10), "last week's offer");
+        assert!(claim_in(Some(2_000.0), 17), "this week's: last week's claim doesn't stand in the way");
+        assert!(!claim_in(Some(2_000.0), 17), "a second helper for the same offer");
+        assert!(claim_in(Some(2_000.0), 18), "the next day, after a popup that never drew");
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["update-offer-claim-2000-18"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A key counts a second after the popup opened and after the key before it: Enter

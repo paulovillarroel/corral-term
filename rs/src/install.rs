@@ -4113,7 +4113,7 @@ fn usage_due(dir: &Path, today: i64) -> bool {
 
 /// Makes a mark only one process can make (the file is created or it isn't), and
 /// removes the older ones of its kind. False when the mark was already there.
-fn make_mark(dir: &Path, kind: &str, mark: &Path) -> bool {
+pub(crate) fn make_mark(dir: &Path, kind: &str, mark: &Path) -> bool {
     if std::fs::OpenOptions::new().write(true).create_new(true).open(mark).is_err() {
         return false;
     }
