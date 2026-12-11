@@ -1360,8 +1360,7 @@ fn remember(id: &str, key: Option<&str>) {
 /// key gets one. A default on a key you took for another action gives it up.
 pub fn apply_herdr(wanted: Vec<Value>, own: &Value) -> Vec<Value> {
     let Value::Obj(items) = own else { return wanted };
-    let mine: Vec<(String, String)> = items.iter()
-        .filter_map(|(id, k)| Some((format!("corral.{}", id.strip_prefix("herdr:")?), k.str()?.to_string()))).collect();
+    let mine = own_herdr_keys(items);
     let mut out: Vec<Value> = wanted.into_iter()
         .filter(|k| {
             let command = k.get("command").str().unwrap_or("");
@@ -1381,6 +1380,22 @@ pub fn apply_herdr(wanted: Vec<Value>, own: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+/// Your herdr keys, as (command, key). A key you gave one of a setting's options, from
+/// when the palette listed them, opens the settings window now, where that option is:
+/// the first such key, and none when you gave the window a key of its own.
+fn own_herdr_keys(items: &[(String, Value)]) -> Vec<(String, String)> {
+    let mut mine: Vec<(String, String)> = Vec::new();
+    let keys = items.iter().filter_map(|(id, k)| Some((id.strip_prefix("herdr:")?, k.str()?)));
+    for (id, key) in keys.clone().filter(|(id, _)| !crate::settings::owns(id))
+        .chain(keys.filter(|(id, _)| crate::settings::owns(id)).map(|(_, key)| ("settings", key))) {
+        let command = format!("corral.{id}");
+        if !mine.iter().any(|(c, _)| *c == command) {
+            mine.push((command, key.to_string()));
+        }
+    }
+    mine
 }
 
 /// The editor's shortcuts as Corral ships them, with your keys on top: an action
@@ -1854,6 +1869,24 @@ mod tests {
         assert_eq!(key_of("corral.layout"), None, "layout gives up the key you took for switch");
         assert_eq!(key_of("corral.new-thing").as_deref(), Some("prefix+i"), "an action without a default key gets yours");
         assert_eq!(apply_herdr(vec![herdr_entry("prefix+t", "corral.toggle")], &Value::Null).len(), 1);
+    }
+
+    /// A key you gave a setting's option, when the palette listed them, opens the settings
+    /// window: the first one, unless the window has a key of yours; no binding is left
+    /// pointing at an action herdr no longer has.
+    #[test]
+    fn a_key_for_a_settings_option_opens_the_settings() {
+        let wanted = vec![herdr_entry("prefix+k", "corral.keys")];
+        let key_of = |out: &[Value], c: &str| out.iter().find(|k| k.get("command").str() == Some(c)).and_then(|k| k.get("key").str().map(String::from));
+        let own = crate::json::parse(r#"{"herdr:agents-ask": "prefix+x", "herdr:theme-herdr": "prefix+h"}"#).unwrap();
+        let out = apply_herdr(wanted.clone(), &own);
+        assert_eq!(key_of(&out, "corral.settings").as_deref(), Some("prefix+x"));
+        assert!(out.iter().all(|k| !crate::settings::owns(k.get("command").str().unwrap_or("").trim_start_matches("corral."))), "{out:?}");
+        assert_eq!(out.len(), 2, "{out:?}");
+        let own = crate::json::parse(r#"{"herdr:agents-ask": "prefix+x", "herdr:settings": "prefix+s"}"#).unwrap();
+        let out = apply_herdr(wanted, &own);
+        assert_eq!(key_of(&out, "corral.settings").as_deref(), Some("prefix+s"));
+        assert_eq!(out.len(), 2, "{out:?}");
     }
 
     #[test]

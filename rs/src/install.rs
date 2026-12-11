@@ -1798,7 +1798,10 @@ fn without_keys_block(text: &str) -> String {
 
 /// Bindings to renamed herdr actions, moved to the new names.
 fn with_renamed_actions(text: &str) -> String {
-    RENAMED_ACTIONS.iter().fold(text.to_string(), |t, (old, new)| t.replace(old, new))
+    let renamed = RENAMED_ACTIONS.iter().fold(text.to_string(), |t, (old, new)| t.replace(old, new));
+    // A setting's options left the palette for the settings window: a binding of yours
+    // to one opens the window, where that option is.
+    crate::settings::ids().fold(renamed, |t, id| t.replace(&format!("\"corral.{id}\""), "\"corral.settings\""))
 }
 
 /// Corral's keys in herdr's config, between two markers. Keys the user already
@@ -5068,6 +5071,9 @@ mod tests {
     fn renamed_actions() {
         let text = "command = \"corral.atajos\"\ncommand = \"corral.layout-codigo\"\ncommand = \"corral.layout\"\n";
         assert_eq!(with_renamed_actions(text), "command = \"corral.keys\"\ncommand = \"corral.layout-code\"\ncommand = \"corral.layout\"\n");
+        // A setting's options went to the settings window, the old theme names too.
+        let text = "command = \"corral.tema-herdr\"\ncommand = \"corral.agents-ask\"\ncommand = \"corral.audit\"\n";
+        assert_eq!(with_renamed_actions(text), "command = \"corral.settings\"\ncommand = \"corral.settings\"\ncommand = \"corral.audit\"\n");
     }
 
     #[test]
