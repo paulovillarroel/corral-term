@@ -2154,10 +2154,14 @@ fn statement_looks(statement: &str, python: bool) -> bool {
 fn path_joins(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
     let mut chains: Vec<Vec<usize>> = Vec::new();
-    // The chain being built at each depth of brackets.
+    // The chain being built at each depth of brackets, and the depth of each /.
     let mut open: Vec<Option<usize>> = vec![None];
+    let mut depth_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for (i, &ch) in c.iter().enumerate() {
         let d = open.len() - 1;
+        if ch == '/' {
+            depth_of.insert(i, d);
+        }
         match ch {
             '(' | '[' | '{' => open.push(None),
             ')' | ']' | '}' => {
@@ -2178,9 +2182,47 @@ fn path_joins(text: &str) -> String {
             _ => {}
         }
     }
-    let joined: std::collections::HashSet<usize> = chains.into_iter()
-        .filter(|chain| chain.iter().any(|&i| joins_a_path(&c, i))).flatten().collect();
+    let mut joined: std::collections::HashSet<usize> = chains.iter()
+        .filter(|chain| chain.iter().any(|&i| joins_a_path(&c, i))).flatten().copied().collect();
+    // A / next to a bare group, (Path("data") / region) / name, joins a path when the group
+    // does at its own depth; a group's arithmetic, Path("d") / (a / b), stays.
+    let group_joins = |joined: &std::collections::HashSet<usize>, i: usize| {
+        let d = depth_of[&i];
+        let inside = |from: usize, to: usize| joined.iter().any(|&j| j > from && j < to && depth_of[&j] == d + 1);
+        let before = (0..i).rev().find(|&k| !c[k].is_whitespace()).filter(|&k| c[k] == ')');
+        let after = (i + 1..c.len()).find(|&k| !c[k].is_whitespace()).filter(|&k| c[k] == '(');
+        before.and_then(|close| matching(&c, close, false).map(|o| (o, close))).filter(|&(o, _)| bare(&c, o)).is_some_and(|(o, close)| inside(o, close))
+            || after.and_then(|o| matching(&c, o, true).map(|close| (o, close))).is_some_and(|(o, close)| inside(o, close))
+    };
+    loop {
+        let more: Vec<usize> = chains.iter().filter(|chain| !chain.iter().all(|i| joined.contains(i)))
+            .filter(|chain| chain.iter().any(|&i| group_joins(&joined, i))).flatten().copied().collect();
+        if more.is_empty() {
+            break;
+        }
+        joined.extend(more);
+    }
     c.iter().enumerate().map(|(i, &ch)| if joined.contains(&i) { ',' } else { ch }).collect()
+}
+
+/// The bracket that matches the one at `at`: forward from an opening one, back from a
+/// closing one.
+fn matching(c: &[char], at: usize, forward: bool) -> Option<usize> {
+    let mut depth = 0i32;
+    let step = |ch: char| match ch { '(' | '[' | '{' => 1, ')' | ']' | '}' => -1, _ => 0 };
+    let order: Box<dyn Iterator<Item = usize>> = if forward { Box::new(at..c.len()) } else { Box::new((0..=at).rev()) };
+    for k in order {
+        depth += step(c[k]) * if forward { 1 } else { -1 };
+        if depth == 0 {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// Whether the bracket at `open` starts a bare group, not a call or an index.
+fn bare(c: &[char], open: usize) -> bool {
+    c[open] == '(' && (0..open).rev().find(|&k| !c[k].is_whitespace()).is_none_or(|k| !(c[k].is_alphanumeric() || c[k] == '_' || c[k] == ')' || c[k] == ']'))
 }
 
 /// Whether the / at `i` has a string or a Path(…) call next to it, on either side.
@@ -2328,13 +2370,14 @@ mod tests {
         }
         for code in ["import pandas as pd\ndf = pd.read_csv(DATA / 'x.csv')", "df = pd.read_parquet(str(Path(root) / 'data' / 'x.parquet'))",
                      "df = pd.read_csv(pathlib.Path('d') / name)", "df = pd.read_csv(root / pathlib.Path('cases.csv'))",
-                     "df = pd.read_csv(Path('data') / region / filename)", "df = pd.read_csv(base / region / 'x.csv')"] {
+                     "df = pd.read_csv(Path('data') / region / filename)", "df = pd.read_csv(base / region / 'x.csv')",
+                     "df = pd.read_csv((Path('data') / region) / filename)", "df = pd.read_csv(base / (region / 'x.csv'))"] {
             assert!(only_looks("python", code), "{code}");
         }
         for code in ["df = df[df.age > 18]", "df['age'].mean()", "df.groupby('region').size()", "df['x'] = 1", "share = a / len(df)",
                      "for c in df.columns:\n    print(c)", "df = df.dropna()", "df.to_csv('out.csv')", "df.sample(5)",
                      "ratio = str(cases / pop)", "p = Path(cases / pop)", "x = str(a) / b", "r = str(a / b / c)",
-                     "x = str(Path('d') / (a / b))", "x = str(a // b)"] {
+                     "x = str(Path('d') / (a / b))", "x = str(a // b)", "x = str((a / b) / c)", "x = str(f(Path('d') / a) / b)"] {
             assert!(!only_looks("python", code), "{code}");
         }
         for code in ["DESCRIBE patients", "SELECT * FROM patients LIMIT 10", "select count(*) from patients;", "SHOW TABLES"] {
