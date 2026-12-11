@@ -1211,6 +1211,26 @@ mod tests {
         assert!(parse_answer(r#"{"other":1}"#).is_err());
     }
 
+    /// A command of yours reviews as the docs say: the brief on its input, the reviewer's
+    /// role, the answer's schema and the model in its environment, and its JSON read back;
+    /// one that ends with an error says what it printed last.
+    #[test]
+    fn a_reviewer_command_gets_the_brief_and_answers_in_json() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-review-cmd-{}", std::process::id())));
+        let script = dir.0.join("review.sh");
+        std::fs::write(&script, r#"brief=$(cat)
+[ -n "$CORRAL_REVIEW_SCHEMA" ] || exit 4
+printf '{"decisions":[{"decision":"%s","lines":"1","verdict":"holds","why":"%s"}],"summary":"%s"}' "$brief" "$CORRAL_REVIEW_MODEL" "$CORRAL_REVIEW_SYSTEM"
+"#).unwrap();
+        let mut kept = Vec::new();
+        let yours = Reviewer { tool: Tool::Command(format!("sh {}", script.display())), model: Some("m1".into()) };
+        let a = ask(&yours, "the role", "the brief", &dir.0.join("ask"), &mut kept).unwrap();
+        assert_eq!((a.decisions[0].decision.as_str(), a.decisions[0].why.as_str(), a.summary.as_str()), ("the brief", "m1", "the role"));
+        let failing = Reviewer { tool: Tool::Command("cat >/dev/null; echo no key >&2; exit 3".into()), model: None };
+        let e = ask(&failing, "the role", "the brief", &dir.0.join("ask"), &mut kept).unwrap_err();
+        assert!(e.contains("no key"), "{e}");
+    }
+
     #[test]
     fn the_reviewer_is_the_one_you_chose() {
         let cfg = |j: &str| crate::json::parse(j).unwrap();
