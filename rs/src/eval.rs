@@ -776,8 +776,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started };
     if let Some(dir) = cwd.as_deref() {
         o.code_outside = crate::risk::scripts_outside(&written, &written_lang, dir);
-        if let Some(f) = o.file.as_deref().and_then(|f| std::fs::canonicalize(f).ok()) {
-            if !f.starts_with(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+        // The code given with --file, when it is what runs (code given in the arguments
+        // goes first).
+        if let Some(f) = o.file.as_deref().filter(|_| o.code.is_empty()).and_then(|f| std::path::absolute(f).ok()) {
+            if crate::risk::is_outside(&f, dir) {
                 o.code_outside.insert(0, f.display().to_string());
             }
         }
