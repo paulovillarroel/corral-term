@@ -605,7 +605,8 @@ fn a_request_keeps_its_turn_while_the_user_decides() {
 /// file and a script of the project that only analyses run without asking, and the audit
 /// log notes what they did; changing a file that was there before the session waits for
 /// approval, says why, runs on yes, and `a` allows it for the rest of the session;
-/// deleting a file still asks, refused it doesn't run.
+/// deleting a file still asks, refused it doesn't run. `a` on reading a credential
+/// stops asking about the same one, and a new one asks, naming only it.
 #[test]
 #[ignore]
 fn the_balanced_profile_asks_only_for_risky_requests() {
@@ -711,6 +712,31 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(summary.contains("9 requests") && summary.contains("3 approved by you") && summary.contains("1 refused"), "{summary}");
     assert!(summary.contains("You allowed for the rest of the session") && summary.contains("overwriting files"), "{summary}");
     assert!(summary.contains("refused      deletes files: unlink"), "{summary}");
+    // Credentials, thing by thing: `a` on one stops asking about the same, and something
+    // new asks, naming only it.
+    let token = r#"cat("token", nchar(Sys.getenv("CORRAL_TEST_TOKEN")), "\n")"#;
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[token]));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains(r#""allow":"Sys.getenv""#), "the popup should offer `a` for it: {request}");
+    let (code, text) = unasked(r#"cat("key", nchar(Sys.getenv("OTHER_API_KEY")), "\n")"#);
+    assert_eq!(code, 0, "{text}");
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[r#"cat(file.exists(".env"), nchar(Sys.getenv("CORRAL_TEST_TOKEN")), "\n")"#]));
+        let request = live.answer_popup(&[], "run");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains(r#""why":["reads credentials or secret files: .env"]"#), "only what is new should ask: {request}");
+    let profile = live.run("corral", &["profile", "--json"]);
+    assert!(profile.contains(r#""session_allows":["secrets: Sys.getenv"]"#), "{profile}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.lines().any(|l| l.contains("CORRAL_TEST_TOKEN") && l.contains(r#""granted":["secrets: Sys.getenv"]"#)), "{audit}");
+    assert!(audit.lines().any(|l| l.contains("OTHER_API_KEY") && l.contains(r#""allowed":["secrets: Sys.getenv"]"#) && !l.contains("\"asked\"")),
+            "{audit}");
     // Settings that can't be read (cut short by a full disk, say) fail closed: even
     // everyday code asks, as it did before balanced was the default.
     std::fs::write(live.dir.join("config/corral/config.json"), r#"{"agents":"bal"#).unwrap();

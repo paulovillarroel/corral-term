@@ -139,7 +139,8 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
 }
 
 /// What you allowed for the rest of a console session from the approval popup (its `a`
-/// key): kinds of risk (crate::risk::allowable: overwriting files)
+/// key), as grants (crate::risk::grants): a kind of risk allowed as a whole ("files":
+/// overwriting files) or one thing found ("dynamic: sys.source (functions/canal.R)"),
 /// that stop asking in the balanced profile. They live in the session's folder, tied to
 /// when that session started (its meta.json): a new session asks again, even one that
 /// reuses an old folder's name (the same pane and a reused process id). `corral profile
@@ -150,20 +151,24 @@ pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
     if started.is_null() || allowed.get("started") != &started {
         return Vec::new();
     }
-    let mut kinds: Vec<String> = allowed.get("kinds").arr().iter()
-        .filter_map(|k| k.str()).filter(|k| crate::risk::allowable(k).is_some()).map(String::from).collect();
-    kinds.dedup();
-    kinds
+    // `kinds`, the name it had when only kinds could be allowed: an older Corral still reads its own.
+    let mut grants: Vec<String> = Vec::new();
+    for g in allowed.get("kinds").arr().iter().filter_map(|k| k.str()).filter(|g| crate::risk::grant_words(g).is_some()) {
+        if !grants.iter().any(|a| a == g) {
+            grants.push(g.to_string());
+        }
+    }
+    grants
 }
 
-/// Add `kinds` to what the session allows (only those that can be allowed); the error when
+/// Add `grants` to what the session allows (only those that can be given); the error when
 /// it can't be saved. `started`: when the session the request was for started, so a grant
 /// answered after a new session took the folder's name isn't given to that one.
-pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str], started_at: Option<f64>) -> std::io::Result<()> {
+pub(crate) fn allow_for_session(dir: &Path, grants: &[String], started_at: Option<f64>) -> std::io::Result<()> {
     let mut all = session_allows(dir);
-    for k in kinds.iter().filter(|k| crate::risk::allowable(k).is_some()) {
-        if !all.iter().any(|a| a == k) {
-            all.push(k.to_string());
+    for g in grants.iter().filter(|g| crate::risk::grant_words(g).is_some()) {
+        if !all.iter().any(|a| a == g) {
+            all.push(g.clone());
         }
     }
     let started = env::read_json(&dir.join("meta.json")).get("started").clone();
@@ -179,9 +184,9 @@ pub(crate) fn allow_for_session(dir: &Path, kinds: &[&str], started_at: Option<f
     env::write_private(&dir.join("allowed.json"), body.as_bytes())
 }
 
-/// What a session allows, in words: "overwriting files".
-pub(crate) fn allows_words(kinds: &[String]) -> String {
-    kinds.iter().filter_map(|k| crate::risk::allowable(k)).collect::<Vec<_>>().join(", ")
+/// What a session allows, in words: "overwriting files, sys.source (functions/canal.R)".
+pub(crate) fn allows_words(grants: &[String]) -> String {
+    grants.iter().filter_map(|g| crate::risk::grant_words(g)).collect::<Vec<_>>().join(", ")
 }
 
 /// `corral profile --forget`: the console in view asks again for everything it allowed.
@@ -202,7 +207,7 @@ fn forget() -> Result<(), String> {
                     tr("This session didn't allow anything for the rest of it.", "Esta sesión no permitió nada por el resto de ella."));
     } else {
         env::notify(tr("Asks again", "Vuelve a preguntar"),
-                    &trf!("This session asks again before {}.", "Esta sesión vuelve a preguntar antes de {}.", allows_words(&had)));
+                    &trf!("This session asks again about {}.", "Esta sesión vuelve a preguntar por {}.", allows_words(&had)));
     }
     Ok(())
 }
@@ -595,8 +600,6 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// herdr's two checks of herdr.dev: off with the sensitive profile, and back exactly as
-    /// they were without it; a setting of yours is kept, and doing it twice changes nothing.
     /// A grant is for the session that made it: a new session in a folder of the same name
     /// (the same pane, a reused process id) asks again.
     #[test]
@@ -605,10 +608,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
-        allow_for_session(&dir, &["files", "network"], Some(1000.5)).unwrap();
-        assert_eq!(session_allows(&dir), ["files"], "only overwriting files can be allowed");
+        let asked: Vec<String> = ["files", "network", "deletes: unlink", "dynamic: sys.source (functions/canal.R)", "files"]
+            .map(String::from).to_vec();
+        allow_for_session(&dir, &asked, Some(1000.5)).unwrap();
+        assert_eq!(session_allows(&dir), ["files", "dynamic: sys.source (functions/canal.R)"],
+                   "only overwriting as a whole, and things that can be allowed one by one");
+        assert_eq!(allows_words(&session_allows(&dir)), format!("{}, sys.source (functions/canal.R)", tr("overwriting files", "sobrescribir archivos")));
         // A grant answered for a session that has since been replaced isn't saved.
-        assert!(allow_for_session(&dir, &["files"], Some(999.0)).is_err());
+        assert!(allow_for_session(&dir, &["files".to_string()], Some(999.0)).is_err());
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":2000.25}"#).unwrap();
         assert!(session_allows(&dir).is_empty(), "a new session inherited the grant");
         // A grant from before it was tied to its session counts for none.
