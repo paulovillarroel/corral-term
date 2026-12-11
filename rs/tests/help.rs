@@ -9,7 +9,7 @@ const COMMANDS: &[&str] = &[
     "layout", "close", "toggle", "switch", "script", "console", "keys",
     "send", "eval", "audit", "vars", "view", "plots", "mirador", "open",
     "verify", "review", "approve",
-    "config", "theme", "ark", "doctor", "install", "uninstall", "versions",
+    "settings", "config", "theme", "ark", "doctor", "install", "uninstall", "versions",
 ];
 
 fn empty_home(name: &str) -> PathBuf {

@@ -33,6 +33,7 @@ mod proxy;
 mod quarto;
 mod risk;
 mod send;
+mod settings;
 mod setup;
 mod sha256;
 mod shortcuts;
@@ -87,7 +88,8 @@ Code and data
   approve      approves a verified script's results to go out (--status: whether it still holds)
 
 Setup
-  config       reads or changes the settings (language, agent, theme, R console…)
+  settings     the settings window: agents, security, who reviews, audit, layout, theme (ctrl+b space → Settings)
+  config       reads or changes one setting from a script (language, agent, theme, R console…)
   theme        applies herdr's theme to the editor, the viewers and Mirador
   ark          Ark's status, or --install
   doctor       checks that everything is in order
@@ -131,7 +133,8 @@ Código y datos
   approve      aprueba que salgan los resultados de un script verificado (--status: si sigue valiendo)
 
 Instalación y ajustes
-  config       lee o cambia la configuración (idioma, agente, tema, consola de R…)
+  settings     la ventana de ajustes: agentes, seguridad, quién revisa, auditoría, layout, tema (ctrl+b space → Ajustes)
+  config       lee o cambia un ajuste desde un script (idioma, agente, tema, consola de R…)
   theme        aplica el tema de herdr al editor, los visores y Mirador
   ark          estado de Ark, o --install
   doctor       revisa que esté todo en orden
@@ -189,6 +192,8 @@ fn main() {
         Some("close") => workspace::close(rest),
         Some("script") => workspace::script(rest),
         Some("console") => workspace::mark_console(rest),
+        Some("settings") => settings::run(rest, false),
+        Some("_settings") => settings::run(rest, true),
         Some("versions") => versions::run(rest, false),
         Some("_versions") => versions::run(rest, true),
         Some("plots") => plots::cmd_plots(rest),

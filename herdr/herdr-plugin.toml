@@ -29,19 +29,6 @@ title = "Corral: layout, notebook (script over the console)"
 contexts = ["global", "workspace"]
 command = ["../rs/target/release/corral", "layout", "--focus", "notebook"]
 
-# The shell tab a new layout opens next to it (corral config terminal_tab).
-[[actions]]
-id = "terminal-tab-on"
-title = "Corral: open a terminal tab with the layout"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "terminal_tab", "on"]
-
-[[actions]]
-id = "terminal-tab-off"
-title = "Corral: no terminal tab with the layout"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "terminal_tab", "off"]
-
 # Each layout keeps the sizes you leave; this goes back to Corral's.
 [[actions]]
 id = "layout-sizes"
@@ -104,19 +91,6 @@ title = "Corral: lazygit, in the folder of the pane you are in"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "lazygit"]
 
-# Buttons to run the code in the script editor's status bar (corral config editor_buttons).
-[[actions]]
-id = "editor-buttons-on"
-title = "Corral: buttons to run the code in the editor"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "editor_buttons", "on"]
-
-[[actions]]
-id = "editor-buttons-off"
-title = "Corral: no buttons in the editor, the keys only"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "editor_buttons", "off"]
-
 [[actions]]
 id = "send"
 title = "Corral: send the selection to the console (R or Python)"
@@ -167,19 +141,6 @@ title = "Corral: Python version (uv)"
 contexts = ["global", "workspace", "pane"]
 command = ["../rs/target/release/corral", "versions", "python"]
 
-# A crash doesn't lose the session's objects or plots: the console keeps a checkpoint.
-[[actions]]
-id = "checkpoints-on"
-title = "Corral: keep the objects and plots if R or Python crashes"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "checkpoints", "on"]
-
-[[actions]]
-id = "checkpoints-off"
-title = "Corral: don't keep checkpoints of the objects and plots"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "checkpoints", "off"]
-
 [[actions]]
 id = "script"
 title = "Corral: add the script editor above the console"
@@ -204,81 +165,19 @@ title = "Corral: open Mirador (plots and tables in the browser)"
 contexts = ["global"]
 command = ["../rs/target/release/corral", "mirador", "--open"]
 
+# Corral's settings in a window with tabs (corral settings): agents, security, who
+# reviews, audit, layout, theme and language. The palette keeps the actions.
+[[actions]]
+id = "settings"
+title = "Corral: settings"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "settings"]
+
 [[actions]]
 id = "keys"
 title = "Corral: shortcuts and actions (palette)"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "keys"]
-
-# Corral's own themes (herdr can't install themes); choosing another one in herdr drops it.
-[[actions]]
-id = "theme-dark-2026"
-title = "Corral: Dark 2026 theme (VS Code's and Positron's)"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "theme", "dark-2026"]
-
-[[actions]]
-id = "theme-herdr"
-title = "Corral: back to herdr's theme"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "theme", "herdr"]
-
-# The console a new layout starts with: R or Python (corral config start).
-[[actions]]
-id = "start-r"
-title = "Corral: start with R"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "start", "r"]
-
-[[actions]]
-id = "start-python"
-title = "Corral: start with Python"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "start", "python"]
-
-# What agents may do in your consoles (Security model in the docs). Each title says
-# what you get; Corral notifies you of the choice.
-[[actions]]
-id = "agents-on"
-title = "Corral: agents run code without asking"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agents", "on"]
-
-[[actions]]
-id = "agents-balanced"
-title = "Corral: agents ask only for risky requests"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agents", "balanced"]
-
-[[actions]]
-id = "agents-ask"
-title = "Corral: agents ask before each request"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agents", "ask"]
-
-[[actions]]
-id = "agents-off"
-title = "Corral: agents can't run code"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agents", "off"]
-
-[[actions]]
-id = "output-full"
-title = "Corral: agents see full results"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent_output", "full"]
-
-[[actions]]
-id = "output-review"
-title = "Corral: review results before agents see them"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent_output", "review"]
-
-[[actions]]
-id = "output-structure"
-title = "Corral: agents see only the structure of results"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent_output", "structure"]
 
 # How long the audit log (what agents ran, and what came back) is kept.
 # What the agents did in the console's session: the digest of the audit log.
@@ -323,223 +222,6 @@ title = "Corral: ask again for what this session allowed"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "profile", "--forget"]
 
-# A notice outside herdr (and its sound) when an approval waits 3 seconds.
-[[actions]]
-id = "approval-notice-on"
-title = "Corral: tell me when an approval waits"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "approval_notice", "on"]
-
-[[actions]]
-id = "approval-notice-off"
-title = "Corral: no notice when an approval waits, only the popup"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "approval_notice", "off"]
-
-# A second agent's review before an agent's request to approve a script reaches you.
-[[actions]]
-id = "approval-review-on"
-title = "Corral: review a script before an agent asks me to approve it"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "approval_review", "on"]
-
-[[actions]]
-id = "approval-review-off"
-title = "Corral: no review before an agent asks me to approve"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "approval_review", "off"]
-
-[[actions]]
-id = "turn-review-on"
-title = "Corral: review an agent's turn at its end when it did more than look at the data"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "turn_review", "on"]
-
-[[actions]]
-id = "turn-review-off"
-title = "Corral: no review at the end of an agent's turn"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "turn_review", "off"]
-
-# Who reviews and with which model: Claude Code, or Antigravity (agy) with Gemini. Each
-# names both, so a model never goes to the other reviewer.
-[[actions]]
-id = "reviewer-claude"
-title = "Corral: a review goes to Claude Code, with its default model"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "claude", "default"]
-
-[[actions]]
-id = "reviewer-claude-opus"
-title = "Corral: a review goes to Claude Code, with Opus"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "claude", "opus"]
-
-[[actions]]
-id = "reviewer-claude-sonnet"
-title = "Corral: a review goes to Claude Code, with Sonnet"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "claude", "sonnet"]
-
-[[actions]]
-id = "reviewer-claude-fable"
-title = "Corral: a review goes to Claude Code, with Fable"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "claude", "fable"]
-
-[[actions]]
-id = "reviewer-agy"
-title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon High (its default)"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "agy", "default"]
-
-[[actions]]
-id = "reviewer-agy-gemini-4-neon-xhigh"
-title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon XHigh"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-xhigh"]
-
-[[actions]]
-id = "reviewer-agy-gemini-4-neon-medium"
-title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon Medium"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-medium"]
-
-[[actions]]
-id = "reviewer-agy-gemini-4-neon-low"
-title = "Corral: a review goes to Antigravity (agy), with Gemini 4 Neon Low"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "review_agent", "agy", "gemini-4-neon-low"]
-
-[[actions]]
-id = "audit-30"
-title = "Corral: keep the audit log 30 days"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_days", "30"]
-
-[[actions]]
-id = "audit-90"
-title = "Corral: keep the audit log 90 days (Corral's)"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_days", "90"]
-
-[[actions]]
-id = "audit-365"
-title = "Corral: keep the audit log a year"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_days", "365"]
-
-# A copy of each new line of the audit log somewhere else (corral config audit_forward):
-# the system log, where programs running as you can't change it, or none; and whether the
-# copy gets the whole line or only its fingerprint. A command of your own goes in
-# corral config audit_forward "…".
-[[actions]]
-id = "audit-forward-system"
-title = "Corral: copy each new line of the audit log to the system log"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_forward", "system"]
-
-[[actions]]
-id = "audit-forward-off"
-title = "Corral: no copy of the audit log, only the one on this machine"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_forward", "off"]
-
-[[actions]]
-id = "audit-forward-line"
-title = "Corral: copies of the audit log get each whole line"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_forward_content", "line"]
-
-[[actions]]
-id = "audit-forward-digest"
-title = "Corral: copies of the audit log get only each line's fingerprint"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "audit_forward_content", "digest"]
-
-# Corral's language: English by default. Commands stay in English either way. Each
-# title is written in the language it switches to, so you can find yours.
-[[actions]]
-id = "language-en"
-title = "Corral: language: English"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "language", "en"]
-
-[[actions]]
-id = "language-es"
-title = "Corral: idioma: español"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "language", "es"]
-
-# The agent the layout opens in its agent pane (corral config agent).
-[[actions]]
-id = "agent-claude"
-title = "Corral: the agent pane runs Claude Code"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent", "claude"]
-
-[[actions]]
-id = "agent-codex"
-title = "Corral: the agent pane runs Codex"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent", "codex"]
-
-[[actions]]
-id = "agent-gemini"
-title = "Corral: the agent pane runs Gemini CLI"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent", "gemini"]
-
-[[actions]]
-id = "agent-opencode"
-title = "Corral: the agent pane runs opencode"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent", "opencode"]
-
-[[actions]]
-id = "agent-none"
-title = "Corral: no agent, a shell in the agent pane"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent", "none"]
-
-# Whether an agent started in a workspace with Corral hears so (corral config agent_hint).
-[[actions]]
-id = "hint-on"
-title = "Corral: tell agents at their start that its consoles are there"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent_hint", "on"]
-
-[[actions]]
-id = "hint-off"
-title = "Corral: don't tell agents at their start, only their skill"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "agent_hint", "off"]
-
-# The size Mirador draws R plots at: its window's, or fixed.
-[[actions]]
-id = "plot-size-window"
-title = "Corral: Mirador draws plots to fit its window"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "plot_size", "window"]
-
-[[actions]]
-id = "plot-size-800"
-title = "Corral: Mirador draws plots at 800 × 500"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "plot_size", "800x500"]
-
-[[actions]]
-id = "plot-size-1000"
-title = "Corral: Mirador draws plots at 1000 × 650"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "plot_size", "1000x650"]
-
-[[actions]]
-id = "plot-size-1200"
-title = "Corral: Mirador draws plots at 1200 × 800"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "plot_size", "1200x800"]
-
 # Corral's latest version, with the install line, in a popup.
 # What an agent sees here (corral context), in a popup.
 [[actions]]
@@ -547,43 +229,6 @@ id = "context"
 title = "Corral: what your agent sees"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "context"]
-
-# Security profiles: for all your work, or for the project of the console in view.
-[[actions]]
-id = "profile-open"
-title = "Corral: open profile"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "open"]
-
-[[actions]]
-id = "profile-balanced"
-title = "Corral: balanced profile"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "balanced"]
-
-[[actions]]
-id = "profile-standard"
-title = "Corral: standard profile"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "standard"]
-
-[[actions]]
-id = "profile-sensitive"
-title = "Corral: sensitive profile"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "sensitive"]
-
-[[actions]]
-id = "profile-project-sensitive"
-title = "Corral: this project is sensitive"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "sensitive", "--project"]
-
-[[actions]]
-id = "profile-project-clear"
-title = "Corral: remove this project's own profile"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "profile", "--project", "--clear"]
 
 [[actions]]
 id = "update"
@@ -611,32 +256,6 @@ id = "news"
 title = "Corral: what's new in this version"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "news"]
-
-# Whether opening the workspace says when there is a newer version (corral config update_check).
-[[actions]]
-id = "update-check-on"
-title = "Corral: tell me when there is a new version"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "update_check", "on"]
-
-[[actions]]
-id = "update-check-off"
-title = "Corral: don't check for new versions"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "update_check", "off"]
-
-# The installer's anonymous install count (corral config telemetry).
-[[actions]]
-id = "telemetry-on"
-title = "Corral: count my installs anonymously"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "telemetry", "on"]
-
-[[actions]]
-id = "telemetry-off"
-title = "Corral: don't count my installs"
-contexts = ["global", "workspace", "tab", "pane"]
-command = ["../rs/target/release/corral", "config", "telemetry", "off"]
 
 [[actions]]
 id = "open-url"
@@ -795,6 +414,15 @@ placement = "popup"
 width = "76%"
 height = "80%"
 command = ["../rs/target/release/corral", "_news"]
+
+# The settings, a tab for each group; Enter applies one.
+[[panes]]
+id = "settings"
+title = "Corral: settings"
+placement = "popup"
+width = "76%"
+height = "80%"
+command = ["../rs/target/release/corral", "_settings"]
 
 # The installed R (rig) or Python (uv) versions; Enter uses one.
 [[panes]]

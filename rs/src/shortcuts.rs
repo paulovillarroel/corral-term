@@ -36,7 +36,6 @@ enum Group {
     Table,
     Plots,
     Security,
-    Agent,
     Settings,
     Help,
 }
@@ -51,8 +50,7 @@ impl Group {
             Group::Table => tr("Tables (View)", "Tablas (View)"),
             Group::Plots => tr("Plots and Mirador", "Gráficos y Mirador"),
             Group::Security => tr("Security", "Seguridad"),
-            Group::Agent => tr("Agent", "Agente"),
-            Group::Settings => tr("Appearance and language", "Apariencia e idioma"),
+            Group::Settings => tr("Settings and updates", "Ajustes y actualizaciones"),
             Group::Help => tr("Help", "Ayuda"),
         }
     }
@@ -75,6 +73,57 @@ pub struct Entry {
     run: Option<(String, Vec<String>)>,
     /// What is in effect is marked: "●", or "● active" on the profile.
     current: &'static str,
+}
+
+impl Entry {
+    /// The id of a Corral action (`herdr:verify`) or of a setting's option (`setting:agents-ask`)
+    /// without its prefix; None for a key the palette only describes.
+    fn bare(&self) -> Option<&str> {
+        self.id.strip_prefix("herdr:").or_else(|| self.id.strip_prefix("setting:"))
+    }
+
+    /// bare, or the whole id.
+    pub(crate) fn bare_id(&self) -> &str {
+        self.bare().unwrap_or(&self.id)
+    }
+
+    pub(crate) fn desc(&self) -> &str {
+        &self.desc
+    }
+
+    /// "●", "● active", "● global", or "" when it isn't in effect.
+    pub(crate) fn current(&self) -> &'static str {
+        self.current
+    }
+
+    pub(crate) fn set_current(&mut self, mark: &'static str) {
+        self.current = mark;
+    }
+
+    /// What applies it: `corral` and these.
+    pub(crate) fn args(&self) -> Option<&[String]> {
+        self.run.as_ref().map(|(_, a)| a.as_slice())
+    }
+}
+
+/// One option of a setting, for the settings window, marked as the palette marked it.
+pub(crate) fn setting_entry(id: &str, desc: &str, args: Vec<String>) -> Entry {
+    Entry { group: Group::Settings, keys: Vec::new(), desc: desc.to_string(), id: format!("setting:{id}"), run: Some((id.to_string(), args)), current: "" }
+}
+
+/// Mark what is in effect among the settings window's options.
+pub(crate) fn mark_settings(list: &mut Vec<Entry>) {
+    mark_in_effect(list);
+}
+
+/// A mark as JSON says it: "active" (the console in view runs by it), "global" (the
+/// global value, while the console runs by a stricter one), or false.
+pub(crate) fn in_effect(current: &str) -> Value {
+    match current {
+        "" => false.into(),
+        c if c == tr("● global", "● global") => "global".into(),
+        _ => "active".into(),
+    }
 }
 
 // --------------------------------------------------------------------------- sources
@@ -224,7 +273,7 @@ fn plugin_actions() -> Vec<(String, String, Vec<String>)> {
             a.2 = rest.split('"').skip(1).step_by(2).skip(1).map(String::from).collect();
         }
     }
-    out.retain(|a| !a.0.is_empty() && a.0 != "open-url");
+    out.retain(|a| !a.0.is_empty() && a.0 != "open-url" && !crate::settings::owns(&a.0));
     out
 }
 
@@ -236,11 +285,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("layout", Group::Layout, "Layout: agent first", "Layout: foco en el agente"),
     ("layout-code", Group::Layout, "Layout: code first", "Layout: foco en el código"),
     ("layout-notebook", Group::Layout, "Layout: notebook (script over the console, agent and variables on the right)", "Layout: notebook (script sobre la consola, agente y variables a la derecha)"),
-    ("terminal-tab-on", Group::Layout, "Layout: open a terminal tab with it", "Layout: abrir una pestaña terminal junto a él"),
-    ("terminal-tab-off", Group::Layout, "Layout: no terminal tab", "Layout: sin pestaña terminal"),
     ("layout-sizes", Group::Layout, "Layout: back to Corral's sizes (forgets the ones you left)", "Layout: volver a los tamaños de Corral (olvida los que dejaste)"),
-    ("start-r", Group::Layout, "Layout: start with R", "Layout: partir con R"),
-    ("start-python", Group::Layout, "Layout: start with Python", "Layout: partir con Python"),
     ("toggle", Group::Layout, "Layout: expand the script (or agent) or the console", "Layout: expandir el script (o el agente) o la consola"),
     ("script", Group::Layout, "Layout: add the script editor above the console", "Layout: agregar el editor de scripts sobre la consola"),
     ("close", Group::Layout, "Layout: close (the agent and the terminal tab too, when idle)", "Layout: cerrar (también el agente y la pestaña terminal, si están libres)"),
@@ -258,91 +303,29 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("open-html", Group::Editor, "HTML: open the file in the editor in the browser (for a .qmd or .Rmd, its rendered HTML)",
      "HTML: abrir en el navegador el archivo del editor (de un .qmd o .Rmd, su HTML renderizado)"),
     ("lazygit", Group::Editor, "Git: lazygit, in the folder of the pane you are in", "Git: lazygit, en la carpeta del panel donde estás"),
-    ("editor-buttons-on", Group::Editor, "Editor: buttons to run the code, in the status bar and on each chunk", "Editor: botones para ejecutar el código, en la barra de estado y en cada chunk"),
-    ("editor-buttons-off", Group::Editor, "Editor: no buttons, the keys only", "Editor: sin botones, solo las teclas"),
     ("switch", Group::Console, "Console: R or Python", "Consola: R o Python"),
     ("r-version", Group::Console, "Console: R version (rig)", "Consola: versión de R (rig)"),
     ("python-version", Group::Console, "Console: Python version (uv)", "Consola: versión de Python (uv)"),
-    ("checkpoints-on", Group::Console, "Console: keep the objects and plots if R or Python crashes", "Consola: conservar los objetos y gráficos si R o Python se cae"),
-    ("checkpoints-off", Group::Console, "Console: don't keep checkpoints of the objects and plots", "Consola: no guardar respaldos de los objetos y gráficos"),
     ("send", Group::Console, "Console: send the selection (R or Python)", "Consola: enviar la selección (R o Python)"),
     ("send-sql", Group::Console, "Console: run the selection as SQL (DuckDB, in the session)", "Consola: ejecutar la selección como SQL (DuckDB, en la sesión)"),
     ("console", Group::Console, "Console: use this pane as the console", "Consola: usar este panel como consola"),
     ("vars", Group::Vars, "Variables: open them over the terminal", "Variables: abrirlas sobre la terminal"),
     ("plots", Group::Plots, "Plots: show them", "Gráficos: verlos"),
     ("mirador", Group::Plots, "Mirador: open it in the browser (plots and tables)", "Mirador: abrirlo en el navegador (gráficos y tablas)"),
-    ("plot-size-window", Group::Plots, "Plots: Mirador fits them to its window", "Gráficos: Mirador los ajusta a su ventana"),
-    ("plot-size-800", Group::Plots, "Plots: Mirador draws them at 800 × 500", "Gráficos: Mirador los dibuja de 800 × 500"),
-    ("plot-size-1000", Group::Plots, "Plots: Mirador draws them at 1000 × 650", "Gráficos: Mirador los dibuja de 1000 × 650"),
-    ("plot-size-1200", Group::Plots, "Plots: Mirador draws them at 1200 × 800", "Gráficos: Mirador los dibuja de 1200 × 800"),
-    // Security: the profiles first (each one a mix of the two settings below them), the
-    // console's project, then each setting on its own. The palette marks what is in effect.
-    ("profile-open", Group::Security, "Open profile: run without asking, full results", "Perfil abierto: ejecutan sin preguntar, resultados completos"),
-    ("profile-balanced", Group::Security, "Balanced profile: ask only for risky requests, full results", "Perfil equilibrado: preguntan solo por lo riesgoso, resultados completos"),
-    ("profile-standard", Group::Security, "Standard profile: ask before each request, full results", "Perfil estándar: preguntan antes de cada petición, resultados completos"),
-    ("profile-sensitive", Group::Security, "Sensitive profile: ask, results without values, no connections of its own", "Perfil sensible: preguntan, resultados sin valores, sin conexiones propias"),
-    ("profile-project-sensitive", Group::Security, "Project: sensitive in every session", "Proyecto: sensible en cada sesión"),
-    ("profile-project-clear", Group::Security, "Project: remove its profile", "Proyecto: quitar su perfil"),
-    ("agents-ask", Group::Security, "Requests: ask before each one", "Peticiones: preguntar antes de cada una"),
-    ("agents-balanced", Group::Security, "Requests: ask only for risky ones", "Peticiones: preguntar solo por las riesgosas"),
-    ("agents-on", Group::Security, "Requests: run without asking", "Peticiones: ejecutar sin preguntar"),
-    ("agents-off", Group::Security, "Requests: blocked, agents can't run code", "Peticiones: bloqueadas, los agentes no ejecutan código"),
-    ("output-full", Group::Security, "Results: full", "Resultados: completos"),
-    ("output-review", Group::Security, "Results: you review them first", "Resultados: los revisas tú primero"),
-    ("output-structure", Group::Security, "Results: only the structure, without values", "Resultados: solo la estructura, sin valores"),
+    // Security: what agents did, and what this session allowed. The settings themselves,
+    // profiles included, are in the settings window (settings.rs).
     ("audit-summary", Group::Security, "Audit: what the agents did in this session", "Auditoría: lo que hicieron los agentes en esta sesión"),
     ("audit-script", Group::Security, "Audit: save the code agents ran as a script", "Auditoría: guardar como script el código que corrieron los agentes"),
     ("audit-changes", Group::Security, "Audit: what agents changed in the data and files", "Auditoría: lo que los agentes cambiaron en los datos y archivos"),
     ("audit-noted", Group::Security, "Audit: what agents did without asking", "Auditoría: lo que los agentes hicieron sin preguntar"),
     ("audit-checks", Group::Security, "Audit: what agents checked", "Auditoría: lo que comprobaron los agentes"),
     ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
-    ("approval-notice-on", Group::Security, "Approvals: a notice when one waits (on your desktop too)", "Aprobaciones: un aviso cuando una espera (también en tu escritorio)"),
-    ("approval-notice-off", Group::Security, "Approvals: no notice, only the popup", "Aprobaciones: sin aviso, solo la ventana"),
-    ("approval-review-on", Group::Security, "Approvals: a second agent reviews a script before an agent asks you to approve it",
-     "Aprobaciones: un segundo agente revisa un script antes de que un agente te pida aprobarlo"),
-    ("approval-review-off", Group::Security, "Approvals: no review before an agent asks, only when you ask for one",
-     "Aprobaciones: sin revisión antes de que un agente pida, solo cuando tú la pides"),
-    ("turn-review-on", Group::Security, "Agents' turns: a second agent reviews one before the agent answers, when it did more than look at the data",
-     "Turnos de los agentes: un segundo agente revisa uno antes de que el agente responda, cuando hizo más que mirar los datos"),
-    ("turn-review-off", Group::Security, "Agents' turns: no review at their end", "Turnos de los agentes: sin revisión al terminar"),
-    ("reviewer-claude", Group::Security, "Review: by Claude Code, its default model (Anthropic's)", "Revisión: la hace Claude Code, con su modelo por defecto (de Anthropic)"),
-    ("reviewer-claude-opus", Group::Security, "Review: by Claude Code, with Opus", "Revisión: la hace Claude Code, con Opus"),
-    ("reviewer-claude-sonnet", Group::Security, "Review: by Claude Code, with Sonnet", "Revisión: la hace Claude Code, con Sonnet"),
-    ("reviewer-claude-fable", Group::Security, "Review: by Claude Code, with Fable", "Revisión: la hace Claude Code, con Fable"),
-    ("reviewer-agy", Group::Security, "Review: by Antigravity, Gemini 4 Neon High, its default (Google's model)",
-     "Revisión: la hace Antigravity, Gemini 4 Neon High, su modelo por defecto (de Google)"),
-    ("reviewer-agy-gemini-4-neon-xhigh", Group::Security, "Review: by Antigravity, with Gemini 4 Neon XHigh (slower)", "Revisión: la hace Antigravity, con Gemini 4 Neon XHigh (más lenta)"),
-    ("reviewer-agy-gemini-4-neon-medium", Group::Security, "Review: by Antigravity, with Gemini 4 Neon Medium (faster)", "Revisión: la hace Antigravity, con Gemini 4 Neon Medium (más rápida)"),
-    ("reviewer-agy-gemini-4-neon-low", Group::Security, "Review: by Antigravity, with Gemini 4 Neon Low (fastest)", "Revisión: la hace Antigravity, con Gemini 4 Neon Low (la más rápida)"),
-    ("audit-30", Group::Security, "Audit: keep the log 30 days", "Auditoría: guardar el registro 30 días"),
-    ("audit-90", Group::Security, "Audit: keep the log 90 days (the default)", "Auditoría: guardar el registro 90 días (lo predeterminado)"),
-    ("audit-365", Group::Security, "Audit: keep the log a year", "Auditoría: guardar el registro un año"),
-    ("audit-forward-system", Group::Security, "Audit: copy each new line to the system log, where programs running as you can't change it",
-     "Auditoría: copiar cada línea nueva al registro del sistema, donde los programas que corren como tú no pueden cambiarla"),
-    ("audit-forward-off", Group::Security, "Audit: no copy, only the log on this machine", "Auditoría: sin copia, solo el registro de esta máquina"),
-    ("audit-forward-line", Group::Security, "Audit: copies get each whole line, the agents' code included",
-     "Auditoría: las copias reciben cada línea completa, con el código de los agentes"),
-    ("audit-forward-digest", Group::Security, "Audit: copies get only each line's fingerprint (SHA-256), none of its code",
-     "Auditoría: las copias reciben solo la huella de cada línea (SHA-256), nada de su código"),
     ("context", Group::Security, "What your agent sees (consoles, SQL, its rules)", "Lo que ve tu agente (consolas, SQL, sus reglas)"),
-    ("agent-claude", Group::Agent, "Agent: Claude Code in its pane", "Agente: Claude Code en su panel"),
-    ("agent-codex", Group::Agent, "Agent: Codex in its pane", "Agente: Codex en su panel"),
-    ("agent-gemini", Group::Agent, "Agent: Gemini CLI in its pane", "Agente: Gemini CLI en su panel"),
-    ("agent-opencode", Group::Agent, "Agent: opencode in its pane", "Agente: opencode en su panel"),
-    ("agent-none", Group::Agent, "Agent: none, a shell in its pane", "Agente: ninguno, una shell en su panel"),
-    ("hint-on", Group::Agent, "Agent: told at its start that Corral's consoles are there", "Agente: avisado al arrancar de que las consolas de Corral están ahí"),
-    ("hint-off", Group::Agent, "Agent: not told at its start, only its skill", "Agente: sin aviso al arrancar, solo su skill"),
-    ("theme-dark-2026", Group::Settings, "Theme: Dark 2026 (VS Code's and Positron's)", "Tema: Dark 2026 (el de VS Code y Positron)"),
-    ("theme-herdr", Group::Settings, "Theme: back to herdr's", "Tema: volver al de herdr"),
-    ("language-en", Group::Settings, "Language: English", "Language: English"),
-    ("language-es", Group::Settings, "Idioma: español", "Idioma: español"),
     ("update", Group::Settings, "Update: install the latest version of Corral", "Actualizar: instalar la última versión de Corral"),
     ("update-previous", Group::Settings, "Update: back to the previous version", "Actualizar: volver a la versión anterior"),
     ("update-look", Group::Settings, "Update: look for a newer version, without installing", "Actualizar: buscar una versión nueva, sin instalar"),
-    ("update-check-on", Group::Settings, "Update: tell me when there is a new version", "Actualizar: avisarme cuando haya una versión nueva"),
-    ("update-check-off", Group::Settings, "Update: don't check for new versions", "Actualizar: no revisar si hay versiones nuevas"),
-    ("telemetry-on", Group::Settings, "Anonymous count: count my installs and weekly use", "Conteo anónimo: contar mis instalaciones y el uso semanal"),
-    ("telemetry-off", Group::Settings, "Anonymous count: send nothing", "Conteo anónimo: no enviar nada"),
+    ("settings", Group::Settings, "Settings: agents, security, who reviews, audit, layout, theme and language",
+     "Ajustes: agentes, seguridad, quién revisa, auditoría, layout, tema e idioma"),
     ("keys", Group::Help, "Help: shortcuts and actions (this palette)", "Ayuda: atajos y acciones (esta paleta)"),
     ("news", Group::Help, "Help: what's new in this version of Corral", "Ayuda: novedades de esta versión de Corral"),
 ];
@@ -604,7 +587,7 @@ fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
         Some(v) => v,
     };
     for e in list.iter_mut() {
-        if let Some(v) = e.id.strip_prefix("herdr:audit-forward-") {
+        if let Some(v) = e.bare().and_then(|id| id.strip_prefix("audit-forward-")) {
             let on = match v {
                 "line" => !digest,
                 "digest" => digest,
@@ -619,7 +602,7 @@ fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
 /// reaches you (`corral config approval_review`, on by default).
 fn mark_review(list: &mut [Entry], on: bool) {
     for e in list.iter_mut() {
-        if let Some(v) = e.id.strip_prefix("herdr:approval-review-") {
+        if let Some(v) = e.bare().and_then(|id| id.strip_prefix("approval-review-")) {
             e.current = if (v == "on") == on { "●" } else { "" };
         }
     }
@@ -638,19 +621,28 @@ fn mark_reviewer(list: &mut Vec<Entry>, now: &crate::review::Reviewer, installed
         _ => None,
     };
     list.retain_mut(|e| {
-        let Some(id) = e.id.strip_prefix("herdr:reviewer-") else { return true };
-        e.current = if effect.as_deref().and_then(|x| x.strip_prefix("reviewer-")) == Some(id) { "●" } else { "" };
+        let Some(id) = e.bare().and_then(|id| id.strip_prefix("reviewer-")).map(String::from) else { return true };
+        e.current = if effect.as_deref().and_then(|x| x.strip_prefix("reviewer-")) == Some(id.as_str()) { "●" } else { "" };
         match id.split_once('-') {
             Some((tool, _)) => installed(tool) || !e.current.is_empty(),
             None => true,
         }
     });
+    // A command of yours, or a model no option names: shown as it is, marked, above them.
+    let first = list.iter().position(|e| e.bare().is_some_and(|id| id.starts_with("reviewer-")));
+    if let Some(at) = first.filter(|_| !list.iter().any(|e| e.bare().is_some_and(|id| id.starts_with("reviewer-")) && !e.current.is_empty())) {
+        let desc = match &now.tool {
+            Tool::Command(_) => format!("{} (corral config review_agent)", now.shown()),
+            _ => now.shown(),
+        };
+        list.insert(at, Entry { group: Group::Settings, keys: Vec::new(), desc, id: "reviewer-other".into(), run: None, current: "●" });
+    }
 }
 
 /// Whether an agent's turn is reviewed at its end (`corral config turn_review`, on by default).
 fn mark_turn_review(list: &mut [Entry], on: bool) {
     for e in list.iter_mut() {
-        if let Some(v) = e.id.strip_prefix("herdr:turn-review-") {
+        if let Some(v) = e.bare().and_then(|id| id.strip_prefix("turn-review-")) {
             e.current = if (v == "on") == on { "●" } else { "" };
         }
     }
@@ -659,7 +651,7 @@ fn mark_turn_review(list: &mut [Entry], on: bool) {
 /// Whether agents hear at their start that Corral is open (`corral config agent_hint`, on by default).
 fn mark_hint(list: &mut [Entry], on: bool) {
     for e in list.iter_mut() {
-        if let Some(v) = e.id.strip_prefix("herdr:hint-") {
+        if let Some(v) = e.bare().and_then(|id| id.strip_prefix("hint-")) {
             e.current = if (v == "on") == on { "●" } else { "" };
         }
     }
@@ -668,7 +660,7 @@ fn mark_hint(list: &mut [Entry], on: bool) {
 /// Whether the script editor shows its buttons (`corral config editor_buttons`, on by default).
 fn mark_buttons(list: &mut [Entry], on: bool) {
     for e in list.iter_mut() {
-        if let Some(v) = e.id.strip_prefix("herdr:editor-buttons-") {
+        if let Some(v) = e.bare().and_then(|id| id.strip_prefix("editor-buttons-")) {
             e.current = if (v == "on") == on { "●" } else { "" };
         }
     }
@@ -700,7 +692,7 @@ fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64
     };
     let mut keep = Vec::with_capacity(list.len() + 2);
     for mut e in list.drain(..) {
-        let Some(id) = e.id.strip_prefix("herdr:").map(String::from) else {
+        let Some(id) = e.bare().map(String::from) else {
             keep.push(e);
             continue;
         };
@@ -1224,11 +1216,7 @@ fn to_json(all: &[Entry]) -> Value {
         ("runnable", e.run.is_some().into()),
         // "active": the console in view runs by it; "global": the global value, while the
         // console runs by a stricter one.
-        ("in_effect", match e.current {
-            "" => false.into(),
-            c if c == tr("● global", "● global") => "global".into(),
-            _ => "active".into(),
-        }),
+        ("in_effect", in_effect(e.current)),
         ("changeable", changeable(&e.id).into()),
     ])).collect())
 }
@@ -1632,11 +1620,17 @@ mod tests {
     }
 
     fn marked_with(now: &InEffect, audit: Option<i64>, agent: &str, notice: bool, allows: &[String]) -> Vec<(String, &'static str, String)> {
-        let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| matches!(a.1, Group::Security | Group::Agent)).map(|a| Entry {
+        let mut list: Vec<Entry> = options("");
+        list.extend(ACTIONS.iter().filter(|a| a.1 == Group::Security).map(|a| Entry {
             group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
-        }).collect();
+        }));
         mark(&mut list, now, audit, agent, notice, allows, None);
-        list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current, e.desc)).collect()
+        list.into_iter().map(|e| (e.bare_id().to_string(), e.current, e.desc)).collect()
+    }
+
+    /// The settings window's options whose ids start with `prefix`, unmarked.
+    fn options(prefix: &str) -> Vec<Entry> {
+        crate::settings::options().into_iter().filter(|o| o.0.starts_with(prefix)).map(|(id, en, _)| setting_entry(id, en, Vec::new())).collect()
     }
 
     /// The Update entries as the palette lists them, given the version an update replaced.
@@ -1675,65 +1669,49 @@ mod tests {
     #[test]
     fn the_palette_marks_whether_the_editor_shows_its_buttons() {
         let buttons = |on: bool| -> Vec<(String, &'static str)> {
-            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("editor-buttons-")).map(|a| Entry {
-                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
-            }).collect();
+            let mut list: Vec<Entry> = options("editor-buttons-");
             mark_buttons(&mut list, on);
-            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+            list.into_iter().map(|e| (e.bare_id().to_string(), e.current)).collect()
         };
         assert_eq!(buttons(true), pairs(&[("editor-buttons-on", "●"), ("editor-buttons-off", "")]));
         assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
     }
 
-    /// Each reviewer action sets the reviewer and the model its id names, so herdr's own
-    /// palette, which shows them all, never pairs a model with the other reviewer.
-    #[test]
-    fn each_reviewer_action_names_its_model() {
-        let acts: Vec<_> = plugin_actions().into_iter().filter(|a| a.0.starts_with("reviewer-")).collect();
-        assert_eq!(acts.len(), ACTIONS.iter().filter(|a| a.0.starts_with("reviewer-")).count());
-        for (id, _, args) in acts {
-            let rest = id.strip_prefix("reviewer-").unwrap();
-            let (tool, model) = rest.split_once('-').unwrap_or((rest, "default"));
-            assert_eq!(args, ["config", "review_agent", tool, model], "{id}");
-        }
-    }
-
     /// The reviewer and model in effect are marked, auto's choice too; a reviewer's other
-    /// models show only when it is installed.
+    /// models show only when it is installed; one no option names shows as it is, marked.
     #[test]
-    fn the_palette_marks_the_reviewer_and_its_model() {
+    fn the_settings_mark_the_reviewer_and_its_model() {
         use crate::review::{Reviewer, Tool};
-        let marks = |tool: Tool, model: Option<&str>, has: &[&str]| -> Vec<(String, &'static str)> {
-            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("reviewer-")).map(|a| Entry {
-                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
-            }).collect();
+        let marks = |tool: Tool, model: Option<&str>, has: &[&str]| -> Vec<(String, &'static str, String)> {
+            let mut list = options("reviewer-");
             mark_reviewer(&mut list, &Reviewer { tool, model: model.map(String::from) }, |p| has.contains(&p));
-            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).filter(|e| !e.1.is_empty() || e.0.ends_with("-low") || !e.0.contains('-') || e.0 == "reviewer-claude" || e.0 == "reviewer-agy").collect()
+            list.into_iter().map(|e| (e.bare_id().to_string(), e.current, e.desc)).collect()
         };
         let both = ["claude", "agy"];
-        let on = |l: &[(String, &'static str)]| l.iter().filter(|e| !e.1.is_empty()).map(|e| e.0.clone()).collect::<Vec<_>>();
+        let on = |l: &[(String, &'static str, String)]| l.iter().filter(|e| !e.1.is_empty()).map(|e| e.0.clone()).collect::<Vec<_>>();
         assert_eq!(on(&marks(Tool::Claude, None, &both)), ["reviewer-claude"]);
         assert_eq!(on(&marks(Tool::Claude, Some("opus"), &both)), ["reviewer-claude-opus"]);
         assert_eq!(on(&marks(Tool::Agy, Some(crate::review::AGY_MODEL), &both)), ["reviewer-agy"]);
         assert_eq!(on(&marks(Tool::Agy, Some("gemini-4-neon-low"), &both)), ["reviewer-agy-gemini-4-neon-low"]);
-        // A model not among the entries, or a command of yours: nothing marked.
-        assert!(on(&marks(Tool::Agy, Some("gemini-4-carbon-high"), &both)).is_empty());
-        assert!(on(&marks(Tool::Command("my-reviewer".into()), None, &both)).is_empty());
-        // Without agy, only its entry with its default model, so it can still be chosen.
-        let ids = |l: Vec<(String, &'static str)>| l.into_iter().map(|e| e.0).collect::<Vec<_>>();
-        let without_agy = ids(marks(Tool::Claude, None, &["claude"]));
-        assert!(without_agy.contains(&"reviewer-agy".to_string()) && !without_agy.iter().any(|i| i.starts_with("reviewer-agy-")), "{without_agy:?}");
-        assert!(without_agy.contains(&"reviewer-claude-opus".to_string()) || without_agy.iter().any(|i| i == "reviewer-claude"), "{without_agy:?}");
+        // A model no option names, or a command of yours: that one, as it is, first.
+        let other = marks(Tool::Agy, Some("gemini-4-carbon-high"), &both);
+        assert_eq!(on(&other), ["reviewer-other"]);
+        assert!(other[0].2.contains("gemini-4-carbon-high"), "{other:?}");
+        let mine = marks(Tool::Command("my-reviewer".into()), None, &both);
+        assert_eq!(on(&mine), ["reviewer-other"]);
+        assert!(mine[0].2.contains("my-reviewer") && mine[0].2.contains("corral config review_agent"), "{mine:?}");
+        // Without agy, only its option with its default model, so it can still be chosen.
+        let ids: Vec<String> = marks(Tool::Claude, None, &["claude"]).into_iter().map(|e| e.0).collect();
+        assert!(ids.contains(&"reviewer-agy".to_string()) && !ids.iter().any(|i| i.starts_with("reviewer-agy-")), "{ids:?}");
+        assert!(ids.contains(&"reviewer-claude-opus".to_string()), "{ids:?}");
     }
 
     #[test]
     fn the_palette_marks_where_the_audit_log_is_copied() {
         let forward = |to: Option<&str>, digest: bool| -> Vec<(String, &'static str)> {
-            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("audit-forward-")).map(|a| Entry {
-                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
-            }).collect();
+            let mut list: Vec<Entry> = options("audit-forward-");
             mark_forward(&mut list, to, digest);
-            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+            list.into_iter().map(|e| (e.bare_id().to_string(), e.current)).collect()
         };
         assert_eq!(forward(None, false), pairs(&[("audit-forward-system", ""), ("audit-forward-off", "●"), ("audit-forward-line", "●"), ("audit-forward-digest", "")]));
         assert_eq!(forward(Some("system"), true), pairs(&[("audit-forward-system", "●"), ("audit-forward-off", ""), ("audit-forward-line", ""), ("audit-forward-digest", "●")]));
@@ -1744,11 +1722,9 @@ mod tests {
     #[test]
     fn the_palette_marks_whether_agents_hear_at_their_start() {
         let hint = |on: bool| -> Vec<(String, &'static str)> {
-            let mut list: Vec<Entry> = ACTIONS.iter().filter(|a| a.0.starts_with("hint-")).map(|a| Entry {
-                group: a.1, keys: Vec::new(), desc: a.2.into(), id: format!("herdr:{}", a.0), run: Some((a.0.into(), Vec::new())), current: "",
-            }).collect();
+            let mut list: Vec<Entry> = options("hint-");
             mark_hint(&mut list, on);
-            list.into_iter().map(|e| (e.id.trim_start_matches("herdr:").to_string(), e.current)).collect()
+            list.into_iter().map(|e| (e.bare_id().to_string(), e.current)).collect()
         };
         assert_eq!(hint(true), pairs(&[("hint-on", "●"), ("hint-off", "")]));
         assert_eq!(hint(false), pairs(&[("hint-on", ""), ("hint-off", "●")]));
@@ -1776,7 +1752,7 @@ mod tests {
     fn the_palette_marks_what_is_in_effect() {
         let standard = InEffect { global: STANDARD, console: STANDARD, project: None };
         let list = marked(&standard, Some(90), "claude");
-        assert_eq!(on(&list), pairs(&[("profile-standard", p("● active", "● activo")), ("agents-ask", "●"), ("output-full", "●"), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
+        assert_eq!(on(&list), pairs(&[("agent-claude", "●"), ("profile-standard", p("● active", "● activo")), ("agents-ask", "●"), ("output-full", "●"), ("approval-notice-on", "●"), ("audit-90", "●")]));
         // Without a console here, no project entries: their action would have no folder.
         assert!(!list.iter().any(|(id, _, _)| id.starts_with("profile-project")), "{list:?}");
         // Kept forever: no audit entry is in effect; a shell in the agent's pane.
@@ -1799,9 +1775,10 @@ mod tests {
     fn a_mix_that_is_no_profile_shows_as_custom() {
         let review = mix("ask", "review", "custom");
         let list = marked(&InEffect { global: review, console: review, project: None }, Some(30), "codex");
-        assert_eq!(on(&list), pairs(&[("profile-custom", p("● active", "● activo")), ("agents-ask", "●"), ("output-review", "●"), ("approval-notice-on", "●"), ("audit-30", "●"), ("agent-codex", "●")]));
-        assert!(list[0].2.contains(p("you review results", "revisas los resultados")), "{:?}", list[0]);
-        assert_eq!(list[1].0, "profile-open");
+        assert_eq!(on(&list), pairs(&[("agent-codex", "●"), ("profile-custom", p("● active", "● activo")), ("agents-ask", "●"), ("output-review", "●"), ("approval-notice-on", "●"), ("audit-30", "●")]));
+        let at = list.iter().position(|e| e.0 == "profile-custom").unwrap();
+        assert!(list[at].2.contains(p("you review results", "revisas los resultados")), "{:?}", list[at]);
+        assert_eq!(list[at + 1].0, "profile-open");
     }
 
     #[test]
@@ -1810,16 +1787,17 @@ mod tests {
         // what it runs by is active, and the global values say they are the global ones.
         let active = p("● active", "● activo");
         let list = marked(&InEffect { global: OPEN, console: SENSITIVE, project: project(Some("sensitive"), Some("sensitive"), OPEN) }, Some(90), "claude");
-        assert_eq!(on(&list), pairs(&[("profile-open", "● global"), ("profile-sensitive", active), ("profile-project-sensitive", "●"),
+        assert_eq!(on(&list), pairs(&[("agent-claude", "●"), ("profile-open", "● global"), ("profile-sensitive", active), ("profile-project-sensitive", "●"),
                                       ("agents-ask", active), ("agents-on", "● global"), ("output-full", "● global"),
-                                      ("output-structure", active), ("approval-notice-on", "●"), ("audit-90", "●"), ("agent-claude", "●")]));
+                                      ("output-structure", active), ("approval-notice-on", "●"), ("audit-90", "●")]));
         // A standard project under an open global profile: the standard profile is active.
         let list = marked(&InEffect { global: OPEN, console: STANDARD, project: project(Some("standard"), Some("standard"), OPEN) }, Some(90), "claude");
         let profiles: Vec<_> = on(&list).into_iter().filter(|(id, _)| id.starts_with("profile-")).collect();
         assert_eq!(profiles, pairs(&[("profile-open", "● global"), ("profile-standard", active)]));
         // Two mixes that are no profile: both shown, the console's active.
         let list = marked(&InEffect { global: mix("on", "review", "custom"), console: mix("ask", "review", "custom"), project: None }, Some(90), "claude");
-        assert_eq!(on(&list)[..2], pairs(&[("profile-custom", "● global"), ("profile-custom", active)]));
+        let customs: Vec<_> = on(&list).into_iter().filter(|(id, _)| id == "profile-custom").collect();
+        assert_eq!(customs, pairs(&[("profile-custom", "● global"), ("profile-custom", active)]));
     }
 
     #[test]
