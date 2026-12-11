@@ -185,18 +185,14 @@ pub(crate) fn found(call: &Call) -> Found {
     f
 }
 
-/// A reader's files: its words that aren't options, what an option of grep, awk, sed or
-/// jq takes (-A 2, -e PATTERN, -v x=1), the pattern or program those take first (unless
-/// one came with -e or -f), or where its output goes (`> out.csv`). A file it reads from
-/// its input (`< data.csv`) is one.
+/// A reader's files: its words that aren't options, what an option of grep, rg, ag, awk,
+/// sed or jq takes (-A 2, -e PATTERN, awk's -v x=1, jq's --arg name value), the pattern or
+/// program those take first (unless one came with -e or -f), or where its output goes
+/// (`> out.csv`). A file it reads from its input (`< data.csv`) is one.
 fn operands(words: &[String]) -> Vec<String> {
     let program = base(&words[0]);
     let pattern_first = matches!(program, "grep" | "egrep" | "fgrep" | "rg" | "ag" | "awk" | "gawk" | "mawk" | "sed" | "jq");
-    let gives = |o: &str| matches!(o, "-e" | "-f" | "--regexp" | "--file" | "--expression" | "--from-file")
-        || ["--regexp=", "--file=", "--expression="].iter().any(|p| o.starts_with(p));
-    let takes = |o: &str| gives(o) || matches!(o, "-A" | "-B" | "-C" | "-m" | "-v" | "-F" | "-g" | "-t" | "-T" | "-j" | "-M" | "-l"
-        | "--glob" | "--type" | "--max-count" | "--after-context" | "--before-context" | "--context" | "--arg" | "--argjson");
-    let (mut out, mut given, mut i) = (Vec::new(), false, 1);
+    let (mut out, mut inputs, mut given, mut options, mut i) = (Vec::new(), Vec::new(), false, true, 1);
     while let Some(w) = words.get(i).map(String::as_str) {
         i += 1;
         if let Some(target) = redirected_output(w) {
@@ -206,13 +202,16 @@ fn operands(words: &[String]) -> Vec<String> {
             i += usize::from(matches!(w, "<<" | "<<-"));
         } else if let Some(file) = w.strip_prefix('<') {
             match file {
-                "" => out.extend(words.get(i).cloned()),
-                f => out.push(f.to_string()),
+                "" => inputs.extend(words.get(i).cloned()),
+                f => inputs.push(f.to_string()),
             }
             i += usize::from(file.is_empty());
-        } else if w.starts_with('-') && w != "-" {
-            given |= pattern_first && gives(w);
-            i += usize::from(pattern_first && takes(w) && !w.contains('='));
+        } else if options && w == "--" {
+            options = false;
+        } else if options && w.starts_with('-') && w != "-" {
+            let (values, gives) = if pattern_first { option(program, w) } else { (0, false) };
+            given |= gives;
+            i += values;
         } else {
             out.push(w.to_string());
         }
@@ -220,7 +219,64 @@ fn operands(words: &[String]) -> Vec<String> {
     if pattern_first && !given && !out.is_empty() {
         out.remove(0);
     }
+    out.extend(inputs);
     out
+}
+
+/// How many words after it an option of grep, rg, ag, awk, sed or jq takes, and whether it
+/// gives the pattern or program (`-e PATTERN`, `-f FILE`). `-A2` and `--context=2` carry
+/// their value; in `-ie PATTERN` the last letter takes the next word.
+fn option(program: &str, word: &str) -> (usize, bool) {
+    let (grep, rg, awk) = (matches!(program, "grep" | "egrep" | "fgrep"), program == "rg", matches!(program, "awk" | "gawk" | "mawk"));
+    if let Some(long) = word.strip_prefix("--") {
+        if long.contains('=') {
+            let name = long.split('=').next().unwrap_or("");
+            return (0, matches!(name, "regexp" | "file" | "expression" | "from-file"));
+        }
+        let gives = match program {
+            _ if grep || rg => matches!(long, "regexp" | "file"),
+            "sed" => matches!(long, "expression" | "file"),
+            "jq" => long == "from-file",
+            _ if awk => long == "file",
+            _ => false,
+        };
+        let one = gives || match program {
+            _ if grep => matches!(long, "after-context" | "before-context" | "context" | "max-count" | "label" | "include" | "exclude"
+                | "exclude-dir" | "exclude-from" | "devices" | "directories" | "binary-files" | "group-separator"),
+            _ if rg => matches!(long, "after-context" | "before-context" | "context" | "max-count" | "glob" | "iglob" | "type" | "type-not"
+                | "type-add" | "threads" | "max-columns" | "encoding" | "max-depth" | "sort" | "sortr" | "pre" | "replace"),
+            "ag" => matches!(long, "after" | "before" | "context" | "max-count" | "ignore" | "depth" | "file-search-regex"),
+            "sed" => long == "line-length",
+            "jq" => long == "indent",
+            _ if awk => matches!(long, "assign" | "field-separator"),
+            _ => false,
+        };
+        let two = program == "jq" && matches!(long, "arg" | "argjson" | "slurpfile" | "rawfile");
+        return (if two { 2 } else { usize::from(one) }, gives);
+    }
+    let letters: Vec<char> = word.chars().skip(1).collect();
+    for (k, c) in letters.iter().enumerate() {
+        let gives = match program {
+            _ if grep || rg => matches!(c, 'e' | 'f'),
+            "sed" => matches!(c, 'e' | 'f'),
+            "jq" => *c == 'f',
+            _ if awk => *c == 'f',
+            _ => false,
+        };
+        let takes = gives || match program {
+            _ if grep => matches!(c, 'A' | 'B' | 'C' | 'm' | 'd' | 'D'),
+            _ if rg => matches!(c, 'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'j' | 'M' | 'E' | 'r'),
+            "ag" => matches!(c, 'A' | 'B' | 'C' | 'm' | 'G'),
+            "sed" => *c == 'l',
+            "jq" => *c == 'L',
+            _ if awk => matches!(c, 'v' | 'F'),
+            _ => false,
+        };
+        if takes {
+            return (usize::from(k + 1 == letters.len()), gives);
+        }
+    }
+    (0, false)
 }
 
 /// Where a word sends a command's output, when it is a redirection: `>`, `>>`, `2>`, `&>`
@@ -301,11 +357,17 @@ fn without_heredocs(cmd: &str) -> String {
                     while c.get(i).is_some_and(|x| x.is_whitespace()) {
                         i += 1;
                     }
-                    let quote = c.get(i).copied().filter(|q| matches!(q, '\'' | '"'));
-                    i += usize::from(quote.is_some());
-                    let word: String = c[i..].iter().take_while(|x| x.is_alphanumeric() || **x == '_').collect();
-                    i += word.chars().count();
-                    if quote.is_some() && c.get(i) == quote.as_ref() {
+                    // The word that ends it, whole (END-TEXT), without its quotes.
+                    let (mut word, mut quote) = (String::new(), None);
+                    while let Some(&x) = c.get(i) {
+                        match quote {
+                            Some(q) if x == q => quote = None,
+                            Some(_) => word.push(x),
+                            None if x == '\'' || x == '"' => quote = Some(x),
+                            None if x == '\\' => {}
+                            None if x.is_whitespace() || ";&|<>()".contains(x) => break,
+                            None => word.push(x),
+                        }
                         i += 1;
                     }
                     if !word.is_empty() {
@@ -471,29 +533,45 @@ fn recorded_ids(log: &str, pane: &str) -> HashSet<String> {
 /// ended, each call once (the turn it continues after a review is read again), and returns
 /// the entries.
 pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, root: Option<&Path>) -> Vec<Value> {
-    // Calls opencode's plugin couldn't pass (too many in one turn): counted, so that the
-    // record says it is incomplete.
-    if let Some(n) = input.get("tool_calls_dropped").num().filter(|n| *n >= 1.0) {
-        crate::audit::record(obj(vec![
-            ("decision", "outside".into()),
-            ("lang", "shell".into()),
-            ("agent", agent.into()),
-            ("agent_pane", pane.into()),
-            ("unread", n.into()),
-            ("code", format!("{n} tool calls not read: too many in one turn").into()),
-        ]));
-    }
     let seen = recorded_ids(log, pane);
+    // Calls opencode's plugin couldn't pass (too many in one turn), in batches it names:
+    // each counted once, so that the record says it is incomplete.
+    let unread: Vec<(String, f64)> = input.get("tool_calls_dropped").arr().iter()
+        .filter_map(|b| Some((b.get("id").str()?.to_string(), b.get("n").num().filter(|n| *n >= 1.0)?)))
+        .filter(|(id, _)| !seen.contains(id))
+        .collect();
     let calls: Vec<(Call, Found)> = turn_calls(input).into_iter()
         .filter(|c| !seen.contains(&c.id))
         .map(|c| { let f = found(&c); (c, f) })
         .filter(|(_, f)| !f.is_empty())
         .collect();
-    if calls.is_empty() {
+    if calls.is_empty() && unread.is_empty() {
         return Vec::new();
     }
     let sensitive = crate::profile::local_only(root);
     let console = crate::profile::console_here();
+    // What every entry carries: whose call it was, where, and in which session.
+    let entry = |lang: &str, call: &str, code: String| {
+        let mut e = obj(vec![
+            ("decision", "outside".into()),
+            ("lang", lang.into()),
+            ("agent", agent.into()),
+            ("agent_pane", pane.into()),
+            ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
+            ("call", call.into()),
+            ("code", code.into()),
+        ]);
+        if let Some(s) = &console {
+            e.set("session", s.get("id").clone());
+            e.set("session_started", s.get("started").clone());
+        }
+        e
+    };
+    for (id, n) in &unread {
+        let mut e = entry("shell", id, format!("{n} tool calls not read: too many in one turn"));
+        e.set("unread", (*n).into());
+        crate::audit::record(e);
+    }
     let mut done: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for (call, f) in calls {
@@ -501,15 +579,8 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
             continue;
         }
         let list = |v: &[String]| Value::Arr(v.iter().map(|s| Value::from(s.as_str())).collect());
-        let mut e = obj(vec![
-            ("decision", "outside".into()),
-            ("lang", if call.shell.is_some() { "shell" } else { "read" }.into()),
-            ("agent", agent.into()),
-            ("agent_pane", pane.into()),
-            ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
-            ("call", call.id.as_str().into()),
-            ("code", call.shell.clone().unwrap_or_else(|| call.paths.join(", ")).into()),
-        ]);
+        let mut e = entry(if call.shell.is_some() { "shell" } else { "read" }, &call.id,
+                          call.shell.clone().unwrap_or_else(|| call.paths.join(", ")));
         if !f.runs.is_empty() {
             e.set("runs", list(&f.runs));
         }
@@ -518,10 +589,6 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         }
         if sensitive {
             e.set("sensitive", true.into());
-        }
-        if let Some(s) = &console {
-            e.set("session", s.get("id").clone());
-            e.set("session_started", s.get("started").clone());
         }
         crate::audit::record(e.clone());
         out.push(e);
@@ -585,6 +652,15 @@ mod tests {
             ("grep -e age -e sex data/x.csv", &[], &["data/x.csv"]),
             ("python3 -c 'print(1 << 2)'\nhead data/p.csv", &["python3"], &["data/p.csv"]),
             ("head < data/p.csv", &[], &["data/p.csv"]),
+            ("grep < data/p.csv pattern", &[], &["data/p.csv"]),
+            ("grep -e age -v data/x.csv", &[], &["data/x.csv"]),
+            ("grep -l age data/x.csv", &[], &["data/x.csv"]),
+            ("grep -A2 age data/x.csv", &[], &["data/x.csv"]),
+            ("grep -ie age data/x.csv", &[], &["data/x.csv"]),
+            ("awk -F, -v n=2 '{print $n}' data/x.csv", &[], &["data/x.csv"]),
+            ("jq --arg k v '.[$k]' data/x.ndjson", &[], &["data/x.ndjson"]),
+            ("cat <<END-TEXT\nhello\nEND-TEXT\nhead data/p.csv", &[], &["data/p.csv"]),
+            ("cat <<'END TEXT' > notes.md\nhead data/q.csv\nEND TEXT\nhead data/p.csv", &[], &["data/p.csv"]),
             ("uv run --with pandas script.py", &["uv run script.py"], &[]),
             ("conda run -n env Rscript a.R", &["conda run Rscript"], &[]),
         ];
@@ -674,6 +750,12 @@ mod tests {
         let c = turn_calls(&input);
         assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["o1", "o2"]);
         assert_eq!(found(&c[1]).reads, ["/p/data/a.parquet"]);
+    }
+
+    #[test]
+    fn a_batch_of_unread_calls_is_known_by_its_name() {
+        let log = r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"dropped:s1:c2","unread":3}"#;
+        assert!(recorded_ids(log, "w1:p2").contains("dropped:s1:c2"));
     }
 
     #[test]
