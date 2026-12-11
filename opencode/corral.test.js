@@ -11,7 +11,9 @@ const corral = join(home, ".local/bin/corral");
 const calls = join(home, "calls");
 // What the stand-in answers: `say` holds the JSON, or "fail" to exit with an error.
 const say = join(home, "say");
-writeFileSync(corral, `#!/bin/sh\necho "$*" >> '${calls}'\nwhat=$(cat '${say}')\n[ "$what" = fail ] && exit 1\nprintf '%s' "$what"\n`);
+// What the turn review was given on stdin.
+const given = join(home, "given");
+writeFileSync(corral, `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = _turn-review ] && cat > '${given}'\nwhat=$(cat '${say}')\n[ "$what" = fail ] && exit 1\nprintf '%s' "$what"\n`);
 chmodSync(corral, 0o755);
 process.env.HOME = home;
 const { CorralStartHook } = await import("./plugins/corral.js");
@@ -51,4 +53,22 @@ test("adds nothing when Corral says nothing, fails or answers something else", a
     writeFileSync(say, answer);
     assert.deepEqual(await system(sessionID), ["opencode's own"], answer);
   }
+});
+
+test("passes the turn's shell commands and file reads, a subagent's too, to the turn review once", async () => {
+  const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
+  const before = hooks["tool.execute.before"];
+  await hooks.event({ event: { type: "session.created", properties: { info: { id: "child", parentID: "t1" } } } });
+  await before({ tool: "bash", sessionID: "t1", callID: "c1" }, { args: { command: "head data/a.csv", description: "peek" } });
+  await before({ tool: "edit", sessionID: "t1", callID: "c2" }, { args: { filePath: "a.R" } });
+  await before({ tool: "read", sessionID: "child", callID: "c3" }, { args: { filePath: "/p/data/a.parquet" } });
+  writeFileSync(say, "");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "t1" } } });
+  const input = JSON.parse(readFileSync(given, "utf8"));
+  assert.deepEqual(input.tool_calls, [
+    { id: "c1", tool: "bash", args: { command: "head data/a.csv" } },
+    { id: "c3", tool: "read", args: { filePath: "/p/data/a.parquet" } },
+  ]);
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "t1" } } });
+  assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls, []);
 });

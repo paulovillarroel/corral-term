@@ -85,6 +85,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn hook(agent: &str, input: &Value) -> Option<Value> {
     // Corral's consoles are herdr panes, and the audit log names the agent's pane.
     let pane = std::env::var("HERDR_PANE_ID").ok().filter(|p| !p.is_empty())?;
+    let root = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
     let now = now_text();
     let mark = mark_file(&pane);
     let since = std::fs::read_to_string(&mark).ok().map(|t| t.trim().to_string()).filter(|t| t.len() == 19)
@@ -95,14 +96,19 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
         env::make_private(dir);
     }
     let _ = env::write_private(&mark, now.as_bytes());
+    let log = log_tail();
+    // What the agent did outside Corral this turn goes in the audit log, reviewed or not;
+    // in a sensitive project the user hears it now.
+    let outside = crate::outside::record_turn(agent, input, &pane, &log, root.as_deref());
+    let said = if crate::profile::local_only(root.as_deref()) { crate::outside::line_for_user(&outside) } else { None };
     // The turn the agent continued after a review isn't reviewed again.
     if !on() || input.get("stop_hook_active") == &Value::Bool(true) {
-        return None;
+        return said;
     }
-    let blocks = turn_blocks(&log_tail(), &pane, &since);
-    let root = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok())?;
+    let blocks = turn_blocks(&log, &pane, &since);
+    let Some(root) = root else { return said };
     if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) {
-        return None;
+        return said;
     }
     let request = request_of(input);
     let r = review_turn(&blocks, &root, request.as_deref(), agent);
@@ -150,7 +156,7 @@ fn log_tail() -> String {
 }
 
 /// The last `max` bytes of a file, from its first whole line.
-fn tail(path: &Path, max: u64) -> String {
+pub(crate) fn tail(path: &Path, max: u64) -> String {
     let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let from = len.saturating_sub(max);
@@ -233,32 +239,39 @@ fn request_of(input: &Value) -> Option<String> {
     })
 }
 
-/// The last message the user typed in a transcript, as Claude Code (type user, its text)
-/// or Codex (a user message's input_text) keep it. What an agent adds as if the user said
-/// it (tool results, context in tags, Corral's own review) isn't theirs.
+/// The last message the user typed in a transcript.
 fn last_user_message(text: &str) -> Option<String> {
-    text.lines().rev().filter_map(|l| crate::json::parse(l).ok()).find_map(|e| {
-        let content = if e.get("type").str() == Some("user") && e.get("message").get("role").str() == Some("user") {
-            e.get("message").get("content").clone()
-        } else if e.get("payload").get("type").str() == Some("message") && e.get("payload").get("role").str() == Some("user") {
-            e.get("payload").get("content").clone()
-        } else {
-            return None;
-        };
-        let text = match &content {
-            Value::Str(s) => s.clone(),
-            Value::Arr(parts) => {
-                if parts.iter().any(|p| p.get("type").str() == Some("tool_result")) {
-                    return None;
-                }
-                parts.iter().filter(|p| matches!(p.get("type").str(), Some("text" | "input_text")))
-                    .filter_map(|p| p.get("text").str()).collect::<Vec<_>>().join("\n")
+    text.lines().rev().filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
+}
+
+/// What the user typed, when a transcript entry is a message of theirs, as Claude Code
+/// (type user, its text), Codex (a user message's input_text) or Gemini CLI (type user,
+/// its parts' text) keep it. What an agent adds as if the user said it (tool results,
+/// context in tags, Corral's own review) isn't theirs.
+pub(crate) fn user_words(e: &Value) -> Option<String> {
+    let content = if e.get("type").str() == Some("user") && e.get("message").get("role").str() == Some("user") {
+        e.get("message").get("content")
+    } else if e.get("payload").get("type").str() == Some("message") && e.get("payload").get("role").str() == Some("user") {
+        e.get("payload").get("content")
+    } else if e.get("type").str() == Some("user") && e.get("message").is_null() {
+        e.get("content")
+    } else {
+        return None;
+    };
+    let text = match content {
+        Value::Str(s) => s.clone(),
+        Value::Arr(parts) => {
+            if parts.iter().any(|p| p.get("type").str() == Some("tool_result")) {
+                return None;
             }
-            _ => return None,
-        };
-        let t = text.trim();
-        (!t.is_empty() && !t.starts_with('<') && !t.starts_with("[corral]") && !t.starts_with("# AGENTS.md")).then(|| t.to_string())
-    })
+            // Gemini CLI's parts have no type.
+            parts.iter().filter(|p| matches!(p.get("type").str(), Some("text" | "input_text") | None))
+                .filter_map(|p| p.get("text").str()).collect::<Vec<_>>().join("\n")
+        }
+        _ => return None,
+    };
+    let t = text.trim();
+    (!t.is_empty() && !t.starts_with('<') && !t.starts_with("[corral]") && !t.starts_with("# AGENTS.md")).then(|| t.to_string())
 }
 
 /// The reviewer's role for a turn, the same every time.

@@ -24,6 +24,7 @@ mod lsp;
 mod mirador;
 mod news;
 mod os;
+mod outside;
 mod permissions;
 mod plots;
 mod problem;
