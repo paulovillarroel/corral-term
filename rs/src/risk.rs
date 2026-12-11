@@ -2147,40 +2147,64 @@ fn statement_looks(statement: &str, python: bool) -> bool {
         || looks(rhs, python, if python { PY_LOOK } else { R_LOOK })
 }
 
-/// Python code with each / that joins a path made a comma: one next to a string (read_code
-/// leaves "") or a Path(…), as in Path("data") / "x.csv" or DATA / "x.csv". Any other / is
-/// arithmetic, cases / pop, and stays.
+/// Python code with each / that joins a path made a comma: a chain of / at one depth,
+/// with only operands between them, joins a path when one of its / is next to a string
+/// (read_code leaves "") or a Path(…) call, as in Path("data") / region / "x.csv" or
+/// root / pathlib.Path("x.csv"). Any other / is arithmetic, cases / pop, and stays.
 fn path_joins(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
-    let path_call_ends_at = |close: usize| {
+    let mut chains: Vec<Vec<usize>> = Vec::new();
+    // The chain being built at each depth of brackets.
+    let mut open: Vec<Option<usize>> = vec![None];
+    for (i, &ch) in c.iter().enumerate() {
+        let d = open.len() - 1;
+        match ch {
+            '(' | '[' | '{' => open.push(None),
+            ')' | ']' | '}' => {
+                if open.len() > 1 {
+                    open.pop();
+                }
+            }
+            // Floor division is arithmetic, and ends the chain.
+            '/' if c.get(i + 1) == Some(&'/') || (i > 0 && c[i - 1] == '/') => open[d] = None,
+            '/' => match open[d] {
+                Some(k) => chains[k].push(i),
+                None => {
+                    chains.push(vec![i]);
+                    open[d] = Some(chains.len() - 1);
+                }
+            },
+            ',' | '+' | '-' | '*' | '%' | '=' | '<' | '>' | '&' | '|' | '^' | '~' | ':' | ';' | '@' => open[d] = None,
+            _ => {}
+        }
+    }
+    let joined: std::collections::HashSet<usize> = chains.into_iter()
+        .filter(|chain| chain.iter().any(|&i| joins_a_path(&c, i))).flatten().collect();
+    c.iter().enumerate().map(|(i, &ch)| if joined.contains(&i) { ',' } else { ch }).collect()
+}
+
+/// Whether the / at `i` has a string or a Path(…) call next to it, on either side.
+fn joins_a_path(c: &[char], i: usize) -> bool {
+    let is_path = |name: &str| name == "Path" || name.ends_with(".Path");
+    let ident = |ch: &char| ch.is_alphanumeric() || *ch == '_' || *ch == '.';
+    let before = (0..i).rev().find(|&k| !c[k].is_whitespace());
+    let after = (i + 1..c.len()).find(|&k| !c[k].is_whitespace());
+    // A call that ends just before: its name is the one before its opening bracket.
+    let call_before = before.filter(|&k| c[k] == ')').and_then(|close| {
         let mut depth = 0i32;
-        for k in (0..=close).rev() {
+        (0..=close).rev().find(|&k| {
             match c[k] {
                 ')' => depth += 1,
-                '(' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let name: String = c[..k].iter().rev().take_while(|x| x.is_alphanumeric() || **x == '_' || **x == '.')
-                            .collect::<Vec<_>>().into_iter().rev().collect();
-                        return name == "Path" || name.ends_with(".Path");
-                    }
-                }
+                '(' => depth -= 1,
                 _ => {}
             }
-        }
-        false
-    };
-    c.iter().enumerate().map(|(i, &ch)| {
-        if ch != '/' {
-            return ch;
-        }
-        let before = (0..i).rev().find(|&k| !c[k].is_whitespace());
-        let after = (i + 1..c.len()).find(|&k| !c[k].is_whitespace());
-        let after_text: String = after.map(|k| c[k..].iter().take(5).collect()).unwrap_or_default();
-        let joins = before.is_some_and(|k| c[k] == '"' || (c[k] == ')' && path_call_ends_at(k)))
-            || after.is_some_and(|k| c[k] == '"') || after_text == "Path(";
-        if joins { ',' } else { '/' }
-    }).collect()
+            depth == 0
+        })
+    }).map(|k| c[..k].iter().rev().take_while(|ch| ident(ch)).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    let name_after: Option<String> = after.map(|k| c[k..].iter().take_while(|ch| ident(ch)).collect());
+    let call_after = after.zip(name_after.as_ref()).is_some_and(|(k, n)| !n.is_empty() && c.get(k + n.chars().count()) == Some(&'(') && is_path(n));
+    before.is_some_and(|k| c[k] == '"') || call_before.is_some_and(|n| is_path(&n))
+        || after.is_some_and(|k| c[k] == '"') || call_after
 }
 
 /// The statement split at its assignment's =, outside any call's arguments.
@@ -2303,12 +2327,14 @@ mod tests {
             assert!(only_looks("python", code), "{code}");
         }
         for code in ["import pandas as pd\ndf = pd.read_csv(DATA / 'x.csv')", "df = pd.read_parquet(str(Path(root) / 'data' / 'x.parquet'))",
-                     "df = pd.read_csv(pathlib.Path('d') / name)"] {
+                     "df = pd.read_csv(pathlib.Path('d') / name)", "df = pd.read_csv(root / pathlib.Path('cases.csv'))",
+                     "df = pd.read_csv(Path('data') / region / filename)", "df = pd.read_csv(base / region / 'x.csv')"] {
             assert!(only_looks("python", code), "{code}");
         }
         for code in ["df = df[df.age > 18]", "df['age'].mean()", "df.groupby('region').size()", "df['x'] = 1", "share = a / len(df)",
                      "for c in df.columns:\n    print(c)", "df = df.dropna()", "df.to_csv('out.csv')", "df.sample(5)",
-                     "ratio = str(cases / pop)", "p = Path(cases / pop)", "x = str(a) / b"] {
+                     "ratio = str(cases / pop)", "p = Path(cases / pop)", "x = str(a) / b", "r = str(a / b / c)",
+                     "x = str(Path('d') / (a / b))", "x = str(a // b)"] {
             assert!(!only_looks("python", code), "{code}");
         }
         for code in ["DESCRIBE patients", "SELECT * FROM patients LIMIT 10", "select count(*) from patients;", "SHOW TABLES"] {
