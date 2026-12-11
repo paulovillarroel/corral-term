@@ -26,8 +26,9 @@
 //! in state_dir/verify/turn-<id>.json and goes in the audit log.
 //!
 //! Off with `corral config turn_review off` (on by default), and never in a sensitive
-//! project, which makes no connections. It reviews honest work: an agent that runs this
-//! command itself, or works outside `corral eval`, isn't held by it.
+//! project, nor for code that ran in a sensitive session: neither makes connections. It
+//! reviews honest work: an agent that runs this command itself, or works outside `corral
+//! eval`, isn't held by it.
 
 use crate::env;
 use crate::i18n::tr;
@@ -88,15 +89,14 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let root = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
     let now = now_text();
     let mark = mark_file(&pane);
-    let since = std::fs::read_to_string(&mark).ok().map(|t| t.trim().to_string()).filter(|t| t.len() == 19)
-        .unwrap_or_else(|| minutes_before(&now, FIRST_TURN_MINUTES));
-    // This turn ends now, reviewed or not: the next one starts here.
+    let (since, last) = read_mark(&mark, &now);
+    let log = log_tail();
+    // This turn ends now, reviewed or not: the next one starts after the log's last line.
     if let Some(dir) = mark.parent() {
         let _ = std::fs::create_dir_all(dir);
         env::make_private(dir);
     }
-    let _ = env::write_private(&mark, now.as_bytes());
-    let log = log_tail();
+    let _ = env::write_private(&mark, format!("{now}\n{}\n", log.lines().last().unwrap_or("")).as_bytes());
     // What the agent did outside Corral this turn goes in the audit log, reviewed or not;
     // in a sensitive project the user hears it now.
     let outside = crate::outside::record_turn(agent, input, &pane, &log, root.as_deref());
@@ -105,9 +105,9 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     if !on() || input.get("stop_hook_active") == &Value::Bool(true) {
         return said;
     }
-    let blocks = turn_blocks(&log, &pane, &since);
+    let blocks = turn_blocks(&log, &pane, &since, last.as_deref());
     let Some(root) = root else { return said };
-    if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) {
+    if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
         return said;
     }
     let request = request_of(input);
@@ -150,6 +150,17 @@ fn mark_file(pane: &str) -> PathBuf {
     env::state_dir().join("turns").join(name)
 }
 
+/// When the pane's last turn ended, and the audit log's last line then; with no mark, a
+/// while before `now`. The mark's first line is its time, the second that line.
+fn read_mark(mark: &Path, now: &str) -> (String, Option<String>) {
+    let text = std::fs::read_to_string(mark).unwrap_or_default();
+    let (time, last) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+    let time = time.trim();
+    let since = if time.len() == 19 { time.to_string() } else { minutes_before(now, FIRST_TURN_MINUTES) };
+    let last = last.strip_suffix('\n').unwrap_or(last);
+    (since, (!last.is_empty()).then(|| last.to_string()))
+}
+
 /// The end of the audit log, where a turn's lines are.
 fn log_tail() -> String {
     tail(&crate::audit::file(), LOG_TAIL)
@@ -171,19 +182,38 @@ pub(crate) fn tail(path: &Path, max: u64) -> String {
     }
 }
 
-/// The blocks `pane`'s agent ran in a console after `since`: requests in R, Python or SQL
-/// that ran (to their end, or to an error).
-fn turn_blocks(log: &str, pane: &str, since: &str) -> Vec<Value> {
-    let mut out: Vec<Value> = log.lines().rev()
-        .filter_map(|l| crate::json::parse(l).ok())
-        .take_while(|e| e.get("time").str().is_some_and(|t| t > since))
+/// The blocks `pane`'s agent ran in a console since its last turn ended: requests in R,
+/// Python or SQL that ran (to their end, to an error, or still running when corral eval
+/// stopped waiting). The turn starts after `last`, the log's last line when the one before
+/// it ended, by the log's own order: a time can go back (an hour when the clocks change).
+/// When the log no longer has that line, after `since` by time.
+fn turn_blocks(log: &str, pane: &str, since: &str, last: Option<&str>) -> Vec<Value> {
+    let lines: Vec<&str> = log.lines().collect();
+    let entries: Vec<Value> = match last.and_then(|l| lines.iter().rposition(|x| *x == l)) {
+        Some(i) => lines[i + 1..].iter().filter_map(|l| crate::json::parse(l).ok()).collect(),
+        None => {
+            let mut after: Vec<Value> = lines.iter().rev().filter_map(|l| crate::json::parse(l).ok())
+                .take_while(|e| e.get("time").str().is_some_and(|t| t > since)).collect();
+            after.reverse();
+            after
+        }
+    };
+    entries.into_iter()
         .filter(|e| e.get("agent_pane").str() == Some(pane)
             && matches!(e.get("lang").str(), Some("r" | "python" | "sql"))
             && e.get("decision").str() == Some("ran")
-            && !matches!(e.get("status").str(), Some("expired" | "timeout")))
-        .collect();
-    out.reverse();
-    out
+            && e.get("status").str() != Some("expired"))
+        .collect()
+}
+
+/// Whether a block ran in a sensitive session: its record says so (crate::eval), or the
+/// session carries the mark now (a later request moved it into a sensitive project).
+fn in_sensitive_session(blocks: &[Value]) -> bool {
+    blocks.iter().any(|e| {
+        e.get("sensitive") == &Value::Bool(true)
+            || e.get("session").str().filter(|id| !id.is_empty() && !id.contains('/') && !id.starts_with('.'))
+                .is_some_and(|id| env::state_dir().join("sessions").join(id).join("sensitive").exists())
+    })
 }
 
 /// What in a block makes the turn worth a review, by Corral's own record: the decisions its
@@ -247,8 +277,13 @@ fn last_user_message(text: &str) -> Option<String> {
 /// What the user typed, when a transcript entry is a message of theirs, as Claude Code
 /// (type user, its text), Codex (a user message's input_text) or Gemini CLI (type user,
 /// its parts' text) keep it. What an agent adds as if the user said it (tool results,
-/// context in tags, Corral's own review) isn't theirs.
+/// context in tags, a skill's text, a summary, Corral's own review) isn't theirs.
 pub(crate) fn user_words(e: &Value) -> Option<String> {
+    // Claude Code keeps a skill's text, a compaction's summary and other sessions' messages
+    // as the user's, marked as its own.
+    if e.get("isMeta") == &Value::Bool(true) || e.get("isCompactSummary") == &Value::Bool(true) {
+        return None;
+    }
     let content = if e.get("type").str() == Some("user") && e.get("message").get("role").str() == Some("user") {
         e.get("message").get("content")
     } else if e.get("payload").get("type").str() == Some("message") && e.get("payload").get("role").str() == Some("user") {
@@ -298,25 +333,24 @@ pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restri
         Some(r) => b += &format!("{r}\n"),
         None => b += "Corral doesn't have the user's words for this turn: judge by the code.\n",
     }
-    let shown: Vec<&Value> = blocks.iter().rev().take(MAX_BLOCKS).collect::<Vec<_>>().into_iter().rev().collect();
+    let shown = shown_blocks(blocks);
+    let fits = code_fits(&shown);
     b += &format!("\n# What the agent ran\n\nThe agent ran these {} block(s) of code in the user's live session (corral eval), in this order. \
 Each block's lines are numbered.\n", shown.len());
     if blocks.len() > shown.len() {
         b += &format!("It ran {} earlier block(s) in this turn that aren't shown.\n", blocks.len() - shown.len());
     }
-    let mut bytes = 0;
     for (i, e) in shown.iter().enumerate() {
         let lang = e.get("lang").str().unwrap_or("r");
         let language = match lang { "python" => "Python", "sql" => "SQL", _ => "R" };
         let code = e.get("code").str().unwrap_or("");
         let time = e.get("time").str().and_then(|t| t.get(11..)).unwrap_or("");
         b += &format!("\n## Block {} ({language}, {time})\n\n", i + 1);
-        bytes += code.len();
-        if bytes > MAX_CODE_BYTES {
-            b += "Its code is past what the brief holds.\n";
-            continue;
+        if fits[i] {
+            b += &format!("```{lang}\n{}```\n", crate::review::numbered(code));
+        } else {
+            b += "Its code is past what the brief holds: you have only what Corral found and recorded of it.\n";
         }
-        b += &format!("```{lang}\n{}```\n", crate::review::numbered(code));
         // What it did to the data and the files is below, as recorded.
         let found = named_decisions(e, root);
         if !found.is_empty() {
@@ -332,8 +366,10 @@ Each block's lines are numbered.\n", shown.len());
                 b += &format!("- {r}\n");
             }
         }
-        if e.get("status").str() == Some("error") {
-            b += "It ended in an error.\n";
+        match e.get("status").str() {
+            Some("error") => b += "It ended in an error.\n",
+            Some("timeout") => b += "It was still running when corral eval stopped waiting for it: Corral has no record of what it did.\n",
+            _ => {}
         }
     }
     let reply = if crate::i18n::es() { "Spanish" } else { "English" };
@@ -346,6 +382,32 @@ imputation, a sample, a model or a test), give:\n\
 Leave check empty: Corral can't run checks on a turn.\n\
 Then summary: one sentence, in {reply}, on whether what the agent found can be told to the user as it is.\n");
     b
+}
+
+/// The blocks the brief shows: the turn's last MAX_BLOCKS.
+fn shown_blocks(blocks: &[Value]) -> Vec<&Value> {
+    blocks.iter().skip(blocks.len().saturating_sub(MAX_BLOCKS)).collect()
+}
+
+/// Which of the shown blocks' code the brief holds: the latest first, so a long block
+/// early in the turn doesn't keep out the ones after it, where the answer usually is.
+fn code_fits(shown: &[&Value]) -> Vec<bool> {
+    let mut left = MAX_CODE_BYTES;
+    let mut fits = vec![false; shown.len()];
+    for (i, e) in shown.iter().enumerate().rev() {
+        let n = e.get("code").str().unwrap_or("").len();
+        if n <= left {
+            left -= n;
+            fits[i] = true;
+        }
+    }
+    fits
+}
+
+/// How many of a turn's blocks the reviewer doesn't get the code of.
+fn unseen(blocks: &[Value]) -> usize {
+    let shown = shown_blocks(blocks);
+    blocks.len() - shown.len() + code_fits(&shown).iter().filter(|f| !**f).count()
 }
 
 /// The review of a turn's blocks, recorded and audited.
@@ -368,6 +430,7 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("agent", agent.into()),
         ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
         ("blocks", Value::Arr(blocks.iter().map(|e| e.get("time").clone()).collect())),
+        ("unseen", (unseen(blocks) as f64).into()),
         ("reviewed_for", Value::Arr(review_reasons(blocks, root).into_iter().map(Value::from).collect())),
         ("restricted", restricted.into()),
         ("review_file", file.display().to_string().into()),
@@ -454,6 +517,10 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
     let problems = r.get("problems").num().unwrap_or(0.0) as usize;
     let doubts = r.get("doubts").num().unwrap_or(0.0) as usize;
     let who = who(r);
+    let unseen = match r.get("unseen").num().unwrap_or(0.0) as usize {
+        0 => String::new(),
+        n => trf!(" It didn't get the code of {n} block(s), too long for the review.", " No recibió el código de {n} bloque(s), demasiado largo para la revisión."),
+    };
     match r.get("outcome").str() {
         Some("concerns") => {
             let found = crate::review::found(problems, doubts);
@@ -470,11 +537,12 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
                 tr("Settle each doubt you can with a short check in the user's session (corral eval), and change nothing unless a check shows a mistake. Then tell the user, in a few lines, each doubt and what the check showed, or what would settle it. Corral won't review this turn again.",
                    "Resuelve cada duda que puedas con una comprobación corta en la sesión del usuario (corral eval), y no cambies nada salvo que una comprobación muestre un error. Luego cuéntale al usuario, en pocas líneas, cada duda y lo que mostró la comprobación, o qué la resolvería. Corral no revisará de nuevo este turno.")
             };
-            let shown = trf!("Corral reviewed this turn ({who}): {found}; the agent answers them.", "Corral revisó este turno ({who}): {found}; el agente los atiende.");
+            reason += &unseen;
+            let shown = trf!("Corral reviewed this turn ({who}): {found}; the agent answers them.", "Corral revisó este turno ({who}): {found}; el agente los atiende.") + &unseen;
             env::toast(tr("Turn reviewed", "Turno revisado"), &shown);
             obj(vec![("decision", "block".into()), ("reason", reason.into()), ("systemMessage", shown.into())])
         }
-        Some("no concerns") => obj(vec![("systemMessage", trf!("Corral reviewed this turn ({who}): no concerns.", "Corral revisó este turno ({who}): sin reparos.").into())]),
+        Some("no concerns") => obj(vec![("systemMessage", (trf!("Corral reviewed this turn ({who}): no concerns.", "Corral revisó este turno ({who}): sin reparos.") + &unseen).into())]),
         _ => {
             let why = r.get("why").str().unwrap_or("");
             let mut shown = trf!("Corral couldn't review this turn: {why}.", "Corral no pudo revisar este turno: {why}.");
@@ -498,8 +566,8 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let blocks: Vec<Value> = text.lines().filter_map(|l| crate::json::parse(l).ok()).collect();
     let root = opt("--root").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    if crate::profile::local_only(Some(&root)) {
-        return Err(tr("this project is sensitive: Corral makes no connections for it", "este proyecto es sensible: Corral no hace conexiones para él").into());
+    if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
+        return Err(tr("this project or session is sensitive: Corral makes no connections for it", "este proyecto o sesión es sensible: Corral no hace conexiones para él").into());
     }
     let mut r = review_turn(&blocks, &root, opt("--request").as_deref(), "entries");
     r.set("needed", needs_review(&blocks, &root).into());
@@ -518,7 +586,8 @@ mod tests {
     }
 
     /// A turn is the pane's own blocks that ran after the last one ended; the other panes',
-    /// Corral's own lines and requests that didn't run aren't in it.
+    /// Corral's own lines and requests that never ran aren't in it. One still running when
+    /// corral eval stopped waiting is.
     #[test]
     fn a_turn_is_what_the_pane_ran_since_the_last() {
         let log = [
@@ -527,11 +596,42 @@ mod tests {
             entry("2026-12-10 10:05:01", "w1:p2", "r", "other <- 1", ""),
             r#"{"time":"2026-12-10 10:05:02","decision":"reviewed","lang":"review","agent_pane":"w1:p1"}"#.to_string(),
             entry("2026-12-10 10:05:03", "w1:p1", "python", "x = 1", r#","status":"expired""#),
-            entry("2026-12-10 10:05:04", "w1:p1", "sql", "select 1", ""),
+            entry("2026-12-10 10:05:04", "w1:p1", "r", "fit <- glmer(y ~ x + (1 | g), d)", r#","status":"timeout""#),
+            entry("2026-12-10 10:05:05", "w1:p1", "sql", "select 1", ""),
         ].join("\n");
-        let codes: Vec<String> = turn_blocks(&log, "w1:p1", "2026-12-10 10:00:00").iter().map(|e| e.get("code").str().unwrap_or("").to_string()).collect();
-        assert_eq!(codes, ["d <- read.csv('d.csv')", "select 1"]);
-        assert!(turn_blocks(&log, "w1:p1", "2026-12-10 10:05:04").is_empty());
+        let codes = |blocks: Vec<Value>| blocks.iter().map(|e| e.get("code").str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        assert_eq!(codes(turn_blocks(&log, "w1:p1", "2026-12-10 10:00:00", None)), ["d <- read.csv('d.csv')", "fit <- glmer(y ~ x + (1 | g), d)", "select 1"]);
+        assert!(turn_blocks(&log, "w1:p1", "2026-12-10 10:05:05", None).is_empty());
+        // After the line that ended the last turn, by the log's order, even when the clocks
+        // went back an hour since; without it in the log, by time.
+        let ended = entry("2026-12-10 23:50:00", "w1:p1", "r", "names(d)", "");
+        let back = format!("{log}\n{ended}\n{}", entry("2026-12-10 23:10:00", "w1:p1", "r", "d <- subset(d, age > 18)", ""));
+        assert_eq!(codes(turn_blocks(&back, "w1:p1", "2026-12-10 23:50:00", Some(&ended))), ["d <- subset(d, age > 18)"]);
+        assert!(turn_blocks(&back, "w1:p1", "2026-12-10 23:50:00", Some("{\"gone\":1}")).is_empty());
+    }
+
+    /// The mark keeps when the turn ended and the log's last line then; an old mark, or
+    /// none, still gives a time.
+    #[test]
+    fn the_mark_keeps_the_time_and_the_last_line() {
+        let dir = std::env::temp_dir().join(format!("corral-turn-mark-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mark = dir.join("w1_p1");
+        let line = r#"{"time":"2026-12-10 10:00:00","code":"a\tb"}"#;
+        std::fs::write(&mark, format!("2026-12-10 10:00:01\n{line}\n")).unwrap();
+        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), Some(line.into())));
+        std::fs::write(&mark, "2026-12-10 10:00:01").unwrap();
+        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), None));
+        assert_eq!(read_mark(&dir.join("none"), "2026-12-10 11:00:00"), ("2026-12-10 10:30:00".into(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Code that ran in a sensitive session never goes to the reviewer.
+    #[test]
+    fn a_sensitive_session_s_code_isn_t_reviewed() {
+        let e = |extra: &str| crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", "d <- subset(d, age > 18)", extra)).unwrap();
+        assert!(in_sensitive_session(&[e(""), e(r#","sensitive":true"#)]));
+        assert!(!in_sensitive_session(&[e(""), e(r#","session":"../../etc""#)]));
     }
 
     /// A review only for a turn that did more than look: exploration costs nothing.
@@ -579,6 +679,10 @@ mod tests {
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}}"#,
         ].join("\n");
         assert_eq!(last_user_message(&codex).as_deref(), Some("Fit the model by region"));
+        // A skill's text, a compaction's summary or another session's message isn't theirs.
+        let meta = format!("{claude}\n{}\n{}", r#"{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x"}]}}"#,
+                           r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued"}}"#);
+        assert_eq!(last_user_message(&meta).as_deref(), Some("What share of adults smoke?"));
         let gemini = crate::json::parse(r#"{"prompt":"  Compare the two years  ","transcript_path":"/nonexistent"}"#).unwrap();
         assert_eq!(request_of(&gemini).as_deref(), Some("Compare the two years"));
     }
@@ -596,6 +700,15 @@ mod tests {
         assert!(b.contains("NAs introduced by coercion"), "{b}");
         let restricted = brief(None, std::slice::from_ref(&e), root, true);
         assert!(!restricted.contains("NAs introduced") && restricted.contains("Corral doesn't have the user's words"), "{restricted}");
+        // A long block early in the turn leaves out its own code, not the later blocks'.
+        let long = crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", &"x <- 1\n".repeat(MAX_CODE_BYTES / 7 + 1), "")).unwrap();
+        let later = crate::json::parse(&entry("2026-12-10 10:06:00", "p", "r", "adults <- subset(d, age > 18)", "")).unwrap();
+        let blocks = [long, later.clone(), later];
+        let b = brief(None, &blocks, root, false);
+        assert!(b.matches("subset(d, age > 18)").count() == 2 && b.matches("past what the brief holds").count() == 1, "{b}");
+        assert_eq!(unseen(&blocks), 1);
+        let timed_out = crate::json::parse(&entry("2026-12-10 10:07:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout""#)).unwrap();
+        assert!(brief(None, &[timed_out], root, false).contains("still running when corral eval stopped waiting"));
     }
 
     /// A concern goes back to the agent as a block, with each one and what to do; no
@@ -611,7 +724,10 @@ mod tests {
         let reason = a.get("reason").str().unwrap();
         assert!(reason.contains("(claude, opus)") && reason.contains("age > 18 (block 1, line 2): leaves out those aged 18") && reason.contains("mean of rates") && !reason.contains("lm"), "{reason}");
         let fine = answer_for_agent(&crate::json::parse(r#"{"outcome":"no concerns","reviewer":{"tool":"agy","model":"gemini-4-neon-high"}}"#).unwrap());
-        assert!(fine.get("decision").is_null() && fine.get("systemMessage").str().is_some_and(|m| m.contains("agy, gemini-4-neon-high")));
+        assert!(fine.get("decision").is_null() && fine.get("systemMessage").str().is_some_and(|m| m.contains("agy, gemini-4-neon-high") && !m.contains("block(s)")));
+        // The user hears when the reviewer didn't get some blocks' code.
+        let partly = answer_for_agent(&crate::json::parse(r#"{"outcome":"no concerns","unseen":2,"reviewer":{"tool":"claude"}}"#).unwrap());
+        assert!(partly.get("systemMessage").str().is_some_and(|m| m.contains(tr("code of 2 block(s)", "código de 2 bloque(s)"))), "{}", partly.to_json());
         let failed = answer_for_agent(&crate::json::parse(r#"{"outcome":"couldn't review","why":"the reviewer didn't answer"}"#).unwrap());
         assert!(failed.get("decision").is_null() && failed.get("systemMessage").str().is_some_and(|m| m.contains("didn't answer")));
     }

@@ -5389,4 +5389,17 @@ JSON
     eval("mean(patients$hypertension)");
     assert_eq!(hook(input(false)), "");
     assert_eq!(reviews(), 1);
+
+    // Code that ran in a sensitive session never goes to the reviewer, though the agent's
+    // folder isn't the sensitive project: the request moved the session into it.
+    live.config_reviewed(r#"{"agents":"on","agent_output":"full","update_check":"off"}"#);
+    let clinic = live.dir.join("proj").canonicalize().unwrap().join("clinic");
+    std::fs::create_dir_all(&clinic).unwrap();
+    live.run("corral", &["profile", "sensitive", "--project", clinic.to_str().unwrap()]);
+    next_turn();
+    eval("setwd('clinic'); older <- subset(patients, age > 30)");
+    assert_eq!(hook(input(false)), "");
+    assert_eq!(reviews(), 1);
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.lines().any(|l| l.contains("older <- subset") && l.contains(r#""sensitive":true"#)), "{audit}");
 }
