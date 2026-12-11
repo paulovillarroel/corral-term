@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<!-- Paint the page's own background from the first frame (no white flash between pages);
+     the saved theme applies before the stylesheets load. -->
+<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<title>The second agent's review · Corral docs</title>
+<meta name="description" content="How a second agent with clean context reviews your agent's work in Corral: at the end of each of its turns, before it answers you, and before you approve a result to go out. The stages of the workflow, what the reviewer reads, its verdicts, who reviews and what it found.">
+<link rel="canonical" href="https://corral-term.dev/docs/review.html">
+<!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Corral">
+<meta property="og:title" content="The second agent's review · Corral docs">
+<meta property="og:description" content="How a second agent with clean context reviews your agent's work in Corral: at the end of each of its turns, before it answers you, and before you approve a result to go out. The stages of the workflow, what the reviewer reads, its verdicts, who reviews and what it found.">
+<meta property="og:url" content="https://corral-term.dev/docs/review.html">
+<meta property="og:image" content="https://corral-term.dev/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Corral, an agentic Data Science IDE that opens in milliseconds: pair programming for data science, you and your agent in one live R, Python or SQL session">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<!-- Vercel Web Analytics: page views, no cookies. -->
+<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<script defer src="/_vercel/insights/script.js"></script>
+<!-- Vercel Speed Insights: real visitors' load times. -->
+<script>window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };</script>
+<script defer src="/_vercel/speed-insights/script.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <a class="logo" href="../">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
+    corral <span class="tag">docs · 0.4.2</span>
+  </a>
+  <nav class="nav">
+    <button class="menu-toggle" type="button">Menu</button>
+    <a class="hide-sm" href="./" aria-current="page">Docs</a>
+    <a class="hide-sm" href="https://github.com/paulovillarroel/corral-term">GitHub</a>
+    <span class="theme-switch"><button type="button" data-theme="ink">Ink</button><button type="button" data-theme="paper">Paper</button></span>
+    <a class="btn" href="install.html">Install</a>
+  </nav>
+</header>
+
+<div class="docs">
+  <aside class="side" aria-label="Documentation"><noscript><a href="./">All pages</a></noscript></aside>
+
+  <main class="content">
+    <h1>The second agent's review</h1>
+    <p class="intro">The agent that did the work is anchored on its own choices: it wrote the filter, so the filter looks right to it. A second agent, which never saw your conversation and gets only what Corral recorded, reads that work with clean context and says, for each decision, whether it holds. Corral runs it at two points of <a href="workflow.html">the agentic workflow</a>: at the end of each of your agent's turns, before it answers you, and before you approve a result to go out. Its verdict is evidence for your decision, never the decision.</p>
+
+    <h2 id="stages">Where it comes in</h2>
+    <figure class="arch" tabindex="0" aria-label="Diagram: Where the second agent comes in">
+      <svg viewBox="0 0 760 290" role="img" aria-labelledby="rev-t rev-d">
+        <title id="rev-t">Where the second agent comes in</title>
+        <desc id="rev-d">Each turn of your agent: you ask, in your own words. Your agent works, running its code in your session with corral eval, under your rules. At the end of its turn, before it answers you, a second agent reviews the code it ran, when it did more than look at the data; a concern goes back to the agent, which fixes it or says why the decision holds. The agent answers you, naming each choice and each concern, and you decide from its summary and Corral's records. When a result is ready to go out, corral verify reruns its script from scratch in a copy of the project and a fresh R or Python. When the agent asks you to approve it, a second agent reviews the script's decisions, and Corral runs the checks it proposes. You approve in the popup, seeing what both found, and the approval holds while every file's SHA-256 stays the same.</desc>
+        <defs><marker id="rev-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+        <text class="s" x="10" y="10" dominant-baseline="central">Each turn of your agent</text>
+        <g class="you"><rect x="10" y="22" width="132" height="74" rx="6"/><text class="t" x="76" y="42" text-anchor="middle" dominant-baseline="central">You ask</text><text class="s" x="76" y="64" text-anchor="middle" dominant-baseline="central">a question, in</text><text class="s" x="76" y="82" text-anchor="middle" dominant-baseline="central">your own words</text></g>
+        <line class="arr" x1="144" y1="59" x2="160" y2="59" marker-end="url(#rev-arrow)"/>
+        <g class="ui"><rect x="162" y="22" width="132" height="74" rx="6"/><text class="t" x="228" y="42" text-anchor="middle" dominant-baseline="central">Your agent works</text><text class="s" x="228" y="64" text-anchor="middle" dominant-baseline="central">runs code with</text><text class="s" x="228" y="82" text-anchor="middle" dominant-baseline="central">corral eval</text></g>
+        <line class="arr" x1="296" y1="59" x2="312" y2="59" marker-end="url(#rev-arrow)"/>
+        <g class="core"><rect x="314" y="22" width="132" height="74" rx="6"/><text class="t" x="380" y="42" text-anchor="middle" dominant-baseline="central">Turn review</text><text class="s" x="380" y="64" text-anchor="middle" dominant-baseline="central">a second agent</text><text class="s" x="380" y="82" text-anchor="middle" dominant-baseline="central">reads what it ran</text></g>
+        <line class="arr" x1="448" y1="59" x2="464" y2="59" marker-end="url(#rev-arrow)"/>
+        <g class="ui"><rect x="466" y="22" width="132" height="74" rx="6"/><text class="t" x="532" y="42" text-anchor="middle" dominant-baseline="central">It answers you</text><text class="s" x="532" y="64" text-anchor="middle" dominant-baseline="central">names each choice</text><text class="s" x="532" y="82" text-anchor="middle" dominant-baseline="central">and each concern</text></g>
+        <line class="arr" x1="600" y1="59" x2="616" y2="59" marker-end="url(#rev-arrow)"/>
+        <g class="you"><rect x="618" y="22" width="132" height="74" rx="6"/><text class="t" x="684" y="42" text-anchor="middle" dominant-baseline="central">You decide</text><text class="s" x="684" y="64" text-anchor="middle" dominant-baseline="central">from its summary</text><text class="s" x="684" y="82" text-anchor="middle" dominant-baseline="central">and the records</text></g>
+        <path class="arr" d="M380 98V110H228V100" marker-end="url(#rev-arrow)"/>
+        <text class="s" x="304" y="124" text-anchor="middle" dominant-baseline="central">a concern goes back to the agent</text>
+        <path class="arr" d="M684 98V146H95V168" marker-end="url(#rev-arrow)"/>
+        <text class="s" x="540" y="136" text-anchor="middle" dominant-baseline="central">when a result is ready to go out</text>
+        <g class="core"><rect x="10" y="172" width="170" height="74" rx="6"/><text class="t" x="95" y="192" text-anchor="middle" dominant-baseline="central">Rerun from scratch</text><text class="s" x="95" y="214" text-anchor="middle" dominant-baseline="central">corral verify, in a copy</text><text class="s" x="95" y="232" text-anchor="middle" dominant-baseline="central">and a fresh R or Python</text></g>
+        <line class="arr" x1="182" y1="209" x2="198" y2="209" marker-end="url(#rev-arrow)"/>
+        <g class="core"><rect x="200" y="172" width="170" height="74" rx="6"/><text class="t" x="285" y="192" text-anchor="middle" dominant-baseline="central">Approval review</text><text class="s" x="285" y="214" text-anchor="middle" dominant-baseline="central">a second agent, and the</text><text class="s" x="285" y="232" text-anchor="middle" dominant-baseline="central">checks Corral runs for it</text></g>
+        <line class="arr" x1="372" y1="209" x2="388" y2="209" marker-end="url(#rev-arrow)"/>
+        <g class="you"><rect x="390" y="172" width="170" height="74" rx="6"/><text class="t" x="475" y="192" text-anchor="middle" dominant-baseline="central">You approve</text><text class="s" x="475" y="214" text-anchor="middle" dominant-baseline="central">in the popup, seeing</text><text class="s" x="475" y="232" text-anchor="middle" dominant-baseline="central">what both found</text></g>
+        <line class="arr" x1="562" y1="209" x2="578" y2="209" marker-end="url(#rev-arrow)"/>
+        <g class="core"><rect x="580" y="172" width="170" height="74" rx="6"/><text class="t" x="665" y="192" text-anchor="middle" dominant-baseline="central">The approval holds</text><text class="s" x="665" y="214" text-anchor="middle" dominant-baseline="central">while every file's</text><text class="s" x="665" y="232" text-anchor="middle" dominant-baseline="central">SHA-256 stays the same</text></g>
+        <g class="legend"><rect class="you-k" x="10" y="266" width="12" height="12" rx="3"/><text class="s" x="28" y="272" dominant-baseline="central">you</text><rect class="ui-k" x="70" y="266" width="12" height="12" rx="3"/><text class="s" x="88" y="272" dominant-baseline="central">your agent</text><rect class="core-k" x="180" y="266" width="12" height="12" rx="3"/><text class="s" x="198" y="272" dominant-baseline="central">Corral, and the second agent it runs</text></g>
+      </svg>
+    </figure>
+    <table>
+    <thead><tr><th>Stage</th><th>Who</th><th>What happens</th></tr></thead>
+    <tbody>
+    <tr><td>1. You ask</td><td>You</td><td>A question in your own words, as you would ask a colleague. The turn review reads it as you wrote it, so the reviewer judges the work against what you asked, not against the agent's account of it.</td></tr>
+    <tr><td>2. Your agent works</td><td>Your agent, under your rules</td><td>It looks first (<code>corral context</code>, <code>corral vars</code>), then runs its code in your console with <code>corral eval</code>. Each request goes through your rules in Corral's code: it runs, runs and is noted, or waits for your yes in a popup (<a href="harness.html#a-request">the life of a request</a>). The audit log keeps each one, with what Corral measured as it ran.</td></tr>
+    <tr><td>3. Turn review</td><td>A second agent</td><td>At the end of the turn, before the agent answers you, when what it ran did more than look at the data. A problem or a doubt goes back to the agent, which fixes it or says why the decision holds (<a href="#turn">below</a>).</td></tr>
+    <tr><td>4. It answers you</td><td>Your agent</td><td>Its summary names each choice it made and, when the turn was reviewed, each concern and what it did about it.</td></tr>
+    <tr><td>5. You decide</td><td>You</td><td>From its summary and from Corral's records (<a href="workflow.html#review">reviewing what ran</a>). What you decide sets the next question, and stages 1 to 5 repeat.</td></tr>
+    <tr><td>6. Rerun from scratch</td><td>Corral</td><td>When a result is meant to go out, <code>corral verify</code> reruns the script that makes it in a copy of the project and a fresh R or Python: whether it ran to its end, whether its checks held, and whether each file it wrote is the project's (<a href="harness.html#before-it-goes-out">before it goes out</a>).</td></tr>
+    <tr><td>7. Approval review</td><td>A second agent, and Corral</td><td>When the agent asks you to approve the result, the reviewer reads the script as verified and what the run measured; Corral runs the checks it proposes, from scratch, and it gives its final verdicts (<a href="#approval">below</a>).</td></tr>
+    <tr><td>8. You approve</td><td>You</td><td>In the popup, with what the rerun and the review found: <kbd>Enter</kbd> approves it, <kbd>n</kbd> says not yet, <kbd>r</kbd> says not yet with your reason for the agent.</td></tr>
+    <tr><td>9. The approval holds</td><td>Corral</td><td>Held to the SHA-256 of every file in the project: when the script, the data or a result changes, it no longer holds, and <code>corral approve --status</code> says what changed (<a href="commands.html#corral-approve">corral approve</a>).</td></tr>
+    </tbody>
+    </table>
+    <p>Stages 3 and 7 are the second agent's. Neither stops you: the agent waits for the review, and what it found reaches you with the agent's answer or in the popup where you were going to decide anyway.</p>
+
+    <h2 id="two-reviews">Two reviews, one reviewer</h2>
+    <p>Both reviews are made by the same reviewer, with the same model (<a href="#reviewer">who reviews</a>), and give the same <a href="#verdicts">verdicts</a>. What they read, and where the verdict goes, differ:</p>
+    <table>
+    <thead><tr><th></th><th>The review of a turn</th><th>The review before an approval</th></tr></thead>
+    <tbody>
+    <tr><td>When</td><td>At the end of each of your agent's turns, before it answers you</td><td>When your agent asks you to approve a verified script (<code>corral approve</code>), before the popup reaches you; and when you ask for one</td></tr>
+    <tr><td>Only if</td><td>What it ran with <code>corral eval</code> did more than look at the data: a filter, a join, a recode, a computed answer, a model, a file written</td><td>The script's latest verification is <code>verified</code> or <code>differs</code>, and the script is still the one verified, by SHA-256</td></tr>
+    <tr><td>What it reads</td><td>Your request, in your words, and each block of code the agent ran, with what Corral recorded as it ran</td><td>The script as verified, the scripts it runs, the decisions Corral's classifier finds in it, and what the run measured</td></tr>
+    <tr><td>Checks</td><td>None: the blocks ran in your live session, not from scratch</td><td>Up to eight it proposes, which Corral runs from scratch in a copy of the project; then a second round with their results</td></tr>
+    <tr><td>Its verdict goes</td><td>Back to the agent, before it answers you: it fixes what is wrong or says why it holds, settles the doubts it can, and tells you</td><td>Into the popup where you decide, counted as problems and doubts; the agent hears it as your rules allow</td></tr>
+    <tr><td>Who waits</td><td>The agent: about 9 seconds and USD 0.03 with Claude Code</td><td>The agent: about 20 seconds and USD 0.08 with Claude Code. You don't</td></tr>
+    <tr><td>Turned off by</td><td><code>turn_review off</code></td><td><code>approval_review off</code> (you can still ask for one)</td></tr>
+    <tr><td>Kept in</td><td><code>~/.local/state/corral/verify/turn-&lt;id&gt;.json</code>, and the audit log</td><td><code>~/.local/state/corral/verify/review-&lt;id&gt;.json</code>, and the audit log</td></tr>
+    </tbody>
+    </table>
+    <p>Both are on by default. The settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the review tab) turns each off: "no review, only when you ask for one" under "Before an agent asks you to approve a script", and "no review" under "At the end of an agent's turn". An agent can't turn either off without your yes in a popup.</p>
+
+    <h3 id="turn">The review of a turn</h3>
+    <p>Most of what an agent does for you never becomes a script: it runs blocks of code in your session and tells you what it found. At the end of each of its turns, Corral's hook (Claude Code's and Codex's <code>Stop</code>, Gemini CLI's <code>AfterAgent</code>; for opencode, Corral's plugin when the session goes idle) reads the blocks that agent's pane ran since its last turn ended, from the audit log, and decides by its own record, not by the agent's word, whether they need a review.</p>
+    <ul>
+      <li><strong>A turn that only looked isn't reviewed.</strong> <code>head</code>, <code>names</code>, <code>str</code>, a summary or a table of a whole column, <code>df.info()</code>, a <code>SELECT</code> of a table as it is, reading a file into a name, loading a package: the hook ends in milliseconds, and it costs nothing.</li>
+      <li><strong>A turn that did more is.</strong> The reviewer gets your request, in your words as the agent's transcript keeps them, and each block with its lines numbered and what Corral recorded as it ran: what Corral's classifier found in it (rows dropped, data imputed or sampled, a model fitted, a test run…), the tables that appeared, went away or changed shape, the files written, and the warnings when your rules let the agent see them.</li>
+      <li><strong>A concern goes back to the agent.</strong> Before it answers you, the agent gets a message that starts with <code>[corral] Corral reviewed this turn</code>, with each problem and doubt. It fixes each problem in your session with <code>corral eval</code>, or says why the decision holds when the record misled the reviewer; it settles each doubt it can with a short check there and changes nothing unless a check shows a mistake; then it tells you, in a few lines, what the review found and what it did. That continuation isn't reviewed again. herdr shows a notice too, if you turned its notices on.</li>
+      <li><strong>No concerns, one line.</strong> The agent's window shows "Corral reviewed this turn (…): no concerns.", naming the reviewer and its model, and the agent answers you as it would have. A review that couldn't run says why.</li>
+      <li><strong>A block still running waits.</strong> Where its code takes the session isn't known until it ends, so the first of that agent's turns to end after it did reviews it.</li>
+    </ul>
+    <p>The review of a turn runs no checks: the blocks ran in your live session, on objects made before the turn too, not from scratch, so the reviewer is told not to count what it can't see as an error. Its limits (how much code a review holds, how long a block waits) are in <a href="commands.html#turn-review">the review of an agent's turn</a>.</p>
+
+    <h3 id="approval">The review before an approval</h3>
+    <p>A rerun shows that the script makes the results, not that its choices suit the question: a filter that leaves part of the population out, a join that repeats rows or a mean of rates verifies as well as a sound analysis. So when your agent asks you to approve a verified script, a second agent reviews its decisions first, in two rounds:</p>
+    <ol>
+      <li><strong>It reads and proposes.</strong> The script as verified, with its line numbers, the scripts it runs, the decisions Corral's classifier finds in it, and what the run measured: its checks, warnings, random numbers drawn with no seed set, packages, and the shape of the objects it left, without their values. For each decision it gives a verdict and why, and with a verdict it can propose a check that fails if the problem is there: a <code>stopifnot()</code> or an <code>assert</code>.</li>
+      <li><strong>Corral runs its checks.</strong> At most eight, from scratch, in a copy of the project, each judged first by your rules: one that <code>balanced</code> would ask about (deleting files, the network, a system command…) doesn't run, whatever your profile, and the report says why.</li>
+      <li><strong>It gives its final verdicts.</strong> It hears whether each check held, with R's or Python's message only when your rules give agents full output, and answers again.</li>
+    </ol>
+    <p>Its verdict comes in the popup where you decide, counted as problems and doubts, each decision with its lines, its verdict, why, and its check's result. The agent waits for it; you don't. Asked again for the same verification, the agent gets the same review, without a new one, unless that review was made when your rules gave agents full output and now they don't. An approval names the review it was made with.</p>
+    <p>You can ask for one yourself: typing <code>corral review</code>, from the palette ("Review: a second agent, with clean context, reviews the decisions in the script in the editor, as last verified"), or with <kbd>r</kbd> and <kbd>Enter</kbd> at the end of a verification in the palette; at the end of a review, <kbd>a</kbd> and <kbd>Enter</kbd> approves the script when it can be approved. An agent can't start one on its own (exit status 3): a review spends your account's tokens. The report, its exit status and <code>--json</code> are in <a href="commands.html#corral-review">corral review</a>.</p>
+
+    <h2 id="clean-context">What it reads, and what it never sees</h2>
+    <p>The reviewer starts clean on purpose. What it gets, Corral writes from its own record: the code that ran or was verified, what Corral's classifier found in it, and what Corral measured. What the working agent says about its work isn't part of it.</p>
+    <ul>
+      <li><strong>Never your conversation with the agent, nor its summary.</strong> The turn review gets your request in your words, and nothing else of the conversation (a skill's text the agent loaded, or a summary of the conversation, isn't yours, and isn't sent).</li>
+      <li><strong>No values from your data.</strong> Shapes, names and counts. When your rules give agents full output, it also gets the text of the warnings and of a failed check's message, which can carry a value, as the agent does.</li>
+      <li><strong>No tools, none of your settings.</strong> Claude Code runs with no tools and none of your settings, hooks, MCP servers, memory or project files, in an empty folder, each answer capped at USD 1. With agy, Antigravity runs an agent of Corral's whose only tool is its answer, with every permission denied, and Corral then asks agy to delete its conversation; when agy doesn't, the report says so and gives the command to delete it.</li>
+      <li><strong>Five minutes at most.</strong> A reviewer that doesn't answer in five minutes is stopped, and the review says it couldn't review.</li>
+    </ul>
+
+    <h2 id="verdicts">Its verdicts</h2>
+    <p>For each decision it finds (a filter, a join, a recode, imputing, a model, a test, a threshold…), the reviewer gives its lines, a verdict and why:</p>
+    <table>
+    <thead><tr><th>Verdict</th><th>When</th><th>Counted as</th></tr></thead>
+    <tbody>
+    <tr><td><code>wrong</code></td><td>The decision changes a result or how it reads, and the record, or a check Corral ran, shows it</td><td>A problem</td></tr>
+    <tr><td><code>doubtful</code></td><td>It may, and what the reviewer has can't settle it. A verdict that rests on something it assumes (a scale, a threshold, a period, what the data covers) is doubtful at most, and why names the assumption</td><td>A doubt</td></tr>
+    <tr><td><code>holds</code></td><td>It suits the question and the data as far as the reviewer can see</td><td>Nothing</td></tr>
+    <tr><td><code>cannot_tell</code></td><td>Nothing it has bears on it</td><td>Nothing</td></tr>
+    </tbody>
+    </table>
+    <p>How results are presented, statistics a report could add and general advice aren't concerns: they go in its summary, if anywhere. In a turn, a doubt also needs a reason in the code, the record or your request: that the record doesn't show some property of the data isn't one by itself.</p>
+
+    <h2 id="reviewer">Who reviews: another provider, another model</h2>
+    <p>The agent that reviews doesn't have to be the one that works, nor come from the same company. Codex, Gemini CLI or opencode can work in the agent pane while Claude Code reviews, or Claude Code can work while Google's Gemini reviews through Antigravity. A model from another provider was trained apart from your agent's; Corral hasn't measured whether that finds more, so choose it for that reason knowingly. The same reviewer, and its model, reviews a script before you approve it and an agent's turn at its end.</p>
+    <table>
+    <thead><tr><th>Reviewer</th><th>Its models</th><th>Where it sends what it reviews</th><th>A review, measured</th></tr></thead>
+    <tbody>
+    <tr><td>Claude Code (<code>claude</code>)</td><td>Anthropic's: your Claude Code's model, or Opus, Sonnet or Fable</td><td>Anthropic, through your Claude Code and its account</td><td>A short script: about 20 seconds and USD 0.08. A turn: about 9 seconds and USD 0.03</td></tr>
+    <tr><td>Antigravity (<code>agy</code>)</td><td>Google's: Gemini 4 Neon High, its default, or XHigh (slower), Medium or Low (faster)</td><td>Google, through your agy and its account</td><td>A script: a few minutes (142 seconds and 23,330 tokens for both rounds of the benchmark's first case). A turn: about a minute and 9,500 tokens</td></tr>
+    <tr><td>A command of yours</td><td>Any: another provider's model, or one on your machine</td><td>Wherever your command sends it</td><td>As your command does</td></tr>
+    </tbody>
+    </table>
+    <p>Choose it in the settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the review tab), where each option names the reviewer and its model and the one in effect is ticked; a reviewer's other models show once it is installed. From a terminal or a script, <code>corral config review_agent agy gemini-4-neon-medium</code> sets both at once, and <code>default</code> in place of the model goes back to the reviewer's own. The installer asks once, the first time you install Corral at a terminal (<a href="install.html#reviewer">the reviewer</a>). Without a choice (<code>auto</code>), Claude Code reviews when it is installed, and agy when it isn't. Each reviewer sends the code somewhere else, so an agent can't change either setting without your yes, and a sensitive project is never reviewed. <code>corral doctor</code> says who reviews and where that sends the code, and the report, the approval popup and the audit log name the reviewer and its model.</p>
+    <p>A command of yours brings any other: an OpenAI model through its API or a CLI, a model your organisation runs, one on your machine with Ollama. <code>corral config review_agent '~/bin/review --strict'</code> makes it the reviewer; <code>sh</code> runs it, with the brief on its input, the reviewer's role in <code>CORRAL_REVIEW_SYSTEM</code>, the JSON its answer takes in <code>CORRAL_REVIEW_SCHEMA</code> and <code>review_model</code> in <code>CORRAL_REVIEW_MODEL</code>, and Corral reads that JSON from its output. What it is given and where it goes is then up to your command.</p>
+
+    <h2 id="not-reviewed">When there is no review</h2>
+    <ul>
+      <li><strong>A sensitive project.</strong> Never, neither review: a review sends code to a model, and Corral makes no connections for a sensitive project. Nor is a turn reviewed when its code ran in a sensitive session, such as one a <code>setwd()</code> took into a sensitive project.</li>
+      <li><strong>A turn that only looked at the data,</strong> and the turn an agent continues after a review.</li>
+      <li><strong>Turned off.</strong> <code>corral config turn_review off</code>, or <code>approval_review off</code>, which leaves you the review you ask for.</li>
+      <li><strong>What the agent runs in its own shell.</strong> The turn review reads what went through <code>corral eval</code>: an <code>Rscript</code> or <code>python</code> the agent runs itself isn't in Corral's record. Corral writes those commands in the audit log as <em>outside</em> at the end of the turn, reviewed or not (<a href="commands.html#outside">what an agent did outside Corral</a>).</li>
+      <li><strong>An agent on its own.</strong> It can ask you to approve a script, which brings the review before the popup, but it can't start a review otherwise.</li>
+    </ul>
+
+    <h2 id="measured">What it found on Corral's benchmark</h2>
+    <p>On Corral's benchmark (<code>bench/review</code> in the repository: 13 small analyses, each with one error of the kind a rerun can't see, and 7 without one, some of them the same analysis done right), the review before an approval found the 13 errors and called no decision in the clean ones wrong; 2 of those 7 got a doubt, each naming something the data can't settle (the order of day and month in dates that all fit both, whether a file covers one year). Each review, by Claude Code, took about 20 seconds and USD 0.08.</p>
+    <p>On the same analyses run as an agent's turn (<code>bench/review/turn.R</code>), Claude Code found 36 of the 39 errors over three runs, with one false alarm in 21 clean turns; Gemini 4 Neon High through agy found 12 of 13 in one run, with none in 7. The cases are few and written knowing the errors: they say each reviewer works with Corral, not which one finds more, and that a review makes an error less likely to go out, not impossible.</p>
+
+    <h2 id="limits">What it can't do</h2>
+    <ul>
+      <li><strong>It is a model's reading.</strong> The second agent can miss an error, and call a sound choice doubtful. It sees the code and what Corral measured, not your data's values nor your conversation.</li>
+      <li><strong>It doesn't decide.</strong> Its verdict is evidence for your decision: a review with no concerns doesn't approve anything, and one with problems doesn't stop you from approving.</li>
+      <li><strong>It reviews what Corral recorded.</strong> The code that went through <code>corral eval</code>, or the script as verified. What the agent did with its own tools, and the choices it made in the conversation without running code, aren't in it.</li>
+      <li><strong>It sends code to a model.</strong> The code it reviews, and for a turn your request, go to the reviewer's provider: Anthropic through your Claude Code, Google through your agy, or wherever your command sends them (<a href="security.html#network">every connection Corral makes</a>).</li>
+    </ul>
+  </main>
+
+  <aside class="toc" aria-label="On this page"></aside>
+</div>
+
+<footer class="foot">
+  <span>Corral · R, Python and SQL</span>
+  <span><a href="../">Home</a><a href="install.html">Install</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a></span>
+</footer>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>
