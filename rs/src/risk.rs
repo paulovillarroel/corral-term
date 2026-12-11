@@ -1995,9 +1995,214 @@ fn copy_way(first: &str, words: &[String]) -> String {
     }
 }
 
+// ----------------------------------------------------------------------- looking only
+
+/// Calls that only look at data, or load a package: what an agent runs to see what is
+/// there, not to answer. A table or a summary of a whole column describes the data; with
+/// a condition in it, it is an answer (the operators say so).
+const R_LOOK: &[&str] = &["head", "tail", "str", "glimpse", "names", "colnames", "rownames", "dim", "nrow", "ncol", "NROW", "NCOL",
+                          "length", "class", "typeof", "mode", "summary", "print", "View", "ls", "exists", "levels", "nlevels",
+                          "unique", "table", "count", "skim", "describe", "sessionInfo", "search", "library", "require",
+                          "requireNamespace", "suppressPackageStartupMessages", "getwd", "list.files", "dir", "file.exists",
+                          "is.na", "anyNA", "c", "invisible", "cat", "options", "object.size"];
+/// Functions that read data from a file, and what names one: `d <- read.csv(file.path(…))`.
+const R_READ: &[&str] = &["read.csv", "read.csv2", "read.table", "read.delim", "read.delim2", "read_csv", "read_csv2", "read_tsv",
+                          "read_delim", "fread", "readRDS", "read_rds", "read_parquet", "read_feather", "read_ipc_file",
+                          "read_excel", "read_xlsx", "read_xls", "read_sav", "read_dta", "read_sas", "read_por", "read_json",
+                          "fromJSON", "vroom", "open_dataset", "st_read", "file.path", "here", "c", "list", "path"];
+const PY_LOOK: &[&str] = &["print", "len", "type", "repr", "display", "head", "tail", "info", "describe", "value_counts", "unique",
+                           "nunique", "isna", "isnull", "notna", "memory_usage", "to_string", "glimpse", "list", "set_option",
+                           "keys", "sorted", "dir", "exists"];
+const PY_READ: &[&str] = &["read_csv", "read_parquet", "read_excel", "read_json", "read_feather", "read_table", "read_stata",
+                           "read_spss", "read_sas", "read_ipc", "read_fwf", "read_pickle", "scan_csv", "scan_parquet", "Path", "join",
+                           "str"];
+const PY_BLOCK_WORDS: &[&str] = &["for", "while", "if", "elif", "else", "def", "class", "with", "try", "except", "lambda", "return",
+                                  "del", "global", "async", "await"];
+
+/// Whether a block of code only looks at data or loads it: each statement shows something
+/// (head, names, str, a table of a whole column, df.info()…), loads a package, or reads a
+/// file into a name. A turn made only of these makes no decision an answer rests on
+/// (crate::turn), so it isn't reviewed. Anything else, a condition, arithmetic, a pipe
+/// into a call that isn't one of these, a change to a column, isn't looking.
+pub(crate) fn only_looks(engine: &str, code: &str) -> bool {
+    match engine {
+        "sql" => sql_only_looks(code),
+        "python" => {
+            let read = read_code(code, true);
+            statements(&read.text, true).iter().all(|s| statement_looks(s, true))
+        }
+        _ => {
+            let read = read_code(code, false);
+            statements(&read.text, false).iter().all(|s| statement_looks(s, false))
+        }
+    }
+}
+
+/// One statement (its strings set aside, as read_code leaves them) that only looks.
+fn statement_looks(statement: &str, python: bool) -> bool {
+    let s = statement.trim().trim_end_matches(';').trim();
+    if s.is_empty() || (python && (s.starts_with("import ") || (s.starts_with("from ") && s.contains(" import ")))) {
+        return true;
+    }
+    let first = s.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    if python && PY_BLOCK_WORDS.contains(&first) {
+        return false;
+    }
+    if !assigns(s, python) {
+        return looks(s, python, if python { PY_LOOK } else { R_LOOK });
+    }
+    // An assignment to a plain name, of what is read from a file or of what looking gives.
+    let (lhs, rhs) = if !python && s.contains("<-") && !s.contains("<<-") {
+        s.split_once("<-").unwrap_or((s, ""))
+    } else if !s.contains("<-") && !s.contains("->") && !s.contains(":=") {
+        split_at_assignment(s).unwrap_or((s, ""))
+    } else {
+        return false;
+    };
+    let plain = |n: &str| {
+        let n = n.trim();
+        !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || (c == '.' && !python))
+            && !n.starts_with(|c: char| c.is_ascii_digit())
+    };
+    if !plain(lhs) || rhs.trim().is_empty() {
+        return false;
+    }
+    let rhs = rhs.trim();
+    // Python joins a path with /: let it through in a read, not in arithmetic.
+    let read_text: String = if python { rhs.replace('/', ",") } else { rhs.to_string() };
+    let calls = called(&read_text, python);
+    let reads = calls.first().is_some_and(|f| (if python { PY_READ } else { R_READ }).contains(&f.as_str()) && f != "c");
+    (reads && looks(&read_text, python, if python { PY_READ } else { R_READ }))
+        || looks(rhs, python, if python { PY_LOOK } else { R_LOOK })
+}
+
+/// The statement split at its assignment's =, outside any call's arguments.
+fn split_at_assignment(s: &str) -> Option<(&str, &str)> {
+    let c: Vec<(usize, char)> = s.char_indices().collect();
+    let mut depth = 0i32;
+    for (k, &(i, ch)) in c.iter().enumerate() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '=' if depth <= 0 => {
+                let prev = if k > 0 { c[k - 1].1 } else { ' ' };
+                let next = c.get(k + 1).map(|x| x.1).unwrap_or(' ');
+                if next != '=' && !matches!(prev, '=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | ':') {
+                    return Some((&s[..i], &s[i + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The functions a piece of code calls, by their own name (`dplyr::count` is count,
+/// `df.head` is head).
+fn called(text: &str, python: bool) -> Vec<String> {
+    names(text).into_iter().filter(|(_, call)| *call).map(|(n, _)| {
+        let n = n.rsplit("::").next().unwrap_or(&n).to_string();
+        if python { n.rsplit('.').next().unwrap_or(&n).to_string() } else { n }
+    }).collect()
+}
+
+/// Whether code only calls what `allowed` names, through pipes at most, with no
+/// condition, arithmetic or index by anything but names and numbers.
+fn looks(text: &str, python: bool, allowed: &[&str]) -> bool {
+    let mut t = text.replace("%>%", ",").replace("|>", ",");
+    if python {
+        t = t.replace(".isna().sum()", ".isna()").replace(".isnull().sum()", ".isnull()");
+    }
+    // An index by names or numbers ([""], [1:5, ], [["a", "b"]]) only picks what to show.
+    let mut kept = String::new();
+    let c: Vec<char> = t.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '[' {
+            let mut depth = 0;
+            let mut j = i;
+            while j < c.len() {
+                match c[j] {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            let inner: String = c[i + 1..j.min(c.len())].iter().collect();
+            if j < c.len() && inner.chars().all(|ch| matches!(ch, '"' | ',' | ':' | ' ' | '[' | ']') || ch.is_ascii_digit()) {
+                i = j + 1;
+                continue;
+            }
+            return false;
+        }
+        kept.push(c[i]);
+        i += 1;
+    }
+    if kept.contains("==") || kept.chars().any(|ch| matches!(ch, '<' | '>' | '!' | '&' | '|' | '~' | '*' | '+' | '^' | '%' | '/' | '-' | '@' | '{')) {
+        return false;
+    }
+    called(&kept, python).iter().all(|f| allowed.contains(&f.as_str()))
+}
+
+/// SQL that only looks: DESCRIBE, SHOW, SUMMARIZE, PRAGMA, or a SELECT of a table's columns
+/// as they are (`SELECT * FROM t LIMIT 10`, `SELECT count(*) FROM t`), with no condition,
+/// join, grouping or computed column.
+fn sql_only_looks(code: &str) -> bool {
+    let (text, _) = read_sql(code);
+    text.split(';').map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()).filter(|s| !s.is_empty()).all(|s| {
+        let first = s.split(' ').next().unwrap_or("");
+        if matches!(first, "describe" | "show" | "summarize" | "pragma") {
+            return true;
+        }
+        let s = s.replace("count(*)", "n");
+        first == "select" && !s.contains('(') && !s.chars().any(|c| matches!(c, '<' | '>' | '=' | '+' | '-' | '/' | '|' | '%'))
+            && ![" where ", " join ", " group ", " having ", " union ", " qualify ", " window ", " using ", " sample ", " case "]
+                .iter().any(|w| format!(" {s} ").contains(w))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Looking at data, loading a package or reading a file into a name is all a block may
+    /// do to count as looking; a condition, arithmetic, a pipe into another call, a change
+    /// to a column or a computed answer isn't.
+    #[test]
+    fn looking_is_showing_loading_and_reading() {
+        for code in ["head(d)\nstr(d)\nnames(d); nrow(d)", "library(dplyr)\nd <- read.csv(file.path('data', 'raw.csv'))", "summary(d$age)",
+                     "table(d$region)", "d %>% glimpse()", "d[1:5, ]", "d[[\"age\"]]", "x", "n <- nrow(d)", "# only a comment",
+                     "print(head(d, n = 10))", "d |> count(region)", "options(width = 200)", "d2 <- d"] {
+            assert!(only_looks("r", code), "{code}");
+        }
+        for code in ["adults <- subset(d, age > 18)", "mean(d$x)", "d[d$age > 18, ]", "nrow(a) / nrow(b)", "d$z <- 1",
+                     "table(d$age >= 18)", "d %>% filter(age > 18)", "fit <- lm(y ~ x, d)", "d <- merge(a, b)", "x <- 1 + 1",
+                     "aggregate(h ~ region, d, mean)", "d <- read.csv('x.csv')[-1, ]", "head(d, -5)", "for (i in 1:3) print(i)",
+                     "write.csv(d, 'out.csv')"] {
+            assert!(!only_looks("r", code), "{code}");
+        }
+        for code in ["import pandas as pd\ndf = pd.read_csv(Path('data') / 'x.csv')", "df.head()\ndf.info()\nprint(df.shape)",
+                     "df['age'].describe()", "df.isna().sum()", "df.columns", "df['region'].value_counts()", "len(df)"] {
+            assert!(only_looks("python", code), "{code}");
+        }
+        for code in ["df = df[df.age > 18]", "df['age'].mean()", "df.groupby('region').size()", "df['x'] = 1", "share = a / len(df)",
+                     "for c in df.columns:\n    print(c)", "df = df.dropna()", "df.to_csv('out.csv')", "df.sample(5)"] {
+            assert!(!only_looks("python", code), "{code}");
+        }
+        for code in ["DESCRIBE patients", "SELECT * FROM patients LIMIT 10", "select count(*) from patients;", "SHOW TABLES"] {
+            assert!(only_looks("sql", code), "{code}");
+        }
+        for code in ["SELECT * FROM patients WHERE age > 18", "SELECT region, count(*) FROM p GROUP BY region", "SELECT avg(age) FROM p",
+                     "SELECT a.* FROM a JOIN b USING (id)", "DELETE FROM p"] {
+            assert!(!only_looks("sql", code), "{code}");
+        }
+    }
 
     fn kinds(code: &str, lang: &str) -> Vec<Kind> {
         let found = match lang {
