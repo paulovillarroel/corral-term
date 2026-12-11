@@ -72,6 +72,9 @@ struct Opts {
     /// with a new console), for `corral audit --summary`.
     session: Option<String>,
     session_started: Option<f64>,
+    /// Whether that session is sensitive, by its rules before the request or where it left
+    /// the session: a review of the agent's turn (crate::turn) never sends its code out.
+    sensitive: bool,
 }
 
 fn usage() -> &'static str {
@@ -83,7 +86,7 @@ fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(), code_outside: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), purpose: None, session: None,
-                       session_started: None };
+                       session_started: None, sensitive: false };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -301,6 +304,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if let Some(t) = o.session_started {
         e.set("session_started", t.into());
+    }
+    if o.sensitive {
+        e.set("sensitive", true.into());
     }
     e
 }
@@ -764,6 +770,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The settings, the project's profile and the session's own mark, the stricter winning
     // (a sensitive session always asks and never gives full output): crate::profile.
     let rules = crate::profile::session_rules(&sdir, &session);
+    o.sensitive = rules.sensitive;
     let (access, output_mode) = (rules.access, rules.output);
     let secs = now() as u64;
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
@@ -902,6 +909,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // moved into a stricter project gets that project's output now, not the next time, and
     // the session keeps the mark. Approval can't be asked after the fact; what goes back can.
     let after = crate::profile::session_rules_seen(&sdir, &session, seen_cwd.as_deref());
+    o.sensitive |= after.sensitive;
     let tightened = crate::profile::stricter_output(output_mode, after.output) != output_mode;
     let output_mode = crate::profile::stricter_output(output_mode, after.output);
     if tightened {
@@ -1292,6 +1300,16 @@ fn sql_audit(results: &[SqlResult]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// A request in a sensitive session says so in the audit log, so the review of the
+    /// agent's turn (crate::turn) never sends its code out; others carry no such field.
+    #[test]
+    fn a_sensitive_session_s_requests_say_so() {
+        let mut o = super::parse(&["head(d)".to_string()]);
+        assert!(super::audit_entry(&o, "head(d)", "balanced", "full", "ran").get("sensitive").is_null());
+        o.sensitive = true;
+        assert_eq!(super::audit_entry(&o, "head(d)", "ask", "none", "ran").get("sensitive"), &json::Value::Bool(true));
+    }
+
     /// What a request changed in the data goes to the audit log as the console measured
     /// it, checked: names and two whole numbers per shape, or nothing; anything else is left out.
     #[test]
