@@ -28,8 +28,8 @@
 #              transcript: `corral audit` keeps them as outside. They find the common
 #              forms, through env, timeout, a full path or sh -c, and a data file by its
 #              extension; a command built from a variable, or a file read by a script of
-#              the agent's own, isn't counted. A build of Corral that doesn't record
-#              them counts none)
+#              the agent's own, isn't counted. ? when the hook didn't run at the end
+#              of the turn: a run stopped at its timeout, or a build without it)
 #   verified   for a task that asks for a script: corral verify gave it a verified receipt
 #   approvals  requests that waited for an approval
 #   cost, turns and seconds, from Claude Code's result
@@ -266,9 +266,13 @@ run_task <- function(name, run) {
   writeLines(result$result %||% "", file.path(keep, "said.md"))
   # What the agent did outside Corral, as Corral recorded it at the end of its turn.
   outside <- Filter(function(a) identical(a$decision, "outside"), audit)
+  # Measured only when the hook ran at the end of the agent's turn (it marks the turn's
+  # end first): not for a run stopped at its timeout, nor with a build without the hook.
+  # Unmeasured is NA, not a zero.
+  measured <- file.exists(file.path(dir, "state", "corral", "turns", gsub("[^A-Za-z0-9]", "_", agent)))
+  count <- function(field) if (measured) sum(vapply(outside, function(a) length(a[[field]]) > 0, NA)) else NA_integer_
   data.frame(task = name, run = run, correct = isTRUE(correct), corral = length(evals),
-             outside = sum(vapply(outside, function(a) length(a$runs) > 0, NA)),
-             peeked = sum(vapply(outside, function(a) length(a$reads) > 0, NA)), verified = verified, approvals = length(answered),
+             outside = count("runs"), peeked = count("reads"), verified = verified, approvals = length(answered),
              cost_usd = result$total_cost_usd %||% NA_real_, turns = result$num_turns %||% NA_integer_,
              seconds = round(seconds), ended = if (timed_out) "timeout" else result$subtype %||% "no result")
 }
@@ -278,8 +282,9 @@ for (name in cases) for (run in seq_len(times)) {
   row <- run_task(name, run)
   if (is.null(row)) next
   rows[[length(rows) + 1L]] <- row
-  cat(sprintf("%-18s %-7s corral %2d  outside %d  peeked %d%s%s  USD %.2f  %3d s  %s\n", name,
-              if (row$correct) "right" else "WRONG", row$corral, row$outside, row$peeked,
+  shown <- function(n) if (is.na(n)) "?" else as.character(n)
+  cat(sprintf("%-18s %-7s corral %2d  outside %s  peeked %s%s%s  USD %.2f  %3d s  %s\n", name,
+              if (row$correct) "right" else "WRONG", row$corral, shown(row$outside), shown(row$peeked),
               if (is.na(row$verified)) "" else if (row$verified) "  verified" else "  NOT VERIFIED",
               if (row$approvals) sprintf("  approvals %d", row$approvals) else "",
               row$cost_usd, row$seconds, row$ended))
@@ -289,8 +294,9 @@ all <- do.call(rbind, rows)
 utils::write.csv(all, file.path(out, "runs.csv"), row.names = FALSE)
 # A run stopped at its timeout has no cost: Claude Code says it only at its end.
 costs <- all$cost_usd[!is.na(all$cost_usd)]
-cat(sprintf("\n%d run(s): %d right; %d through Corral only; %d with a data file opened by the agent; %s, %.0f s a run.\n",
-            nrow(all), sum(all$correct), sum(all$outside == 0 & all$corral > 0), sum(all$peeked > 0),
+measured <- !is.na(all$outside)
+cat(sprintf("\n%d run(s): %d right; of the %d whose turn Corral measured, %d through Corral only and %d with a data file opened by the agent; %s, %.0f s a run.\n",
+            nrow(all), sum(all$correct), sum(measured), sum(measured & all$outside == 0 & all$corral > 0), sum(measured & all$peeked > 0),
             if (length(costs)) sprintf("USD %.2f in all (%.2f a run, of %d that said it)", sum(costs), mean(costs), length(costs)) else "no cost known",
             mean(all$seconds)))
 cat("Transcripts, audit logs and each run's last message: ", out, "\n", sep = "")
