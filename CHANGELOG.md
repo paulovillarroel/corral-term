@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.4.3
+
+Opening the workspace now offers a newer version of Corral, once a week at most, and Enter installs it right there. The review of an agent's turn never sends a sensitive session's code, covers blocks that were still running, and reviews turns that only seemed to look at the data, such as dropping columns or taking the top rows.
 
 - **A newer version is offered, once a week at most.** Once the daily check has found a newer Corral, opening the workspace offers to install it, in a popup with the line of its release notes that sums it up: Enter installs it right there, as `corral update` does, and Esc leaves it for a week; keys count only a second after it opens and after the last other key, so a line typed for the agent installs nothing. Before, the only notices were the foot of the variables pane, the palette and one desktop notification per version, all easy to miss. `corral config update_check quiet` (in the settings window, "only tell me") keeps those notices without the popup; `off` and the sensitive profile stop the check as before, and a Corral installed from a copy of the repository isn't offered, since it updates there ([New versions](https://corral-term.dev/docs/install.html#new-versions)).
 - **The turn review asks about more of what only looked like looking.** Dropping columns from a table (`d <- d[, 1:3]`, or `d <- d[, 1]`, which keeps one as a vector), a division inside `str()` or `Path()` in Python (`str(cases / pop)`), and the top rows by a column in SQL (`SELECT … ORDER BY rate DESC LIMIT 5`) passed for looking at the data, so a turn made of them wasn't reviewed; it is now. With opencode, a message with no words of yours (a file alone) left the review with your last message's words; it now has none.
