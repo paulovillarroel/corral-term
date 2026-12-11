@@ -827,7 +827,8 @@ pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<Stri
     let calls = Calls::new(&read, python);
     let paths = scripts_named(&calls, &read, python, false).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
-    for p in paths {
+    // An f-string that puts values in names a script only as the code runs.
+    for p in paths.into_iter().filter(|p| !read.formatted.contains(p)) {
         let Some(path) = resolve_path(Some(folder), &p).map(|p| lexical(&p)) else { continue };
         let shown = path.display().to_string();
         if is_outside(&path, folder) && !out.contains(&shown) {
@@ -964,17 +965,20 @@ fn script_text(folder: &Path, path: &Path, python: bool) -> Option<String> {
 // ----------------------------------------------------------------------- reading code
 
 /// Code with its comments taken out and each string's contents set aside: `text` keeps
-/// the code's shape (a string becomes "" in place), `strings` the contents, in order.
+/// the code's shape (a string becomes "" in place), `strings` the contents, in order, and
+/// `formatted` the contents of Python's f-strings that put values in (`f"{year}.py"`),
+/// which aren't what the code ends up with.
 struct Read {
     text: String,
     strings: Vec<String>,
+    formatted: Vec<String>,
 }
 
 /// R and Python: `#` comments; '…' and "…" strings with backslash escapes; Python's
 /// triple quotes and r/b/f/u prefixes; R's raw strings r"(…)".
 fn read_code(code: &str, python: bool) -> Read {
     let c: Vec<char> = code.chars().collect();
-    let (mut text, mut strings) = (String::new(), Vec::new());
+    let (mut text, mut strings, mut formatted) = (String::new(), Vec::new(), Vec::new());
     let mut i = 0;
     while i < c.len() {
         let ch = c[i];
@@ -1045,6 +1049,9 @@ fn read_code(code: &str, python: bool) -> Read {
                 body.push(c[j]);
                 j += 1;
             }
+            if python && c[i..q].iter().any(|p| matches!(p, 'f' | 'F')) && body.replace("{{", "").contains('{') {
+                formatted.push(body.clone());
+            }
             strings.push(body);
             text.push_str("\"\"");
             i = j;
@@ -1053,7 +1060,7 @@ fn read_code(code: &str, python: bool) -> Read {
         text.push(ch);
         i += 1;
     }
-    Read { text, strings }
+    Read { text, strings, formatted }
 }
 
 fn prev_is_ident(c: &[char], i: usize) -> bool {
@@ -2620,6 +2627,10 @@ mod tests {
         assert_eq!(o(&format!("source('{}'); source(p)", away.join("table.R").display()), "r"), table);
         assert_eq!(o(&format!("source('{}', chdir = TRUE)", away.join("table.R").display()), "r"), table);
         assert_eq!(o(&format!("%run -m tool\n%run {}", away.join("t.py").display()), "python"), py);
+        // An f-string that puts a value in isn't a path; one that doesn't is.
+        let t = away.join("t.py").display().to_string();
+        assert_eq!(o(&format!("import runpy\nrunpy.run_path(f'/tmp/analysis_{{year}}.py')\nrunpy.run_path('{t}')"), "python"), py);
+        assert_eq!(o(&format!("import runpy\nrunpy.run_path(f'{t}')"), "python"), py);
         // The project's own scripts, one whose path is built as it runs, and SQL: none.
         for (code, lang) in [("source('R/clean.R')", "r"), ("source(p)", "r"), ("SELECT 1", "sql"), ("x <- 1", "r")] {
             assert!(o(code, lang).is_empty(), "{code}");
