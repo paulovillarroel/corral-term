@@ -78,38 +78,22 @@
       </svg>
     </figure>
 <h2>The palette</h2>
-    <p><kbd>ctrl+b</kbd> <kbd>space</kbd>, from any pane, opens Corral's palette: every shortcut and action in one list, grouped by part of the IDE and by what it does. Each entry starts with its category (<code>Layout:</code>, <code>Editor:</code>, <code>Console:</code>, <code>Results:</code>, <code>Agent:</code>, <code>Theme:</code>…), so typing a category lists just that, and so does a group's name (<code>security</code>). Settings show which value is in effect with "●". Type a few letters to narrow it down, and press <kbd>Enter</kbd> to run an action.</p>
-    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 30 of 141 entries, the Security group. The console runs in a sensitive project, so the sensitive profile and structure-only results are marked active, the standard profile and full results global, and asking before each request, the notice for a waiting approval and 90 days of audit log in effect">
+    <p><kbd>ctrl+b</kbd> <kbd>space</kbd>, from any pane, opens Corral's palette: every shortcut and action in one list, grouped by part of the IDE and by what it does. Each entry starts with its category (<code>Layout:</code>, <code>Editor:</code>, <code>Console:</code>, <code>Audit:</code>, <code>Update:</code>…), so typing a category lists just that, and so does a group's name (<code>security</code>). Type a few letters to narrow it down, and press <kbd>Enter</kbd> to run an action. What stays set (the agent, the profile, who reviews, the theme, the language…) isn't in the list: its entry "Settings" opens the <a href="config.html#window">settings window</a>, a tab for each group, as herdr shows its own.</p>
+    <figure class="tui-shot" role="img" aria-label="Corral's palette after typing security: 7 of 80 entries. The Security group lists what the agents did, as the audit log has it, and what your agent sees; the Settings group, the entry that opens the settings window">
       <div class="tui-bar"><span>Corral: shortcuts</span><span>ctrl+b space</span></div>
-      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                           <span style="color:#5c5c5c;">30 of 141</span>
+      <pre> <span style="color:#ffc799;">⌕</span>  <span style="color:#ffffff;">security</span><span style="color:#ffc799;">▏</span>                                                                             <span style="color:#5c5c5c;">7 of 80</span>
 <span style="color:#5c5c5c;">──────────────────────────────────────────────────────────────────────────────────────────────────</span>
   <span style="color:#a0a0a0;font-weight:700;">SECURITY</span>
-<span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;"> </span><span style="color:#ffffff;background:#343434;">Open profile: run without asking, full results </span><span style="color:#5c5c5c;background:#343434;">↵</span><span style="background:#343434;">                                               </span>
-   <span style="color:#ffffff;">Balanced profile: ask only for risky requests, full results</span>
-   <span style="color:#ffffff;">Standard profile: ask before each request, full results  </span><span style="color:#ffc799;">● global</span>
-   <span style="color:#ffffff;">Sensitive profile: ask, results without values, no connections of its own  </span><span style="color:#ffc799;">● active</span>
-   <span style="color:#ffffff;">Project clinic: sensitive in every session  </span><span style="color:#ffc799;">●</span>
-   <span style="color:#ffffff;">Project clinic: remove its profile (back to standard)</span>
-   <span style="color:#ffffff;">Requests: ask before each one  </span><span style="color:#ffc799;">●</span>
-   <span style="color:#ffffff;">Requests: ask only for risky ones</span>
-   <span style="color:#ffffff;">Requests: run without asking</span>
-   <span style="color:#ffffff;">Requests: blocked, agents can&#x27;t run code</span>
-   <span style="color:#ffffff;">Results: full  </span><span style="color:#ffc799;">● global</span>
-   <span style="color:#ffffff;">Results: you review them first</span>
-   <span style="color:#ffffff;">Results: only the structure, without values  </span><span style="color:#ffc799;">● active</span>
-   <span style="color:#ffffff;">Audit: what the agents did in this session</span>
+<span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;"> </span><span style="color:#ffffff;background:#343434;">Audit: what the agents did in this session </span><span style="color:#5c5c5c;background:#343434;">↵</span><span style="background:#343434;">                                                   </span>
    <span style="color:#ffffff;">Audit: save the code agents ran as a script</span>
    <span style="color:#ffffff;">Audit: what agents changed in the data and files</span>
    <span style="color:#ffffff;">Audit: what agents did without asking</span>
    <span style="color:#ffffff;">Audit: what agents checked</span>
-   <span style="color:#ffffff;">Approvals: a notice when one waits (on your desktop too)  </span><span style="color:#ffc799;">●</span>
-   <span style="color:#ffffff;">Approvals: no notice, only the popup</span>
-   <span style="color:#ffffff;">Approvals: a second agent reviews a script before an agent asks you to approve it  </span><span style="color:#ffc799;">●</span>
-   <span style="color:#ffffff;">Approvals: no review before an agent asks, only when you ask for one</span>
-   <span style="color:#ffffff;">Audit: keep the log 30 days</span>
-   <span style="color:#ffffff;">Audit: keep the log 90 days (the default)  </span><span style="color:#ffc799;">●</span>
-   <span style="color:#ffffff;">Audit: keep the log a year</span>
    <span style="color:#ffffff;">What your agent sees (consoles, SQL, its rules)</span>
+
+  <span style="color:#a0a0a0;font-weight:700;">SETTINGS AND UPDATES</span>
+   <span style="color:#ffffff;">Settings: agents, security, who reviews, audit, layout, theme and language</span>
+
 
  <span style="color:#5c5c5c;">↑↓ select · Enter run · Tab change key · Esc close · type to search</span></pre>
     </figure>
@@ -125,7 +109,7 @@
     <tr><td><kbd>Esc</kbd></td><td>Clear the search; with nothing typed, close the palette</td></tr>
     </tbody>
     </table>
-    <p>The list is read from your configuration every time it opens, so it shows your own keys after you change them, and actions that have no key yet, like the themes or the language, are one search away. It follows Corral's language too (see <a href="config.html#language">Language</a>).</p>
+    <p>The list is read from your configuration every time it opens, so it shows your own keys after you change them, and actions that have no key yet, like Quarto's render or the audit's windows, are one search away. It follows Corral's language too (see <a href="config.html#language">Language</a>).</p>
     <p>The same list is in the editor (<kbd>Ctrl</kbd>+<kbd>P</kbd>, then "Corral: keyboard shortcuts") and in any herdr terminal with <code>corral keys</code>. Mirador has its own short list of keys behind <kbd>?</kbd>.</p>
 
     <h3 id="when-an-action-fails">When an action can't be done</h3>
@@ -140,13 +124,12 @@
     <tr><td><kbd>ctrl+b</kbd> <kbd>shift+s</kbd></td><td>Layout focused on the code (S for script): the script on the left, the agent over the console on the right. With a layout open, <kbd>ctrl+b</kbd> <kbd>a</kbd> and <kbd>ctrl+b</kbd> <kbd>shift+s</kbd> switch it in place, keeping the console's session and the draft</td></tr>
     <tr><td>palette</td><td>Layout: notebook: the script over the console on the left, the agent over the variables on the right. It has no key; <kbd>Tab</kbd> on it in the palette gives it one</td></tr>
     <tr><td>palette</td><td>Layout: back to Corral's sizes: forgets the pane sizes you left in each layout</td></tr>
-    <tr><td>palette</td><td>Layout: start with R, or start with Python (the console and draft a new layout opens)</td></tr>
-    <tr><td>palette</td><td>Layout: open a terminal tab with it, or no terminal tab (<code>corral config terminal_tab</code>)</td></tr>
     <tr><td><kbd>ctrl+b</kbd> <kbd>t</kbd></td><td>Expand the script or the console (the pane you are in; the agent or the console in the layout focused on the code); again, both</td></tr>
     <tr><td>palette</td><td>Layout: add the script editor above the console</td></tr>
     <tr><td><kbd>ctrl+b</kbd> <kbd>shift+q</kbd></td><td>Close Corral (Q for quit): closes the script, the console and the variables, the agent when it is idle and the terminal tab when nothing runs there, and takes you back to the tab you opened Corral from. <kbd>ctrl+b</kbd> <kbd>q</kbd>, without shift, is herdr's own detach: it leaves everything running</td></tr>
     </tbody>
     </table>
+    <p>The console a new layout starts with, its terminal tab, the editor's buttons and the checkpoints of a console's objects are settings: the settings window's layout tab (<a href="config.html#window">the settings window</a>).</p>
 
     <h2>Script editor</h2>
     <p>The editor, <a href="https://getfresh.dev">Fresh</a>, uses VS Code's shortcuts. Corral adds the ones below. Some terminals drop keys on their way through herdr (see <a href="#terminals-that-drop-keys">below</a>), so each action has a key that always arrives and, under "Also", the key you may know from other IDEs, for terminals that send it.</p>
@@ -173,7 +156,6 @@
     <tr><td>palette</td><td></td><td>Approvals: what you approved to go out, and whether each still holds (<a href="commands.html#corral-approve">corral approve</a>)</td></tr>
     <tr><td>palette</td><td></td><td>HTML: open the file in the editor in the browser; for a <code>.qmd</code> or <code>.Rmd</code>, its rendered HTML (<a href="commands.html#corral-open">corral open</a>)</td></tr>
     <tr><td>palette</td><td></td><td>Git: lazygit, in the folder of the pane you are in, once you install it (<a href="editor.html#lazygit">lazygit</a>)</td></tr>
-    <tr><td>palette</td><td></td><td>Editor: buttons to run the code, in the status bar and on each chunk, or no buttons, the keys only (<a href="editor.html#buttons">buttons</a>; <code>corral config editor_buttons</code>)</td></tr>
     </tbody>
     </table>
     <p><kbd>Ctrl</kbd>+<kbd>L</kbd> and <kbd>Ctrl</kbd>+<kbd>U</kbd> do nothing in a <code>.py</code> or <code>.sql</code> file.</p>
@@ -189,7 +171,6 @@
     <tr><td>palette</td><td>Console: run the selection as SQL, on DuckDB in the console in view (<a href="sql.html">SQL</a>)</td></tr>
     <tr><td><kbd>ctrl+b</kbd> <kbd>m</kbd></td><td>Use this pane as the console (R or IPython, by what runs in it) and switch Corral on in it</td></tr>
     <tr><td>palette</td><td>Console: R version (rig), or Python version (uv): choose which one the consoles run (see <a href="consoles.html#versions">Choose the R or Python version</a>)</td></tr>
-    <tr><td>palette</td><td>Console: keep the objects and plots if R or Python crashes, or don't keep checkpoints of the objects and plots (see <a href="consoles.html#checkpoints">Objects that outlive a crash</a>)</td></tr>
     </tbody>
     </table>
 
@@ -251,7 +232,7 @@
     <tr><td><kbd>ctrl+b</kbd> <kbd>shift+m</kbd></td><td>Open Mirador, in your browser</td></tr>
     </tbody>
     </table>
-    <p>The size Mirador draws plots at is in the palette, without a key: "Plots: Mirador fits them to its window" (<code>corral config plot_size window</code>, the default), or draws them at 800 × 500, 1000 × 650 or 1200 × 800 (<code>corral config plot_size 1000x650</code>, for example).</p>
+    <p>The size Mirador draws plots at is a setting, in the settings window's layout tab: its window's (<code>corral config plot_size window</code>, the default), or 800 × 500, 1000 × 650 or 1200 × 800 (<code>corral config plot_size 1000x650</code>, for example).</p>
 
     <h3>In Mirador</h3>
     <table>
@@ -277,76 +258,31 @@
     <p>On terminals that draw images, <kbd>ctrl+b</kbd> <kbd>f</kbd> shows plots inside herdr instead (see <a href="plots.html">Plots and Mirador</a>). That viewer has three keys: <kbd>←</kbd> <kbd>→</kbd> go through the history, <kbd>o</kbd> opens Mirador in the browser, and <kbd>q</kbd> closes it.</p>
 
     <h2 id="security">Security and the agent</h2>
-    <p>These are in the palette, without a key; type <code>security</code> or <code>agent</code> to list them. The palette marks what is in effect: the profile the console in view runs by says "● active", and each setting's value "●". When the console runs by stricter rules than the global ones (its project's profile, or its own sensitive mark), what it runs by says "● active" and the global value "● global" (<a href="profiles.html">Profiles</a>). A mix of the two settings that is none of the four profiles shows as "Profile: custom (…)". What each one means is in the <a href="security.html">Security model</a>.</p>
+    <p>These are in the palette, without a key; type <code>security</code> or <code>audit</code> to list them. The settings themselves (the profile, what agents' requests may do and get back, the notice when an approval waits, who reviews and when, how long the audit log keeps its entries, the agent the layout opens) are in the <a href="config.html#window">settings window</a>, which marks the one in effect. What each one means is in the <a href="security.html">Security model</a>.</p>
     <table>
-    <thead><tr><th>In the palette</th><th>What it sets</th></tr></thead>
+    <thead><tr><th>In the palette</th><th>What it does</th></tr></thead>
     <tbody>
-    <tr><td>Open profile: run without asking, full results</td><td><code>corral profile open</code></td></tr>
-    <tr><td>Balanced profile: ask only for risky requests, full results</td><td><code>corral profile balanced</code>, the default for a new installation (<a href="profiles.html#balanced">what it asks about</a>)</td></tr>
-    <tr><td>Standard profile: ask before each request, full results</td><td><code>corral profile standard</code></td></tr>
-    <tr><td>Sensitive profile: ask, results without values, no connections of its own</td><td><code>corral profile sensitive</code> (<a href="profiles.html#local-only">no connections of its own</a>)</td></tr>
-    <tr><td>Project <i>folder</i>: sensitive in every session</td><td><code>corral profile sensitive --project</code>, for the folder the console in view started in; only with a console open in this workspace</td></tr>
-    <tr><td>Project <i>folder</i>: remove its profile</td><td><code>corral profile --project --clear</code>; only when that folder has a profile of its own, and it says what applies after it</td></tr>
-    <tr><td>Requests: ask only for risky ones</td><td><code>corral config agents balanced</code>, the default</td></tr>
-    <tr><td>Requests: ask before each one</td><td><code>corral config agents ask</code></td></tr>
-    <tr><td>Requests: run without asking</td><td><code>corral config agents on</code></td></tr>
-    <tr><td>Requests: blocked, agents can't run code</td><td><code>corral config agents off</code></td></tr>
-    <tr><td>Results: full</td><td><code>corral config agent_output full</code>, the default</td></tr>
-    <tr><td>Results: you review them first</td><td><code>corral config agent_output review</code></td></tr>
-    <tr><td>Results: only the structure, without values</td><td><code>corral config agent_output structure</code></td></tr>
     <tr><td>Audit: what the agents did in this session</td><td><code>corral audit --summary</code>, in a window (<a href="security.html#audit-log">Audit log</a>)</td></tr>
     <tr><td>Audit: save the code agents ran as a script</td><td><code>corral audit --script --save</code>: <code>agents-<i>date</i>-<i>time</i>.R</code> (or <code>.py</code>) in the session's folder</td></tr>
     <tr><td>Audit: what agents checked</td><td><code>corral audit --checks</code>, in a window: each <code>stopifnot()</code> and <code>assert</code> agents' requests ran, held or failed, request by request (<a href="security.html#audit-log">Audit log</a>)</td></tr>
     <tr><td>Audit: what agents changed in the data and files</td><td><code>corral audit --changes</code>, in a window: how many rows and columns each request changed, and the project's files it wrote, request by request (<a href="security.html#audit-log">Audit log</a>)</td></tr>
     <tr><td>Audit: what agents did without asking</td><td><code>corral audit --noted</code>, in a window: what each request that ran without asking did, as the balanced profile noted it (files written, rows dropped, samples, what was found in the scripts they ran), with the data's changes and its code's first line (<a href="profiles.html#noted">what is noted</a>)</td></tr>
     <tr><td>Requests: ask again before <i>overwriting files</i> (allowed for this session)</td><td><code>corral profile --forget</code>; only while the console in view allows something for the rest of its session (<a href="profiles.html#allow-session">allow it for the rest of the session</a>)</td></tr>
-    <tr><td>Approvals: a notice when one waits (on your desktop too)</td><td><code>corral config approval_notice on</code>, the default (<a href="profiles.html#notice">when a request waits</a>)</td></tr>
-    <tr><td>Approvals: no notice, only the popup</td><td><code>corral config approval_notice off</code></td></tr>
-    <tr><td>Approvals: a second agent reviews a script before an agent asks you to approve it</td><td><code>corral config approval_review on</code>, the default (<a href="commands.html#corral-review">corral review</a>)</td></tr>
-    <tr><td>Approvals: no review before an agent asks, only when you ask for one</td><td><code>corral config approval_review off</code></td></tr>
-    <tr><td>Agents' turns: a second agent reviews one before the agent answers, when it did more than look at the data</td><td><code>corral config turn_review on</code>, the default (<a href="commands.html#turn-review">the review of a turn</a>)</td></tr>
-    <tr><td>Agents' turns: no review at their end</td><td><code>corral config turn_review off</code></td></tr>
-    <tr><td>Audit: keep the log 30 days</td><td><code>corral config audit_days 30</code></td></tr>
-    <tr><td>Audit: keep the log 90 days (the default)</td><td><code>corral config audit_days 90</code></td></tr>
-    <tr><td>Audit: keep the log a year</td><td><code>corral config audit_days 365</code></td></tr>
-    <tr><td>Audit: copy each new line to the system log, where programs running as you can't change it</td><td><code>corral config audit_forward system</code></td></tr>
-    <tr><td>Audit: no copy, only the log on this machine</td><td><code>corral config audit_forward off</code></td></tr>
-    <tr><td>Audit: copies get each whole line, the agents' code included</td><td><code>corral config audit_forward_content line</code></td></tr>
-    <tr><td>Audit: copies get only each line's fingerprint (SHA-256), none of its code</td><td><code>corral config audit_forward_content digest</code></td></tr>
     <tr><td>What your agent sees (consoles, SQL, its rules)</td><td><code>corral context</code>, in a window</td></tr>
-    <tr><td>Agent: Claude Code in its pane</td><td><code>corral config agent claude</code></td></tr>
-    <tr><td>Agent: Codex in its pane</td><td><code>corral config agent codex</code></td></tr>
-    <tr><td>Agent: Gemini CLI in its pane</td><td><code>corral config agent gemini</code></td></tr>
-    <tr><td>Agent: opencode in its pane</td><td><code>corral config agent opencode</code></td></tr>
-    <tr><td>Agent: none, a shell in its pane</td><td><code>corral config agent none</code>. With no agent set, the pane runs the first of the four that is installed</td></tr>
-    <tr><td>Agent: told at its start that Corral's consoles are there</td><td><code>corral config agent_hint on</code>, the default (<a href="agents.html#start-hook">how the agent knows</a>)</td></tr>
-    <tr><td>Agent: not told at its start, only its skill</td><td><code>corral config agent_hint off</code></td></tr>
     </tbody>
     </table>
 
-    <h2>Appearance and language</h2>
-    <table>
-    <thead><tr><th>In the palette</th><th>What it sets</th></tr></thead>
-    <tbody>
-    <tr><td>Theme: Dark 2026 (VS Code's and Positron's)</td><td><code>corral config theme dark-2026</code> (<a href="themes.html">Themes</a>)</td></tr>
-    <tr><td>Theme: back to herdr's</td><td><code>corral config theme herdr</code></td></tr>
-    <tr><td>Language: English, Idioma: español</td><td><code>corral config language en</code> or <code>es</code></td></tr>
-    </tbody>
-    </table>
-
-    <h2>Updates and the anonymous count</h2>
+    <h2 id="settings">Settings, updates and the anonymous count</h2>
     <table>
     <thead><tr><th>In the palette</th><th>What it does</th></tr></thead>
     <tbody>
+    <tr><td>Settings: agents, security, who reviews, audit, layout, theme and language</td><td><code>corral settings</code>: the settings window, a tab for each group; <kbd>←</kbd> <kbd>→</kbd> or <kbd>Tab</kbd> change the tab, <kbd>↑</kbd> <kbd>↓</kbd> choose, <kbd>Enter</kbd> applies, <kbd>Esc</kbd> closes (<a href="config.html#window">the settings window</a>)</td></tr>
     <tr><td>Update: install the latest version of Corral</td><td><code>corral update</code>, in a popup</td></tr>
     <tr><td>Update: back to Corral X.Y.Z, the version you had before</td><td><code>corral update --previous</code>, in a popup; listed only after an update, with the version you had (<a href="install.html#previous">going back</a>)</td></tr>
     <tr><td>Update: look for a newer version, without installing</td><td><code>corral update --check</code>, in a popup; after 30 days without a look it says how long it has been</td></tr>
-    <tr><td>Update: tell me when there is a new version</td><td><code>corral config update_check on</code>, the default (<a href="install.html#new-versions">New versions</a>)</td></tr>
-    <tr><td>Update: don't check for new versions</td><td><code>corral config update_check off</code></td></tr>
-    <tr><td>Anonymous count: count my installs and weekly use</td><td><code>corral config telemetry on</code>, the default (<a href="install.html#install-count">Install and use count</a>)</td></tr>
-    <tr><td>Anonymous count: send nothing</td><td><code>corral config telemetry off</code></td></tr>
     </tbody>
     </table>
+    <p>The theme, the language, whether Corral tells you about a new version and the anonymous count are in the settings window's general tab (<a href="themes.html">Themes</a>, <a href="install.html#new-versions">New versions</a>, <a href="install.html#install-count">Install and use count</a>).</p>
 
     <h2>Help</h2>
     <table>

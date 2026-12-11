@@ -142,6 +142,7 @@ corral keys --json            # every shortcut, with the id used to change it
 corral keys --change herdr:toggle shift+e
 corral config theme dark-2026    # Corral's own theme (VS Code Dark 2026) for Corral and herdr; `herdr` goes back
 corral config                    # the settings the user has set, as JSON
+corral settings --json           # each setting's options, the one in effect and its command
 corral --help                    # every command
 ```
 
