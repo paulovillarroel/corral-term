@@ -67,6 +67,12 @@ fn due() -> Option<String> {
     due_after(&record(), seen.as_deref(), VERSION)
 }
 
+/// Whether opening the workspace will show what's new: the offer to update waits for
+/// another opening, so two popups never open at once.
+pub(crate) fn due_now() -> bool {
+    due().is_some()
+}
+
 /// Where the notes start: the version after which they are new; once shown, where those
 /// started (two updates in a row show both again); else the one the last update came
 /// from. None: only this version's.
@@ -377,20 +383,31 @@ pub fn show_when_due() {
 /// layout (PID) to finish arranging its panes, so the popup doesn't open under it, then
 /// open the popup, if no other layout opened at the same time did.
 pub fn run_due(args: &[String]) -> Result<(), String> {
-    if let Some(pid) = args.first().and_then(|p| p.parse::<i64>().ok()) {
+    after_layout(args.first());
+    if due().is_none() || !claim() {
+        return Ok(());
+    }
+    open_claimed("news", &claim_file())
+}
+
+/// Wait for the layout that started this helper (`pid`, its process) to finish arranging
+/// its panes, 30 s at most, so a popup doesn't open under it.
+pub(crate) fn after_layout(pid: Option<&String>) {
+    if let Some(pid) = pid.and_then(|p| p.parse::<i64>().ok()) {
         let until = Instant::now() + Duration::from_secs(30);
         while crate::os::pid_alive(pid) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
     std::thread::sleep(Duration::from_millis(300));
-    if due().is_none() || !claim() {
-        return Ok(());
-    }
-    let opened = crate::vars::open_popup("news", &[]);
-    // Not opened: let the next layout try. Only this helper's claim is taken back.
-    if opened.is_err() && std::fs::read_to_string(claim_file()).is_ok_and(|c| c == mine()) {
-        let _ = std::fs::remove_file(claim_file());
+}
+
+/// Open the popup `entrypoint` with `claim` taken. Not opened: the claim goes back, so the
+/// next layout tries; only this helper's claim, never another's.
+pub(crate) fn open_claimed(entrypoint: &str, claim: &std::path::Path) -> Result<(), String> {
+    let opened = crate::vars::open_popup(entrypoint, &[]);
+    if opened.is_err() && std::fs::read_to_string(claim).is_ok_and(|c| c == mine()) {
+        let _ = std::fs::remove_file(claim);
     }
     opened
 }
@@ -411,7 +428,7 @@ fn claim() -> bool {
     claim_at(&claim_file())
 }
 
-fn claim_at(path: &std::path::Path) -> bool {
+pub(crate) fn claim_at(path: &std::path::Path) -> bool {
     use std::io::Write;
     let take = || std::fs::OpenOptions::new().write(true).create_new(true).open(path)
         .is_ok_and(|mut f| f.write_all(mine().as_bytes()).is_ok());

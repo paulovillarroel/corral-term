@@ -206,6 +206,8 @@ pub fn layout(args: &[String]) -> Result<(), String> {
     crate::install::check_for_update_later(Path::new(&cwd));
     // After an update, its release notes, in a popup once the layout is ready.
     crate::news::show_when_due();
+    // A newer Corral the daily check found: offered in a popup, once a week at most.
+    crate::update_offer::show_when_due(Path::new(&cwd));
     let lang = match a.value("--lang") {
         Some(l @ ("r" | "python")) => l,
         Some(other) => return Err(trf!("--lang takes r or python, not {other}", "--lang acepta r o python, no {other}")),

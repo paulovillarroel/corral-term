@@ -342,6 +342,15 @@ width = "70%"
 height = "70%"
 command = ["../rs/target/release/corral", "_update"]
 
+# A newer Corral, offered when the workspace opens (once a week at most): Enter installs it here.
+[[panes]]
+id = "update-offer"
+title = "Corral: a new version"
+placement = "popup"
+width = "70%"
+height = "70%"
+command = ["../rs/target/release/corral", "_update-offer"]
+
 # The version the last update replaced, installed again in a popup with the install line.
 [[panes]]
 id = "update-previous"
