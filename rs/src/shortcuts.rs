@@ -1347,6 +1347,13 @@ fn remember(id: &str, key: Option<&str>) {
         Some(k) => keys.set(id, k.into()),
         None => keys.remove(id),
     }
+    // A key for the settings window, changed or reset, leaves no key for one of its
+    // options to stand in for it (own_herdr_keys).
+    if id == "herdr:settings" {
+        if let Value::Obj(items) = &mut keys {
+            items.retain(|(k, _)| !k.strip_prefix("herdr:").is_some_and(crate::settings::owns));
+        }
+    }
     if matches!(&keys, Value::Obj(items) if items.is_empty()) {
         cfg.remove("keys");
     } else {
