@@ -302,6 +302,9 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
      "Aprobaciones: un segundo agente revisa un script antes de que un agente te pida aprobarlo"),
     ("approval-review-off", Group::Security, "Approvals: no review before an agent asks, only when you ask for one",
      "Aprobaciones: sin revisión antes de que un agente pida, solo cuando tú la pides"),
+    ("turn-review-on", Group::Security, "Agents' turns: a second agent reviews one before the agent answers, when it did more than look at the data",
+     "Turnos de los agentes: un segundo agente revisa uno antes de que el agente responda, cuando hizo más que mirar los datos"),
+    ("turn-review-off", Group::Security, "Agents' turns: no review at their end", "Turnos de los agentes: sin revisión al terminar"),
     ("reviewer-claude", Group::Security, "Review: by Claude Code, its default model (Anthropic's)", "Revisión: la hace Claude Code, con su modelo por defecto (de Anthropic)"),
     ("reviewer-claude-opus", Group::Security, "Review: by Claude Code, with Opus", "Revisión: la hace Claude Code, con Opus"),
     ("reviewer-claude-sonnet", Group::Security, "Review: by Claude Code, with Sonnet", "Revisión: la hace Claude Code, con Sonnet"),
@@ -587,6 +590,7 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     mark_buttons(list, env::config().get("editor_buttons").str() != Some("off"));
     mark_hint(list, env::config().get("agent_hint").str() != Some("off"));
     mark_review(list, crate::review::before_approvals());
+    mark_turn_review(list, crate::turn::on());
     mark_reviewer(list, &crate::review::Reviewer::chosen(), |p| env::which(p).is_some());
     let cfg = env::config();
     mark_forward(list, cfg.get("audit_forward").str(), crate::audit::forward_digest(&cfg));
@@ -641,6 +645,15 @@ fn mark_reviewer(list: &mut Vec<Entry>, now: &crate::review::Reviewer, installed
             None => true,
         }
     });
+}
+
+/// Whether an agent's turn is reviewed at its end (`corral config turn_review`, on by default).
+fn mark_turn_review(list: &mut [Entry], on: bool) {
+    for e in list.iter_mut() {
+        if let Some(v) = e.id.strip_prefix("herdr:turn-review-") {
+            e.current = if (v == "on") == on { "●" } else { "" };
+        }
+    }
 }
 
 /// Whether agents hear at their start that Corral is open (`corral config agent_hint`, on by default).

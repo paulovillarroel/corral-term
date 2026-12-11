@@ -349,6 +349,18 @@ title = "Corral: no review before an agent asks me to approve"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "config", "approval_review", "off"]
 
+[[actions]]
+id = "turn-review-on"
+title = "Corral: review an agent's turn at its end when it did more than look at the data"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "turn_review", "on"]
+
+[[actions]]
+id = "turn-review-off"
+title = "Corral: no review at the end of an agent's turn"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "config", "turn_review", "off"]
+
 # Who reviews and with which model: Claude Code, or Antigravity (agy) with Gemini. Each
 # names both, so a model never goes to the other reviewer.
 [[actions]]
