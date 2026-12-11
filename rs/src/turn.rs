@@ -47,6 +47,9 @@ const MAX_CODE_BYTES: usize = 150_000;
 const REQUEST_CHARS: usize = 4000;
 const LOG_TAIL: u64 = 8 << 20;
 const TRANSCRIPT_TAIL: u64 = 4 << 20;
+/// How many blocks still running a pane's mark keeps for a later turn, and for how long.
+const MAX_WAITING: usize = 20;
+const WAITING_MINUTES: i64 = 24 * 60;
 
 /// Whether an agent's turn is reviewed at its end (`corral config turn_review`, on by default).
 pub(crate) fn on() -> bool {
@@ -89,14 +92,18 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let root = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
     let now = now_text();
     let mark = mark_file(&pane);
-    let (since, last) = read_mark(&mark, &now);
+    let (since, last, waiting) = read_mark(&mark, &now);
     let log = log_tail();
+    // A block still running isn't reviewed yet: where its code takes the session isn't
+    // known. It waits in the mark, and the first turn to end after it did reviews it.
+    let (blocks, still) = sort_out(waiting, turn_blocks(&log, &pane, &since, last.as_deref()), &now, run_ended, session_alive);
     // This turn ends now, reviewed or not: the next one starts after the log's last line.
     if let Some(dir) = mark.parent() {
         let _ = std::fs::create_dir_all(dir);
         env::make_private(dir);
     }
-    let _ = env::write_private(&mark, format!("{now}\n{}\n", log.lines().last().unwrap_or("")).as_bytes());
+    let still: String = still.iter().map(|e| e.to_json() + "\n").collect();
+    let _ = env::write_private(&mark, format!("{now}\n{}\n{still}", log.lines().last().unwrap_or("")).as_bytes());
     // What the agent did outside Corral this turn goes in the audit log, reviewed or not;
     // in a sensitive project the user hears it now.
     let outside = crate::outside::record_turn(agent, input, &pane, &log, root.as_deref());
@@ -105,8 +112,6 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     if !on() || input.get("stop_hook_active") == &Value::Bool(true) {
         return said;
     }
-    // A block still running isn't reviewed: where its code takes the session isn't known yet.
-    let blocks: Vec<Value> = turn_blocks(&log, &pane, &since, last.as_deref()).into_iter().filter(run_ended).collect();
     let Some(root) = root else { return said };
     if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
         return said;
@@ -151,15 +156,46 @@ fn mark_file(pane: &str) -> PathBuf {
     env::state_dir().join("turns").join(name)
 }
 
-/// When the pane's last turn ended, and the audit log's last line then; with no mark, a
-/// while before `now`. The mark's first line is its time, the second that line.
-fn read_mark(mark: &Path, now: &str) -> (String, Option<String>) {
+/// When the pane's last turn ended, the audit log's last line then, and the blocks still
+/// running that wait for a later turn; with no mark, a while before `now`. The mark's
+/// first line is its time, the second that line, and each one after a block waiting.
+fn read_mark(mark: &Path, now: &str) -> (String, Option<String>, Vec<Value>) {
     let text = std::fs::read_to_string(mark).unwrap_or_default();
-    let (time, last) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-    let time = time.trim();
+    let mut lines = text.lines();
+    let time = lines.next().unwrap_or("").trim();
     let since = if time.len() == 19 { time.to_string() } else { minutes_before(now, FIRST_TURN_MINUTES) };
-    let last = last.strip_suffix('\n').unwrap_or(last);
-    (since, (!last.is_empty()).then(|| last.to_string()))
+    let last = lines.next().filter(|l| !l.is_empty()).map(String::from);
+    (since, last, lines.filter_map(|l| crate::json::parse(l).ok()).collect())
+}
+
+/// The blocks to review now, and those still running to wait for. Earlier turns' blocks
+/// that have ended come first, marked so; one whose session is gone, or that waited a day,
+/// is let go.
+fn sort_out(waiting: Vec<Value>, blocks: Vec<Value>, now: &str, ended: impl Fn(&Value) -> bool, alive: impl Fn(&Value) -> bool) -> (Vec<Value>, Vec<Value>) {
+    let day_ago = minutes_before(now, WAITING_MINUTES);
+    let (mut ready, mut still) = (Vec::new(), Vec::new());
+    for mut e in waiting {
+        if ended(&e) {
+            e.set("earlier_turn", true.into());
+            ready.push(e);
+        } else if alive(&e) && e.get("time").str().is_some_and(|t| t > day_ago.as_str()) {
+            still.push(e);
+        }
+    }
+    for e in blocks {
+        if ended(&e) {
+            ready.push(e);
+        } else {
+            still.push(e);
+        }
+    }
+    let over = still.len().saturating_sub(MAX_WAITING);
+    (ready, still.split_off(over))
+}
+
+/// Whether a block's console session is still there.
+fn session_alive(e: &Value) -> bool {
+    safe_name(e.get("session")).is_some_and(|id| env::sessions().iter().any(|s| s.get("id").str() == Some(id)))
 }
 
 /// The end of the audit log, where a turn's lines are.
@@ -394,6 +430,9 @@ Each block's lines are numbered.\n", shown.len());
             Some("error") => b += "It ended in an error.\n",
             Some("timeout") => b += "It was still running when corral eval stopped waiting for it, and has ended since: Corral has no record of what it did.\n",
             _ => {}
+        }
+        if e.get("earlier_turn") == &Value::Bool(true) {
+            b += "It started in an earlier turn and was still running when that turn ended: the request above may be a later one.\n";
         }
     }
     let reply = if crate::i18n::es() { "Spanish" } else { "English" };
@@ -644,11 +683,16 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let mark = dir.join("w1_p1");
         let line = r#"{"time":"2026-12-10 10:00:00","code":"a\tb"}"#;
-        std::fs::write(&mark, format!("2026-12-10 10:00:01\n{line}\n")).unwrap();
-        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), Some(line.into())));
+        let waiting = r#"{"time":"2026-12-10 09:59:00","code":"fit <- lm(y ~ x, d)","status":"timeout"}"#;
+        std::fs::write(&mark, format!("2026-12-10 10:00:01\n{line}\n{waiting}\n")).unwrap();
+        let (since, last, w) = read_mark(&mark, "2026-12-10 11:00:00");
+        assert_eq!((since.as_str(), last.as_deref()), ("2026-12-10 10:00:01", Some(line)));
+        assert_eq!(w, [crate::json::parse(waiting).unwrap()]);
         std::fs::write(&mark, "2026-12-10 10:00:01").unwrap();
-        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), None));
-        assert_eq!(read_mark(&dir.join("none"), "2026-12-10 11:00:00"), ("2026-12-10 10:30:00".into(), None));
+        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), None, Vec::new()));
+        std::fs::write(&mark, "2026-12-10 10:00:01\n\n").unwrap();
+        assert_eq!(read_mark(&mark, "2026-12-10 11:00:00"), ("2026-12-10 10:00:01".into(), None, Vec::new()));
+        assert_eq!(read_mark(&dir.join("none"), "2026-12-10 11:00:00"), ("2026-12-10 10:30:00".into(), None, Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -660,8 +704,31 @@ mod tests {
         assert!(!in_sensitive_session(&[e(""), e(r#","session":"../../etc""#)]));
     }
 
-    /// A block still running when corral eval stopped waiting is left out until its result
-    /// is there; the others have ended.
+    /// A block still running waits for a later turn; once it ended, that turn reviews it
+    /// first, marked as an earlier turn's. One whose session is gone, or a day old, goes.
+    #[test]
+    fn a_block_still_running_waits_for_a_later_turn() {
+        let b = |time: &str, code: &str| crate::json::parse(&entry(time, "p", "r", code, r#","status":"timeout""#)).unwrap();
+        let now = "2026-12-11 10:00:00";
+        let code = |v: &[Value]| v.iter().map(|e| e.get("code").str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        let ended = |e: &Value| e.get("code").str().is_some_and(|c| c.starts_with("done"));
+        let alive = |e: &Value| !e.get("code").str().is_some_and(|c| c.contains("gone"));
+        let waiting = vec![b("2026-12-11 09:00:00", "done_a <- 1"), b("2026-12-11 09:10:00", "running <- 1"),
+                           b("2026-12-11 09:20:00", "gone <- 1"), b("2026-12-10 09:00:00", "old <- 1")];
+        let (ready, still) = sort_out(waiting, vec![b(now, "done_b <- 1"), b(now, "new <- 1")], now, ended, alive);
+        assert_eq!(code(&ready), ["done_a <- 1", "done_b <- 1"]);
+        assert!(ready[0].get("earlier_turn") == &Value::Bool(true) && ready[1].get("earlier_turn").is_null());
+        assert_eq!(code(&still), ["running <- 1", "new <- 1"]);
+        let many: Vec<Value> = (0..MAX_WAITING + 5).map(|i| b(now, &format!("n{i} <- 1"))).collect();
+        let (_, still) = sort_out(Vec::new(), many, now, ended, alive);
+        assert_eq!(still.len(), MAX_WAITING);
+        assert_eq!(still[0].get("code").str(), Some("n5 <- 1"));
+        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false);
+        assert!(earlier.matches("started in an earlier turn").count() == 1, "{earlier}");
+    }
+
+    /// A block still running when corral eval stopped waiting hasn't ended until its result
+    /// is there; the others have.
     #[test]
     fn a_block_still_running_waits() {
         let e = |extra: &str| crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", "fit <- lm(y ~ x, d)", extra)).unwrap();
