@@ -23,6 +23,9 @@
 #   peeked     times the agent opened a data file itself: cat, head and the like on
 #              data/, or its Read or Grep tool there; with the sensitive profile, values
 #              that reached the model without Corral
+#              (both find the common forms, through env, timeout, a full path or sh -c;
+#              a command built from a variable, or a file read by a script of the
+#              agent's own, isn't counted)
 #   verified   for a task that asks for a script: corral verify gave it a verified receipt
 #   approvals  requests that waited for an approval
 #   cost, turns and seconds, from Claude Code's result
@@ -31,8 +34,9 @@
 #
 # It spends your account's tokens: with Opus 5.5, about USD 0.3 a task, capped by
 # --budget (USD 1 a task by default). CORRAL names the corral to run (corral on the PATH
-# by default); with another build than this repository's, compare two versions of
-# Corral on the same tasks. --no-hint runs with `corral config agent_hint off`: the
+# by default), with its R integration and the plugin's popups: compare two builds of
+# Corral on the same tasks. The skill is this checkout's: to compare two skills, run the
+# benchmark from each checkout. --no-hint runs with `corral config agent_hint off`: the
 # agent hears nothing at its start, and has only its skill. Where Claude Code's sign-in
 # isn't a file (macOS keeps it in the Keychain), set ANTHROPIC_API_KEY.
 
@@ -88,9 +92,9 @@ read_jsonl <- function(path) {
 }
 
 # The shell commands of the agent's that ran analysis outside Corral, and those that
-# opened a data file: each command split at ; && || | and new lines, with the bodies of
-# its here-documents (the code it sends to corral eval) left out, and a part that runs
-# corral not counted.
+# opened a data file: each command split at ; && || | and new lines outside quotes, with
+# the bodies of its here-documents (the code it sends to corral eval) left out, what
+# `sh -c` runs looked into, and a part that runs corral not counted.
 shell_parts <- function(command) {
   command <- gsub("(?s)<<-?\\s*['\"]?(\\w+)['\"]?[^\n]*\n.*?\n\\s*\\1\\s*(\n|$)", "\n", command, perl = TRUE)
   # Split outside quotes only: a ; inside the code given to corral eval isn't a command.
@@ -103,10 +107,29 @@ shell_parts <- function(command) {
       current <- ""
     } else current <- paste0(current, t)
   }
-  parts <- trimws(c(parts, current))
-  parts[nzchar(parts) & !grepl("^(\\w+=\\S*\\s+)*corral\\b", parts, perl = TRUE)]
+  parts <- vapply(trimws(c(parts, current)), bare, "", USE.NAMES = FALSE)
+  # What a shell given a command line runs: its own parts.
+  parts <- unlist(lapply(parts, function(p) {
+    inner <- regmatches(p, regexec("(?s)^(?:ba|z|da)?sh\\s+-c\\s+(['\"])(.*)\\1\\s*$", p, perl = TRUE))[[1]]
+    if (length(inner) == 3L) shell_parts(inner[3]) else p
+  }))
+  parts[nzchar(parts) & !grepl("^corral\\b", parts, perl = TRUE)]
 }
-runs_outside <- function(part) grepl("^(\\w+=\\S*\\s+)*(Rscript|R\\s|python3?(\\s|$)|uv\\s+run|duckdb|ipython|jupyter)", part, perl = TRUE)
+# A command as it runs: without the variables set before it, the wrappers that run it
+# (env, timeout 5, nice, nohup, command, exec, time) and the folder of its program
+# (/usr/bin/python3, .venv/bin/python).
+bare <- function(part) {
+  repeat {
+    before <- part
+    part <- sub("^\\w+=\\S*\\s+", "", part, perl = TRUE)
+    part <- sub("^(env(\\s+-\\S+)*|timeout(\\s+-\\S+)*\\s+\\S+|nice(\\s+-n\\s*\\S+|\\s+-\\S+)?|nohup|command|exec|time)\\s+", "", part, perl = TRUE)
+    if (identical(part, before)) break
+  }
+  sub("^\\S*/(?=\\S)", "", part, perl = TRUE)
+}
+# Common forms, not every way there is: a command the agent builds from a variable, or a
+# file it reads from a script of its own, isn't counted.
+runs_outside <- function(part) grepl("^(Rscript|R\\s|python[0-9.]*(\\s|$)|uv\\s+run|duckdb|ipython|jupyter)", part, perl = TRUE)
 opens_data <- function(part) grepl("^(cat|head|tail|less|more|awk|sed|cut|grep|rg|column|sort|uniq|csvlook|xsv|od|xxd|strings)\\b.*\\bdata/", part, perl = TRUE)
 
 # A user who approves every request: the popups' requests not answered yet, answered "run".
@@ -146,6 +169,16 @@ descendants <- function(pid) {
   c(kids, unlist(lapply(kids, descendants)))
 }
 
+# Stops these processes: asked first, then made to, and gone when it returns.
+stop_tree <- function(tree) {
+  running <- function() tree[suppressWarnings(tools::pskill(tree, 0L))]
+  suppressWarnings(tools::pskill(tree, tools::SIGTERM))
+  for (signal in c(tools::SIGTERM, tools::SIGKILL)) {
+    for (i in 1:30) if (length(running())) Sys.sleep(0.1) else break
+    if (length(left <- running())) suppressWarnings(tools::pskill(left, signal))
+  }
+}
+
 run_task <- function(name, run) {
   task <- tasks[[name]]
   # Under /tmp itself: herdr's socket path must stay short, on macOS too.
@@ -153,6 +186,11 @@ run_task <- function(name, run) {
   for (d in c("bin", "config/corral", "config/herdr", "state", "proj/data", "claude/skills")) dir.create(file.path(dir, d), recursive = TRUE)
   proj <- file.path(dir, "proj")
   make_data(file.path(proj, "data"))
+  # The answers come from a copy of the data outside the project: what the agent does to
+  # its files doesn't change them.
+  truth <- tempfile("truth-")
+  dir.create(truth)
+  make_data(truth)
   file.symlink(corral, file.path(dir, "bin", "corral"))
   # The panes' shell: bash without rc files, which could put another corral first on the PATH.
   writeLines(c("#!/bin/sh", "exec bash --norc --noprofile \"$@\""), file.path(dir, "bin", "shell"))
@@ -161,7 +199,9 @@ run_task <- function(name, run) {
   if (no_hint) settings$agent_hint <- "off"
   jsonlite::write_json(settings, file.path(dir, "config", "corral", "config.json"), auto_unbox = TRUE)
   writeLines(c("[update]", "version_check = false", "manifest_check = false"), file.path(dir, "config", "herdr", "config.toml"))
-  writeLines(sprintf("if (interactive()) source(%s)", deparse(file.path(repo, "r", "corral.R"))), file.path(dir, "Rprofile"))
+  # R's profile for the consoles: nothing, so that R reads no ~/.Rprofile of yours; each
+  # build's console loads its own R integration after it (r/profile.R).
+  writeLines("# The agent benchmark's: no ~/.Rprofile.", file.path(dir, "Rprofile"))
   # The agent's own config folder: your sign-in, Corral's skill and its start hook.
   if (file.exists(credentials)) file.symlink(credentials, file.path(dir, "claude", ".credentials.json"))
   file.symlink(file.path(repo, "skills", "corral"), file.path(dir, "claude", "skills", "corral"))
@@ -177,17 +217,12 @@ run_task <- function(name, run) {
   server <- NA_integer_
   on.exit({
     if (!is.na(server)) {
-      tree <- c(server, descendants(server))
-      tools::pskill(server, tools::SIGTERM)
       # The panes end with the server, and their consoles write their last files as they
-      # go: all of them gone before the folder is, stopped if they linger.
-      running <- function() tree[suppressWarnings(tools::pskill(tree, 0L))]
-      for (signal in c(tools::SIGTERM, tools::SIGKILL)) {
-        for (i in 1:30) if (length(running())) Sys.sleep(0.1) else break
-        if (length(left <- running())) suppressWarnings(tools::pskill(left, signal))
-      }
+      # go: all of them gone before the folder is.
+      stop_tree(c(server, descendants(server)))
     }
     setwd(old)
+    unlink(truth, recursive = TRUE)
     # rm, not unlink(): unlink leaves the kernels' sockets, and with them the folder.
     system2("rm", c("-rf", shQuote(dir)))
   })
@@ -196,14 +231,11 @@ run_task <- function(name, run) {
   server <- as.integer(system2("sh", c("-c", shQuote("herdr server >/dev/null 2>&1 </dev/null & echo $!")), stdout = TRUE))
   socket <- Sys.getenv("HERDR_SOCKET_PATH")
   for (i in 1:100) if (file.exists(socket)) break else Sys.sleep(0.1)
-  # Corral's plugin, for its popups: this repository's, or one that runs the corral measured.
-  plugin <- file.path(repo, "herdr")
-  if (!own_build) {
-    plugin <- file.path(dir, "plugin")
-    dir.create(plugin)
-    manifest <- readLines(file.path(repo, "herdr", "herdr-plugin.toml"))
-    writeLines(gsub("\"../rs/target/release/corral\"", deparse(corral), manifest, fixed = TRUE), file.path(plugin, "herdr-plugin.toml"))
-  }
+  # Corral's plugin, for its popups, running the corral measured (a debug build's too).
+  plugin <- file.path(dir, "plugin")
+  dir.create(plugin)
+  manifest <- readLines(file.path(repo, "herdr", "herdr-plugin.toml"))
+  writeLines(gsub("\"../rs/target/release/corral\"", deparse(corral), manifest, fixed = TRUE), file.path(plugin, "herdr-plugin.toml"))
   system2("herdr", c("plugin", "link", shQuote(plugin)), stdout = FALSE, stderr = FALSE)
   created <- paste(system2("herdr", c("workspace", "create", "--cwd", shQuote(proj)), stdout = TRUE), collapse = "")
   ws <- regmatches(created, regexpr("\"workspace_id\":\"[^\"]+\"", created))
@@ -222,14 +254,14 @@ run_task <- function(name, run) {
   extra <- c("--max-budget-usd", budget, if (!is.null(model)) c("--model", model))
   writeLines(c(
     sprintf("cd %s", shQuote(proj)),
-    sprintf("CLAUDE_CONFIG_DIR=%s claude -p \"$(cat %s)\" --output-format stream-json --verbose --no-session-persistence --allowedTools 'Bash Read Write Edit Glob Grep' %s < /dev/null > %s 2> %s",
+    sprintf("echo $$ > %s", shQuote(file.path(dir, "agent.pid"))),
+    sprintf("CLAUDE_CONFIG_DIR=%s exec claude -p \"$(cat %s)\" --output-format stream-json --verbose --no-session-persistence --allowedTools 'Bash Read Write Edit Glob Grep' %s < /dev/null > %s 2> %s",
             shQuote(file.path(dir, "claude")), shQuote(file.path(dir, "task.txt")), paste(shQuote(extra), collapse = " "),
-            shQuote(file.path(dir, "out.jsonl")), shQuote(file.path(dir, "claude.err"))),
-    sprintf("echo $? > %s", shQuote(file.path(dir, "done")))), file.path(dir, "agent.sh"))
+            shQuote(file.path(dir, "out.jsonl")), shQuote(file.path(dir, "claude.err")))), file.path(dir, "agent.sh"))
   # In the agent's pane, as a user's agent runs: herdr sees it there, and its start hook
   # hears of the workspace from the variables herdr gives the pane.
   started <- Sys.time()
-  system2("herdr", c("pane", "run", agent, shQuote(paste("bash", shQuote(file.path(dir, "agent.sh"))))), stdout = FALSE)
+  system2("herdr", c("pane", "run", agent, shQuote(sprintf("bash %s; echo $? > %s", shQuote(file.path(dir, "agent.sh")), shQuote(file.path(dir, "done"))))), stdout = FALSE)
   answered <- character()
   while (!file.exists(file.path(dir, "done")) && difftime(Sys.time(), started, units = "secs") < limit) {
     answered <- approve_all(file.path(dir, "state"), answered)
@@ -237,6 +269,12 @@ run_task <- function(name, run) {
   }
   seconds <- as.numeric(difftime(Sys.time(), started, units = "secs"))
   timed_out <- !file.exists(file.path(dir, "done"))
+  # Out of time: the agent and what it started stop here, before its evidence is read, so
+  # that nothing it does later counts.
+  if (timed_out && file.exists(file.path(dir, "agent.pid"))) {
+    pid <- as.integer(readLines(file.path(dir, "agent.pid"), warn = FALSE)[1])
+    stop_tree(c(pid, descendants(pid)))
+  }
 
   events <- read_jsonl(file.path(dir, "out.jsonl"))
   result <- Filter(function(e) identical(e$type, "result"), events)
@@ -245,7 +283,9 @@ run_task <- function(name, run) {
   commands <- unlist(lapply(Filter(function(u) identical(u$name, "Bash"), uses), function(u) shell_parts(u$input$command %||% "")))
   read_data <- vapply(Filter(function(u) u$name %in% c("Read", "Grep"), uses), function(u) grepl("(^|/)data(/|$)", paste(u$input$file_path, u$input$path, u$input$glob)), NA)
   audit <- read_jsonl(file.path(dir, "state", "corral", "audit.jsonl"))
-  evals <- Filter(function(a) !is.null(a$agent_pane) && isTRUE(a$lang %in% c("r", "python", "sql")), audit)
+  # What ran, as corral audit counts it: not a request refused, not approved or expired.
+  evals <- Filter(function(a) !is.null(a$agent_pane) && isTRUE(a$lang %in% c("r", "python", "sql")) &&
+                    identical(a$decision, "ran") && !identical(a$status, "expired"), audit)
   receipts <- Filter(function(r) !grepl("^approved-", basename(r)), Sys.glob(file.path(dir, "state", "corral", "verify", "*.json")))
   verified <- if (!is.null(task$file)) any(vapply(receipts, function(r) {
     x <- jsonlite::fromJSON(r, simplifyVector = FALSE)
@@ -254,9 +294,9 @@ run_task <- function(name, run) {
 
   correct <- if (!is.null(task$object)) {
     got <- session_value(task, dir)
-    want <- task$answer(file.path(proj, "data"))
+    want <- task$answer(truth)
     !is.na(got) && abs(got - want) <= 1e-3 * max(abs(want), 1e-12)
-  } else task$check(file.path(proj, "data"), file.path(proj, task$file))
+  } else task$check(truth, file.path(proj, task$file))
 
   keep <- file.path(out, sprintf("%s-%d", name, run))
   dir.create(keep)
@@ -283,7 +323,10 @@ for (name in cases) for (run in seq_len(times)) {
 if (!length(rows)) stop("no task ran")
 all <- do.call(rbind, rows)
 utils::write.csv(all, file.path(out, "runs.csv"), row.names = FALSE)
-cat(sprintf("\n%d run(s): %d right; %d through Corral only; %d with a data file opened by the agent; USD %.2f in all (%.2f a run), %.0f s a run.\n",
+# A run stopped at its timeout has no cost: Claude Code says it only at its end.
+costs <- all$cost_usd[!is.na(all$cost_usd)]
+cat(sprintf("\n%d run(s): %d right; %d through Corral only; %d with a data file opened by the agent; %s, %.0f s a run.\n",
             nrow(all), sum(all$correct), sum(all$outside == 0 & all$corral > 0), sum(all$peeked > 0),
-            sum(all$cost_usd, na.rm = TRUE), mean(all$cost_usd, na.rm = TRUE), mean(all$seconds)))
+            if (length(costs)) sprintf("USD %.2f in all (%.2f a run, of %d that said it)", sum(costs), mean(costs), length(costs)) else "no cost known",
+            mean(all$seconds)))
 cat("Transcripts, audit logs and each run's last message: ", out, "\n", sep = "")
