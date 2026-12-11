@@ -375,8 +375,9 @@ pub fn popup(tab: Option<&str>) -> Result<(), String> {
     let Some(scr) = Screen::enter(false) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let mut c = Colors::load();
     // Opened where an agent runs its commands, it shows the settings but changes nothing:
-    // only you change them, from the palette or your own terminal.
-    let read_only = !crate::theme::by_the_user();
+    // only you change them, from the palette or your own terminal. herdr's popup can't
+    // tell who opened it, so the command that opened it says (run).
+    let read_only = !crate::theme::by_the_user() || std::env::var_os("CORRAL_SETTINGS_READ_ONLY").is_some_and(|v| v == "1");
     let mut view = load();
     let mut tab = tab.and_then(|n| TABS.iter().position(|t| t.0 == n)).unwrap_or(0);
     let first = |view: &View, tab: usize| option_near(&view.tabs[tab], 0, true).unwrap_or(0);
@@ -535,7 +536,11 @@ pub fn run(args: &[String], window: bool) -> Result<(), String> {
         return Ok(());
     }
     if env::in_herdr() || std::env::var_os("HERDR_SOCKET_PATH").is_some() {
-        let env_vars: Vec<(&str, &str)> = tab.map(|t| vec![("CORRAL_SETTINGS_TAB", t)]).unwrap_or_default();
+        let mut env_vars: Vec<(&str, &str)> = tab.map(|t| vec![("CORRAL_SETTINGS_TAB", t)]).unwrap_or_default();
+        // herdr starts its popup as the plugin's, which reads as you: an agent's stays read-only.
+        if !crate::theme::by_the_user() {
+            env_vars.push(("CORRAL_SETTINGS_READ_ONLY", "1"));
+        }
         if crate::vars::open_popup("settings", &env_vars).is_ok() {
             return Ok(());
         }
