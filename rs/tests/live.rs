@@ -1829,6 +1829,78 @@ fn a_newer_version_is_told_once_with_what_it_brings() {
     assert!(!told.exists(), "told twice: {}", std::fs::read_to_string(&told).unwrap_or_default());
 }
 
+/// A newer Corral the daily check found is offered when the workspace opens, in a popup
+/// with what it brings, and then not for a week. quiet keeps the notice at the foot of the
+/// variables pane and never opens the popup. Nothing asks GitHub: the check is recent.
+#[test]
+#[ignore]
+fn a_newer_version_is_offered_once_a_week() {
+    let live = Live::start("offer");
+    live.link_plugin();
+    let version = env!("CARGO_PKG_VERSION");
+    let state = live.dir.join("state/corral");
+    let offered = state.join("update-offer.json");
+    let offered_now = || std::fs::read_to_string(&offered).unwrap_or_default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(state.join("update-check.json"), format!(
+        r#"{{"checked":{now},"latest":"9.9.9","summary":{{"version":"9.9.9","text":"Plots in color, and a console that starts faster."}}}}"#)).unwrap();
+    // A published package: a copy of the repository is updated with git, and never offered.
+    std::fs::write(state.join("install.json"), format!(r#"{{"version":"{version}","in_place":false}}"#)).unwrap();
+    let open = || {
+        let out = live.corral(&["layout", "--editor", ""]);
+        assert!(out.status.success(), "corral layout: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    // quiet: the foot of the variables pane says so, and no popup opens.
+    live.config(r#"{"agents":"on","update_check":"quiet"}"#);
+    open();
+    live.wait_screen(&live.vars, &["Corral 9.9.9 is out: ctrl+b space → Update"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(live.running("_update-offer-due") + live.running("_update-offer"), 0, "quiet opened the offer");
+    assert!(!offered.exists(), "{}", offered_now());
+
+    // The popup's program in a pane of its own, so its screen can be read.
+    live.config(r#"{"agents":"on","update_check":"on"}"#);
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &pane, "corral _update-offer"]);
+    live.wait_screen(&pane, &["Corral 9.9.9 is out", &format!("you have {version}"),
+                              "Plots in color, and a console that starts faster.",
+                              "Enter install it now", "Esc later: offered again in a week",
+                              "Without this popup: corral config update_check quiet"]);
+    assert!(offered_now().contains("9.9.9"), "the popup didn't note the offer: {}", offered_now());
+    std::thread::sleep(Duration::from_millis(1200));
+    live.run("herdr", &["pane", "send-keys", &pane, "esc"]);
+    wait_for(Duration::from_secs(10), "the popup to close on Esc", || !live.screen(&pane).contains("Esc later"));
+
+    // Enter hands over to corral update, in the same popup: here GitHub can't be reached
+    // (a curl that fails), so it says so and waits for Enter.
+    let curl = live.dir.join("bin/curl");
+    std::fs::write(&curl, "#!/bin/sh\nexit 22\n").unwrap();
+    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // The Enter that ran the command, still on its way, doesn't answer it: the popup
+    // waits a second after it opens, and after any other key, so typing never installs.
+    live.run("herdr", &["pane", "run", &pane, "corral _update-offer"]);
+    live.wait_screen(&pane, &["Enter install it now"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(live.screen(&pane).contains("Enter  install it now"), "a stray key answered: {}", live.screen(&pane));
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    live.wait_screen(&pane, &["couldn't find out the latest version", "Press Enter to close."]);
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    std::fs::remove_file(&curl).unwrap();
+
+    // Offered a moment ago: opening the workspace doesn't offer it again.
+    open();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(live.running("_update-offer-due") + live.running("_update-offer"), 0, "offered twice in a week");
+
+    // A week later (no record of the offer, here): it opens by itself, once the layout is ready.
+    std::fs::remove_file(&offered).unwrap();
+    open();
+    wait_for(Duration::from_secs(20), "the offer's popup", || live.running("_update-offer") > 0);
+    wait_for(Duration::from_secs(10), "the offer noted", || offered_now().contains("9.9.9"));
+}
+
 /// A month without a look for a newer Corral (the sensitive profile has no daily check):
 /// the variables pane says so, and a look made since puts it away. Nothing asks GitHub.
 #[test]
