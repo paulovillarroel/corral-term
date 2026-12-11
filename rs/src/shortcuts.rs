@@ -24,9 +24,9 @@ extern "C" {
 const RESET: &str = "\x1b[0m";
 
 /// The palette's groups, in display order: the parts of the IDE, from the layout
-/// to the plots, then what you set (security, the agent, appearance) and help. Each
-/// entry starts with a category ("Results: …", "Editor: …"), so typing it filters;
-/// so does the group's name.
+/// to the plots, then security (what the agents did), the settings window and the
+/// updates, and help. Each entry starts with a category ("Audit: …", "Editor: …"),
+/// so typing it filters; so does the group's name.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Group {
     Layout,

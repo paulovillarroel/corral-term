@@ -882,7 +882,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
             return Err(tr("review_model goes with the reviewer you name: corral config review_agent claude (or agy) first",
                           "review_model va con el revisor que nombras: primero corral config review_agent claude (o agy)").into());
         }
-        // A reviewer and its model in one save, as the palette chooses them:
+        // A reviewer and its model in one save, as the settings window chooses them:
         // corral config review_agent claude opus (default: the reviewer's own).
         let model = args.get(2).map(|m| m.trim()).filter(|m| !m.is_empty());
         if model.is_some() && !(key == "review_agent" && matches!(value, "claude" | "agy")) {
@@ -965,7 +965,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    // The security settings come from the palette too: say what they mean.
+    // The security settings come from the settings window too: say what they mean.
     let meaning = meaning_of(key, value).or_else(|| match (key.as_str(), value.as_str()) {
         ("checkpoints", "on") => Some((tr("Checkpoints: on", "Respaldos: activados").to_string(), tr("If R or Python crashes, the next console in the project gets the objects back.", "Si R o Python se cae, la próxima consola del proyecto recupera los objetos.").to_string())),
         ("checkpoints", "off") => Some((tr("Checkpoints: off", "Respaldos: desactivados").to_string(), tr("A crash loses the session's objects. Copies of consoles that have ended are deleted now; each running console deletes its own at its next command.", "Una caída pierde los objetos de la sesión. Los respaldos de consolas que terminaron se borran ahora; cada consola abierta borra el suyo en su próximo comando.").to_string())),

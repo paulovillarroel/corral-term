@@ -1,5 +1,5 @@
 //! Corral's language: English by default, Spanish on request
-//! (`corral config language es`, or "Corral: idioma español" in herdr's palette).
+//! (`corral config language es`, or Settings → general).
 //!
 //! Every text a person reads is written in both languages, next to each other:
 //! `tr("Close", "Cerrar")` for plain text and `trf!("{n} rows", "{n} filas")` for
