@@ -1,24 +1,35 @@
-// Corral's start hook for opencode. `corral install` links it into opencode's plugins
-// folder and `corral uninstall` takes it out.
+// Corral's hooks for opencode. `corral install` links it into opencode's plugins folder
+// and `corral uninstall` takes it out.
 //
 // opencode has no hook that runs when a session starts, as Claude Code, Codex and Gemini
 // CLI have. This plugin does the same from the system prompt: at a session's first
 // request it asks `corral context --agent-start` what to tell the agent (nothing outside
 // a herdr workspace with Corral's panes, or with `corral config agent_hint off`), and adds
 // it to that session's system prompt from then on. After a compaction it asks again, as
-// Claude Code's and Codex's start hooks run again then. It runs nothing else, and if
-// Corral isn't there or doesn't answer within 5 seconds, it adds nothing.
+// Claude Code's and Codex's start hooks run again then. If Corral isn't there or doesn't
+// answer within 5 seconds, it adds nothing.
+//
+// Nor has it a hook at the end of a turn that can send the agent back to work, as the
+// others' Stop and AfterAgent do. When a session goes idle, this plugin runs `corral
+// _turn-review opencode` with what those hooks get (the session, its folder, the user's
+// last words, and whether this turn was already sent back after a review). When the
+// review has concerns, it sends them to the session as a new message, which the agent
+// answers; its line for the user shows as a toast. A turn reviewed once isn't again.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+const corral = join(homedir(), ".local/bin/corral");
+
 // What each session was told, asked once per session.
 const told = new Map();
+// The user's last words in each session, and the sessions sent back after a review.
+const asked = new Map();
+const sentBack = new Set();
 
 // The paragraph for the agent, or "" when there is none.
 function hint() {
   return new Promise((resolve) => {
-    const corral = join(homedir(), ".local/bin/corral");
     execFile(corral, ["context", "--agent-start"], { timeout: 5000 }, (err, stdout) => {
       if (err) return resolve("");
       try {
@@ -31,10 +42,54 @@ function hint() {
   });
 }
 
-export const CorralStartHook = async () => ({
-  // After a compaction, the next request asks again: the consoles or agent_hint may have changed.
+// The review of the turn that just ended, as the hooks answer: {decision, reason,
+// systemMessage}, or null when there is nothing to say. A review takes up to 6 minutes.
+function turnReview(input) {
+  return new Promise((resolve) => {
+    const child = execFile(corral, ["_turn-review", "opencode"], { timeout: 360000 }, (err, stdout) => {
+      try {
+        resolve(stdout.trim() ? JSON.parse(stdout) : null);
+      } catch {
+        resolve(null);
+      }
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify(input));
+  });
+}
+
+export const CorralStartHook = async ({ client, directory }) => ({
   event: async ({ event }) => {
-    if (event?.type === "session.compacted") told.delete(event.properties?.sessionID ?? "");
+    const id = event?.properties?.sessionID ?? "";
+    // After a compaction, the next request asks again: the consoles or agent_hint may have changed.
+    if (event?.type === "session.compacted") told.delete(id);
+    if (event?.type !== "session.idle" || !id) return;
+    const again = sentBack.delete(id);
+    const out = await turnReview({
+      hook_event_name: "session.idle",
+      session_id: id,
+      cwd: directory,
+      prompt: asked.get(id) ?? "",
+      stop_hook_active: again,
+    });
+    if (!out) return;
+    if (out.decision === "block" && typeof out.reason === "string") {
+      sentBack.add(id);
+      try {
+        await client.session.promptAsync({ path: { id }, body: { parts: [{ type: "text", text: out.reason }] } });
+      } catch {
+        sentBack.delete(id);
+      }
+    }
+    if (typeof out.systemMessage === "string") {
+      const variant = out.decision === "block" ? "warning" : "info";
+      await client.tui.showToast({ body: { message: out.systemMessage, variant } }).catch(() => {});
+    }
+  },
+  // The user's words, for the review's brief: not Corral's own message after a review.
+  "chat.message": async (input, output) => {
+    const text = (output?.parts ?? []).filter((p) => p?.type === "text" && !p.synthetic).map((p) => p.text).join("\n").trim();
+    if (text && !text.startsWith("[corral]")) asked.set(input?.sessionID ?? "", text);
   },
   "experimental.chat.system.transform": async (input, output) => {
     const id = input?.sessionID ?? "";
