@@ -46,6 +46,7 @@ mod toml;
 mod vars;
 mod review;
 mod turn;
+mod update_offer;
 mod verify;
 mod versions;
 mod workspace;
@@ -228,6 +229,8 @@ fn main() {
         Some("news") => news::run(rest),
         Some("_news") => news::popup(),
         Some("_news-due") => news::run_due(rest),
+        Some("_update-offer") => update_offer::popup(),
+        Some("_update-offer-due") => update_offer::run_due(rest),
         Some("_problem") => problem::popup(),
         Some("lazygit") => lazygit::run(rest),
         Some("_lazygit") => lazygit::popup(),

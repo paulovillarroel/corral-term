@@ -164,7 +164,8 @@ const TABS: &[Tab] = &[
             Opt("language-es", &["config", "language", "es"], "español", "español"),
         ]),
         Setting("New versions of Corral", "Versiones nuevas de Corral", &[
-            Opt("update-check-on", &["config", "update_check", "on"], "tell me when there is one", "avisarme cuando haya una"),
+            Opt("update-check-on", &["config", "update_check", "on"], "offer to install them, once a week at most", "ofrecerme instalarlas, como mucho una vez por semana"),
+            Opt("update-check-quiet", &["config", "update_check", "quiet"], "only tell me", "solo avisarme"),
             Opt("update-check-off", &["config", "update_check", "off"], "don't look for them", "no buscarlas"),
         ]),
         Setting("Anonymous count", "Conteo anónimo", &[
@@ -264,7 +265,8 @@ fn mark_the_rest(entries: &mut [Entry], cfg: &Value) {
         let Some(args) = e.args() else { continue };
         let now = match args {
             [c, key, _] if c == "config" && key == "start" => value("start"),
-            [c, key, _] if c == "config" && matches!(key.as_str(), "terminal_tab" | "checkpoints" | "update_check") => Some(on(key).to_string()),
+            [c, key, _] if c == "config" && matches!(key.as_str(), "terminal_tab" | "checkpoints") => Some(on(key).to_string()),
+            [c, key, _] if c == "config" && key == "update_check" => Some(value(key).filter(|v| v == "quiet" || v == "off").unwrap_or_else(|| "on".into())),
             [c, key, _] if c == "config" && key == "telemetry" => Some(if crate::install::telemetry_off() { "off" } else { "on" }.to_string()),
             [c, key, _] if c == "config" && key == "plot_size" => {
                 let size = value("plot_size").and_then(|v| crate::mirador::plot_size(&v)).unwrap_or(None);
@@ -592,7 +594,7 @@ mod tests {
         let marked = |cfg: &str| -> Vec<String> {
             let cfg = crate::json::parse(cfg).unwrap();
             let mut list: Vec<Entry> = ["start-r", "start-python", "terminal-tab-on", "terminal-tab-off", "checkpoints-on", "checkpoints-off",
-                                        "plot-size-window", "plot-size-1000", "update-check-on", "update-check-off"].iter()
+                                        "plot-size-window", "plot-size-1000", "update-check-on", "update-check-quiet", "update-check-off"].iter()
                 .map(|id| {
                     let o = TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).find(|o| o.0 == *id).unwrap();
                     shortcuts::setting_entry(o.0, o.2, o.1.iter().map(|a| a.to_string()).collect())
@@ -605,6 +607,8 @@ mod tests {
         assert_eq!(marked("{}"), ["terminal-tab-on", "checkpoints-on", "plot-size-window", "update-check-on"]);
         assert_eq!(marked(r#"{"start":"python","terminal_tab":"off","checkpoints":"off","plot_size":"1000x650","update_check":"off"}"#),
                    ["start-python", "terminal-tab-off", "checkpoints-off", "plot-size-1000", "update-check-off"]);
+        // New versions have three values: quiet tells without the offer's popup.
+        assert_eq!(marked(r#"{"update_check":"quiet"}"#), ["terminal-tab-on", "checkpoints-on", "plot-size-window", "update-check-quiet"]);
         // What has no value of its own to compare (a profile) is left to the palette's marks.
         let mut profiles: Vec<Entry> = ["profile-open", "profile-sensitive", "profile-project-clear"].iter()
             .map(|id| shortcuts::setting_entry(id, id, vec!["profile".into(), id.trim_start_matches("profile-").into()]))

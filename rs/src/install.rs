@@ -4202,7 +4202,7 @@ fn update_state() -> PathBuf {
     env::state_dir().join("update-check.json")
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -4226,6 +4226,26 @@ pub fn newer_version() -> Option<String> {
     let latest = env::read_json(&update_state()).get("latest").str().map(String::from);
     let installed = env::read_json(&manifest()).get("version").str().map(String::from);
     newer_than_installed(latest.as_deref(), installed.as_deref(), VERSION)
+}
+
+/// The line that sums up `version`, as the daily check read it from its release notes
+/// when it found that version: None when it couldn't read them, or found another.
+pub fn newer_summary(version: &str) -> Option<String> {
+    let st = env::read_json(&update_state());
+    let summary = st.get("summary");
+    (summary.get("version").str() == Some(version)).then(|| summary.get("text").str()).flatten()
+        .map(|t| t.chars().filter(|c| !c.is_control()).collect())
+}
+
+/// The version installed, as its record says, else this binary's.
+pub fn installed_version() -> String {
+    env::read_json(&manifest()).get("version").str().unwrap_or(VERSION).to_string()
+}
+
+/// Whether Corral was installed from a published package, which corral update replaces.
+/// From a copy of the repository (or without a record) it is updated there, with git.
+pub fn published() -> bool {
+    env::read_json(&manifest()).get("in_place") == &Value::Bool(false)
 }
 
 /// `latest` when it is newer than both the installed version and this binary's: the
@@ -4310,7 +4330,12 @@ pub fn cmd_update_check() -> Result<(), String> {
     if worth_telling(VERSION, &latest, st.get("told").str()) {
         // How to get it, and what it brings, from its release notes when they can be read.
         let title = trf!("Corral {latest} is out · ctrl+b space → Update", "Salió Corral {latest} · ctrl+b space → Actualizar");
-        let body = release_summary(&tag).map(|s| shortened(&s, 240))
+        let summary = release_summary(&tag);
+        // Kept for the offer to update, which shows it without asking GitHub again.
+        if let Some(text) = &summary {
+            st.set("summary", crate::json::obj(vec![("version", latest.as_str().into()), ("text", text.as_str().into())]));
+        }
+        let body = summary.map(|s| shortened(&s, 240))
             .unwrap_or_else(|| tr("corral update installs it, or Update in the palette.", "corral update la instala, o Actualizar en la paleta.").into());
         // herdr's toast reaches only those who turned its toasts on (they are off by
         // default); the desktop's notification reaches the rest. Once per version.
