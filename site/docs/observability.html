@@ -184,7 +184,7 @@ service:
     <p>What Claude Code sends, and how to keep your prompts and commands out of it, is in its <a href="https://code.claude.com/docs/en/monitoring-usage">monitoring documentation</a>. Other agents may have telemetry of their own; Corral's records join their traces only when they set <code>TRACEPARENT</code> for the commands they run.</p>
 
     <h3 id="look">4. Look</h3>
-    <p>With Grafana's image, open <code>http://localhost:3000</code>, then Explore. In Loki, Corral's lines are the service <code>corral</code> and Claude Code's events the service <code>claude-code</code>; each field of a line is there as <code>corral_<em>field</em></code>. These queries were run against that image:</p>
+    <p>With Grafana's image, open <code>http://localhost:3000</code>, then Explore. Explore opens on Prometheus, which holds metrics: choose <strong>Loki</strong> in the data source menu at the top, switch the query from Builder to <strong>Code</strong>, and paste a query from the table below (Drilldown → Logs, in the menu on the left, shows the same services without a query). In Loki, Corral's lines are the service <code>corral</code> and Claude Code's events the service <code>claude-code</code>; each field of a line is there as <code>corral_<em>field</em></code>. These queries were run against that image:</p>
     <table>
     <thead><tr><th>The question</th><th>In Loki</th></tr></thead>
     <tbody>
