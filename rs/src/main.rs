@@ -154,9 +154,10 @@ Instalación y ajustes
 /// agents); in any other terminal, herdr opens with it. With no terminal (an
 /// agent's command, a script), `corral` prints the help.
 fn launch() -> Result<(), String> {
-    // Local observability, when it is on: Grafana starts in the background as Corral opens.
-    observe::start_in_background();
     if !env::in_herdr() {
+        // Local observability, when it is on: Grafana starts in the background as Corral
+        // opens. Inside herdr, the `corral layout` below starts it.
+        observe::start_in_background();
         return workspace::launch_herdr();
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -195,7 +196,11 @@ fn main() {
         Some("_mirador") => mirador::serve(),
         Some("_table") => table::run(rest, &args),
         Some("theme") => theme::cmd_theme(rest),
-        Some("layout") => workspace::layout(rest),
+        Some("layout") => {
+            // ctrl+b a and the palette's layouts open Corral this way: Grafana starts too.
+            observe::start_in_background();
+            workspace::layout(rest)
+        }
         Some("close") => workspace::close(rest),
         Some("script") => workspace::script(rest),
         Some("console") => workspace::mark_console(rest),
