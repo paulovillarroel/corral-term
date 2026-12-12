@@ -273,7 +273,7 @@ mod tests {
         assert!(refused("").is_some());
         // A 200 that isn't OTLP's answer: a web page, a login page, a truncated body.
         for not_otlp in ["<html><body>Sign in</body></html>\n200", "[]\n200", "\"ok\"\n200", "{\"partial\n200"] {
-            assert!(refused(not_otlp).is_some_and(|w| w.contains("JSON object")), "{not_otlp}");
+            assert!(refused(not_otlp).is_some_and(|w| w.contains(crate::i18n::tr("JSON object", "objeto JSON"))), "{not_otlp}");
         }
         let partial = r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"too large"}}"#.to_owned() + "\n200";
         assert_eq!(refused(&partial).as_deref(), Some("too large"));

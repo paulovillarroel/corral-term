@@ -306,11 +306,12 @@ fn kept_first<R: std::io::Read + Send + 'static>(out: Option<R>) -> std::sync::m
             while let Ok(n @ 1..) = o.read(&mut buf) {
                 tail.extend_from_slice(&buf[..n]);
                 let end = tail.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(0, |i| i + 1);
-                match tail[..end].iter().rposition(|b| *b == b'\n') {
-                    Some(nl) => drop(tail.drain(..nl)),
-                    // A long line with no end yet: only its end can matter.
-                    None if tail.len() > 4096 => drop(tail.drain(..tail.len() - 64)),
-                    None => {}
+                if let Some(nl) = tail[..end].iter().rposition(|b| *b == b'\n') {
+                    tail.drain(..nl);
+                }
+                // A long last line with no end yet: only its end can matter.
+                if tail.len() > 4096 {
+                    tail.drain(..tail.len() - 64);
                 }
             }
             kept.extend(tail);
@@ -1513,6 +1514,10 @@ mod tests {
         let kept = read(page);
         assert!(kept.len() <= 64 * 1024 + 8 && kept.ends_with("x\n200"), "only the status after the cut: {}", kept.len());
         assert!(crate::otlp::refused(&kept).is_some());
+        // A newline right after the cut, then one long line: the tail stays bounded.
+        let long_last = [vec![b'{'; 64 * 1024], b"\n".to_vec(), vec![b'y'; 300_000]].concat();
+        let kept = read(long_last);
+        assert!(kept.len() <= 64 * 1024 + 64, "{}", kept.len());
     }
 
     use super::*;
