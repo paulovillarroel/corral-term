@@ -9,13 +9,13 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Corral: the agentic Data Science IDE for R, Python and SQL</title>
-<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
+<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.">
 <link rel="canonical" href="https://corral-term.dev/">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Corral: the agentic Data Science IDE for R, Python and SQL">
-<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.">
+<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.">
 <meta property="og:url" content="https://corral-term.dev/">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -39,7 +39,7 @@
    "name": "Corral",
    "alternateName": "corral-term",
    "url": "https://corral-term.dev/",
-   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about 400 milliseconds, with controls built for sensitive data. Open source.",
+   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.",
    "applicationCategory": "DeveloperApplication",
    "applicationSubCategory": "Data science IDE",
    "operatingSystem": "Linux, macOS, Windows (WSL)",
@@ -97,7 +97,7 @@
     <div class="hero-text">
       <div class="eyebrow">Pair programming for data science · R, Python and SQL</div>
       <h1>An agentic Data Science IDE that opens in <em>milliseconds.</em></h1>
-      <p class="lead">You and your AI agent share one live session. The agent does the work, by default a second agent checks it, and you decide. Light and steady all day, and built for sensitive data.</p>
+      <p class="lead">You and your AI agent share one live session, in your terminal. The agent does the work, by default a second agent checks it, and you decide. Light and steady all day, and built for sensitive data.</p>
       <div class="install">
         <code>curl -LsSf <span class="nw">https://corral-term.dev/install.sh</span> | sh</code>
         <button class="copy" type="button">Copy</button>
@@ -177,7 +177,7 @@
           <li><b>Your call<span class="sr-only">: </span></b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
           <li><b>Reviewed<span class="sr-only">: </span></b><span>a second agent reads each turn that did more than look at the data, and each script it asks you to approve (<a href="#review">below</a>)</span></li>
           <li><b>What it sees<span class="sr-only">: </span></b><span>full results, your review first, or only their structure</span></li>
-          <li><b>Profiles<span class="sr-only">: </span></b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
+          <li><b>Profiles<span class="sr-only">: </span></b><span>for all your work or one project: balanced, the default, asks only about what is high risk; standard asks about every request; sensitive also keeps values from the agent; open never asks</span></li>
           <li><b>It knows the rules<span class="sr-only">: </span></b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
           <li><b>No loosening<span class="sr-only">: </span></b><span>an agent can't give itself more room: that needs your yes too</span></li>
           <li><b>Recorded<span class="sr-only">: </span></b><span>every request, and every change it asks for, in a local audit log, with a digest of each session</span></li>
@@ -364,7 +364,7 @@ your decision; you still decide.</span></pre>
   <article class="feature">
     <div class="n">01</div>
     <div><h3><a href="docs/performance.html">A small Rust core.</a></h3>
-      <p>Corral is one small Rust binary with no third-party dependencies: the layout, the consoles, the variables pane, the table viewer, the shortcut palette, Mirador's server and the installer; thin R, Python and editor pieces connect it to your sessions. The engines it drives are Rust too: herdr, Fresh, Ark, Air, Ruff, ty and uv. That's why a whole workspace, editor and language server included, is ready in about 400 milliseconds.</p></div>
+      <p>Corral is one small Rust binary with no third-party dependencies: the layout, the consoles, the variables pane, the table viewer, the shortcut palette, Mirador's server and the installer; thin R, Python and editor pieces connect it to your sessions. The engines it drives are Rust too: herdr for the panes, Fresh for the script editor, Ark for R, and Air, Ruff, ty and uv. That's why a whole workspace, editor and language server included, is ready in under half a second.</p></div>
     <div class="card">
       <div class="row"><span>layout created</span><span>31 ms</span></div>
       <div class="row"><span>R console ready</span><span>0.39–0.45 s</span></div>
@@ -587,6 +587,12 @@ your decision; you still decide.</span></pre>
       <summary>Does it replace Positron, RStudio or VS Code?</summary>
       <p>No. Positron, RStudio, VS Code and its forks (Cursor, Windsurf…) are still the right tools for heavier work, and Corral doesn't touch them. Corral is for working with agents on your data without losing control of the data or the code: the agent runs its code in your console, where you watch every line, and what it creates stays in your session, in plain sight.</p>
       <p>None of them has to be installed: Corral runs R on Ark, the kernel Positron uses, on its own, and the installer downloads it.</p>
+    </details>
+    <details>
+      <summary>Why not just Claude Code or Codex in a terminal?</summary>
+      <p>Corral works with the agent you already use, and adds what sits between it and your data. On its own, an agent runs R or Python in a new process each time (<code>Rscript</code>, <code>python -c</code>): each call loads the data again, and what it creates is gone when the call ends. Through Corral it runs in your live console, and its objects stay there for you to look at and build on.</p>
+      <p>The agent's own permissions see the command, <code>Rscript analysis.R</code>, and allow it or not as a whole. Corral reads the R, Python or SQL itself, and only what is high risk, such as deleting your files, reading credentials or reaching the network, waits for your yes. The agent's transcript keeps what it wrote; Corral's audit log keeps what ran, what it changed in the data and the files it wrote. In a sensitive project the agent gets the shape of results without their values. And a second agent with clean context reviews each turn that did more than look at the data: Claude Code, or Gemini through Antigravity, whichever agent does the work (<a href="docs/review.html#reviewer">who reviews</a>).</p>
+      <p>What the agent runs with its own tools, outside Corral, stays under its own permissions; at the end of each turn, Corral notes the R, Python or DuckDB it ran that way (<a href="docs/harness.html">how the harness works</a>).</p>
     </details>
     <details>
       <summary>Is Python as complete as R?</summary>
