@@ -224,3 +224,39 @@ fn a_record_the_collector_refuses_is_a_failed_copy() {
     wait_for("the missing collector to be noted", || read(&state).contains(r#""status":7"#));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// With the sensitive profile Corral keeps to the machine: a collector elsewhere gets
+/// nothing, and corral doctor says why; one on this machine still gets each line.
+#[test]
+fn the_sensitive_profile_sends_only_to_a_collector_here() {
+    let home = empty_home("audit-otlp-sensitive");
+    let state = home.join(".local/state/corral/audit-forward.json");
+    let profile = Command::new(env!("CARGO_BIN_EXE_corral")).args(["profile", "sensitive"]).env_clear()
+        .env("HOME", &home).env("PATH", "/usr/bin:/bin").env("CORRAL_LANG", "en")
+        .env("HERDR_PLUGIN_ID", "corral").output().unwrap();
+    assert!(profile.status.success(), "{}", String::from_utf8_lossy(&profile.stderr));
+    let with = |forward: &str| {
+        let path = home.join(".config/corral/config.json");
+        let mut cfg = read(&path);
+        cfg = cfg.trim_end().trim_end_matches('}').to_string();
+        std::fs::write(&path, format!(r#"{cfg},"audit_forward":{}}}"#, quoted(forward))).unwrap();
+    };
+    // TEST-NET-1: never reached, and nothing may try.
+    with("otlp http://192.0.2.1:4318");
+    let start = Instant::now();
+    corral(&home, &["eval", "cat('kept here')"]);
+    wait_for("the copy kept here to be noted", || read(&state).contains(r#""why":"local-only""#));
+    assert!(start.elapsed() < Duration::from_secs(5), "it tried the address: {:?}", start.elapsed());
+    let doctor = String::from_utf8_lossy(&corral(&home, &["doctor"]).stdout).to_string();
+    let row = doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}"));
+    assert!(row.starts_with('✗') && row.contains("sensitive profile keeps Corral to this machine"), "{row}");
+
+    let (url, got) = collector("200 OK", "{}");
+    let original = read(&home.join(".config/corral/config.json")).replace(r#","audit_forward":"otlp http://192.0.2.1:4318"}"#, "}");
+    std::fs::write(home.join(".config/corral/config.json"), original).unwrap();
+    with(&format!("otlp {url}"));
+    corral(&home, &["eval", "cat('to a collector here')"]);
+    let (_, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector here got nothing");
+    assert!(body.contains("to a collector here"), "{body}");
+    let _ = std::fs::remove_dir_all(&home);
+}
