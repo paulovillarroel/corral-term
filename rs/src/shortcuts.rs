@@ -321,6 +321,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("audit-checks", Group::Security, "Audit: what agents checked", "Auditoría: lo que comprobaron los agentes"),
     ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
     ("context", Group::Security, "What your agent sees (consoles, SQL, its rules)", "Lo que ve tu agente (consolas, SQL, sus reglas)"),
+    ("observability", Group::Security, "Observability: Corral's dashboard in Grafana (what agents did, and their traces)",
+     "Observabilidad: el tablero de Corral en Grafana (lo que hicieron los agentes, y sus trazas)"),
     ("update", Group::Settings, "Update: install the latest version of Corral", "Actualizar: instalar la última versión de Corral"),
     ("update-previous", Group::Settings, "Update: back to the previous version", "Actualizar: volver a la versión anterior"),
     ("update-look", Group::Settings, "Update: look for a newer version, without installing", "Actualizar: buscar una versión nueva, sin instalar"),
@@ -780,7 +782,10 @@ pub fn entries() -> Vec<Entry> {
 
     // lazygit only when you installed it: Corral doesn't bring it.
     let lazygit = crate::lazygit::installed();
-    let mut actions: Vec<(usize, Entry)> = plugin_actions().into_iter().filter(|a| a.0 != "lazygit" || lazygit).map(|(id, title, args)| {
+    // Grafana only when local observability is on: it is optional (crate::observe).
+    let observability = crate::observe::is_on();
+    let mut actions: Vec<(usize, Entry)> = plugin_actions().into_iter()
+        .filter(|a| (a.0 != "lazygit" || lazygit) && (a.0 != "observability" || observability)).map(|(id, title, args)| {
         let command = format!("corral.{id}");
         let keys = binds.iter()
             .filter(|b| b.kind == "plugin_action" && b.command == command || id == "lazygit" && b.kind != "plugin_action" && runs(&b.command, "lazygit"))
