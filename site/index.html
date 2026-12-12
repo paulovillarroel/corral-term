@@ -83,6 +83,7 @@
   <nav class="nav">
     <a class="docs-link" href="docs/" data-text="Docs">Docs</a>
     <a class="hide-sm" href="#harness">Harness</a>
+    <a class="hide-sm" href="#observability">Observability</a>
     <a class="hide-sm" href="#security">Security</a>
     <a class="hide-sm" href="docs/performance.html">Performance</a>
     <a class="hide-sm" href="https://github.com/paulovillarroel/corral-term">GitHub</a>
@@ -180,7 +181,7 @@
           <li><b>Profiles<span class="sr-only">: </span></b><span>open, balanced, standard or sensitive, for all your work or one project: a sensitive project asks every time and never returns values</span></li>
           <li><b>It knows the rules<span class="sr-only">: </span></b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
           <li><b>No loosening<span class="sr-only">: </span></b><span>an agent can't give itself more room: that needs your yes too</span></li>
-          <li><b>Recorded<span class="sr-only">: </span></b><span>every request, and every change it asks for, in a local audit log, with a digest of each session</span></li>
+          <li><b>Recorded<span class="sr-only">: </span></b><span>every request, and every change it asks for, in a local audit log, with a digest of each session, and a copy in OpenTelemetry if you want one (<a href="#observability">below</a>)</span></li>
           <li><b>Any agent<span class="sr-only">: </span></b><span>Claude Code, Codex, Gemini, opencode: shell commands and an open Agent Skills skill</span></li>
         </ul>
         <p class="more-links"><a href="docs/harness.html">How the harness works</a><a href="docs/security.html">Security model</a></p>
@@ -225,6 +226,42 @@ that the project has are the same there.</pre>
       settle it.
 <span style="color:#8c8c8c;">It took 21 s and cost USD 0.08. It's evidence for
 your decision; you still decide.</span></pre>
+      </figure>
+    </div>
+  </section>
+
+  <section class="showcase" id="observability">
+    <div class="mirador-grid">
+      <div class="show-text">
+        <div class="section-label"><span>Observability</span><span>you direct, the record shows</span></div>
+        <h2>Supervise the work without watching every step.</h2>
+        <p>Directing an agent only works if you can see afterwards what it did, without sitting through each step. Corral writes down every request that reaches your session: the code, what it found risky, whether it asked you and what you answered, what changed in the data, and what the agent ran outside Corral. That record is yours to search, on your machine or in the tools your organization already uses, so you supervise from evidence, not from the agent's account.</p>
+        <ul class="points">
+          <li><b>Asks only when it matters<span class="sr-only">: </span></b><span>in the balanced profile only high-risk steps wait for you; everything else is noted, and <code>corral audit --noted</code> shows it when you look</span></li>
+          <li><b>Every request, every project<span class="sr-only">: </span></b><span>a local audit log keeps each one with its project, session, decision and reason, for 90 days</span></li>
+          <li><b>In your observability stack<span class="sr-only">: </span></b><span><code>corral config audit_forward otlp</code> sends each line as an OpenTelemetry log record to your collector, for Grafana, Datadog, Honeycomb or Elastic; no library added, and off until you turn it on</span></li>
+          <li><b>Inside the agent's trace<span class="sr-only">: </span></b><span>with Claude Code's tracing on, each request sits under the tool call that ran it: where the time went, and what ran outside Corral</span></li>
+          <li><b>Across weeks<span class="sr-only">: </span></b><span>the log is a table for SQL, R or Python, or for your agent to analyze in your session: what asked you this month, and why</span></li>
+          <li><b>Light, and local when it must be<span class="sr-only">: </span></b><span>the copy adds a third of a millisecond to a request; with the sensitive profile it goes only to a collector on your machine</span></li>
+        </ul>
+        <p class="more-links"><a href="docs/observability.html">Observability</a><a href="docs/observability.html#analyze">Analyze the log</a><a href="docs/observability.html#agents">Which agents</a></p>
+      </div>
+      <figure class="tui-shot review-shot obs-shot" role="img" aria-label="An illustration of the two ways to look at the record. First, the audit log as a table for one project, ~/work/survey, week by week: in the week of November 30, 41 requests ran, 6 asked you, none was refused and 3 commands ran outside Corral; in the week of December 7, 58 ran, 9 asked, 1 was refused and 5 ran outside. Second, the same work in the agent's trace: an interaction of 4 minutes 12 seconds, a call to the model of 12.4 seconds, then a Bash call of 1 minute 41 seconds, of which 3 milliseconds were Claude Code's own permission and the rest the execution of corral eval; inside it, Corral's record: it ran, after asking you because it reads credentials, in ~/work/survey">
+        <div class="tui-bar"><span>your audit log, one project</span><span>SQL</span></div>
+        <pre>project = '~/work/survey', week by week
+week        ran  asked  refused  outside
+2026-11-30   41      6        0        3
+2026-12-07   58      9        <span style="color:#ffc799;">1</span>        5</pre>
+        <div class="tui-bar"><span>the same work, in the agent's trace</span><span>OpenTelemetry</span></div>
+        <pre>claude_code.interaction       ██████████ 4m 12s
+  llm_request                 █          12.4 s
+  tool · Bash                   ████     1m 41s
+    blocked_on_user             ▏          3 ms
+    execution · corral eval     ████     1m 41s
+      <span style="color:#99ffe4;">◆ corral.audit</span>  ran, asked you:
+        reads credentials · ~/work/survey
+<span style="color:#8c8c8c;">An illustration. Your collector sends it on to
+Grafana, Datadog or the backend you use.</span></pre>
       </figure>
     </div>
   </section>
