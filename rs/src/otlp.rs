@@ -9,6 +9,7 @@
 //! record made under it carries that trace, so it sits under the tool call that made it.
 
 use crate::json::{self, Value};
+use crate::i18n::tr;
 
 /// A collector on this machine, at OTLP's port for HTTP: what `otlp` alone sends to.
 pub const DEFAULT_ENDPOINT: &str = "http://localhost:4318/v1/logs";
@@ -32,13 +33,24 @@ pub fn target(value: &str) -> Option<String> {
     Some(if path.ends_with("/v1/logs") { format!("{path}{tail}") } else { format!("{path}/v1/logs{tail}") })
 }
 
-/// Whether a value that names OTLP can be used: one address, over http or https. Checked
-/// when it is set, so a mistyped one is refused then, not found out in corral doctor.
+/// The host in a URL, without its user, port or the brackets of an IPv6 address.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    }
+}
+
+/// Whether a value that names OTLP can be used: one address, over http or https, with a
+/// host. Checked when it is set, so a mistyped one is refused then, not found out in
+/// corral doctor.
 pub fn check(value: &str) -> Result<(), String> {
     let Some(url) = target(value) else { return Ok(()) };
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
-    let host = rest.map(|r| r.split('/').next().unwrap_or(""));
-    if url.chars().any(char::is_whitespace) || host.is_none_or(|h| h.is_empty()) {
+    let web = url.starts_with("http://") || url.starts_with("https://");
+    if url.chars().any(char::is_whitespace) || !web || host(&url).is_empty() {
         return Err(trf!("audit_forward otlp takes one address, http:// or https:// (the collector's, port 4318 by default): otlp {}",
                         "audit_forward otlp acepta una dirección, http:// o https:// (la del colector, puerto 4318 por defecto): otlp {}",
                         value.trim().strip_prefix("otlp").unwrap_or("").trim()));
@@ -50,14 +62,7 @@ pub fn check(value: &str) -> Result<(), String> {
 /// the sensitive profile Corral sends only there, since it keeps to the machine, and the
 /// collector, a program of yours, sends on.
 pub fn on_this_machine(url: &str) -> bool {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    let host = match host_port.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host_port.split(':').next().unwrap_or(""),
-    };
-    let host = host.to_ascii_lowercase();
+    let host = host(url).to_ascii_lowercase();
     host == "localhost" || host == "::1" || host.strip_prefix("127.").is_some_and(|r| {
         let parts: Vec<&str> = r.split('.').collect();
         parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n <= 255))
@@ -193,12 +198,17 @@ pub fn curl(url: &str) -> Result<std::process::Command, String> {
 /// Why a collector that curl reached didn't take the record, from what curl printed: its
 /// answer, then the HTTP status on a line of its own. None when it answered 200 and took
 /// it all. A status other than 200 that curl didn't count as an error (a redirect it
-/// didn't follow) didn't deliver it either.
+/// didn't follow) didn't deliver it either, nor did a 200 whose answer isn't OTLP's, a
+/// JSON object or nothing (a web page at the address, a login page say).
 pub fn refused(out: &str) -> Option<String> {
     let (answer, status) = out.trim_end().rsplit_once('\n').unwrap_or(("", out.trim()));
     if status.trim() != "200" {
         return Some(trf!("it answered HTTP {}, where OTLP's answer for a record it took is 200",
                          "respondió HTTP {}, cuando la respuesta de OTLP a un registro recibido es 200", status.trim()));
+    }
+    if !answer.trim().is_empty() && !matches!(json::parse(answer.trim()), Ok(Value::Obj(_))) {
+        return Some(tr("it answered 200, but not as an OTLP collector does (its answer isn't a JSON object): is that address a collector's?",
+                       "respondió 200, pero no como un colector OTLP (su respuesta no es un objeto JSON): ¿esa dirección es la de un colector?").to_string());
     }
     rejected(answer)
 }
@@ -261,6 +271,10 @@ mod tests {
         assert!(refused("\n302").is_some_and(|w| w.contains("HTTP 302")));
         assert!(refused("{}\n204").is_some_and(|w| w.contains("HTTP 204")));
         assert!(refused("").is_some());
+        // A 200 that isn't OTLP's answer: a web page, a login page, a truncated body.
+        for not_otlp in ["<html><body>Sign in</body></html>\n200", "[]\n200", "\"ok\"\n200", "{\"partial\n200"] {
+            assert!(refused(not_otlp).is_some_and(|w| w.contains("JSON object")), "{not_otlp}");
+        }
         let partial = r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"too large"}}"#.to_owned() + "\n200";
         assert_eq!(refused(&partial).as_deref(), Some("too large"));
     }
@@ -282,7 +296,11 @@ mod tests {
         assert!(check("otlp").is_ok());
         assert!(check("otlp https://collector.example.org:4318").is_ok());
         assert!(check("cat >> /srv/log").is_ok(), "a command isn't checked here");
-        for bad in ["otlp collector:4318", "otlp file:///etc/passwd", "otlp http://", "otlp http://a b", "otlp ftp://h"] {
+        for good in ["otlp http://127.0.0.1:4318", "otlp http://[::1]:4318", "otlp http://user@localhost:4318"] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in ["otlp collector:4318", "otlp file:///etc/passwd", "otlp http://", "otlp http://a b", "otlp ftp://h",
+                    "otlp http://:4318", "otlp https://[]:4318", "otlp http://user@:4318", "otlp http://?x=1"] {
             assert!(check(bad).is_err(), "{bad}");
         }
     }

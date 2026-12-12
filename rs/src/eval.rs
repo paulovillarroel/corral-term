@@ -774,6 +774,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // SAFETY: flock on a file we keep open; released when the process ends.
     while unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
         if Instant::now() > give_up {
+            // The request ahead may have made the session sensitive while this one waited.
+            o.sensitive |= crate::profile::session_rules(&sdir, &session).sensitive;
             not_run(&o, &code, access, "-", "queue timeout", 2,
                     tr("another request is still running in this console", "otra petición sigue corriendo en esta consola"));
         }
