@@ -2856,6 +2856,13 @@ fn open_private_log(log: &Path) -> Option<std::fs::File> {
 /// R code run without your .Rprofile, its output added to r_log; true when it ends with
 /// status 0.
 fn run_r(r: &Path, code: &str) -> bool {
+    run_r_from(r, code).0
+}
+
+/// run_r, and where in r_log this run's output starts: the length of the file it opened,
+/// which is a new one when it replaced the log; None when it couldn't open it, so R's
+/// output went nowhere.
+fn run_r_from(r: &Path, code: &str) -> (bool, Option<u64>) {
     use std::io::Write;
     let log = r_log();
     let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
@@ -2863,6 +2870,7 @@ fn run_r(r: &Path, code: &str) -> bool {
         let _ = std::fs::remove_file(&log);
     }
     let out = open_private_log(&log);
+    let start = out.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len());
     let (stdout, stderr) = match out.as_ref().map(|f| (f.try_clone(), f.try_clone())) {
         Some((Ok(a), Ok(b))) => {
             let mut f = &a;
@@ -2870,10 +2878,17 @@ fn run_r(r: &Path, code: &str) -> bool {
             let _ = writeln!(f, "\n==> {} {}", env::stamp(), code.lines().rev().find(|l| l.contains("install.packages") || l.contains("pak::pak")).unwrap_or("").trim());
             (Stdio::from(a), Stdio::from(b))
         }
-        _ => (Stdio::null(), Stdio::null()),
+        _ => return (run_r_quiet(r, code), None),
     };
-    Command::new(r).args(["--no-init-file", "-e", code]).stdin(Stdio::null()).stdout(stdout)
-        .stderr(stderr).status().is_ok_and(|s| s.success())
+    let ok = Command::new(r).args(["--no-init-file", "-e", code]).stdin(Stdio::null()).stdout(stdout)
+        .stderr(stderr).status().is_ok_and(|s| s.success());
+    (ok, start)
+}
+
+/// R code run as run_r does, with its output going nowhere: the log couldn't be opened.
+fn run_r_quiet(r: &Path, code: &str) -> bool {
+    Command::new(r).args(["--no-init-file", "-e", code]).stdin(Stdio::null()).stdout(Stdio::null())
+        .stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Whether R packages come already compiled here: on Linux, with glibc 2.28 or newer
@@ -2984,22 +2999,19 @@ const CRAN_DIFFERS: &str = "corral-cran-differs:";
 /// run_r, and what R printed after `mark` at the start of a line, in this run only: the
 /// log keeps earlier runs, and each starts with a "==> " line.
 fn run_r_marked(r: &Path, code: &str, mark: &str) -> (bool, Vec<String>) {
-    let log = r_log();
-    let before = std::fs::metadata(&log).map(|m| m.len()).ok();
-    let ok = run_r(r, code);
-    let text = std::fs::read(&log).unwrap_or_default();
-    (ok, marked(&this_run(&text, before), mark))
+    let (ok, start) = run_r_from(r, code);
+    let text = std::fs::read(r_log()).unwrap_or_default();
+    (ok, marked(&this_run(&text, start), mark))
 }
 
-/// What this run added to the log, which was `before` bytes long when it started: nothing
-/// when it couldn't write there (a log you can read but not write keeps earlier runs'
-/// lines, which aren't this run's), all of it when run_r started a new log.
-fn this_run(log: &[u8], before: Option<u64>) -> String {
-    let from = match before {
-        Some(b) if log.len() as u64 >= b => b as usize,
-        _ => 0,
-    };
-    String::from_utf8_lossy(&log[from..]).into_owned()
+/// What this run wrote to the log, from `start` (run_r_from's): nothing when it couldn't
+/// write there (a log you can read but not write keeps earlier runs' lines, which aren't
+/// this run's).
+fn this_run(log: &[u8], start: Option<u64>) -> String {
+    match start {
+        Some(s) if log.len() as u64 >= s => String::from_utf8_lossy(&log[s as usize..]).into_owned(),
+        _ => String::new(),
+    }
 }
 
 /// The lines of the log's last run that start with `mark`, without it.
@@ -5100,14 +5112,43 @@ mod tests {
         assert_eq!(marked(log, CRAN_DIFFERS), vec!["snapshot ahead unigd 0.2.0 1.0.0".to_string()]);
         assert!(marked("\n==> 20261212 x\nall fine\n", CRAN_DIFFERS).is_empty());
         assert_eq!(marked("corral-cran-differs: yours behind unigd 1.0.0 0.2.0", CRAN_DIFFERS).len(), 1, "a log without a header");
-        // A log this run couldn't write to (yours to read, not to write) gives nothing of
-        // earlier runs; one it added to gives what it added; a new one, all of it.
+        // A log this run couldn't open (yours to read, not to write) gives nothing of
+        // earlier runs; one it added to gives what it added, from where it started.
         let old = "\n==> 20261209 old\ncorral-cran-differs: snapshot ahead unigd 0.2.0 1.0.0 \n";
-        assert!(marked(&this_run(old.as_bytes(), Some(old.len() as u64)), CRAN_DIFFERS).is_empty());
+        assert!(marked(&this_run(old.as_bytes(), None), CRAN_DIFFERS).is_empty());
         let grown = format!("{old}\n==> 20261212 new\nall fine\n");
         assert!(marked(&this_run(grown.as_bytes(), Some(old.len() as u64)), CRAN_DIFFERS).is_empty());
-        assert_eq!(marked(&this_run(old.as_bytes(), Some(5 << 20)), CRAN_DIFFERS).len(), 1, "run_r started a new log");
-        assert_eq!(marked(&this_run(old.as_bytes(), None), CRAN_DIFFERS).len(), 1, "there was none");
+        // A log run_r replaced starts at 0 in the new file, however long the old one was:
+        // a new run as long as the old log or longer keeps all its lines.
+        let new = format!("\n==> 20261212 new\n{}corral-cran-differs: snapshot ahead unigd 0.2.0 1.0.0 \n", "x\n".repeat(old.len()));
+        assert!(new.len() >= old.len());
+        assert_eq!(marked(&this_run(new.as_bytes(), Some(0)), CRAN_DIFFERS).len(), 1);
+        assert!(this_run(b"short", Some(10)).is_empty(), "a start past the end");
+    }
+
+    /// Where run_r's output starts in the log: the length of the file it opened, 0 when
+    /// it put a new one in place of one readable by others; None when it couldn't open it.
+    #[test]
+    fn run_r_starts_this_runs_output_where_the_file_it_opened_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("corral-test-run-r-from-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("install-r.log");
+        std::fs::write(&log, "a long earlier run\n".repeat(50)).unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let f = open_private_log(&log).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), 0, "readable by others: a new file");
+        drop(f);
+        std::fs::write(&log, "kept\n").unwrap();
+        let f = open_private_log(&log).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), 5, "private: appended to");
+        drop(f);
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
+        if std::fs::OpenOptions::new().append(true).open(&log).is_err() {
+            assert!(open_private_log(&log).is_none(), "readable, not writable: no output there");
+        }
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// httpgd's step on a Mac when CRAN's compiled build and the snapshot differ: the
