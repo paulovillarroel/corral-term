@@ -165,6 +165,13 @@ title = "Corral: open Mirador (plots and tables in the browser)"
 contexts = ["global"]
 command = ["../rs/target/release/corral", "mirador", "--open"]
 
+# Corral's dashboard in Grafana, when local observability is on (corral observability on).
+[[actions]]
+id = "observability"
+title = "Corral: observability, Corral's dashboard in Grafana"
+contexts = ["global"]
+command = ["../rs/target/release/corral", "observability", "open"]
+
 # Corral's settings in a window with tabs (corral settings): agents, security, who
 # reviews, audit, layout, theme and language. The palette keeps the actions.
 [[actions]]
