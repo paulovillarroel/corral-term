@@ -188,7 +188,24 @@ jobs:
             # Not `! command -v R`: bash -e doesn't stop on a negated command.
             if command -v R || command -v Rscript; then echo "R is here, though the answer was no"; exit 1; fi
           else
-            Rscript -e 'for (p in c("pak", "jsonlite", "httpgd", "nanoparquet", "duckdb")) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), "\n") }'
+            pkgs='"pak", "jsonlite", "httpgd", "nanoparquet", "duckdb"'
+            # On a Mac, httpgd waits while CRAN's compiled unigd or httpgd is newer than the
+            # three-day snapshot (unigd 1.0.0, out on 2026-12-12, against the snapshot's 0.2.0).
+            # That passes only when the installer said so and CRAN's and the snapshot's
+            # versions, read here on their own, really differ that way: a warning, not a failure.
+            if [ "$RUNNER_OS" = macOS ] && ! Rscript -e 'library(httpgd)' 2>/dev/null &&
+               grep -q "httpgd not yet: CRAN's compiled build for the Mac is newer than the snapshot's" "$RUNNER_TEMP/install.out"; then
+              Rscript -e '
+                p <- c("unigd", "httpgd")
+                snap <- available.packages(repos = c(CRAN = paste0("https://p3m.dev/cran/", format(Sys.Date() - 3))), type = "source")
+                bin <- available.packages(repos = c(CRAN = "https://cloud.r-project.org"), type = "binary")
+                newer <- function(x) x %in% rownames(bin) && (!x %in% rownames(snap) || package_version(bin[x, "Version"]) > package_version(snap[x, "Version"]))
+                for (x in p) cat(x, "CRAN for the Mac:", if (x %in% rownames(bin)) bin[x, "Version"] else "-", "snapshot:", if (x %in% rownames(snap)) snap[x, "Version"] else "-", "\n")
+                if (!any(vapply(p, newer, TRUE))) { cat("CRAN is not ahead of the snapshot: httpgd should have gone in\n"); quit(status = 1) }'
+              echo "::warning::httpgd waits for the snapshot: CRAN's compiled build for the Mac is newer than it"
+              pkgs='"pak", "jsonlite", "nanoparquet", "duckdb"'
+            fi
+            Rscript -e "for (p in c($pkgs)) { suppressPackageStartupMessages(library(p, character.only = TRUE)); cat(p, format(packageVersion(p)), \"\\n\") }"
           fi
           if [ "${{ matrix.r }}" = rig ]; then
             # R from rig, for the whole system, where editors look for it.
