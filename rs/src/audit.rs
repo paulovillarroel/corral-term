@@ -107,12 +107,21 @@ pub fn system_log_command() -> &'static str {
 }
 
 /// The command each new line goes to (`corral config audit_forward`), as `sh -c` runs
-/// it; None when unset or off.
+/// it, or `otlp [URL]` for an OpenTelemetry collector (crate::otlp); None when unset or off.
 pub fn forward_command(cfg: &Value) -> Option<String> {
     match cfg.get("audit_forward").str().map(str::trim) {
         None | Some("" | "off") => None,
         Some("system") => Some(system_log_command().to_string()),
         Some(cmd) => Some(cmd.to_string()),
+    }
+}
+
+/// Where copies go, as corral doctor says it: the command in quotes, or the OpenTelemetry
+/// collector's address.
+pub fn forward_shown(cmd: &str) -> String {
+    match crate::otlp::target(cmd) {
+        Some(url) => trf!("OpenTelemetry at {url}", "OpenTelemetry en {url}"),
+        None => format!("\"{cmd}\""),
     }
 }
 
@@ -138,10 +147,16 @@ pub(crate) fn forwarded(line: &str, digest: bool) -> String {
 /// _audit-forward` runs it, and notes in audit-forward.json whether it got there. The
 /// command goes with the line, read from the same settings that made it a whole line or a
 /// fingerprint, so a change meanwhile can't send one to a command set for the other.
+/// To an OpenTelemetry collector, the line goes as a log record, made here: written now,
+/// in the trace of the agent's tool call when it runs under one (TRACEPARENT).
 fn forward(line: &str) {
     let cfg = env::config();
     let Some(cmd) = forward_command(&cfg) else { return };
-    let payload = format!("{}\n", forwarded(line, forward_digest(&cfg)));
+    let digest = forward_digest(&cfg);
+    let payload = match crate::otlp::target(&cmd) {
+        Some(_) => crate::otlp::request(line, digest, crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok().as_deref()),
+        None => format!("{}\n", forwarded(line, digest)),
+    };
     let started = std::env::current_exe().and_then(|me| {
         env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward").arg(&cmd), payload.as_bytes())
     });
@@ -162,7 +177,8 @@ const FORWARD_SECONDS: u64 = 60;
 /// input, from your home folder, for at most a minute. How it went goes in
 /// audit-forward.json: the time of the last copy that got there, and of the last one that
 /// didn't, with why (the command couldn't start, ended with another status than 0, or
-/// gave no answer in time).
+/// gave no answer in time). For an OpenTelemetry collector, the command is curl, and a
+/// record the collector answered for and still rejected didn't get there either.
 pub fn forward_now(args: &[String]) -> Result<(), String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
@@ -170,9 +186,23 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
     let mut payload = Vec::new();
     std::io::stdin().read_to_end(&mut payload).map_err(|e| e.to_string())?;
     let Some(cmd) = args.first().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) else { return Ok(()) };
+    let otlp = crate::otlp::target(&cmd);
+    let mut command = match otlp.as_deref().map(crate::otlp::curl) {
+        Some(Ok(curl)) => curl,
+        Some(Err(e)) => {
+            note_forward(&cmd, Some(Failed::Start(e)));
+            return Ok(());
+        }
+        None => {
+            let mut sh = Command::new("sh");
+            sh.arg("-c").arg(&cmd);
+            sh
+        }
+    };
     // In a process group of its own, so that stopping it stops what it started too.
-    let started = Command::new("sh").arg("-c").arg(&cmd).current_dir(env::home()).process_group(0)
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let answers = if otlp.is_some() { Stdio::piped() } else { Stdio::null() };
+    let started = command.current_dir(env::home()).process_group(0)
+        .stdin(Stdio::piped()).stdout(answers).stderr(Stdio::piped()).spawn();
     let mut child = match started {
         Ok(c) => c,
         Err(e) => {
@@ -188,19 +218,11 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
             let _ = wtx.send(stdin.write_all(&payload).is_ok());
         });
     }
-    // Its messages are read as they come, so a command that says a lot never blocks on
-    // them, and only their first 64 KB are kept; and only briefly once it ends, since
-    // something it left running can hold them open.
-    let mut stderr = child.stderr.take();
-    let (tx, said) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        if let Some(e) = stderr.as_mut() {
-            let _ = e.by_ref().take(64 * 1024).read_to_end(&mut kept);
-            let _ = std::io::copy(e, &mut std::io::sink());
-        }
-        let _ = tx.send(String::from_utf8_lossy(&kept).into_owned());
-    });
+    // Its messages, and a collector's answer, are read as they come, so a command that
+    // says a lot never blocks on them, and only their first 64 KB are kept; and only
+    // briefly once it ends, since something it left running can hold them open.
+    let said = kept_first(child.stderr.take());
+    let answer = kept_first(child.stdout.take());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(FORWARD_SECONDS);
     let status = loop {
         match child.try_wait() {
@@ -219,7 +241,11 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
     // early, or left it to something still running, didn't.
     let took_it = || wrote.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
     let failure = match status {
-        Some(s) if s.success() && took_it() => None,
+        Some(s) if s.success() && took_it() => {
+            // A collector can answer 200 and still reject the record (OTLP's partialSuccess).
+            let answer = answer.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+            otlp.and_then(|_| crate::otlp::rejected(&answer)).map(|why| Failed::Rejected(one_line(&why)))
+        }
         Some(s) if s.success() => Some(Failed::Input(first)),
         Some(s) => Some(match s.code() {
             Some(c) => Failed::Status(c, first),
@@ -229,6 +255,22 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
     };
     note_forward(&cmd, failure);
     Ok(())
+}
+
+/// The first 64 KB of what a command writes to one of its outputs, read from a thread
+/// until it closes; empty when the output isn't there.
+fn kept_first<R: std::io::Read + Send + 'static>(out: Option<R>) -> std::sync::mpsc::Receiver<String> {
+    use std::io::Read;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(mut o) = out {
+            let _ = o.by_ref().take(64 * 1024).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut o, &mut std::io::sink());
+        }
+        let _ = tx.send(String::from_utf8_lossy(&kept).into_owned());
+    });
+    rx
 }
 
 /// Why a copy didn't get there, as audit-forward.json keeps it: in no language, so corral
@@ -243,6 +285,8 @@ enum Failed {
     Input(String),
     Signal,
     Timeout,
+    /// An OpenTelemetry collector answered and still rejected the record: what it said.
+    Rejected(String),
 }
 
 /// Note in audit-forward.json how a copy to `cmd` went: `failure` None when it got there.
@@ -278,6 +322,7 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
         Failed::Input(first) => ("input", None, first),
         Failed::Signal => ("signal", None, String::new()),
         Failed::Timeout => ("timeout", None, String::new()),
+        Failed::Rejected(said) => ("rejected", None, said),
     };
     state.set("why", why.into());
     match status {
@@ -307,6 +352,7 @@ fn failure_words(state: &Value) -> String {
         (Some("input"), _) if said.is_empty() => tr("it ended without taking the whole line", "terminó sin recibir la línea completa").to_string(),
         (Some("input"), _) => trf!("it ended without taking the whole line: {said}", "terminó sin recibir la línea completa: {said}"),
         (Some("signal"), _) => tr("a signal stopped it", "lo detuvo una señal").to_string(),
+        (Some("rejected"), _) => trf!("the collector rejected it: {said}", "el colector la rechazó: {said}"),
         (Some("timeout"), _) => trf!("no answer in {FORWARD_SECONDS} seconds, so Corral stopped it",
                                      "sin respuesta en {FORWARD_SECONDS} segundos, así que Corral lo detuvo"),
         _ => tr("Corral can't tell why", "Corral no sabe por qué").to_string(),

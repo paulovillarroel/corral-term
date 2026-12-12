@@ -108,3 +108,119 @@ fn the_request_doesnt_wait_and_a_failed_copy_is_noted() {
     assert!(noted.contains("exit 4") && noted.contains(r#""last":"failed""#) && !noted.contains(r#""ok":"#), "{noted}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A collector of OpenTelemetry's, as far as these tests need one: it answers each request
+/// with `status` and `answer`, and hands over each request's headers and body.
+fn collector(status: &'static str, answer: &'static str) -> (String, std::sync::mpsc::Receiver<(String, String)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let mut stream = stream;
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+            let _ = tx.send((head, String::from_utf8_lossy(&body).into_owned()));
+        }
+    });
+    (url, rx)
+}
+
+fn corral_with(home: &Path, args: &[&str], var: (&str, &str)) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_corral"))
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CORRAL_LANG", "en")
+        .env(var.0, var.1)
+        .output()
+        .unwrap()
+}
+
+/// With `audit_forward otlp URL`, each new line goes to the collector as an OpenTelemetry
+/// log record (OTLP over HTTP, as JSON): the line whole as its body, its fields as
+/// attributes, and the trace of the agent's tool call when TRACEPARENT names one.
+#[test]
+fn each_new_line_goes_to_an_opentelemetry_collector() {
+    let home = empty_home("audit-otlp");
+    let log = home.join(".local/state/corral/audit.jsonl");
+    let state = home.join(".local/state/corral/audit-forward.json");
+    let (url, got) = collector("200 OK", r#"{"partialSuccess":{}}"#);
+    settings(&home, &format!("otlp {url}"), "line");
+    let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    corral_with(&home, &["eval", "cat('to the collector')"], ("TRACEPARENT", traceparent));
+    let (head, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    assert!(head.starts_with("POST /v1/logs HTTP/1.1"), "{head}");
+    assert!(head.to_ascii_lowercase().contains("content-type: application/json"), "{head}");
+    let line = read(&log).lines().last().unwrap().to_string();
+    let quoted_line = quoted(&line);
+    assert!(body.contains(&format!(r#""body":{{"stringValue":{quoted_line}}}"#)), "the body is the line as the log has it:\n{body}");
+    assert!(body.contains(r#"{"key":"service.name","value":{"stringValue":"corral"}}"#), "{body}");
+    assert!(body.contains(r#""eventName":"corral.audit""#), "{body}");
+    assert!(body.contains(r#"{"key":"corral.lang","value":{"stringValue":"r"}}"#), "{body}");
+    assert!(body.contains(r#""traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","flags":1"#), "{body}");
+    wait_for("the copy to be noted", || read(&state).contains(r#""ok":"#));
+    let doctor = String::from_utf8_lossy(&corral(&home, &["doctor"]).stdout).to_string();
+    let row = doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}"));
+    assert!(row.starts_with('✓') && row.contains(&format!("OpenTelemetry at {url}/v1/logs")) && row.contains("got there"), "{row}");
+
+    // A fingerprint: no code and no fields, the same line --digests lists.
+    settings(&home, &format!("otlp {url}/v1/logs"), "digest");
+    corral(&home, &["eval", "cat('only its fingerprint')"]);
+    let (_, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    assert!(!body.contains("only its fingerprint") && !body.contains("corral.lang") && !body.contains("traceId"), "{body}");
+    let digests = String::from_utf8_lossy(&corral(&home, &["audit", "--digests"]).stdout).to_string();
+    let last = quoted(digests.lines().last().unwrap());
+    assert!(body.contains(&format!(r#""body":{{"stringValue":{last}}}"#)), "{body}\n{digests}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A collector that refuses the record, by its HTTP status or in an answer of 200, or that
+/// isn't there: the copy failed, and corral doctor says why.
+#[test]
+fn a_record_the_collector_refuses_is_a_failed_copy() {
+    let home = empty_home("audit-otlp-fails");
+    let state = home.join(".local/state/corral/audit-forward.json");
+    let doctor_row = |home: &Path| {
+        let doctor = String::from_utf8_lossy(&corral(home, &["doctor"]).stdout).to_string();
+        doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}")).to_string()
+    };
+
+    let (url, got) = collector("200 OK", r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"record too large"}}"#);
+    settings(&home, &format!("otlp {url}"), "line");
+    corral(&home, &["eval", "cat(1)"]);
+    got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    wait_for("the rejection to be noted", || read(&state).contains(r#""failed":"#));
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✗') && row.contains("the collector rejected it: record too large"), "{row}");
+
+    let (url, got) = collector("401 Unauthorized", "{}");
+    settings(&home, &format!("otlp {url}"), "line");
+    corral(&home, &["eval", "cat(2)"]);
+    got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    wait_for("the refusal to be noted", || read(&state).contains(r#""status":22"#));
+    assert!(doctor_row(&home).contains("401"), "{}", doctor_row(&home));
+
+    // Nobody listening on the port.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    settings(&home, &format!("otlp http://127.0.0.1:{closed}"), "line");
+    corral(&home, &["eval", "cat(3)"]);
+    wait_for("the missing collector to be noted", || read(&state).contains(r#""status":7"#));
+    let _ = std::fs::remove_dir_all(&home);
+}

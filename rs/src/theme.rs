@@ -669,6 +669,12 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         ("audit_days", d) => Some((trf!("Audit log: {d} days", "Registro de auditoría: {d} días"), trf!("Entries older than {d} days are deleted.", "Se borran las entradas de más de {d} días."))),
         ("audit_forward", "off") => m(tr("Audit log: no copy", "Registro de auditoría: sin copia"), tr("Only the log on this machine keeps what agents ran, and anything running as you can change it.", "Solo el registro de esta máquina guarda lo que ejecutaron los agentes, y cualquier programa que corra como tú puede cambiarlo.")),
         ("audit_forward", "system") => m(tr("Audit log: a copy in the system log", "Registro de auditoría: una copia en el registro del sistema"), tr("Each new line also goes to the system log (logger), whose files programs running as you can't change. corral doctor says whether the last one got there.", "Cada línea nueva va también al registro del sistema (logger), cuyos archivos no pueden cambiar los programas que corren como tú. corral doctor dice si la última llegó.")),
+        ("audit_forward", v) if crate::otlp::target(v).is_some() => {
+            let url = crate::otlp::target(v).unwrap_or_default();
+            Some((tr("Audit log: a copy in OpenTelemetry", "Registro de auditoría: una copia en OpenTelemetry").to_string(),
+                  trf!("Each new line also goes, as an OpenTelemetry log record, to the collector at {url}, with curl. corral doctor says whether the last one got there.",
+                       "Cada línea nueva va también, como registro de OpenTelemetry, al colector en {url}, con curl. corral doctor dice si la última llegó.")))
+        }
         ("audit_forward", cmd) => Some((tr("Audit log: a copy elsewhere", "Registro de auditoría: una copia en otro lugar").to_string(), trf!("Each new line also goes, on its input, to this command, which runs as you: {cmd}. corral doctor says whether the last one got there.", "Cada línea nueva va también, por su entrada, a este comando, que corre como tú: {cmd}. corral doctor dice si la última llegó."))),
         ("audit_forward_content", "line") => m(tr("Audit log copies: whole lines", "Copias del registro de auditoría: líneas completas"), tr("The copy gets each line as the log has it, the agents' code included.", "La copia recibe cada línea tal como la tiene el registro, con el código de los agentes.")),
         ("audit_forward_content", "digest") => m(tr("Audit log copies: fingerprints", "Copias del registro de auditoría: huellas"), tr("The copy gets only each line's time and SHA-256, none of its code; corral audit --digests lists the same for the log on this machine, to compare.", "La copia recibe solo la hora y el SHA-256 de cada línea, nada de su código; corral audit --digests lista lo mismo para el registro de esta máquina, para comparar.")),
@@ -842,9 +848,10 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
     }
     if key == "audit_forward" {
         if value.trim().is_empty() {
-            return Err(tr("audit_forward takes a command that gets each new line on its input, system for the system log, or off",
-                          "audit_forward acepta un comando que recibe cada línea nueva por su entrada, system para el registro del sistema, u off").into());
+            return Err(tr("audit_forward takes a command that gets each new line on its input, system for the system log, otlp [URL] for an OpenTelemetry collector, or off",
+                          "audit_forward acepta un comando que recibe cada línea nueva por su entrada, system para el registro del sistema, otlp [URL] para un colector de OpenTelemetry, u off").into());
         }
+        crate::otlp::check(value)?;
         apply_confirmed(&[(key.as_str(), value.trim())])?;
         if let Some((title, body)) = meaning_of(key, value.trim()) {
             say(&title, &body);
@@ -1037,12 +1044,17 @@ mod harness_tests {
         assert_eq!(loosens(&system, "audit_forward", "curl -d @- https://example.org"),
                    Some(("system".into(), "curl -d @- https://example.org".into())));
         assert_eq!(loosens(&system, "audit_forward", "system"), None);
+        assert_eq!(loosens(&system, "audit_forward", "otlp"), Some(("system".into(), "otlp".into())), "a collector is somewhere else");
+        assert_eq!(loosens(&cfg(r#"{"audit_forward":"otlp"}"#), "audit_forward", "otlp https://collector.example.org"),
+                   Some(("otlp".into(), "otlp https://collector.example.org".into())), "and another collector, too");
         assert_eq!(loosens(&system, "audit_forward_content", "line"), Some(("digest".into(), "line".into())));
         assert_eq!(loosens(&none, "audit_forward_content", "digest"), Some(("line".into(), "digest".into())));
         assert_eq!(loosens(&none, "audit_forward_content", "line"), None);
         let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         assert!(meaning_of("audit_forward", "cat >> /srv/copy").is_some_and(|(_, body)| body.contains("cat >> /srv/copy")),
                 "the popup shows the command an agent asks to set");
+        assert!(meaning_of("audit_forward", "otlp https://collector.example.org").is_some_and(|(_, body)| body.contains("https://collector.example.org/v1/logs")),
+                "and the collector's address, as the copies will use it");
         assert!(meaning_of("audit_forward_content", "digest").is_some_and(|(_, body)| body.contains(&p("none of its code", "nada de su código"))));
     }
 

@@ -24,6 +24,7 @@ mod lsp;
 mod mirador;
 mod news;
 mod os;
+mod otlp;
 mod outside;
 mod permissions;
 mod plots;

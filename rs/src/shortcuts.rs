@@ -580,10 +580,12 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
 }
 
 /// Where each new line of the audit log is copied (`corral config audit_forward`: the
-/// system log, off, or a command of yours, which neither entry marks) and what the copy gets.
+/// system log, a collector of OpenTelemetry's on this machine, off, or a command of yours or
+/// another collector, which no entry marks) and what the copy gets.
 fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
     let to = match forward.map(str::trim) {
         None | Some("" | "off") => "off",
+        Some(v) if crate::otlp::target(v).as_deref() == Some(crate::otlp::DEFAULT_ENDPOINT) => "otlp",
         Some(v) => v,
     };
     for e in list.iter_mut() {
@@ -1735,10 +1737,18 @@ mod tests {
             mark_forward(&mut list, to, digest);
             list.into_iter().map(|e| (e.bare_id().to_string(), e.current)).collect()
         };
-        assert_eq!(forward(None, false), pairs(&[("audit-forward-system", ""), ("audit-forward-off", "●"), ("audit-forward-line", "●"), ("audit-forward-digest", "")]));
-        assert_eq!(forward(Some("system"), true), pairs(&[("audit-forward-system", "●"), ("audit-forward-off", ""), ("audit-forward-line", ""), ("audit-forward-digest", "●")]));
-        // A command of your own is neither entry.
-        assert_eq!(forward(Some("cat >> /srv/copy"), false), pairs(&[("audit-forward-system", ""), ("audit-forward-off", ""), ("audit-forward-line", "●"), ("audit-forward-digest", "")]));
+        let to = |system: &'static str, otlp: &'static str, off: &'static str, line: bool| {
+            pairs(&[("audit-forward-system", system), ("audit-forward-otlp", otlp), ("audit-forward-off", off),
+                    ("audit-forward-line", if line { "●" } else { "" }), ("audit-forward-digest", if line { "" } else { "●" })])
+        };
+        assert_eq!(forward(None, false), to("", "", "●", true));
+        assert_eq!(forward(Some("system"), true), to("●", "", "", false));
+        // A collector on this machine, however it is written; another is no entry's.
+        assert_eq!(forward(Some("otlp"), false), to("", "●", "", true));
+        assert_eq!(forward(Some("otlp http://localhost:4318/"), false), to("", "●", "", true));
+        assert_eq!(forward(Some("otlp https://collector.example.org"), false), to("", "", "", true));
+        // A command of your own is no entry.
+        assert_eq!(forward(Some("cat >> /srv/copy"), false), to("", "", "", true));
     }
 
     #[test]
