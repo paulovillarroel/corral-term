@@ -119,6 +119,8 @@ const TABS: &[Tab] = &[
         Setting("A copy of each new line", "Una copia de cada línea nueva", &[
             Opt("audit-forward-system", &["config", "audit_forward", "system"], "in the system log, where programs running as you can't change it",
                 "en el registro del sistema, donde los programas que corren como tú no pueden cambiarla"),
+            Opt("audit-forward-otlp", &["config", "audit_forward", "otlp"], "in OpenTelemetry, through a collector on this machine (port 4318)",
+                "en OpenTelemetry, a través de un colector en esta máquina (puerto 4318)"),
             Opt("audit-forward-off", &["config", "audit_forward", "off"], "none, only the log on this machine", "ninguna, solo el registro de esta máquina"),
         ]),
         Setting("What a copy gets", "Lo que recibe la copia", &[

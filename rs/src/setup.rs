@@ -388,7 +388,8 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         Some(cmd) => {
             let what = if crate::audit::forward_digest(&cfg) { tr("fingerprints", "huellas") } else { tr("whole lines", "líneas completas") };
             let (ok, how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
-            report.check(ok, audit_name, trf!("{kept} here; {what} copied to \"{cmd}\"; {how}", "{kept} aquí; {what} copiadas a \"{cmd}\"; {how}"));
+            let to = crate::audit::forward_shown(&cmd);
+            report.check(ok, audit_name, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"));
         }
     }
     // Who reviews a script's decisions (corral config review_agent, review_model), and
