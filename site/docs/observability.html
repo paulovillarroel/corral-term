@@ -62,7 +62,7 @@
     <table>
     <thead><tr><th>Who records it</th><th>What it records</th></tr></thead>
     <tbody>
-    <tr><td>Your agent (Claude Code, with its telemetry on)</td><td>Your requests, the model's calls with their tokens and cost, each tool call (a Bash command, a file it read) and how long it waited for your yes to run it. Its prompts and the commands' text only when you turn them on (<code>OTEL_LOG_USER_PROMPTS</code>, <code>OTEL_LOG_TOOL_DETAILS</code>).</td></tr>
+    <tr><td>Your agent (Claude Code, with its telemetry on)</td><td>Your requests, the model's calls with their tokens and cost, each tool call (a Bash command, a file it read) and how long it waited for your yes to run it; as metrics, its tokens, cost and active time. Its prompts and the commands' text only when you turn them on (<code>OTEL_LOG_USER_PROMPTS</code>, <code>OTEL_LOG_TOOL_DETAILS</code>).</td></tr>
     <tr><td>Corral (<code>audit_forward otlp</code>)</td><td>Each request that reached your session through <code>corral eval</code>: the code, in which console and workspace, whether it ran, waited for you or was refused, and why (what Corral found risky); what it changed in the data, the files it wrote, its checks and warnings. Also an agent's <code>corral verify</code>, <code>approve</code> and <code>review</code>, its requests to change a setting, and what it ran outside Corral (<a href="security.html#audit-log">everything the audit log keeps</a>).</td></tr>
     </tbody>
     </table>
@@ -132,7 +132,8 @@
         <g class="ui"><rect x="648" y="294" width="92" height="24" rx="4"/></g>
       </svg>
     </figure>
-    <p>In a run checked with Claude Code 2.1.346 and the OpenTelemetry Collector 0.167.0, the record of a <code>corral eval</code> came with trace <code>2cdbf281…</code> and span <code>88a8a9b5343d7979</code>, which is the <code>claude_code.tool.execution</code> span of the Bash call that ran it. Two waits show up in that picture, and they are different. <code>tool.blocked_on_user</code> is Claude Code asking you whether its Bash tool may run the command. Corral's popup, when a request is high risk, comes after, inside the execution: <code>corral eval</code> waits for your answer there, so a long execution span over a short piece of code usually means you were reading the popup. The decision itself is in Corral's line (<code>corral.decision</code>: ran, not approved, refused…).</p>
+    <p>In a run checked with Claude Code 2.1.346 and the OpenTelemetry Collector 0.167.0, the record of a <code>corral eval</code> came with trace <code>2cdbf281…</code> and span <code>88a8a9b5343d7979</code>, which is the <code>claude_code.tool.execution</code> span of the Bash call that ran it. Two waits show up in that picture, and they are different. <code>tool.blocked_on_user</code> is Claude Code asking you whether its Bash tool may run the command. Corral's popup, when a request is high risk, comes after, inside the execution: <code>corral eval</code> waits for your answer there, so a long execution span over a short piece of code usually means you were reading the popup. The decision itself is in Corral's line (<code>corral.decision</code>: ran, refused, not approved…).</p>
+    <p>The picture is the idea, not a screen. Grafana draws the agent's spans as bars, and Corral's line isn't one of them: it is a log record with the span's ids, and you reach it from the span (<a href="#follow">Follow a request into the agent's trace</a>).</p>
 
     <h2 id="setup">Set it up</h2>
     <h3 id="collector">1. A collector on your machine</h3>
@@ -178,25 +179,156 @@ service:
   "OTEL_TRACES_EXPORTER": "otlp",
   "OTEL_LOGS_EXPORTER": "otlp",
   "OTEL_METRICS_EXPORTER": "otlp",
+  "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "cumulative",
   "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
   "OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318"
 }</code></pre>
-    <p>What Claude Code sends, and how to keep your prompts and commands out of it, is in its <a href="https://code.claude.com/docs/en/monitoring-usage">monitoring documentation</a>. Other agents may have telemetry of their own; Corral's records join their traces only when they set <code>TRACEPARENT</code> for the commands they run.</p>
+    <p>Claude Code sends its metrics as deltas unless told otherwise, and Prometheus, in Grafana's image, takes only cumulative ones: without <code>OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE</code> its tokens and cost never show up there, with no error anywhere. What Claude Code sends, and how to keep your prompts and commands out of it, is in its <a href="https://code.claude.com/docs/en/monitoring-usage">monitoring documentation</a>. Other agents may have telemetry of their own; Corral's records join their traces only when they set <code>TRACEPARENT</code> for the commands they run.</p>
 
-    <h3 id="look">4. Look</h3>
-    <p>With Grafana's image, open <code>http://localhost:3000</code>, then Explore. Explore opens on Prometheus, which holds metrics: choose <strong>Loki</strong> in the data source menu at the top, switch the query from Builder to <strong>Code</strong>, and paste a query from the table below (Drilldown → Logs, in the menu on the left, shows the same services without a query). In Loki, Corral's lines are the service <code>corral</code> and Claude Code's events the service <code>claude-code</code>; each field of a line is there as <code>corral_<em>field</em></code>. These queries were run against that image:</p>
+    <h3 id="look">4. Open it</h3>
+    <p>With Grafana's image, open <code>http://localhost:3000</code>; it needs no login. Ask your agent for something that runs through Corral, and its lines show up within seconds. What you see there, and how to read it, is next.</p>
+
+    <h2 id="grafana">Read it in Grafana</h2>
+    <p>These steps are for Grafana's image from step 1 (Grafana 13). Another backend has other screens, but the same record (<a href="#record">What a record holds</a>).</p>
+
+    <h3 id="find">Find Corral's lines</h3>
+    <ol>
+      <li>Open <code>http://localhost:3000</code> and choose <strong>Explore</strong> (the compass) in the menu on the left.</li>
+      <li>Explore opens on Prometheus, which holds metrics. In the data source menu at the top, choose <strong>Loki</strong>, which holds the logs.</li>
+      <li>Switch the query editor from <strong>Builder</strong> to <strong>Code</strong>, write <code>{service_name="corral"}</code> and press <strong>Run query</strong>, top right. It looks at the last hour; the time menu beside the button changes that.</li>
+    </ol>
+    <p>Corral's lines are the service <code>corral</code>, and Claude Code's events the service <code>claude-code</code>. <strong>Drilldown → Logs</strong>, in the menu on the left, lists both without writing a query.</p>
+
+    <h3 id="read">Read a line</h3>
+    <p>The screen has three parts:</p>
+    <ul>
+      <li><strong>Logs volume</strong>, the bars on top: how many lines there were each minute, colored by level. Lines are information, and warnings for a request that was blocked, refused or not approved, so those stand out.</li>
+      <li><strong>The lines</strong>, below: each starts with its time and level; then comes the line as your log has it, in JSON; then its fields again as attributes, named <code>corral_<em>field</em></code>, which are the ones to filter and count on. <strong>Table</strong>, above the lines, shows them in columns.</li>
+      <li><strong>Fields</strong>, on the left: each field and the share of the lines that have it. Click one to see its values and how often each comes up.</li>
+    </ul>
+    <p>The fields that answer most questions:</p>
     <table>
-    <thead><tr><th>The question</th><th>In Loki</th></tr></thead>
+    <thead><tr><th>Field</th><th>What it says</th></tr></thead>
+    <tbody>
+    <tr><td><code>decision</code></td><td>What happened to the request (the values are in the next table).</td></tr>
+    <tr><td><code>code</code></td><td>The code exactly as it ran in your console.</td></tr>
+    <tr><td><code>lang</code></td><td><code>r</code>, <code>python</code> or <code>sql</code>; <code>shell</code> for what the agent ran outside Corral, <code>turn</code> for the review of a turn, <code>setting</code> for a change of settings.</td></tr>
+    <tr><td><code>purpose</code></td><td>The agent's own line on what the request is for (its <code>--why</code>). It is the agent's word, not Corral's.</td></tr>
+    <tr><td><code>asked</code>, <code>why</code></td><td>Whether Corral's popup asked you, and the reasons it showed you.</td></tr>
+    <tr><td><code>risk</code></td><td>In the balanced profile, what in the code needs your yes. <code>[]</code> is nothing, so it ran without asking.</td></tr>
+    <tr><td><code>noted</code></td><td>What Corral found and only noted, without asking: everyday steps such as writing a file.</td></tr>
+    <tr><td><code>granted</code>, <code>allowed</code></td><td>What you allowed for the rest of the session on this request (the popup's <kbd>a</kbd>), and what Corral didn't ask about because you already had.</td></tr>
+    <tr><td><code>access</code>, <code>output</code></td><td>The profile in effect, and how much of the output went back to the agent.</td></tr>
+    <tr><td><code>agent_pane</code>, <code>workspace</code>, <code>session</code></td><td>Which agent's pane, which herdr workspace and which R or Python session.</td></tr>
+    <tr><td><code>status</code>, <code>printed_chars</code>, <code>returned_chars</code></td><td>How it ended (<code>ok</code>, <code>timeout</code>…), how much it printed and how much of that went to the agent.</td></tr>
+    </tbody>
+    </table>
+    <table>
+    <thead><tr><th><code>decision</code></th><th>What happened</th></tr></thead>
+    <tbody>
+    <tr><td><code>ran</code></td><td>It ran in your console. With <code>asked: true</code>, after your yes in Corral's popup.</td></tr>
+    <tr><td><code>refused</code></td><td>You said no in the popup, and nothing ran; if you said why, it is in <code>note</code>. With <code>lang: setting</code>, a change of settings you refused.</td></tr>
+    <tr><td><code>not approved</code></td><td>The popup got no answer: you didn't answer in time, or it couldn't be shown. Nothing ran.</td></tr>
+    <tr><td><code>blocked</code></td><td>Agents can't run code (<code>corral config agents off</code>). Nothing ran.</td></tr>
+    <tr><td><code>not run</code></td><td>It never got to run: no console, the console was busy, or its turn didn't come.</td></tr>
+    <tr><td><code>outside</code></td><td>A command the agent ran in its own shell, outside Corral, written at the end of its turn.</td></tr>
+    <tr><td><code>reviewed</code></td><td>The review of the agent's turn by a second agent, with what it found.</td></tr>
+    <tr><td><code>allowed</code></td><td>An agent's request to change a setting, which you allowed.</td></tr>
+    </tbody>
+    </table>
+    <p>Everything a line can hold is in the <a href="security.html#audit-log">Security model</a>.</p>
+
+    <h3 id="follow">Follow a request into the agent's trace</h3>
+    <p>With your agent's telemetry on (step 3), a line that came from one of its Bash calls carries <code>trace_id</code> and <code>span_id</code>. From there you go to the agent's whole interaction, and from any of its spans back to Corral's line.</p>
+    <figure class="arch" tabindex="0" aria-label="Diagram: from a line to its trace and back">
+      <svg viewBox="0 0 760 250" role="img" aria-labelledby="otel3-t otel3-d">
+        <title id="otel3-t">From a line to its trace and back</title>
+        <desc id="otel3-d">On the left, Corral's line in Loki, service corral, with the code, the decision, whether you were asked and why, and the trace and span ids. Its Trace link opens, on the right, the agent's interaction in Tempo, service claude-code, with its calls to the model and its Bash tool calls, each with an execution span. From an execution span, Related logs opens Corral's line for that span.</desc>
+        <defs><marker id="otel3-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+        <g class="core"><rect x="30" y="50" width="250" height="130" rx="6"/></g>
+        <text class="t" x="155" y="76" text-anchor="middle" dominant-baseline="central">Corral's line</text>
+        <text class="s" x="155" y="100" text-anchor="middle" dominant-baseline="central">Loki · service corral</text>
+        <text class="s" x="155" y="122" text-anchor="middle" dominant-baseline="central">code, decision, asked, why…</text>
+        <text class="s" x="155" y="144" text-anchor="middle" dominant-baseline="central">trace_id · span_id</text>
+        <g class="ui"><rect x="480" y="30" width="250" height="170" rx="6"/></g>
+        <text class="t" x="605" y="54" text-anchor="middle" dominant-baseline="central">The agent's interaction</text>
+        <text class="s" x="605" y="74" text-anchor="middle" dominant-baseline="central">Tempo · service claude-code</text>
+        <g class="ui"><rect x="500" y="90" width="210" height="24" rx="4"/></g>
+        <text class="s" x="512" y="102" dominant-baseline="central">claude_code.llm_request</text>
+        <g class="ui"><rect x="500" y="122" width="210" height="24" rx="4"/></g>
+        <text class="s" x="512" y="134" dominant-baseline="central">claude_code.tool · Bash</text>
+        <g class="eng"><rect x="516" y="154" width="194" height="24" rx="4"/></g>
+        <text class="s" x="528" y="166" dominant-baseline="central">tool.execution</text>
+        <line class="arr" x1="282" y1="80" x2="478" y2="80" marker-end="url(#otel3-arrow)"/>
+        <text class="s" x="380" y="64" text-anchor="middle" dominant-baseline="central">the line's Trace link</text>
+        <line class="arr" x1="514" y1="166" x2="284" y2="166" marker-end="url(#otel3-arrow)"/>
+        <text class="s" x="390" y="184" text-anchor="middle" dominant-baseline="central">Related logs, on the span</text>
+        <g class="legend">
+          <rect class="ui-k" x="30" y="226" width="12" height="12" rx="3"/><text class="s" x="48" y="232" dominant-baseline="central">your agent's spans</text>
+          <rect class="core-k" x="180" y="226" width="12" height="12" rx="3"/><text class="s" x="198" y="232" dominant-baseline="central">Corral's record</text>
+          <rect class="eng-k" x="310" y="226" width="12" height="12" rx="3"/><text class="s" x="328" y="232" dominant-baseline="central">the command that ran (corral eval)</text>
+        </g>
+      </svg>
+    </figure>
+    <ol>
+      <li><strong>Open the line.</strong> Click it, and its details open below it. Among them, the link <strong>Trace: <em>id</em></strong> opens the agent's interaction in Tempo.</li>
+      <li><strong>Read the interaction.</strong> On top, how long it lasted and how many spans it has; below, under <strong>Service &amp; Operation</strong>, one row per span, each with its bar on a timeline. <code>claude_code.llm_request</code> is a call to the model. Each <code>claude_code.tool</code> row is a tool call, with two rows inside: <code>tool.blocked_on_user</code>, Claude Code asking whether it may run the command (or its settings answering for you), and <code>tool.execution</code>, the command running. For a Bash call that ran <code>corral eval</code>, the execution holds Corral's popup, when it asked, and your code.</li>
+      <li><strong>Go back from a span.</strong> Click a <code>tool.execution</code> row: its details open, with <code>tool_name</code> and <code>duration_ms</code> among them. <strong>Related logs</strong>, at their top right, opens Corral's line for that span beside the trace. On the top row, <code>claude_code.interaction</code>, the same button shows the lines Corral wrote at the end of the turn: what the agent ran outside Corral (<code>outside</code>) and the turn's review (<code>reviewed</code>).</li>
+    </ol>
+    <p>Related logs needs one setting. As Grafana's image comes, it looks for the logs of the span's own service, which are Claude Code's. To have it open Corral's line: <strong>Connections → Data sources → Tempo</strong>, and under <strong>Trace to logs</strong> choose Loki as the data source, turn on <strong>Use custom query</strong>, write this query and press <strong>Save &amp; test</strong>:</p>
+    <pre><code>{service_name="corral"} | span_id = "${__span.spanId}"</code></pre>
+    <p>To find an interaction without a line, choose <strong>Tempo</strong> in Explore instead of Loki: <strong>Search</strong> lists the recent ones by service (<code>claude-code</code>), and <strong>TraceQL</strong> takes a trace id. Claude Code sends the interaction's own span when the turn ends, so until then Tempo says the root span hasn't arrived; the spans under it are already there.</p>
+    <p><strong>Reading the waits.</strong> In a session checked for this page, a Bash call that read a database's credentials took 10.97 s: 3 ms in <code>tool.blocked_on_user</code>, since Claude Code's settings let it run, and 10.96 s in <code>tool.execution</code>. Its line in Corral said <code>asked: true</code>, with the reason, "reads credentials or secret files". So the 11 seconds were inside <code>corral eval</code>: reading the popup and saying yes, then the query. Two requests of the same turn that didn't ask took 0.2 s and less.</p>
+
+    <h3 id="queries">Questions to ask it</h3>
+    <p>Paste one in Explore, with Loki or Tempo as the data source. Each field of a line is <code>corral_<em>field</em></code> in Loki. These were all run against Grafana's image:</p>
+    <table>
+    <thead><tr><th>The question</th><th>The query</th></tr></thead>
     <tbody>
     <tr><td>Everything agents ran through Corral</td><td><code>{service_name="corral"}</code></td></tr>
-    <tr><td>Requests you didn't approve</td><td><code>{service_name="corral"} | corral_decision="not approved"</code></td></tr>
+    <tr><td>Requests Corral asked you about</td><td><code>{service_name="corral"} | corral_asked="true"</code></td></tr>
+    <tr><td>Requests you refused</td><td><code>{service_name="corral"} | corral_decision="refused"</code></td></tr>
+    <tr><td>Requests nobody answered</td><td><code>{service_name="corral"} | corral_decision="not approved"</code></td></tr>
+    <tr><td>What agents ran outside Corral</td><td><code>{service_name="corral"} | corral_decision="outside"</code></td></tr>
     <tr><td>Requests in R</td><td><code>{service_name="corral"} | corral_lang="r"</code></td></tr>
     <tr><td>Code that called a given function</td><td><code>{service_name="corral"} |= "unlink("</code></td></tr>
     <tr><td>Each line's own fields, the code included, to filter on</td><td><code>{service_name="corral"} | json</code></td></tr>
     <tr><td>Requests per hour, by outcome</td><td><code>sum by (corral_decision) (count_over_time({service_name="corral"}[1h]))</code></td></tr>
+    <tr><td>Bash calls of the agent that took over 5 s (Tempo)</td><td><code>{name="claude_code.tool.execution" &amp;&amp; span.tool_name="Bash" &amp;&amp; duration &gt; 5s}</code></td></tr>
+    <tr><td>What the agent's model calls cost, by model, in the last day</td><td><code>sum by (model) (sum_over_time({service_name="claude-code"} | event_name="api_request" | unwrap cost_usd [24h]))</code></td></tr>
     </tbody>
     </table>
-    <p>In the details of a line with a trace, its <code>trace_id</code> links to Tempo: it opens the agent's interaction, with the model's calls, the tool call and its wait around Corral's request. In another backend the names follow its own rules for OpenTelemetry attributes (<code>corral.decision</code> as sent), and the trace and span ids are the usual ones on a log record.</p>
+    <p>Claude Code's metrics are in Prometheus, the data source Explore opens on: <code>claude_code_cost_usage_USD_total</code>, <code>claude_code_token_usage_tokens_total</code>, <code>claude_code_active_time_seconds_total</code> and <code>claude_code_session_count_total</code>. In another backend, names follow its own rules for OpenTelemetry attributes (<code>corral.decision</code>, as sent), and the trace and span ids are the usual ones on a log record.</p>
+
+    <h2 id="analyze">Get the data out</h2>
+    <p>Grafana is a view. The whole record is the audit log on your disk: the copy only has the lines written since you turned it on, and Grafana's image keeps them only while its container lives.</p>
+
+    <h3 id="from-log">From your log, in your own console</h3>
+    <p>The log is <code>~/.local/state/corral/audit.jsonl</code> (under <code>$XDG_STATE_HOME</code> if you set it), one JSON object per line, for 90 days (<code>audit_days</code>). Corral's own summaries come first: <code>corral audit --summary</code>, <code>--changes</code>, <code>--noted</code> and <code>--script</code> (<a href="workflow.html#review">reviewing what ran</a>). To analyze it as data, it is a table for SQL, R or Python:</p>
+    <pre><code>SELECT decision, count(*) AS n, count(*) FILTER (WHERE asked) AS asked
+FROM read_json_auto('~/.local/state/corral/audit.jsonl',
+                    format = 'newline_delimited', union_by_name = true)
+GROUP BY ALL ORDER BY n DESC;</code></pre>
+    <pre><code>audit &lt;- jsonlite::stream_in(file("~/.local/state/corral/audit.jsonl"), verbose = FALSE)
+table(audit$decision)</code></pre>
+    <p>In Python, the same SQL with <code>duckdb.sql("…")</code>; DuckDB is in Corral's Python console. Lines don't all have the same fields (an <code>outside</code> line has no <code>asked</code>), which is why the SQL reads them with <code>union_by_name</code>.</p>
+
+    <h3 id="from-grafana">From Grafana</h3>
+    <ul>
+      <li><strong>Download.</strong> In the logs panel, the <strong>Download</strong> button, in the column of buttons on the right, saves the lines the query shows as <code>txt</code>, <code>json</code> or <code>csv</code>.</li>
+      <li><strong>A dashboard.</strong> <strong>Add → Add to dashboard</strong>, at the top of Explore, keeps a query as a panel, such as requests per hour by outcome.</li>
+      <li><strong>Over HTTP.</strong> The same queries, for a script of yours. In Grafana's image they go through Grafana itself, which needs no login there; another Grafana needs a service account's token.</li>
+    </ul>
+    <pre><code><span class="p">$ </span>curl -G http://localhost:3000/api/datasources/proxy/uid/loki/loki/api/v1/query_range \
+    --data-urlencode 'query={service_name="corral"}' --data-urlencode 'since=24h'
+<span class="p">$ </span>curl http://localhost:3000/api/datasources/proxy/uid/tempo/api/traces/<em>trace-id</em></code></pre>
+
+    <h3 id="keep">Keep it</h3>
+    <ul>
+      <li>Grafana's image keeps everything in <code>/data</code>, inside the container: <code>docker rm</code> deletes it. To keep it across containers, give it a volume, adding <code>-v lgtm-data:/data</code> to the <code>docker run</code> of step 1.</li>
+      <li>Lines written before you turned the copy on aren't sent later. They are in your log, and the SQL above reads them.</li>
+      <li>For keeping in earnest, your organization's backend, with its own retention.</li>
+    </ul>
 
     <h2 id="record">What a record holds</h2>
     <p>One record per line of the audit log, sent when the line is written:</p>
@@ -237,6 +369,7 @@ service:
       <li><strong>No retries.</strong> A copy that fails, because the collector was down, say, isn't sent again: that line is missing there, the log on your disk still has it, and <code>corral doctor</code> shows the failure. <code>corral audit --digests</code> lists every line's fingerprint, to find what is missing.</li>
       <li><strong>One record at a time.</strong> Each line goes on its own, as it is written; the collector batches them for your backend.</li>
       <li><strong>Logs, not spans or metrics.</strong> Corral sends log records only. The timing comes from the agent's spans; the counts, from queries over the records, as in the table above.</li>
+      <li><strong>No time for the popup.</strong> The record says whether Corral asked you and what you answered, not how long the popup waited. In the agent's trace, the popup and the code are one execution span.</li>
       <li><strong>A trace only from an agent that passes one.</strong> Claude Code does, with its tracing on. Without <code>TRACEPARENT</code> the records still arrive, without a trace.</li>
       <li><strong>The agents' work, not yours.</strong> The audit log keeps what agents ran through Corral; the code you run yourself, from the editor or the console, isn't in it, so it isn't in the copy either.</li>
       <li><strong>Retention is your backend's.</strong> <code>audit_days</code> deletes old lines from the log on your disk, not from the copy.</li>
