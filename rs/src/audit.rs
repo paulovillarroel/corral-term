@@ -300,7 +300,20 @@ fn kept_first<R: std::io::Read + Send + 'static>(out: Option<R>) -> std::sync::m
         let mut kept = Vec::new();
         if let Some(mut o) = out {
             let _ = o.by_ref().take(64 * 1024).read_to_end(&mut kept);
-            let _ = std::io::copy(&mut o, &mut std::io::sink());
+            // The rest is read and dropped, but for its last line: curl writes the HTTP
+            // status there, after the answer (crate::otlp::refused).
+            let (mut tail, mut buf) = (Vec::new(), [0u8; 8192]);
+            while let Ok(n @ 1..) = o.read(&mut buf) {
+                tail.extend_from_slice(&buf[..n]);
+                let end = tail.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(0, |i| i + 1);
+                match tail[..end].iter().rposition(|b| *b == b'\n') {
+                    Some(nl) => drop(tail.drain(..nl)),
+                    // A long line with no end yet: only its end can matter.
+                    None if tail.len() > 4096 => drop(tail.drain(..tail.len() - 64)),
+                    None => {}
+                }
+            }
+            kept.extend(tail);
         }
         let _ = tx.send(String::from_utf8_lossy(&kept).into_owned());
     });
@@ -1488,6 +1501,20 @@ fn noted(e: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_answer_keeps_its_start_and_the_status_after_it() {
+        let read = |bytes: Vec<u8>| super::kept_first(Some(std::io::Cursor::new(bytes))).recv().unwrap();
+        assert_eq!(read(b"{}\n200".to_vec()), "{}\n200");
+        let padded = [b"{}".to_vec(), vec![b' '; 70_000], b"\n200".to_vec()].concat();
+        let kept = read(padded);
+        assert!(kept.len() <= 64 * 1024 + 8 && kept.ends_with("\n200"), "{}", kept.len());
+        assert_eq!(crate::otlp::refused(&kept), None, "a 200 is a 200 however long the answer");
+        let page = [b"<html>".to_vec(), vec![b'x'; 200_000], b"</html>\n200".to_vec()].concat();
+        let kept = read(page);
+        assert!(kept.len() <= 64 * 1024 + 8 && kept.ends_with("x\n200"), "only the status after the cut: {}", kept.len());
+        assert!(crate::otlp::refused(&kept).is_some());
+    }
+
     use super::*;
 
     /// A line's project: your home folder as ~, a folder in it as ~/…, any other as its
