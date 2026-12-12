@@ -763,6 +763,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&edir).map_err(|e| e.to_string())?;
     remove_old_requests(&edir);
 
+    // Whether the session is sensitive, known before a request can time out in the queue,
+    // so that its line says so and its copy keeps to the machine; read again below, once
+    // it is this request's turn, in case it changed meanwhile.
+    o.sensitive = crate::profile::session_rules(&sdir, &session).sensitive;
+
     // One request at a time per console: several agents queue instead of interleaving.
     let lock = File::create(edir.join(".lock")).map_err(|e| e.to_string())?;
     let give_up = Instant::now() + Duration::from_secs_f64(o.wait_idle + o.timeout);

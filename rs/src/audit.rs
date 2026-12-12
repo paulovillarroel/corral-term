@@ -278,7 +278,7 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
         Some(s) if s.success() && took_it() => {
             // A collector can answer 200 and still reject the record (OTLP's partialSuccess).
             let answer = answer.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
-            otlp.and_then(|_| crate::otlp::rejected(&answer)).map(|why| Failed::Rejected(one_line(&why)))
+            otlp.and_then(|_| crate::otlp::refused(&answer)).map(|why| Failed::Rejected(one_line(&why)))
         }
         Some(s) if s.success() => Some(Failed::Input(first)),
         Some(s) => Some(match s.code() {

@@ -847,6 +847,10 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if key == "audit_forward" {
+        // `otlp URL` or a command typed without quotes arrives as several words: all of them
+        // are the value, not just the first.
+        let joined = args[1..].join(" ");
+        let value = &joined;
         if value.trim().is_empty() {
             return Err(tr("audit_forward takes a command that gets each new line on its input, system for the system log, otlp [URL] for an OpenTelemetry collector, or off",
                           "audit_forward acepta un comando que recibe cada línea nueva por su entrada, system para el registro del sistema, otlp [URL] para un colector de OpenTelemetry, u off").into());
