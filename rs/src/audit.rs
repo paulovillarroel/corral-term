@@ -149,11 +149,19 @@ pub(crate) fn forwarded(line: &str, digest: bool) -> String {
 /// fingerprint, so a change meanwhile can't send one to a command set for the other.
 /// To an OpenTelemetry collector, the line goes as a log record, made here: written now,
 /// in the trace of the agent's tool call when it runs under one (TRACEPARENT).
+///
+/// With the sensitive profile, for all your work or for the project the line comes from,
+/// Corral keeps to the machine: a collector elsewhere gets nothing, and corral doctor says
+/// why. One on this machine still does; it sends on as you set it to.
 fn forward(line: &str) {
     let cfg = env::config();
     let Some(cmd) = forward_command(&cfg) else { return };
     let digest = forward_digest(&cfg);
     let payload = match crate::otlp::target(&cmd) {
+        Some(url) if !crate::otlp::on_this_machine(&url) && keeps_to_the_machine(line) => {
+            note_forward(&cmd, Some(Failed::LocalOnly));
+            return;
+        }
         Some(_) => crate::otlp::request(line, digest, crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok().as_deref()),
         None => format!("{}\n", forwarded(line, digest)),
     };
@@ -163,6 +171,13 @@ fn forward(line: &str) {
     if let Err(e) = started {
         note_forward(&cmd, Some(Failed::Start(e.to_string())));
     }
+}
+
+/// Whether the sensitive profile keeps this line's copy to the machine: for all your work,
+/// for the folder this runs in, or for the session the line marks as sensitive.
+fn keeps_to_the_machine(line: &str) -> bool {
+    let marked = json::parse(line).ok().is_some_and(|e| matches!(e.get("sensitive"), Value::Bool(true)));
+    marked || crate::profile::local_only(std::env::current_dir().ok().as_deref())
 }
 
 /// Where `corral _audit-forward` notes how the last copy went, for corral doctor.
@@ -287,6 +302,8 @@ enum Failed {
     Timeout,
     /// An OpenTelemetry collector answered and still rejected the record: what it said.
     Rejected(String),
+    /// The sensitive profile kept the record from a collector that isn't on this machine.
+    LocalOnly,
 }
 
 /// Note in audit-forward.json how a copy to `cmd` went: `failure` None when it got there.
@@ -323,6 +340,7 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
         Failed::Signal => ("signal", None, String::new()),
         Failed::Timeout => ("timeout", None, String::new()),
         Failed::Rejected(said) => ("rejected", None, said),
+        Failed::LocalOnly => ("local-only", None, String::new()),
     };
     state.set("why", why.into());
     match status {
@@ -353,6 +371,8 @@ fn failure_words(state: &Value) -> String {
         (Some("input"), _) => trf!("it ended without taking the whole line: {said}", "terminó sin recibir la línea completa: {said}"),
         (Some("signal"), _) => tr("a signal stopped it", "lo detuvo una señal").to_string(),
         (Some("rejected"), _) => trf!("the collector rejected it: {said}", "el colector la rechazó: {said}"),
+        (Some("local-only"), _) => tr("the sensitive profile keeps Corral to this machine, and that collector isn't on it: send to one here (corral config audit_forward otlp), which sends on",
+                                      "el perfil sensible mantiene a Corral en esta máquina, y ese colector no está en ella: envía a uno aquí (corral config audit_forward otlp), que reenvía").to_string(),
         (Some("timeout"), _) => trf!("no answer in {FORWARD_SECONDS} seconds, so Corral stopped it",
                                      "sin respuesta en {FORWARD_SECONDS} segundos, así que Corral lo detuvo"),
         _ => tr("Corral can't tell why", "Corral no sabe por qué").to_string(),

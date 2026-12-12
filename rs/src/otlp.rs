@@ -45,6 +45,24 @@ pub fn check(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the collector at `url` is on this machine: localhost, 127.x.x.x or ::1. With
+/// the sensitive profile Corral sends only there, since it keeps to the machine, and the
+/// collector, a program of yours, sends on.
+pub fn on_this_machine(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host.strip_prefix("127.").is_some_and(|r| {
+        let parts: Vec<&str> = r.split('.').collect();
+        parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n <= 255))
+    })
+}
+
 /// The W3C trace context in TRACEPARENT (`00-<trace id>-<span id>-<flags>`), as a record
 /// carries it: (trace id, span id, flags). None when it isn't there or isn't valid: ids in
 /// lowercase hex, neither all zeros, version ff never valid, and version 00 exactly four
@@ -192,6 +210,18 @@ mod tests {
         // Anything else is a command, or off, or the system log.
         for other in ["off", "system", "otlp-forward.sh", "otlpcat", "cat >> /srv/otlp", ""] {
             assert_eq!(target(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_collector_on_this_machine_is_told_by_its_host() {
+        for here in [DEFAULT_ENDPOINT, "http://127.0.0.1:4318/v1/logs", "https://127.1.2.3/v1/logs", "http://[::1]:4318/v1/logs",
+                     "http://LocalHost/v1/logs", "http://user@localhost:4318/v1/logs"] {
+            assert!(on_this_machine(here), "{here}");
+        }
+        for away in ["https://collector.example.org:4318/v1/logs", "http://localhost.example.org/v1/logs", "http://127.0.0.1.example.org/v1/logs",
+                     "http://10.0.0.5:4318/v1/logs", "http://evil.org/localhost/v1/logs", "http://localhost@evil.org/v1/logs", "http://127.0.0.256/v1/logs"] {
+            assert!(!on_this_machine(away), "{away}");
         }
     }
 
