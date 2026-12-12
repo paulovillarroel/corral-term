@@ -558,6 +558,7 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("agent_pane", record.get("agent_pane").clone()),
         ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
         ("file", root.display().to_string().into()),
+        ("project", crate::audit::project_of(root).into()),
         ("outcome", record.get("outcome").clone()),
         ("concerns", record.get("concerns").clone()),
         ("review", file.display().to_string().into()),

@@ -72,6 +72,8 @@ struct Opts {
     /// with a new console), for `corral audit --summary`.
     session: Option<String>,
     session_started: Option<f64>,
+    /// The project it was for: the folder that console started in (crate::audit::project_of).
+    project: Option<String>,
     /// Whether that session is sensitive, by its rules before the request or where it left
     /// the session: a review of the agent's turn (crate::turn) never sends its code out.
     sensitive: bool,
@@ -86,7 +88,7 @@ fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(), code_outside: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), purpose: None, session: None,
-                       session_started: None, sensitive: false };
+                       session_started: None, project: None, sensitive: false };
     let mut it = args.iter();
     let mut rest = false;
     while let Some(a) = it.next() {
@@ -304,6 +306,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if let Some(t) = o.session_started {
         e.set("session_started", t.into());
+    }
+    if let Some(p) = &o.project {
+        e.set("project", p.as_str().into());
     }
     if o.sensitive {
         e.set("sensitive", true.into());
@@ -752,6 +757,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // From here every audit line names the session, a request that times out in the queue too.
     o.session = Some(sid.clone()).filter(|s| !s.is_empty());
     o.session_started = session.get("started").num();
+    o.project = session.get("started_in").str().or(session.get("cwd").str())
+        .map(|d| crate::audit::project_of(Path::new(d)));
     let edir = sdir.join("eval");
     std::fs::create_dir_all(&edir).map_err(|e| e.to_string())?;
     remove_old_requests(&edir);

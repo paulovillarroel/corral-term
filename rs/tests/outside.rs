@@ -77,6 +77,8 @@ fn a_turn_s_commands_and_reads_outside_corral_are_recorded_once() {
     let rec = outside(&home);
     assert_eq!(rec.len(), 3, "{rec:#?}");
     assert!(rec[0].contains(r#""call":"t2""#) && rec[0].contains(r#""reads":["data/patients.csv"]"#) && rec[0].contains(r#""agent_pane":"w1:p2""#), "{}", rec[0]);
+    // Its project, with no console: where the agent works, under the home folder as ~/….
+    assert!(rec.iter().all(|r| r.contains(r#""project":"~/proj""#)), "{rec:#?}");
     assert!(rec[1].contains(r#""call":"t3""#) && rec[1].contains(r#""runs":["Rscript"]"#), "{}", rec[1]);
     assert!(rec[2].contains(r#""call":"t4""#) && rec[2].contains(r#""lang":"read""#), "{}", rec[2]);
 

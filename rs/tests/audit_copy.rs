@@ -48,6 +48,34 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Each line names its project, so that a log of many weeks can be read one project at a
+/// time: with no console, the folder the command ran in, under your home folder as ~/…
+/// (a copy of the line doesn't carry your user name), and anywhere else its real path.
+#[test]
+fn each_line_names_its_project() {
+    let home = empty_home("audit-project");
+    let log = home.join(".local/state/corral/audit.jsonl");
+    settings(&home, "off", "line");
+    let run_in = |dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_corral"))
+            .args(["eval", "1 + 1"]).current_dir(dir)
+            .env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin").env("CORRAL_LANG", "en")
+            .output().unwrap()
+    };
+    let survey = home.join("work/survey");
+    std::fs::create_dir_all(&survey).unwrap();
+    run_in(&survey);
+    assert!(read(&log).lines().last().unwrap_or("").contains(r#""project":"~/work/survey""#), "{}", read(&log));
+
+    let elsewhere = std::env::temp_dir().join(format!("corral-test-audit-elsewhere-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    run_in(&elsewhere);
+    let real = std::fs::canonicalize(&elsewhere).unwrap();
+    assert!(read(&log).lines().last().unwrap_or("").contains(&format!(r#""project":"{}""#, real.display())), "{}", read(&log));
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn each_new_line_goes_to_the_copy_whole_or_as_its_fingerprint() {
     let home = empty_home("audit-copy");
