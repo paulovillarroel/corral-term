@@ -392,6 +392,10 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
             report.check(ok, audit_name, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"));
         }
     }
+    // Local observability (corral observability), when it is on.
+    if let Some((ok, said)) = crate::observe::doctor() {
+        report.check(ok, tr("observability", "observabilidad"), said);
+    }
     // Who reviews a script's decisions (corral config review_agent, review_model), and
     // where that sends it.
     let reviewer = crate::review::Reviewer::chosen();

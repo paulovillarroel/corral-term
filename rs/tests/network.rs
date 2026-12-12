@@ -21,7 +21,9 @@ fn sources() -> Vec<(PathBuf, &'static [&'static str])> {
                             // Claude Code, which sends what it is given to its model.
                             "Command::new(claude",
                             // Antigravity (agy), which sends what it is given to Google's model.
-                            "Command::new(agy", "Command::new(&agy"];
+                            "Command::new(agy", "Command::new(&agy",
+                            // Docker, which pulls images and starts containers (local observability).
+                            "Command::new(docker", "Command::new(&docker"];
     const SHELL: &[&str] = &["curl -f", "wget ", "gh attestation", "gh auth status"];
     const R: &[&str] = &["download.file(", "install.packages(", "pak::", "url(\"http", "socketConnection(", "curl::", "httr"];
     const PYTHON: &[&str] = &["urllib.request", "urlopen(", "requests.", "http.client", "socket.socket(", "create_connection(", "pip install"];

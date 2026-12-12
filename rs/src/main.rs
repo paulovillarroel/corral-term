@@ -23,6 +23,7 @@ mod layout;
 mod lsp;
 mod mirador;
 mod news;
+mod observe;
 mod os;
 mod otlp;
 mod outside;
@@ -95,6 +96,7 @@ Setup
   theme        applies herdr's theme to the editor, the viewers and Mirador
   ark          Ark's status, or --install
   doctor       checks that everything is in order
+  observability  optional: Grafana in Docker, with what agents did and their traces (on, off, open)
   install      checks the requirements and repairs the installation (--check)
   update       installs the latest version (--check only says if there is one)
   news         what's new: the release notes since the version you had
@@ -140,6 +142,7 @@ Instalación y ajustes
   theme        aplica el tema de herdr al editor, los visores y Mirador
   ark          estado de Ark, o --install
   doctor       revisa que esté todo en orden
+  observability  opcional: Grafana en Docker, con lo que hicieron los agentes y sus trazas (on, off, open)
   install      revisa los requisitos y repara la instalación (--check)
   update       instala la última versión (--check solo dice si hay una)
   news         las novedades: las notas de las versiones desde la que tenías
@@ -151,6 +154,8 @@ Instalación y ajustes
 /// agents); in any other terminal, herdr opens with it. With no terminal (an
 /// agent's command, a script), `corral` prints the help.
 fn launch() -> Result<(), String> {
+    // Local observability, when it is on: Grafana starts in the background as Corral opens.
+    observe::start_in_background();
     if !env::in_herdr() {
         return workspace::launch_herdr();
     }
@@ -236,6 +241,7 @@ fn main() {
         Some("lazygit") => lazygit::run(rest),
         Some("_lazygit") => lazygit::popup(),
         Some("config") => theme::cmd_config(rest),
+        Some("observability") => observe::run(rest),
         Some("--version" | "-V") => {
             println!("corral {} ({})", env!("CARGO_PKG_VERSION"), env::repo().display());
             Ok(())

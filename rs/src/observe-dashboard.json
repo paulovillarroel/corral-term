@@ -1,0 +1,143 @@
+{
+  "uid": "corral",
+  "title": "Corral",
+  "description": "What your agents did through Corral: each request, what asked you and why, what you refused, and what ran outside Corral. From the audit log's copy (audit_forward otlp).",
+  "tags": ["corral"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-7d", "to": "now" },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "type": "textbox",
+        "name": "project",
+        "label": "Project (~/folder, or .* for all)",
+        "query": ".*",
+        "current": { "text": ".*", "value": ".*" },
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Requests that ran",
+      "description": "Requests your agents sent through corral eval that ran in your console.",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "instant", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "sum(count_over_time({service_name=\"corral\"} | corral_project=~\"$project\" | corral_decision=\"ran\" [$__range])) or vector(0)" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Asked you",
+      "description": "Requests that waited for your yes in Corral's popup: what Corral read as high risk.",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "instant", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "sum(count_over_time({service_name=\"corral\"} | corral_project=~\"$project\" | corral_asked=\"true\" [$__range])) or vector(0)" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Refused or not answered",
+      "description": "Requests you said no to, and popups nobody answered in time. Nothing of them ran.",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "instant", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "sum(count_over_time({service_name=\"corral\"} | corral_project=~\"$project\" | corral_decision=~\"refused|not approved\" [$__range])) or vector(0)" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Outside Corral",
+      "description": "R, Python or DuckDB the agent ran in its own shell, and data files it opened itself, found at the end of each turn.",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "instant", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "sum(count_over_time({service_name=\"corral\"} | corral_project=~\"$project\" | corral_decision=\"outside\" [$__range])) or vector(0)" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Lines by outcome",
+      "gridPos": { "x": 0, "y": 4, "w": 24, "h": 8 },
+      "maxDataPoints": 60,
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "range", "datasource": { "type": "loki", "uid": "loki" }, "legendFormat": "{{corral_decision}}",
+          "expr": "sum by (corral_decision) (count_over_time({service_name=\"corral\"} | corral_project=~\"$project\" [$__interval]))" }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 80, "stacking": { "mode": "normal" } } },
+        "overrides": [{ "matcher": { "id": "byName", "options": "ran" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }] }, { "matcher": { "id": "byName", "options": "outside" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "yellow" } }] }, { "matcher": { "id": "byName", "options": "reviewed" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }] }, { "matcher": { "id": "byName", "options": "refused" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }] }, { "matcher": { "id": "byName", "options": "not approved" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }] }] },
+      "options": { "legend": { "showLegend": true, "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 6,
+      "type": "logs",
+      "title": "What asked you, and why",
+      "description": "Each request that waited for your yes: what Corral found risky, what the agent said it was for, and what became of it. Click a line for all its fields and, with Claude Code's tracing, the trace it ran in.",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "range", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "{service_name=\"corral\"} | corral_project=~\"$project\" | corral_asked=\"true\" | line_format `{{.corral_decision}} · {{ .corral_why | trimPrefix \"[\\\"\" | trimSuffix \"\\\"]\" | replace \"\\\",\\\"\" \"; \" }} · {{.corral_purpose}}`" }
+      ],
+      "options": { "showTime": true, "showLabels": false, "showCommonLabels": false, "showLogAttributes": false, "wrapLogMessage": true, "prettifyLogMessage": false, "dedupStrategy": "none", "sortOrder": "Descending", "enableLogDetails": true }
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Refused or not answered",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "range", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "{service_name=\"corral\"} | corral_project=~\"$project\" | corral_decision=~\"refused|not approved\" | line_format `{{.corral_decision}} · {{ .corral_why | trimPrefix \"[\\\"\" | trimSuffix \"\\\"]\" | replace \"\\\",\\\"\" \"; \" }} · {{.corral_note}}`" }
+      ],
+      "options": { "showTime": true, "showLabels": false, "showCommonLabels": false, "showLogAttributes": false, "wrapLogMessage": true, "prettifyLogMessage": false, "dedupStrategy": "none", "sortOrder": "Descending", "enableLogDetails": true }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "What the agent ran outside Corral",
+      "gridPos": { "x": 0, "y": 22, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "range", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "{service_name=\"corral\"} | corral_project=~\"$project\" | corral_decision=\"outside\" | json command=\"code\" | line_format \"{{.corral_agent}} · {{.command}}\"" }
+      ],
+      "options": { "showTime": true, "showLabels": false, "showCommonLabels": false, "showLogAttributes": false, "wrapLogMessage": true, "prettifyLogMessage": false, "dedupStrategy": "none", "sortOrder": "Descending", "enableLogDetails": true }
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "Every line",
+      "description": "The audit log's lines as they arrived: requests, reviews of a turn, settings agents asked to change.",
+      "gridPos": { "x": 12, "y": 22, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "refId": "A", "queryType": "range", "datasource": { "type": "loki", "uid": "loki" },
+          "expr": "{service_name=\"corral\"} | corral_project=~\"$project\" | line_format \"{{.corral_decision}} · {{.corral_lang}} · {{.corral_project}} · {{.corral_purpose}}\"" }
+      ],
+      "options": { "showTime": true, "showLabels": false, "showCommonLabels": false, "showLogAttributes": false, "wrapLogMessage": true, "prettifyLogMessage": false, "dedupStrategy": "none", "sortOrder": "Descending", "enableLogDetails": true }
+    }
+  ]
+}

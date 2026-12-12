@@ -207,7 +207,7 @@ fn fresh_dir() -> PathBuf {
     theme::config_home().join("fresh")
 }
 
-fn claude_dir() -> PathBuf {
+pub(crate) fn claude_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| env::home().join(".claude"))
 }
 
@@ -395,7 +395,7 @@ fn is_corral_dir(d: &Path) -> bool {
     d.join("rs/Cargo.toml").is_file() && d.join("herdr/herdr-plugin.toml").is_file()
 }
 
-fn backup(path: &Path, done: &mut Vec<String>) -> bool {
+pub(crate) fn backup(path: &Path, done: &mut Vec<String>) -> bool {
     if path.exists() {
         let copy = path.with_file_name(format!("{}.before-corral-{}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), env::stamp()));
         if std::fs::copy(path, &copy).is_err() {
@@ -2330,7 +2330,7 @@ fn toml_has_hooks(text: &str) -> bool {
 /// one, readable only by you). A symlink stays a symlink: what it points to is replaced.
 /// `read`: the text the change was made from, so an edit made meanwhile (the agent saving
 /// a setting) isn't written over, short of one in the instant before the rename.
-fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), String> {
+pub(crate) fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -2601,6 +2601,34 @@ fn ask_reviewer(before: &Value) -> bool {
         }
     }
     true
+}
+
+/// Local observability, offered once, on a first installation in a terminal where Docker
+/// runs: Grafana in a container, for what your agents did and their traces. No unless you
+/// say yes, since it is heavy (crate::observe). Some(answer) when it asked; None when it
+/// didn't (asked before, an update, no terminal, no Docker, or already on).
+fn ask_observability(before: &Value) -> Option<bool> {
+    use std::io::{BufRead, Write};
+    if before.get("observability_asked") == &Value::Bool(true) || !before.get("version").is_null()
+        || crate::observe::is_on() || !can_ask() || !crate::observe::docker_ready() {
+        return None;
+    }
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+    let s = style();
+    println!("\n  {}{}{}", s.bold, tr("Local observability (optional): Grafana, on this machine, with what your agents did.",
+                                         "Observabilidad local (opcional): Grafana, en esta máquina, con lo que hicieron tus agentes."), s.off);
+    println!("  {}", tr("A dashboard of each request, what asked you and why, and what ran outside Corral, across days and projects;",
+                        "Un tablero con cada petición, lo que te preguntó y por qué, y lo que corrió fuera de Corral, a lo largo de días y proyectos;"));
+    println!("  {}", tr("with Claude Code, each request inside the agent's trace. It runs in Docker: about 1 GB to download, 3.8 GB on disk,",
+                        "con Claude Code, cada petición dentro de la traza del agente. Corre en Docker: cerca de 1 GB de descarga, 3,8 GB en disco"));
+    println!("  {}", tr("and about 630 MB of memory while on; it starts when you open Corral. corral observability on adds it later.",
+                        "y unos 630 MB de memoria mientras está encendido; arranca al abrir Corral. corral observability on lo agrega después."));
+    print!("  {} {} ", tr("Set it up?", "¿Lo dejo listo?"), tr("[y/N]", "[s/N]"));
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::BufReader::new(tty).read_line(&mut answer);
+    let a = answer.trim().to_lowercase();
+    Some(matches!(a.as_str(), "y" | "yes" | "s" | "si" | "sí"))
 }
 
 /// Whether a reviewer is chosen (auto chosen counts).
@@ -3199,6 +3227,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     // The questions, together, before anything is installed: after them it runs on its own.
     let want_r = r_question();
     let reviewer_asked = ask_reviewer(&env::read_json(&manifest()));
+    let observability = ask_observability(&env::read_json(&manifest()));
     update_yours();
     println!("\n{}{}{}", s.bold, tr("Installing", "Instalando"), s.off);
     migrate_old_install();
@@ -3279,6 +3308,17 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
         done.set("reviewer_asked", true.into());
     }
     reviewer_step();
+    if let Some(yes) = observability {
+        done.set("observability_asked", true.into());
+        if yes {
+            println!();
+            if let Err(e) = crate::observe::on() {
+                step(&trf!("local observability: {e}", "observabilidad local: {e}"), State::Warn);
+            }
+        }
+    } else if before.get("observability_asked") == &Value::Bool(true) {
+        done.set("observability_asked", true.into());
+    }
     let path_in_rc = path_step(&mut saved);
     theme::apply();
     step(tr("herdr's theme colors in the editor, the console and Mirador", "colores del tema de herdr en el editor, la consola y Mirador"), State::Ok);
@@ -3800,6 +3840,8 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     let mut saved: Vec<String> = Vec::new();
     let mut fresh_note = false;
     println!("{}", trf!("{}Removing Corral{} from {}", "{}Quitando Corral{} de {}", s.bold, s.off, short(&dest)));
+    // Local observability's container, and what it added to Claude Code's settings.
+    crate::observe::uninstall();
 
     if which("herdr").is_some() {
         herdr_out(&["plugin", "unlink", "corral"]);
