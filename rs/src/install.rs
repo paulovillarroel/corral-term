@@ -2984,9 +2984,22 @@ const CRAN_DIFFERS: &str = "corral-cran-differs:";
 /// run_r, and what R printed after `mark` at the start of a line, in this run only: the
 /// log keeps earlier runs, and each starts with a "==> " line.
 fn run_r_marked(r: &Path, code: &str, mark: &str) -> (bool, Vec<String>) {
+    let log = r_log();
+    let before = std::fs::metadata(&log).map(|m| m.len()).ok();
     let ok = run_r(r, code);
-    let text = std::fs::read_to_string(r_log()).unwrap_or_default();
-    (ok, marked(&text, mark))
+    let text = std::fs::read(&log).unwrap_or_default();
+    (ok, marked(&this_run(&text, before), mark))
+}
+
+/// What this run added to the log, which was `before` bytes long when it started: nothing
+/// when it couldn't write there (a log you can read but not write keeps earlier runs'
+/// lines, which aren't this run's), all of it when run_r started a new log.
+fn this_run(log: &[u8], before: Option<u64>) -> String {
+    let from = match before {
+        Some(b) if log.len() as u64 >= b => b as usize,
+        _ => 0,
+    };
+    String::from_utf8_lossy(&log[from..]).into_owned()
 }
 
 /// The lines of the log's last run that start with `mark`, without it.
@@ -5087,6 +5100,14 @@ mod tests {
         assert_eq!(marked(log, CRAN_DIFFERS), vec!["snapshot ahead unigd 0.2.0 1.0.0".to_string()]);
         assert!(marked("\n==> 20261212 x\nall fine\n", CRAN_DIFFERS).is_empty());
         assert_eq!(marked("corral-cran-differs: yours behind unigd 1.0.0 0.2.0", CRAN_DIFFERS).len(), 1, "a log without a header");
+        // A log this run couldn't write to (yours to read, not to write) gives nothing of
+        // earlier runs; one it added to gives what it added; a new one, all of it.
+        let old = "\n==> 20261209 old\ncorral-cran-differs: snapshot ahead unigd 0.2.0 1.0.0 \n";
+        assert!(marked(&this_run(old.as_bytes(), Some(old.len() as u64)), CRAN_DIFFERS).is_empty());
+        let grown = format!("{old}\n==> 20261212 new\nall fine\n");
+        assert!(marked(&this_run(grown.as_bytes(), Some(old.len() as u64)), CRAN_DIFFERS).is_empty());
+        assert_eq!(marked(&this_run(old.as_bytes(), Some(5 << 20)), CRAN_DIFFERS).len(), 1, "run_r started a new log");
+        assert_eq!(marked(&this_run(old.as_bytes(), None), CRAN_DIFFERS).len(), 1, "there was none");
     }
 
     /// httpgd's step on a Mac when CRAN's compiled build and the snapshot differ: the
