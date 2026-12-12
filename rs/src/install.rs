@@ -2946,7 +2946,10 @@ loads <- function(p) tryCatch({ loadNamespace(p, lib.loc = c(lib, .libPaths()));
 /// XQuartz (/opt/X11), which a Mac doesn't have: it goes in and doesn't load. CRAN's
 /// builds of both carry cairo inside. So the two come from CRAN's compiled packages, only
 /// in the versions the snapshot (or your repository) has, so nothing newer than the
-/// snapshot gets in; what they need comes from the snapshot first, as usual.
+/// snapshot gets in; what they need comes from the snapshot first, as usual. When the
+/// versions differ, it prints a line per package that differs, after CRAN_DIFFERS:
+/// where the versions came from (snapshot or yours), whether CRAN's is newer (ahead) or
+/// older (behind), the package, its version there and CRAN's.
 fn httpgd_from_cran_code() -> String {
     let repos = r_repos_code(None);
     format!(r#"{R_LIB}
@@ -2962,8 +2965,64 @@ if (same) {{
   deps <- setdiff(deps, c(want, rownames(installed.packages(lib.loc = c(lib, .libPaths())))))
   if (length(deps)) try(install.packages(deps, lib = lib, quiet = TRUE), silent = TRUE) # net: r-packages
   try(install.packages(want, lib = lib, repos = cran, type = "binary", dependencies = FALSE, quiet = TRUE), silent = TRUE) # net: r-packages
-}} else message("CRAN's compiled unigd and httpgd aren't the snapshot's versions")
+}} else {{
+  message("CRAN's compiled unigd and httpgd aren't the snapshot's versions")
+  if (!is.null(snap) && !is.null(bin)) for (p in want) {{
+    v <- function(db) if (p %in% rownames(db)) unname(db[p, "Version"]) else "-"
+    if (v(snap) != v(bin)) cat("{CRAN_DIFFERS}", if (posit) "snapshot" else "yours",
+      if (v(snap) == "-" || (v(bin) != "-" && package_version(v(bin)) > package_version(v(snap)))) "ahead" else "behind",
+      p, v(snap), v(bin), "\n")
+  }}
+}}
 quit(status = if (loads("httpgd")) 0 else 1)"#)
+}
+
+/// What httpgd_from_cran_code prints before each package whose version CRAN's compiled
+/// build for the Mac doesn't share with the snapshot (or your repository).
+const CRAN_DIFFERS: &str = "corral-cran-differs:";
+
+/// run_r, and what R printed after `mark` at the start of a line, in this run only: the
+/// log keeps earlier runs, and each starts with a "==> " line.
+fn run_r_marked(r: &Path, code: &str, mark: &str) -> (bool, Vec<String>) {
+    let ok = run_r(r, code);
+    let text = std::fs::read_to_string(r_log()).unwrap_or_default();
+    (ok, marked(&text, mark))
+}
+
+/// The lines of the log's last run that start with `mark`, without it.
+fn marked(log: &str, mark: &str) -> Vec<String> {
+    let this = &log[log.rfind("\n==> ").unwrap_or(0)..];
+    this.lines().filter_map(|l| l.strip_prefix(mark)).map(|l| l.trim().to_string()).collect()
+}
+
+/// The step when httpgd didn't go in because CRAN's compiled unigd or httpgd for the Mac
+/// isn't the version the snapshot (or your repository) has: which versions, when that
+/// passes, and, when CRAN's is newer than the snapshot's, the command that takes it now.
+/// None for lines it can't read.
+fn cran_differs_step(lines: &[String]) -> Option<String> {
+    let rows: Vec<Vec<&str>> = lines.iter().map(|l| l.split_whitespace().collect::<Vec<_>>()).collect();
+    if rows.is_empty() || rows.iter().any(|r| r.len() != 5) {
+        return None;
+    }
+    let (yours, ahead) = (rows.iter().any(|r| r[0] == "yours"), rows.iter().all(|r| r[1] == "ahead"));
+    let side = |i: usize| -> String {
+        let names: Vec<String> = rows.iter().map(|r| format!("{} {}", r[2], if r[i] == "-" { tr("none", "ninguna") } else { r[i] })).collect();
+        and_list(&names.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let (theirs, cran) = (side(3), side(4));
+    let works = tr("Corral works, but R's plots won't reach Mirador or the agent until then",
+                   "Corral funciona, pero los gráficos de R no llegan a Mirador ni al agente hasta entonces");
+    Some(if yours {
+        trf!("httpgd not yet: CRAN's compiled build for the Mac ({cran}) isn't the version your R repositories have ({theirs}), and Corral takes only that one. {works}: corral install brings it once they match.",
+             "httpgd todavía no: la versión compilada de CRAN para Mac ({cran}) no es la que tienen tus repositorios de R ({theirs}), y Corral toma solo esa. {works}: corral install lo trae cuando coincidan.")
+    } else if ahead {
+        let now = format!("Rscript -e 'install.packages(c(\"unigd\", \"httpgd\"), repos = \"{CRAN}\", type = \"binary\")'"); // net: text
+        trf!("httpgd not yet: CRAN's compiled build for the Mac is newer than the snapshot's ({cran}, against {theirs}), and Corral takes a version once it has been out three days. {works}: corral install, in a few days, brings it. To have it now, without that wait: {now}",
+             "httpgd todavía no: la versión compilada de CRAN para Mac es más nueva que la del snapshot ({cran}, frente a {theirs}), y Corral toma una versión cuando lleva tres días publicada. {works}: corral install, en unos días, lo trae. Para tenerlo ya, sin esa espera: {now}")
+    } else {
+        trf!("httpgd not yet: CRAN hasn't compiled the snapshot's version for the Mac yet ({theirs}; CRAN has {cran}). {works}: corral install, in a few days, brings it.",
+             "httpgd todavía no: CRAN aún no compila para Mac la versión del snapshot ({theirs}; CRAN tiene {cran}). {works}: corral install, en unos días, lo trae.")
+    })
 }
 
 /// The R code that picks where R packages come from, in this order:
@@ -3114,11 +3173,19 @@ fn r_httpgd() -> Option<&'static str> {
                         "… instalo httpgd en tu biblioteca de R, para los gráficos de R (segundos; unos minutos si hay que compilarlo)"));
     // On macOS, compiled from CRAN when R takes compiled packages; otherwise, or if that
     // didn't work, as any other package (compiled from source where there is no binary).
-    let from_cran = cfg!(target_os = "macos") && r_binaries() && run_r(&r, &httpgd_from_cran_code());
+    let (from_cran, differs) = if cfg!(target_os = "macos") && r_binaries() {
+        run_r_marked(&r, &httpgd_from_cran_code(), CRAN_DIFFERS)
+    } else {
+        (false, Vec::new())
+    };
     if from_cran || r_install(&r, &["httpgd"]) {
         let names = with_versions(&r, &["httpgd"]);
         step(&trf!("{names} in your R library (R's plots in Mirador)", "{names} en tu biblioteca de R (los gráficos de R en Mirador)"), State::Ok);
         None
+    } else if let Some(text) = cran_differs_step(&differs) {
+        // Not from CRAN's build, and the snapshot's didn't build or load either: why, and when.
+        step(&text, State::Warn);
+        Some("httpgd")
     } else if let Some(cmd) = system_libs_offer(&r, &["httpgd"]) {
         // You said yes and gave your password: pak installs the libraries, and httpgd again.
         println!("  {}", trf!("… pak installs what httpgd needs from the system ({cmd}) and httpgd", "… pak instala lo que httpgd necesita del sistema ({cmd}) y httpgd"));
@@ -5007,6 +5074,43 @@ mod tests {
         assert!(code.contains(r#"install.packages(want, lib = lib, repos = cran, type = "binary", dependencies = FALSE"#), "{code}");
         assert!(code.contains(r#"CRAN = paste0("https://p3m.dev/cran/", day)"#), "the snapshot decides the version: {code}");
         assert!(code.starts_with(R_LIB));
+        // When the versions differ, it says which, from where and which way.
+        assert!(code.contains(&format!(r#"cat("{CRAN_DIFFERS}", if (posit) "snapshot" else "yours","#)), "{code}");
+        assert!(code.contains(r#"package_version(v(bin)) > package_version(v(snap))"#), "{code}");
+    }
+
+    /// Only the log's last run counts: an earlier run's lines are another day's.
+    #[test]
+    fn the_marks_come_from_the_logs_last_run_only() {
+        let log = "\n==> 20261209 old\ncorral-cran-differs: snapshot ahead httpgd 2.1.3 2.1.4 \n\
+                   \n==> 20261212 install.packages(want)\nsomething else\ncorral-cran-differs: snapshot ahead unigd 0.2.0 1.0.0 \n";
+        assert_eq!(marked(log, CRAN_DIFFERS), vec!["snapshot ahead unigd 0.2.0 1.0.0".to_string()]);
+        assert!(marked("\n==> 20261212 x\nall fine\n", CRAN_DIFFERS).is_empty());
+        assert_eq!(marked("corral-cran-differs: yours behind unigd 1.0.0 0.2.0", CRAN_DIFFERS).len(), 1, "a log without a header");
+    }
+
+    /// httpgd's step on a Mac when CRAN's compiled build and the snapshot differ: the
+    /// versions, and the command that takes CRAN's now only when CRAN's is the newer one.
+    #[test]
+    fn a_mac_waiting_for_the_snapshot_is_told_why_and_until_when() {
+        let lines = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let ahead = cran_differs_step(&lines(&["snapshot ahead unigd 0.2.0 1.0.0"])).unwrap();
+        assert!(ahead.contains("(unigd 1.0.0, ") && ahead.contains(" unigd 0.2.0)"), "{ahead}");
+        assert!(ahead.contains(tr("three days", "tres días")) && ahead.contains("corral install"), "{ahead}");
+        assert!(ahead.ends_with(&format!(r#"Rscript -e 'install.packages(c("unigd", "httpgd"), repos = "{CRAN}", type = "binary")'"#)), "{ahead}");
+        let two = cran_differs_step(&lines(&["snapshot ahead unigd 0.2.0 1.0.0", "snapshot ahead httpgd 2.1.4 2.1.5"])).unwrap();
+        assert!(two.contains(&format!("unigd 1.0.0{}httpgd 2.1.5", tr(" and ", " y "))), "{two}");
+        let none = cran_differs_step(&lines(&["snapshot ahead httpgd - 2.1.5"])).unwrap();
+        assert!(none.contains(&format!("httpgd {}", tr("none", "ninguna"))), "{none}");
+        // CRAN behind, or your own repositories: nothing to take now from CRAN.
+        for l in ["snapshot behind unigd 1.0.0 0.2.0", "yours ahead unigd 0.2.0 1.0.0"] {
+            let text = cran_differs_step(&lines(&[l])).unwrap();
+            assert!(!text.contains("Rscript") && text.contains("corral install"), "{text}");
+        }
+        assert!(cran_differs_step(&lines(&["yours ahead unigd 0.2.0 1.0.0"])).unwrap().contains(tr("your R repositories", "tus repositorios de R")));
+        // Nothing, or a line it can't read: the usual step.
+        assert_eq!(cran_differs_step(&[]), None);
+        assert_eq!(cran_differs_step(&lines(&["snapshot ahead unigd"])), None);
     }
 
     /// A month without a look for a newer version, and Corral says how long it has been;
