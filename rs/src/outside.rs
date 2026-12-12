@@ -19,7 +19,7 @@ use crate::env;
 use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How much of a transcript is read, from its end.
 const TRANSCRIPT_TAIL: u64 = 4 << 20;
@@ -550,6 +550,11 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
     }
     let sensitive = crate::profile::local_only(root);
     let console = crate::profile::console_here();
+    // The project, as `corral eval` names it: the folder the console started in, else
+    // where the agent works.
+    let project = console.as_ref().and_then(|s| s.get("started_in").str().or(s.get("cwd").str()).map(PathBuf::from))
+        .or_else(|| root.map(Path::to_path_buf))
+        .map(|d| crate::audit::project_of(&d));
     // What every entry carries: whose call it was, where, and in which session.
     let entry = |lang: &str, call: &str, code: String| {
         let mut e = obj(vec![
@@ -564,6 +569,9 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         if let Some(s) = &console {
             e.set("session", s.get("id").clone());
             e.set("session_started", s.get("started").clone());
+        }
+        if let Some(p) = &project {
+            e.set("project", p.as_str().into());
         }
         e
     };

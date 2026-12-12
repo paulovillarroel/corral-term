@@ -17,7 +17,7 @@ use crate::env;
 use crate::i18n::tr;
 use crate::json::{self, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn file() -> PathBuf {
     env::state_dir().join("audit.jsonl")
@@ -81,11 +81,30 @@ pub fn prune() {
     let _ = env::write_private(&path, kept.as_bytes());
 }
 
-/// One line in the log. `time` is added here; failures to write never stop the request.
-/// With `corral config audit_forward`, the line also goes to that command, in the
-/// background (forward).
+/// The project a line is about, as each line keeps it in `project`: the folder's real
+/// path, with your home folder as `~`, so that a copy of the line (audit_forward) doesn't
+/// carry your user name. Callers give the folder the console started in, the one Corral's
+/// profiles go by (crate::profile); record() falls back on the folder the command runs in.
+pub(crate) fn project_of(dir: &Path) -> String {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (dir, home) = (real(dir), real(&env::home()));
+    match dir.strip_prefix(&home) {
+        Ok(rest) if home.parent().is_some() && rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) if home.parent().is_some() => format!("~/{}", rest.display()),
+        _ => dir.display().to_string(),
+    }
+}
+
+/// One line in the log. `time` is added here, and `project` when the caller didn't say;
+/// failures to write never stop the request. With `corral config audit_forward`, the line
+/// also goes to that command, in the background (forward).
 pub fn record(mut entry: Value) {
     prune();
+    if entry.get("project").is_null() {
+        if let Ok(dir) = std::env::current_dir() {
+            entry.set("project", project_of(&dir).into());
+        }
+    }
     let (y, mo, d, h, mi, s) = env::local_now();
     entry.set("time", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}").into());
     let path = file();
@@ -1470,6 +1489,17 @@ fn noted(e: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line's project: your home folder as ~, a folder in it as ~/…, any other as its
+    /// real path, and a home folder's name inside another path left as it is.
+    #[test]
+    fn a_project_is_named_from_your_home_folder() {
+        let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
+        assert_eq!(project_of(&home), "~");
+        assert_eq!(project_of(&home.join("no such folder/survey")), "~/no such folder/survey");
+        let other = Path::new("/no-such-root").join(home.strip_prefix("/").unwrap_or(&home));
+        assert_eq!(project_of(&other), other.display().to_string());
+    }
 
     /// What the balanced profile noted without asking shows under its request in the
     /// script, and in the summary's own list.
