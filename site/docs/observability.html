@@ -54,7 +54,7 @@
 
   <main class="content">
     <h1>Observability</h1>
-    <p class="intro">When an agent works on your analysis, three questions come up again and again: what did it do, what ran in your session, and who decided. Your agent records the first; Corral's audit log records the other two. With OpenTelemetry both go to the tools your organization already uses, in one place, and each line of Corral's sits under the agent's tool call that ran it.</p>
+    <p class="intro">When an agent works on your analysis, three questions come up again and again: what did it do, what ran in your session, and who decided. Your agent records the first; Corral's audit log records the other two. With OpenTelemetry both go to the tools your organization already uses, in one place, and with Claude Code each line of Corral's sits under the agent's tool call that ran it.</p>
 
     <h2 id="why">Why it matters with agents</h2>
     <p>Working with an agent is fast because you don't watch every step. That is the point of the <a href="profiles.html#balanced">balanced profile</a>, and of <a href="workflow.html">the agentic workflow</a>: the agent does the work, and you review from records afterwards instead of from memory. Those records are only as useful as the place they are kept. On your machine, the audit log answers your own questions (<code>corral audit --summary</code>, <code>--changes</code>, <code>--script</code>). Where a team works with agents, someone else has questions too: which requests ran without asking last week, which ones a person refused, how many reached the network, which session wrote the table that went into a report. They shouldn't need your laptop to answer them, and the answer shouldn't be the agent's word.</p>
@@ -135,6 +135,20 @@
     <p>In a run checked with Claude Code 2.1.346 and the OpenTelemetry Collector 0.167.0, the record of a <code>corral eval</code> came with trace <code>2cdbf281…</code> and span <code>88a8a9b5343d7979</code>, which is the <code>claude_code.tool.execution</code> span of the Bash call that ran it. Two waits show up in that picture, and they are different. <code>tool.blocked_on_user</code> is Claude Code asking you whether its Bash tool may run the command. Corral's popup, when a request is high risk, comes after, inside the execution: <code>corral eval</code> waits for your answer there, so a long execution span over a short piece of code usually means you were reading the popup. The decision itself is in Corral's line (<code>corral.decision</code>: ran, refused, not approved…).</p>
     <p>The picture is the idea, not a screen. Grafana draws the agent's spans as bars, and Corral's line isn't one of them: it is a log record with the span's ids, and you reach it from the span (<a href="#follow">Follow a request into the agent's trace</a>).</p>
 
+    <h2 id="agents">Which agents</h2>
+    <p>Corral's half works with every agent that uses it. Joining it to the agent's own telemetry is, for now, Claude Code's alone, because it depends on what the agent sends and passes on:</p>
+    <table>
+    <thead><tr><th>What</th><th>Claude Code</th><th>Codex, Gemini CLI, opencode</th></tr></thead>
+    <tbody>
+    <tr><td>Corral's lines in OpenTelemetry: each request through <code>corral eval</code>, its decision and what it changed</td><td>Yes</td><td>Yes</td></tr>
+    <tr><td>What the agent ran outside Corral, as <code>outside</code> lines at the end of each turn</td><td>Yes</td><td>Yes: Corral reads each one's record of its tool calls</td></tr>
+    <tr><td>The agent's own telemetry beside Corral's: its model calls, tool calls, tokens and cost (<a href="#agent">step 3</a>)</td><td>Yes</td><td>Their own, where they have it; this page doesn't cover it</td></tr>
+    <tr><td>Corral's line inside the agent's trace, through <code>TRACEPARENT</code> (<a href="#follow">following a request</a>)</td><td>Yes, with its tracing on (in beta)</td><td>No. Codex uses <code>TRACEPARENT</code> for its own connections, and its source (December 2026) shows no sign of passing it to the commands it runs; Gemini CLI's and opencode's don't use it.</td></tr>
+    <tr><td>From a tool call in the trace to its <code>outside</code> line, by the call's id (Related logs)</td><td>Yes</td><td>No, since it starts from the agent's trace</td></tr>
+    </tbody>
+    </table>
+    <p>Without a trace, the lines still arrive with everything else they hold, and each says which agent's pane it came from.</p>
+
     <h2 id="setup">Set it up</h2>
     <h3 id="collector">1. A collector on your machine</h3>
     <p>To try it, Grafana's all-in-one image runs a collector with Loki (logs), Tempo (traces) and Grafana in one container. It is about 4 GB and keeps its data only while the container lives: for looking, not for keeping. The <code>127.0.0.1</code> in each port keeps it on your machine.</p>
@@ -171,7 +185,7 @@ service:
     <pre><code><span class="p">$ </span>corral config audit_forward "otlp https://collector.example.org:4318"</code></pre>
     <p>Corral adds <code>/v1/logs</code> unless the address already ends in it. The address lives in Corral's settings, not in the <code>OTEL_EXPORTER_OTLP_*</code> variables, because Claude Code doesn't pass those to the commands its Bash tool runs: from there, <code>corral eval</code> would never see them. Corral sends no headers of its own, so there is no key in its settings; a backend that needs one gets it from the collector. If your code can hold values you can't send (patients' names in a filter, say), <code>corral config audit_forward_content digest</code> sends only each line's time and SHA-256.</p>
 
-    <h3 id="agent">3. Your agent's telemetry (optional)</h3>
+    <h3 id="agent">3. Your agent's telemetry (optional, Claude Code)</h3>
     <p>Corral's records are useful alone. To see them inside the agent's calls, turn on Claude Code's telemetry and its tracing, which is in beta, pointing at the same collector. These go in the <code>env</code> block of <code>~/.claude/settings.json</code> (or your organization's managed settings; Claude Code ignores them in a project's <code>.claude/settings.json</code>), and Claude Code reads them when it starts:</p>
     <pre><code>"env": {
   "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
@@ -219,7 +233,9 @@ service:
     <tr><td><code>noted</code></td><td>What Corral found and only noted, without asking: everyday steps such as writing a file.</td></tr>
     <tr><td><code>granted</code>, <code>allowed</code></td><td>What you allowed for the rest of the session on this request (the popup's <kbd>a</kbd>), and what Corral didn't ask about because you already had.</td></tr>
     <tr><td><code>access</code>, <code>output</code></td><td>The profile in effect, and how much of the output went back to the agent.</td></tr>
+    <tr><td><code>project</code></td><td>The project: the folder the console started in, as <code>~/…</code> under your home folder (<a href="#log-file">more</a>).</td></tr>
     <tr><td><code>agent_pane</code>, <code>workspace</code>, <code>session</code></td><td>Which agent's pane, which herdr workspace and which R or Python session.</td></tr>
+    <tr><td><code>call</code></td><td>On an <code>outside</code> line, the agent's id for the tool call that ran it, the one its own record and telemetry use.</td></tr>
     <tr><td><code>status</code>, <code>printed_chars</code>, <code>returned_chars</code></td><td>How it ended (<code>ok</code>, <code>timeout</code>…), how much it printed and how much of that went to the agent.</td></tr>
     </tbody>
     </table>
@@ -239,7 +255,7 @@ service:
     <p>Everything a line can hold is in the <a href="security.html#audit-log">Security model</a>.</p>
 
     <h3 id="follow">Follow a request into the agent's trace</h3>
-    <p>With your agent's telemetry on (step 3), a line that came from one of its Bash calls carries <code>trace_id</code> and <code>span_id</code>. From there you go to the agent's whole interaction, and from any of its spans back to Corral's line.</p>
+    <p>This part is Claude Code's (<a href="#agents">Which agents</a>). With its telemetry on (step 3), a line that came from one of its Bash calls carries <code>trace_id</code> and <code>span_id</code>. From there you go to the agent's whole interaction, and from any of its spans back to Corral's line.</p>
     <figure class="arch" tabindex="0" aria-label="Diagram: from a line to its trace and back">
       <svg viewBox="0 0 760 250" role="img" aria-labelledby="otel3-t otel3-d">
         <title id="otel3-t">From a line to its trace and back</title>
@@ -302,18 +318,64 @@ service:
     </table>
     <p>Claude Code's metrics are in Prometheus, the data source Explore opens on: <code>claude_code_cost_usage_USD_total</code>, <code>claude_code_token_usage_tokens_total</code>, <code>claude_code_active_time_seconds_total</code> and <code>claude_code_session_count_total</code>. In another backend, names follow its own rules for OpenTelemetry attributes (<code>corral.decision</code>, as sent), and the trace and span ids are the usual ones on a log record.</p>
 
-    <h2 id="analyze">Get the data out</h2>
-    <p>Grafana is a view. The whole record is the audit log on your disk: the copy only has the lines written since you turned it on, and Grafana's image keeps them only while its container lives.</p>
+    <h2 id="analyze">Analyze the log</h2>
+    <p>Grafana is a view. The whole record is the audit log on your disk: the copy only has the lines written since you turned it on, and Grafana's image keeps them only while its container lives. For a project of weeks or months, the log is where to look, and it is plain data: one JSON object per line, which SQL, R or Python read as a table.</p>
 
-    <h3 id="from-log">From your log, in your own console</h3>
-    <p>The log is <code>~/.local/state/corral/audit.jsonl</code> (under <code>$XDG_STATE_HOME</code> if you set it), one JSON object per line, for 90 days (<code>audit_days</code>). Corral's own summaries come first: <code>corral audit --summary</code>, <code>--changes</code>, <code>--noted</code> and <code>--script</code> (<a href="workflow.html#review">reviewing what ran</a>). To analyze it as data, it is a table for SQL, R or Python:</p>
-    <pre><code>SELECT decision, count(*) AS n, count(*) FILTER (WHERE asked) AS asked
-FROM read_json_auto('~/.local/state/corral/audit.jsonl',
-                    format = 'newline_delimited', union_by_name = true)
-GROUP BY ALL ORDER BY n DESC;</code></pre>
+    <h3 id="log-file">What's in it</h3>
+    <p>The log is <code>~/.local/state/corral/audit.jsonl</code> (under <code>$XDG_STATE_HOME</code> if you set it), for 90 days (<code>audit_days</code>, which can be <code>forever</code>). Each line is one thing that happened: a request and what became of it, a command the agent ran outside Corral, a turn's review, a setting an agent asked to change (<a href="#read">the fields and decisions</a>). Lines don't all have the same fields, since an <code>outside</code> line has no <code>asked</code>, for one. Those that tell work apart over time:</p>
+    <table>
+    <thead><tr><th>Field</th><th>What it separates</th></tr></thead>
+    <tbody>
+    <tr><td><code>project</code></td><td>The project: the folder the console started in, the same one Corral's <a href="profiles.html">profiles</a> go by, under your home folder as <code>~/…</code>. A line written without a console has the folder the command ran in. Lines from before Corral kept it have none.</td></tr>
+    <tr><td><code>session</code></td><td>One R or Python console, from start to end: a day's work, or an afternoon's.</td></tr>
+    <tr><td><code>time</code></td><td>When the line was written, in your local time. An <code>outside</code> line is written when the turn ends.</td></tr>
+    <tr><td><code>agent_pane</code>, <code>agent</code></td><td>Which agent: its pane in herdr, and on <code>outside</code> lines its name.</td></tr>
+    </tbody>
+    </table>
+    <p>Corral's own summaries come first, since they need no query: <code>corral audit --summary</code> sums up the session in view, <code>--noted</code> lists what ran without asking, <code>--changes</code> what changed in the data, <code>--script</code> the code as a script, and <code>--today</code> takes the whole day (<a href="workflow.html#review">reviewing what ran</a>). <code>corral audit --json</code> prints the latest lines as they are. What they don't do is go across weeks or projects, and that is what the log as a table is for.</p>
+
+    <h3 id="from-log">In your own console</h3>
+    <p>In SQL, with DuckDB, a view saves repeating where the log is; <code>union_by_name</code> reads lines with different fields as one table:</p>
+    <pre><code>CREATE VIEW audit AS
+SELECT * FROM read_json_auto('~/.local/state/corral/audit.jsonl',
+                             format = 'newline_delimited', union_by_name = true);
+
+-- One project, week by week: what ran, what asked you, what you refused, what ran outside
+SELECT date_trunc('week', time) AS week,
+       count(*) FILTER (WHERE decision = 'ran') AS ran,
+       count(*) FILTER (WHERE asked) AS asked,
+       count(*) FILTER (WHERE decision = 'refused') AS refused,
+       count(*) FILTER (WHERE decision = 'outside') AS outside
+FROM audit WHERE project = '~/work/survey'
+GROUP BY week ORDER BY week;
+
+-- Why Corral asked you, most common first
+SELECT reason, count(*) AS n
+FROM (SELECT unnest(why) AS reason FROM audit WHERE asked)
+GROUP BY reason ORDER BY n DESC;
+
+-- Your projects, with their first and last line
+SELECT project, count(*) AS n, min(time) AS first, max(time) AS last
+FROM audit GROUP BY project ORDER BY last DESC;</code></pre>
+    <p>In R, with jsonlite, which Corral already needs:</p>
     <pre><code>audit &lt;- jsonlite::stream_in(file("~/.local/state/corral/audit.jsonl"), verbose = FALSE)
-table(audit$decision)</code></pre>
-    <p>In Python, the same SQL with <code>duckdb.sql("…")</code>; DuckDB is in Corral's Python console. Lines don't all have the same fields (an <code>outside</code> line has no <code>asked</code>), which is why the SQL reads them with <code>union_by_name</code>.</p>
+survey &lt;- subset(audit, project == "~/work/survey")
+table(survey$decision)</code></pre>
+    <p>In Python, the same SQL with <code>duckdb.sql("…")</code>; DuckDB is in Corral's Python console. Run in your console, the table stays in your session: in the variables pane, and in Mirador to look through.</p>
+
+    <h3 id="with-agent">With your agent</h3>
+    <p>A long log is the kind of reading an agent is good for, and the log is data like any other: ask for it as you would ask for an analysis, and the agent runs it with <code>corral eval</code> in your console, where the table stays for you to see. For example:</p>
+    <ul>
+      <li>"Load Corral's audit log into R as <code>audit</code> and tell me what asked for my approval in this project this month, and why."</li>
+      <li>"From the audit log, list the commands you ran outside Corral in this project last week, and which of them ran R or Python."</li>
+      <li>"In the audit log, which requests in this project wrote files or changed a data frame's rows? Group them by session."</li>
+    </ul>
+    <p>Three things to keep in mind:</p>
+    <ul>
+      <li><strong>It is the agent's reading of a record about agents.</strong> The lines are Corral's, written by its code and not by the agent; what the agent tells you about them is still its own account. To explore, it is enough. To check, Corral's summaries are deterministic and tie each line to its code, and a <a href="review.html">second agent with a clean context</a> reviews without the first one's assumptions.</li>
+      <li><strong>What it reads goes to its model.</strong> The log holds the code agents ran, with the values written in it, and your folders' paths. In a <a href="profiles.html">sensitive project</a> Corral's output rules apply to it as to any data, and the table stays in your console for you.</li>
+      <li><strong>Say which project.</strong> A line's <code>project</code> is the project's folder, as <code>~/…</code> (<code>~/work/survey</code>, say); with it, the agent leaves out the rest of your work.</li>
+    </ul>
 
     <h3 id="from-grafana">From Grafana</h3>
     <ul>
@@ -328,7 +390,7 @@ table(audit$decision)</code></pre>
     <h3 id="keep">Keep it</h3>
     <ul>
       <li>Grafana's image keeps everything in <code>/data</code>, inside the container: <code>docker rm</code> deletes it. To keep it across containers, give it a volume, adding <code>-v lgtm-data:/data</code> to the <code>docker run</code> of step 1.</li>
-      <li>Lines written before you turned the copy on aren't sent later. They are in your log, and the SQL above reads them.</li>
+      <li>Lines written before you turned the copy on aren't sent later. They are in your log, and <a href="#from-log">the SQL above</a> reads them.</li>
       <li>For keeping in earnest, your organization's backend, with its own retention.</li>
     </ul>
 
@@ -342,7 +404,7 @@ table(audit$decision)</code></pre>
     <tr><td>Time</td><td>When the line was written, in nanoseconds (UTC). The line's own <code>time</code> is your local time.</td></tr>
     <tr><td>Severity</td><td>Warning for a request that was blocked, refused or not approved; information for the rest.</td></tr>
     <tr><td>Body</td><td>The line, exactly as the log has it, so its SHA-256 is the one <code>corral audit --digests</code> lists: you can check that the copy and your log agree, line by line.</td></tr>
-    <tr><td>Attributes</td><td>Each field of the line as <code>corral.<em>field</em></code> (<code>corral.decision</code>, <code>corral.lang</code>, <code>corral.workspace</code>, <code>corral.session</code>, <code>corral.risk</code>, <code>corral.status</code>…), for searching and counting. Not the code, nor fields that are objects, such as the changes in the data: those are in the body.</td></tr>
+    <tr><td>Attributes</td><td>Each field of the line as <code>corral.<em>field</em></code> (<code>corral.decision</code>, <code>corral.lang</code>, <code>corral.project</code>, <code>corral.workspace</code>, <code>corral.session</code>, <code>corral.risk</code>, <code>corral.status</code>…), for searching and counting. Not the code, nor fields that are objects, such as the changes in the data: those are in the body.</td></tr>
     <tr><td>Trace</td><td>The trace id, span id and flags of <code>TRACEPARENT</code>, when the request came from a call that had one.</td></tr>
     </tbody>
     </table>
@@ -354,7 +416,7 @@ table(audit$decision)</code></pre>
     <thead><tr><th>Corral's idea</th><th>How the copy keeps it</th></tr></thead>
     <tbody>
     <tr><td>Nothing leaves your machine unless you say so</td><td>Off by default. It sends only what you set it to, to the address you give, and Corral itself still sends nothing about you (<a href="security.html#network">every connection</a>).</td></tr>
-    <tr><td>Evidence, not the agent's word</td><td>Each record is Corral's line about what ran in your session, written by Corral's code; the agent can't write or change it. Its body is the line as your log has it, so the copy can be checked against the log.</td></tr>
+    <tr><td>Evidence, not the agent's word</td><td>Each record is Corral's line about what ran in your session, written by Corral's code, not by the agent. On your disk anything running as you can edit the log, so where it has to hold up, the copy, sent as each line is written, is the one to trust (<a href="security.html#audit-copy">Security model</a>). Its body is the line as your log has it, so the copy can be checked against the log.</td></tr>
     <tr><td>You set the rules</td><td>From an agent's pane, any change to <code>audit_forward</code> or <code>audit_forward_content</code> waits for your yes in a popup, and the audit log keeps the request.</td></tr>
     <tr><td>The sensitive profile keeps Corral to your machine</td><td>With the sensitive profile, for all your work or for the project a line comes from, Corral sends only to a collector on your machine (<code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>); one elsewhere gets nothing, and <code>corral doctor</code> says so. What the collector sends on is yours to decide, as with any program of yours.</td></tr>
     <tr><td>One binary with no dependencies</td><td>No OpenTelemetry library: Corral writes the record, a small JSON document, and curl, which installing Corral already needs, sends it.</td></tr>
