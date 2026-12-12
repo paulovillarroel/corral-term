@@ -54,7 +54,7 @@
 
   <main class="content">
     <h1>Observability</h1>
-    <p class="intro">When an agent works on your analysis, three questions come up again and again: what did it do, what ran in your session, and who decided. Your agent can record the first, with its telemetry on. Corral's audit log records the other two. With OpenTelemetry both can go to the tools your organization already uses. With Claude Code's tracing on (in beta), each request that went through <code>corral eval</code> shows up under the agent's tool call that ran it.</p>
+    <p class="intro">When an agent works on your analysis, three questions come up again and again: what did it do, what ran in your session, and who decided. Your agent can record the first, with its telemetry on. Corral's audit log records the other two. With OpenTelemetry both can go to the tools your organization already uses. With Claude Code's tracing on (in beta), each request that went through <code>corral eval</code> shows up under the agent's tool call that ran it. On your own machine it is optional, and one command sets it all up (<a href="#local">below</a>).</p>
 
     <h2 id="why">Why it matters with agents</h2>
     <p>Working with an agent is fast because you don't watch every step. That is the point of the <a href="profiles.html#balanced">balanced profile</a>, and of <a href="workflow.html">the agentic workflow</a>: the agent does the work, and you review from records afterwards instead of from memory. Those records are only as useful as the place they are kept. On your machine, the audit log answers your own questions (<code>corral audit --summary</code>, <code>--changes</code>, <code>--script</code>). Where a team works with agents, someone else has questions too: which requests ran without asking last week, which ones a person refused, how many reached the network, which session wrote the table that went into a report. They shouldn't need your laptop to answer them, and the answer shouldn't be the agent's word.</p>
@@ -66,6 +66,49 @@
     <tr><td>Corral (<code>audit_forward otlp</code>)</td><td>Each request that reached your session through <code>corral eval</code>: the code, in which console and workspace, whether it ran, waited for you or was refused, and why (what Corral found risky); what it changed in the data, the files it wrote, its checks and warnings. Also an agent's <code>corral verify</code>, <code>approve</code> and <code>review</code>, its requests to change a setting, and, at the end of each turn, the commands it ran in its own shell with R, Python or DuckDB and the data files it opened itself (<code>outside</code> lines; <a href="security.html#audit-log">everything the audit log keeps</a>).</td></tr>
     </tbody>
     </table>
+
+    <h2 id="local">On your machine, with one command (optional)</h2>
+    <p>Corral works the same without it: the audit log is on your disk either way, and <code>corral audit</code> reads it. Local observability adds a place to look at it, as a dashboard and, with Claude Code, inside the agent's trace. One command runs Grafana's all-in-one image in Docker and sets it up for Corral and Claude Code:</p>
+    <pre><code><span class="p">$ </span>corral observability on</code></pre>
+    <p>The first time you install Corral at a terminal, with Docker running, the installer asks the same question (<kbd>Enter</kbd> says no, and <code>corral observability on</code> sets it up whenever you like). From then on, <code>corral observability open</code>, or "Observability: Corral's dashboard in Grafana" in the palette (<kbd>ctrl+b</kbd> <kbd>space</kbd>), opens the dashboard in your browser, and <code>corral observability</code> says whether it is running. You run it, not an agent: an agent's <code>corral observability on</code> is refused, since it downloads Grafana and changes Claude Code's settings.</p>
+
+    <h3 id="advantages">What it gives you</h3>
+    <p>The agent does the work and you direct it. You can't do that if every step waits for you, and you shouldn't take its word for what it did. With this on, you see what happened without watching it happen:</p>
+    <figure class="browser">
+      <div class="browser-bar"><i></i><i></i><i></i><span>localhost:3000 · Grafana · Corral</span></div>
+      <img src="../assets/shots/observability-dashboard.webp" width="2200" height="1978" loading="lazy" alt="Corral's dashboard in Grafana over three hours of two projects: 30 requests ran, 5 asked, 2 refused or not answered, 12 outside Corral; a bar chart of lines by outcome; the list of what asked and why (a file overwritten, a package installed, files deleted, credentials read); the two refused; and the R, Python and DuckDB commands the agent ran in its own shell">
+    </figure>
+    <ul>
+      <li><strong>The agents' work across days and projects, at a glance.</strong> <code>corral audit --summary</code> answers for one session. The dashboard Corral sets up, called Corral, counts the requests that ran, the ones that asked you, the ones refused or not answered, and what the agent ran outside Corral, over any time range, for all your projects or the one you type (<code>~/work/sales</code>).</li>
+      <li><strong>What asked you, and why, in one list.</strong> Each request that waited for your yes, with what Corral found risky and what the agent said it was for. When the same reason asks you again and again, that's something to settle once, with <kbd>a</kbd> in the popup (<a href="profiles.html#allow-session">allow it for the rest of the session</a>) or the project's profile, so that you are asked only about what needs you.</li>
+      <li><strong>What the agent did outside Corral.</strong> The R, Python or DuckDB it ran in its own shell, and the data files it opened itself, with the command. Nobody checked that work, so it's the first place to look when a result surprises you.</li>
+      <li><strong>Each request inside the agent's trace (Claude Code).</strong> Its calls to the model with their tokens and cost, how long each step took and how long it waited for you, with Corral's line for each request one click away: Related logs is already set up (<a href="#follow">following a request</a>).</li>
+      <li><strong>Nothing leaves your machine.</strong> Its ports listen on <code>127.0.0.1</code> only, what Grafana and the rest would report on their own is turned off, and what it stores stays in a Docker volume of its own (<a href="#local-network">what it downloads</a>).</li>
+      <li><strong>The same records your organization's tools read.</strong> It is OpenTelemetry. When your team has a collector, <code>corral config audit_forward "otlp https://…"</code> sends there instead, and the records are the same.</li>
+    </ul>
+
+    <h3 id="local-cost">What it takes</h3>
+    <table>
+    <thead><tr><th>It needs</th><th>How much</th></tr></thead>
+    <tbody>
+    <tr><td>Docker</td><td>Docker Desktop on macOS; Docker Engine or Docker Desktop on Linux and in WSL. Without it, <code>corral observability on</code> says so, and Corral works as before.</td></tr>
+    <tr><td>Disk</td><td>About 1 GB to download the first time, 3.8 GB on disk: Grafana's image <code>grafana/otel-lgtm</code> 0.43.0, the version Corral was tested with, pinned by its SHA-256. Then what it stores, in the volume <code>corral-observability</code>.</td></tr>
+    <tr><td>Memory and processor</td><td>About 630 MB of memory and 2% of one core while it runs and you aren't looking at it, measured on Linux (Corral's workspace alone, with its consoles: about 155 MB).</td></tr>
+    <tr><td>When it runs</td><td>It starts in the background each time you open Corral, without making Corral wait, and keeps running until <code>corral observability off</code> or until the machine turns off.</td></tr>
+    </tbody>
+    </table>
+
+    <h3 id="local-changes">What it changes, and how to undo it</h3>
+    <ul>
+      <li><strong>The container</strong> <code>corral-observability</code>: Grafana, Loki, Tempo, Prometheus and a collector, on ports 3000, 4317 and 4318 of <code>127.0.0.1</code>. They must be free; if another Grafana or collector has them, it says so.</li>
+      <li><strong>Grafana</strong>: the Corral dashboard, and Related logs set to open Corral's lines (the setting <a href="#follow">Follow a request</a> describes).</li>
+      <li><strong>Corral's settings</strong>: <code>audit_forward otlp</code>, the copy to that collector, when you hadn't set a copy of your own (<a href="#corral">step 2</a>). The sensitive profile allows it as it is, since the collector is on your machine.</li>
+      <li><strong>Claude Code's settings</strong>: the variables of <a href="#agent">step 3</a>, in the <code>env</code> block of <code>~/.claude/settings.json</code>, only where you don't have a value of your own, after a copy of the file beside it (<code>settings.json.before-corral-…</code>). Restart Claude Code for it to read them.</li>
+    </ul>
+    <p><code>corral observability off</code> stops and removes the container and takes back only what <code>on</code> put in: the copy, if Corral turned it on, and the variables it added. What Grafana stored stays in the volume, for the next <code>on</code>; <code>docker volume rm corral-observability</code> deletes it. <code>corral uninstall</code> does the same as <code>off</code>.</p>
+
+    <h3 id="local-network">What it downloads</h3>
+    <p>The image comes from Docker Hub, once per version. At its first start Grafana downloads the plugins the image comes with from grafana.com, and checks their signatures. Nothing else goes out: Corral turns off Grafana's, Loki's, Tempo's and Pyroscope's anonymous usage reports, Grafana's checks for new versions of itself and its plugins, its news feed and Gravatar. Watched for 90 seconds after a restart, the container opened no connection beyond the machine. Both downloads are in the <a href="security.html#net-observability">list of every connection Corral makes</a>.</p>
 
     <h2 id="terms">The words on this page</h2>
     <table>
@@ -164,7 +207,8 @@
     </table>
     <p>Without a trace, the lines still arrive with everything else they hold, and each says which agent's pane it came from.</p>
 
-    <h2 id="setup">Set it up</h2>
+    <h2 id="setup">Set it up yourself</h2>
+    <p><code>corral observability on</code> does steps 1 to 3 on your machine (<a href="#local">above</a>). These steps are for doing it by hand, or for sending to another collector.</p>
     <h3 id="collector">1. A collector on your machine</h3>
     <p>To try it, Grafana's all-in-one image runs a collector with Loki, Tempo, Prometheus and Grafana in one container. It is about 4 GB. The <code>127.0.0.1</code> in each port keeps it on your machine, and the volume <code>lgtm-data</code> keeps what it stores when the container is removed; without <code>-v</code>, <code>docker rm</code> deletes it.</p>
     <pre><code><span class="p">$ </span>docker run -d --name lgtm -p 127.0.0.1:3000:3000 \
@@ -221,7 +265,7 @@ service:
     <p>Keep the <code>TEMPORALITY</code> line. Without it, Prometheus, the metrics store in Grafana's image, ignores Claude Code's metrics: its tokens and cost never show up, and no error says why. What Claude Code sends, and how to keep your prompts and commands out of it, is in its <a href="https://code.claude.com/docs/en/monitoring-usage">monitoring documentation</a>. Other agents may have telemetry of their own; Corral's records join their traces only when they set <code>TRACEPARENT</code> for the commands they run.</p>
 
     <h3 id="look">4. Open it</h3>
-    <p>With Grafana's image, open <code>http://localhost:3000</code>; it needs no login. Ask your agent for something that runs through Corral, and its lines show up within seconds. What you see there, and how to read it, is next.</p>
+    <p>With Grafana's image, open <code>http://localhost:3000</code> (with <code>corral observability on</code>, <code>corral observability open</code> goes straight to Corral's dashboard); it needs no login. Ask your agent for something that runs through Corral, and its lines show up within seconds. What you see there, and how to read it, is next.</p>
 
     <h2 id="grafana">Read it in Grafana</h2>
     <p>These steps are for Grafana's image from step 1 (Grafana 13). Another backend has other screens, but the same record (<a href="#record">What a record holds</a>).</p>
@@ -277,7 +321,7 @@ service:
 
     <h3 id="follow">Follow a request into the agent's trace</h3>
     <p>This part is Claude Code's (<a href="#agents">Which agents</a>). With its telemetry on (step 3), a line that came from one of its Bash calls carries <code>trace_id</code> and <code>span_id</code>. From there you go to the agent's whole interaction, and from any of its spans back to Corral's line.</p>
-    <p><strong>Once, before you start.</strong> Related logs, the button that opens a span's logs, needs one setting. As Grafana's image comes, it looks for the logs of the span's own service, which are Claude Code's. To have it open Corral's lines: <strong>Connections → Data sources → Tempo</strong>, and under <strong>Trace to logs</strong> choose Loki as the data source, set <strong>Span end time shift</strong> to <code>2h</code>, turn on <strong>Use custom query</strong>, write this query and press <strong>Save &amp; test</strong>:</p>
+    <p><strong>Once, before you start.</strong> With <code>corral observability on</code> this is already done. Otherwise Related logs, the button that opens a span's logs, needs one setting. As Grafana's image comes, it looks for the logs of the span's own service, which are Claude Code's. To have it open Corral's lines: <strong>Connections → Data sources → Tempo</strong>, and under <strong>Trace to logs</strong> choose Loki as the data source, set <strong>Span end time shift</strong> to <code>2h</code>, turn on <strong>Use custom query</strong>, write this query and press <strong>Save &amp; test</strong>:</p>
     <pre><code>{service_name="corral"} | span_id = "${__span.spanId}" or (corral_call != "" and corral_call = "${__span.tags["gen_ai.tool.call.id"]}")</code></pre>
     <p>It finds a span's line in one of two ways. A <code>corral eval</code> line carries the span's own id. An <code>outside</code> line carries the agent's tool call id instead (<code>gen_ai.tool.call.id</code> on the span, <code>call</code> in the line). <code>outside</code> lines are written when the turn ends, often minutes after the call, and Grafana searches only within the span's own time. The <code>2h</code> shift widens that, so it covers turns of up to two hours.</p>
     <figure class="arch" tabindex="0" aria-label="Diagram: from a line to its trace and back">
