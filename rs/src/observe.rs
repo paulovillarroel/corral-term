@@ -241,11 +241,15 @@ fn claude_here() -> bool {
     env::which("claude").is_some() || crate::install::claude_dir().is_dir()
 }
 
-/// Change Claude Code's settings.json with `change`, keeping a copy of it beside it, as
-/// the installer does. Ok(false) when nothing changed.
-fn change_claude(change: impl FnOnce(&Value) -> Option<Value>) -> Result<bool, String> {
-    let path = claude_settings();
-    let text = std::fs::read_to_string(&path).ok();
+/// Change Claude Code's settings.json at `path` with `change`, keeping a copy of it
+/// beside it, as the installer does. Ok(false) when nothing changed. Only a file that
+/// isn't there counts as empty: one that can't be read is left alone.
+fn change_claude(path: &Path, change: impl FnOnce(&Value) -> Option<Value>) -> Result<bool, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
     let now = match text.as_deref() {
         Some(t) => json::parse(t).map_err(|_| tr("it isn't plain JSON", "no es JSON simple").to_string())?,
         None => Value::obj(),
@@ -255,14 +259,30 @@ fn change_claude(change: impl FnOnce(&Value) -> Option<Value>) -> Result<bool, S
         return Ok(false);
     }
     let mut saved = Vec::new();
-    if text.is_some() && !crate::install::backup(&path, &mut saved) {
+    if text.is_some() && !crate::install::backup(path, &mut saved) {
         return Err(tr("I couldn't keep a copy of it beside it", "no pude guardar una copia junto a él").into());
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    crate::install::write_settings(&path, text.as_deref(), &(new.to_json_pretty(2) + "\n"))?;
+    crate::install::write_settings(path, text.as_deref(), &(new.to_json_pretty(2) + "\n"))?;
     Ok(true)
+}
+
+/// An object's keys and values; none for anything else.
+fn entries(v: &Value) -> &[(String, Value)] {
+    match v {
+        Value::Obj(e) => e,
+        _ => &[],
+    }
+}
+
+/// What Corral added to Claude Code's settings, by the file it added it to: `on` keeps
+/// the path, so `off` restores that file even when CLAUDE_CONFIG_DIR has changed since.
+fn added_by_file(state: &Value) -> Vec<(String, Vec<String>)> {
+    entries(state.get("claude_env_added")).iter()
+        .map(|(path, keys)| (path.clone(), keys.arr().iter().filter_map(|k| k.str().map(String::from)).collect()))
+        .collect()
 }
 
 /// A line of what was done, as the installer prints its steps.
@@ -335,9 +355,10 @@ pub fn on() -> Result<(), String> {
     }
     // Claude Code's telemetry, where it has none of its own.
     if claude_here() {
+        let path = claude_settings();
         let mut added = Vec::new();
         let mut theirs = Vec::new();
-        let changed = change_claude(|now| {
+        let changed = change_claude(&path, |now| {
             let (new, a, t) = with_telemetry(now)?;
             added = a;
             theirs = t;
@@ -346,13 +367,21 @@ pub fn on() -> Result<(), String> {
         // The closure ran once, in change_claude; added and theirs hold what it found.
         match changed {
             Ok(_) => {
-                let mut kept: Vec<String> = state.get("env_added").arr().iter().filter_map(|v| v.str().map(String::from)).collect();
+                let key = path.to_string_lossy().into_owned();
+                let mut kept: Vec<String> = state.get("claude_env_added").get(&key).arr().iter().filter_map(|v| v.str().map(String::from)).collect();
                 for a in &added {
                     if !kept.contains(a) {
                         kept.push(a.clone());
                     }
                 }
-                state.set("env_added", Value::Arr(kept.iter().map(|k| Value::from(k.as_str())).collect()));
+                if !kept.is_empty() {
+                    let mut by_file = state.get("claude_env_added").clone();
+                    if !matches!(by_file, Value::Obj(_)) {
+                        by_file = Value::obj();
+                    }
+                    by_file.set(&key, Value::Arr(kept.iter().map(|k| Value::from(k.as_str())).collect()));
+                    state.set("claude_env_added", by_file);
+                }
                 if theirs.is_empty() {
                     say(true, tr("Claude Code's telemetry and tracing go to it too (env in ~/.claude/settings.json); restart Claude Code for it to take them",
                                  "la telemetría y las trazas de Claude Code también van ahí (env en ~/.claude/settings.json); reinicia Claude Code para que las tome"));
@@ -378,27 +407,57 @@ pub fn off() -> Result<(), String> {
     if crate::theme::agent_caller() {
         return Err(tr("corral observability is yours to run, from your terminal", "corral observability lo corres tú, desde tu terminal").into());
     }
-    let state = env::read_json(&state_file());
+    take_out()
+}
+
+/// What `off` does, also at `corral uninstall`. Each part that is undone leaves the
+/// state file; a part that fails stays in it, so `off` run again finishes the job. The
+/// state says off from the start, so the container isn't started again meanwhile.
+fn take_out() -> Result<(), String> {
+    let mut state = env::read_json(&state_file());
+    state.set("on", false.into());
+    env::write_json(&state_file(), &state);
     if let Some(docker) = docker() {
-        let _ = Command::new(docker).args(["rm", "-f", CONTAINER]).stdout(Stdio::null()).stderr(Stdio::null()).status(); // net: local
+        let _ = Command::new(&docker).args(["rm", "-f", CONTAINER]).stdout(Stdio::null()).stderr(Stdio::null()).status(); // net: local
+        // Gone, or never there, is what counts; Docker's answer to rm varies by version.
+        if container_state().is_some() {
+            return Err(trf!("Docker didn't remove the container {CONTAINER}; with Docker running, corral observability off again finishes the job",
+                            "Docker no quitó el contenedor {CONTAINER}; con Docker corriendo, corral observability off otra vez termina el trabajo"));
+        }
         say(true, &trf!("the container {CONTAINER} stopped and removed", "el contenedor {CONTAINER} detenido y quitado"));
     }
-    if state.get("forward_set") == &Value::Bool(true)
-        && crate::audit::forward_command(&env::config()).as_deref() == Some("otlp") {
-        crate::theme::apply_confirmed(&[("audit_forward", "off")])?;
-        say(true, tr("the audit log's copy, off again (audit_forward off)", "la copia del registro de auditoría, apagada otra vez (audit_forward off)"));
+    if state.get("forward_set") == &Value::Bool(true) {
+        if crate::audit::forward_command(&env::config()).as_deref() == Some("otlp") {
+            crate::theme::apply_confirmed(&[("audit_forward", "off")])?;
+            say(true, tr("the audit log's copy, off again (audit_forward off)", "la copia del registro de auditoría, apagada otra vez (audit_forward off)"));
+        }
+        state.remove("forward_set");
+        env::write_json(&state_file(), &state);
     }
-    let added: Vec<String> = state.get("env_added").arr().iter().filter_map(|v| v.str().map(String::from)).collect();
-    if !added.is_empty() {
-        match change_claude(|now| Some(without_telemetry(now, &added))) {
-            Ok(_) => say(true, tr("the telemetry Corral added to Claude Code's settings, taken out (restart Claude Code)",
-                                  "la telemetría que Corral agregó a los ajustes de Claude Code, quitada (reinicia Claude Code)")),
-            Err(e) => say(false, &trf!("Claude Code's settings left alone ({e})", "no toqué los ajustes de Claude Code ({e})")),
+    let mut left = Value::obj();
+    for (file, added) in added_by_file(&state) {
+        match change_claude(Path::new(&file), |now| Some(without_telemetry(now, &added))) {
+            Ok(_) => say(true, &trf!("the telemetry Corral added to Claude Code's settings ({file}), taken out (restart Claude Code)",
+                                     "la telemetría que Corral agregó a los ajustes de Claude Code ({file}), quitada (reinicia Claude Code)")),
+            Err(e) => {
+                say(false, &trf!("Claude Code's settings ({file}) left alone ({e}): {} are still there",
+                                 "no toqué los ajustes de Claude Code ({file}) ({e}): {} siguen ahí", added.join(", ")));
+                left.set(&file, Value::Arr(added.iter().map(|k| Value::from(k.as_str())).collect()));
+            }
         }
     }
-    let _ = std::fs::remove_file(state_file());
+    if entries(&left).is_empty() {
+        let _ = std::fs::remove_file(state_file());
+    } else {
+        state.set("claude_env_added", left);
+        env::write_json(&state_file(), &state);
+    }
     println!("\n{}", trf!("What Grafana stored is still in the volume {CONTAINER}: docker volume rm {CONTAINER} deletes it.",
                           "Lo que guardó Grafana sigue en el volumen {CONTAINER}: docker volume rm {CONTAINER} lo borra."));
+    if state_file().exists() {
+        return Err(tr("part of it couldn't be undone (above); corral observability off again finishes the job",
+                      "una parte no se pudo deshacer (arriba); corral observability off otra vez termina el trabajo").into());
+    }
     Ok(())
 }
 
@@ -478,11 +537,15 @@ pub fn doctor() -> Option<(bool, String)> {
 }
 
 /// At `corral uninstall`: the container goes, its volume and the telemetry in Claude
-/// Code's settings as `off` leaves them.
-pub fn uninstall() {
-    if is_on() {
-        let _ = off();
+/// Code's settings as `off` leaves them. Without the check for an agent that `off` has:
+/// whoever may remove Corral may remove this, which only takes out what Corral put in.
+/// Err says what is left, for the uninstaller to show.
+pub fn uninstall() -> Result<(), String> {
+    if !state_file().exists() {
+        return Ok(());
     }
+    take_out().map_err(|e| trf!("{e}. Without Corral: docker rm -f {CONTAINER}, and the telemetry variables in Claude Code's settings, by hand",
+                                "{e}. Sin Corral: docker rm -f {CONTAINER}, y las variables de telemetría en los ajustes de Claude Code, a mano"))
 }
 
 fn usage() -> &'static str {

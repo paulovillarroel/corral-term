@@ -3841,7 +3841,9 @@ pub fn cmd_uninstall(args: &[String]) -> Result<(), String> {
     let mut fresh_note = false;
     println!("{}", trf!("{}Removing Corral{} from {}", "{}Quitando Corral{} de {}", s.bold, s.off, short(&dest)));
     // Local observability's container, and what it added to Claude Code's settings.
-    crate::observe::uninstall();
+    if let Err(e) = crate::observe::uninstall() {
+        step(&trf!("local observability: {e}", "observabilidad local: {e}"), State::Warn);
+    }
 
     if which("herdr").is_some() {
         herdr_out(&["plugin", "unlink", "corral"]);
