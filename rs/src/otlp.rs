@@ -18,8 +18,8 @@ const EVENT: &str = "corral.audit";
 
 /// The address a value of audit_forward sends to, when it names OTLP: `otlp` alone is a
 /// collector on this machine; `otlp URL` is the one at URL, with OTLP's path for logs
-/// (/v1/logs) added unless the URL already ends in it. None when the value is something
-/// else (off, system, a command).
+/// (/v1/logs) added to its path unless it already ends in it, before any query or
+/// fragment. None when the value is something else (off, system, a command).
 pub fn target(value: &str) -> Option<String> {
     let value = value.trim();
     let rest = match value.strip_prefix("otlp") {
@@ -27,8 +27,9 @@ pub fn target(value: &str) -> Option<String> {
         Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim(),
         _ => return None,
     };
-    let url = rest.trim_end_matches('/');
-    Some(if url.ends_with("/v1/logs") { url.to_string() } else { format!("{url}/v1/logs") })
+    let (path, tail) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let path = path.trim_end_matches('/');
+    Some(if path.ends_with("/v1/logs") { format!("{path}{tail}") } else { format!("{path}/v1/logs{tail}") })
 }
 
 /// Whether a value that names OTLP can be used: one address, over http or https. Checked
@@ -171,14 +172,35 @@ pub fn now_nanos() -> u128 {
 /// curl, set to POST the record on its standard input to `url`: no redirects, http or
 /// https only, and its own time limit under the minute `corral _audit-forward` gives a
 /// copy, so a collector that doesn't answer says so in curl's words. --fail makes an HTTP
-/// error an exit status other than 0, with the status in its message.
+/// error an exit status other than 0, with the status in its message; the status also
+/// goes after the answer, on a line of its own, since only 200 means the collector got it
+/// (`refused`). -q comes first so that ~/.curlrc can't change any of this (follow a
+/// redirect, use a proxy), and a collector on this machine is reached directly, never
+/// through a proxy, which could be elsewhere.
 pub fn curl(url: &str) -> Result<std::process::Command, String> {
     // net: audit-copy (to the address you set, which may be on this machine)
     let curl = crate::env::which("curl").ok_or_else(|| crate::i18n::tr("curl isn't installed", "curl no está instalado").to_string())?;
     let mut cmd = std::process::Command::new(curl); // net: audit-copy
+    cmd.arg("-q");
+    if on_this_machine(url) {
+        cmd.args(["--noproxy", "*"]);
+    }
     cmd.args(["-sS", "--fail", "--proto", "=http,https", "--connect-timeout", "10", "--max-time", "50",
-              "-H", "Content-Type: application/json", "--data-binary", "@-", "--", url]);
+              "-H", "Content-Type: application/json", "--data-binary", "@-", "--write-out", "\n%{http_code}", "--", url]);
     Ok(cmd)
+}
+
+/// Why a collector that curl reached didn't take the record, from what curl printed: its
+/// answer, then the HTTP status on a line of its own. None when it answered 200 and took
+/// it all. A status other than 200 that curl didn't count as an error (a redirect it
+/// didn't follow) didn't deliver it either.
+pub fn refused(out: &str) -> Option<String> {
+    let (answer, status) = out.trim_end().rsplit_once('\n').unwrap_or(("", out.trim()));
+    if status.trim() != "200" {
+        return Some(trf!("it answered HTTP {}, where OTLP's answer for a record it took is 200",
+                         "respondió HTTP {}, cuando la respuesta de OTLP a un registro recibido es 200", status.trim()));
+    }
+    rejected(answer)
 }
 
 /// What a collector that answered 200 still refused, from its answer's partialSuccess:
@@ -211,6 +233,36 @@ mod tests {
         for other in ["off", "system", "otlp-forward.sh", "otlpcat", "cat >> /srv/otlp", ""] {
             assert_eq!(target(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn the_logs_path_goes_before_a_query_or_a_fragment() {
+        assert_eq!(target("otlp https://c.example.org/v1/logs?tenant=a").as_deref(), Some("https://c.example.org/v1/logs?tenant=a"));
+        assert_eq!(target("otlp https://c.example.org/?tenant=a").as_deref(), Some("https://c.example.org/v1/logs?tenant=a"));
+        assert_eq!(target("otlp https://c.example.org/otlp#x").as_deref(), Some("https://c.example.org/otlp/v1/logs#x"));
+    }
+
+    #[test]
+    fn curl_reads_no_curlrc_and_reaches_a_collector_here_without_a_proxy() {
+        let args = |url: &str| curl(url).map(|c| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        let Ok(here) = args(DEFAULT_ENDPOINT) else { return }; // no curl on this machine
+        assert_eq!(here[0], "-q", "-q only works as curl's first argument: {here:?}");
+        assert!(here.windows(2).any(|w| w == ["--noproxy", "*"]), "{here:?}");
+        let away = args("https://collector.example.org/v1/logs").unwrap();
+        assert_eq!(away[0], "-q");
+        assert!(!away.iter().any(|a| a == "--noproxy"), "a collector elsewhere may need your proxy: {away:?}");
+    }
+
+    #[test]
+    fn only_an_answer_of_200_is_a_record_the_collector_took() {
+        assert_eq!(refused("{}\n200"), None);
+        assert_eq!(refused("\n200\n"), None);
+        assert_eq!(refused(&(r#"{"partialSuccess":{}}"#.to_owned() + "\n200")), None);
+        assert!(refused("\n302").is_some_and(|w| w.contains("HTTP 302")));
+        assert!(refused("{}\n204").is_some_and(|w| w.contains("HTTP 204")));
+        assert!(refused("").is_some());
+        let partial = r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"too large"}}"#.to_owned() + "\n200";
+        assert_eq!(refused(&partial).as_deref(), Some("too large"));
     }
 
     #[test]

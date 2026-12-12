@@ -191,6 +191,9 @@ fn each_new_line_goes_to_an_opentelemetry_collector() {
     let state = home.join(".local/state/corral/audit-forward.json");
     let (url, got) = collector("200 OK", r#"{"partialSuccess":{}}"#);
     settings(&home, &format!("otlp {url}"), "line");
+    // Your ~/.curlrc doesn't change where a copy goes: curl would send it to a proxy that
+    // isn't there, or follow a redirect, if it read this.
+    std::fs::write(home.join(".curlrc"), "proxy = \"http://127.0.0.1:9\"\nlocation\n").unwrap();
     let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     corral_with(&home, &["eval", "cat('to the collector')"], ("TRACEPARENT", traceparent));
     let (head, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
@@ -209,8 +212,10 @@ fn each_new_line_goes_to_an_opentelemetry_collector() {
     assert!(row.starts_with('✓') && row.contains(&format!("OpenTelemetry at {url}/v1/logs")) && row.contains("got there"), "{row}");
 
     // A fingerprint: no code and no fields, the same line --digests lists.
+    // A collector on this machine is reached directly, even with a proxy set: curl would
+    // otherwise send a copy for 127.0.0.1 through it.
     settings(&home, &format!("otlp {url}/v1/logs"), "digest");
-    corral(&home, &["eval", "cat('only its fingerprint')"]);
+    corral_with(&home, &["eval", "cat('only its fingerprint')"], ("http_proxy", "http://127.0.0.1:9"));
     let (_, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
     assert!(!body.contains("only its fingerprint") && !body.contains("corral.lang") && !body.contains("traceId"), "{body}");
     let digests = String::from_utf8_lossy(&corral(&home, &["audit", "--digests"]).stdout).to_string();
@@ -244,6 +249,14 @@ fn a_record_the_collector_refuses_is_a_failed_copy() {
     got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
     wait_for("the refusal to be noted", || read(&state).contains(r#""status":22"#));
     assert!(doctor_row(&home).contains("401"), "{}", doctor_row(&home));
+
+    // A redirect, which curl doesn't follow: the record didn't get there.
+    let (url, got) = collector("302 Found", "");
+    settings(&home, &format!("otlp {url}"), "line");
+    corral(&home, &["eval", "cat(2.5)"]);
+    got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    wait_for("the redirect to be noted", || read(&state).contains("HTTP 302"));
+    assert!(doctor_row(&home).contains("HTTP 302"), "{}", doctor_row(&home));
 
     // Nobody listening on the port.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -286,5 +299,19 @@ fn the_sensitive_profile_sends_only_to_a_collector_here() {
     corral(&home, &["eval", "cat('to a collector here')"]);
     let (_, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector here got nothing");
     assert!(body.contains("to a collector here"), "{body}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `corral config audit_forward otlp URL`, the URL not in quotes with the word before it:
+/// both words are the setting, not just the first.
+#[test]
+fn an_otlp_address_typed_without_quotes_is_kept() {
+    let home = empty_home("audit-otlp-words");
+    let out = Command::new(env!("CARGO_BIN_EXE_corral")).args(["config", "audit_forward", "otlp", "http://127.0.0.1:9"]).env_clear()
+        .env("HOME", &home).env("PATH", "/usr/bin:/bin").env("CORRAL_LANG", "en")
+        .env("HERDR_PLUGIN_ID", "corral").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let cfg = read(&home.join(".config/corral/config.json"));
+    assert!(cfg.contains(r#""audit_forward": "otlp http://127.0.0.1:9""#), "{cfg}");
     let _ = std::fs::remove_dir_all(&home);
 }
