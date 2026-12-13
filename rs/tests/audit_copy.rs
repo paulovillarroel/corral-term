@@ -459,7 +459,8 @@ fn a_record_sent_again_is_the_record_first_made() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A log that can't be read leaves the waiting copies as they are: they go once it can.
+/// A log that can't be read, or a resend lock that can't be taken, leaves the waiting
+/// copies as they are: they go once it can.
 #[test]
 fn copies_wait_while_the_log_cant_be_read() {
     let home = empty_home("audit-copy-unread-log");
@@ -480,6 +481,15 @@ fn copies_wait_while_the_log_cant_be_read() {
     assert_eq!(waiting(&home).len(), 2, "the notes are kept");
     std::fs::remove_dir(&log).unwrap();
     std::fs::rename(&aside, &log).unwrap();
+    // Nor is anything sent without the lock that keeps two resends apart.
+    let lock = home.join(".local/state/corral/audit-resend.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    let out = corral(&home, &["audit", "--resend"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success() && said.contains("nothing was sent: the lock that keeps two resends apart (audit-resend.lock) can't be taken"), "{said}");
+    assert_eq!(waiting(&home).len(), 2, "the notes are kept");
+    std::fs::remove_dir(&lock).unwrap();
     let out = corral(&home, &["audit", "--resend"]);
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("2 of 2 lines got to"), "{out:?}");
     assert_eq!(copied_codes(&copy), ["cat(1)", "cat(2)"]);
@@ -507,7 +517,7 @@ fn a_change_meanwhile_applies_to_the_next_copy_sent_again() {
     settings(&home, &cmd, "digest");
     let out = resend.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success() && said.contains("1 of 1 lines got to") && said.contains("(not sent: 2 let go, since the copy changed meanwhile)"), "{said}");
+    assert!(out.status.success() && said.contains("1 of 1 lines got to") && said.contains("(not sent: 2 let go, since your settings changed meanwhile)"), "{said}");
     assert_eq!(copied_codes(&copy), ["cat(1)"], "only the copy sent before the change");
     assert!(waiting(&home).is_empty(), "the others are let go: {:#?}", waiting(&home));
     let _ = std::fs::remove_dir_all(&home);
