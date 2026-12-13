@@ -148,9 +148,14 @@ fn the_note_survives_a_state_folder_that_cant_take_it() {
     let row = doctor_row(&home);
     assert!(row.starts_with('✗') && row.contains("1 line couldn't be written since"), "{row}");
 
+    // The log first: writing works again while the note's place still can't be written,
+    // so the note says so where it is, in the runtime folder.
     std::fs::remove_dir(&log).unwrap();
-    std::fs::remove_dir(&note).unwrap();
     corral(&home, &["eval", "cat(2)"]);
+    assert!(std::fs::read_to_string(&fallback).unwrap_or_default().contains("ok_again"), "{}", std::fs::read_to_string(&fallback).unwrap_or_default());
+    // Then the note's place: the next line moves the note back, as it is.
+    std::fs::remove_dir(&note).unwrap();
+    corral(&home, &["eval", "cat(3)"]);
     assert!(std::fs::read_to_string(&note).unwrap_or_default().contains("ok_again"), "the note moves back to the state folder");
     assert!(!fallback.exists(), "and leaves the runtime folder");
     assert!(doctor_row(&home).starts_with('!'), "{}", doctor_row(&home));
@@ -180,5 +185,17 @@ fn without_the_lock_the_line_goes_in_and_the_cut_waits() {
     corral(&home, &["eval", "cat('kept')"]);
     let text = std::fs::read_to_string(state.join("audit.jsonl")).unwrap();
     assert!(text.contains("cat('kept')") && text.contains("\"old\""), "{text}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A week after writing worked again, doctor stops showing the lost lines, even when no
+/// line was written since to clear the note.
+#[test]
+fn the_lost_lines_stop_showing_a_week_later() {
+    let home = empty_home("audit-note-week");
+    let note = home.join(".local/state/corral/audit-write.json");
+    std::fs::write(&note, r#"{"since":"2000-01-01 10:00:00","lost":3,"last":"2000-01-01 10:05:00","error":"No space left on device (os error 28)","ok_again":"2000-01-01 11:00:00"}"#).unwrap();
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✓') && !row.contains("couldn't be written"), "{row}");
     let _ = std::fs::remove_dir_all(&home);
 }

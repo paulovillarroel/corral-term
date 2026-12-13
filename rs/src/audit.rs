@@ -211,12 +211,14 @@ fn write_note(failed: Option<std::io::Error>) {
                     note.set("ok_again", now.into());
                     save_write_note(&note);
                 }
-                Some(t) if day_of(t).zip(day_of(&now)).is_some_and(|(then, today)| today - then >= 7) => {
+                Some(t) if week_past(t, &now) => {
                     let _ = std::fs::remove_file(&path);
                     if let Some(f) = fallback {
                         let _ = std::fs::remove_file(f);
                     }
                 }
+                // Still only in the fallback: back to the state folder, as it is.
+                Some(_) if fallback.as_ref().is_some_and(|f| f.exists()) => save_write_note(&note),
                 Some(_) => {}
             }
         }
@@ -241,6 +243,11 @@ fn cant_create(path: &Path) -> Option<std::io::Error> {
     (unsafe { access(c.as_ptr(), W_OK_X_OK) } != 0).then(std::io::Error::last_os_error)
 }
 
+/// Whether a week has gone by from `then` to `now` ("YYYY-MM-DD…" times).
+fn week_past(then: &str, now: &str) -> bool {
+    day_of(then).zip(day_of(now)).is_some_and(|(then, today)| today - then >= 7)
+}
+
 /// The day number of a "YYYY-MM-DD…" time, as entry_day counts them.
 fn day_of(time: &str) -> Option<i64> {
     let date = time.get(..10)?;
@@ -261,7 +268,11 @@ pub fn write_report() -> Option<(bool, String)> {
     } else {
         cant_create(&path)
     };
-    let lost = note.get("lost").num().map(|n| n as u64);
+    let (y, mo, d, ..) = env::local_now();
+    // A week after writing worked again, the note is done, even if no line came since to
+    // remove it.
+    let done = note.get("ok_again").str().is_some_and(|again| week_past(again, &format!("{y:04}-{mo:02}-{d:02}")));
+    let lost = note.get("lost").num().map(|n| n as u64).filter(|_| !done);
     let (since, last, error) = (note.get("since").str().unwrap_or("?"), note.get("last").str().unwrap_or("?"), note.get("error").str().unwrap_or("?"));
     let lines = |n: u64| if n == 1 { tr("1 line couldn't be written", "1 línea no se pudo escribir").to_string() }
                          else { trf!("{n} lines couldn't be written", "{n} líneas no se pudieron escribir") };
