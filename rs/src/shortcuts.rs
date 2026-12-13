@@ -610,34 +610,31 @@ fn mark_review(list: &mut [Entry], on: bool) {
     }
 }
 
-/// Who reviews and with which model (`corral config review_agent`, `review_model`): the one
-/// in effect is marked, auto's choice too. A reviewer's other models are offered only when
-/// it is installed; its entry with its default model, always.
+/// Who reviews (`corral config review_agent`): the reviewers installed, the one in effect
+/// marked, auto's choice too, with its model (`review_model`), which the settings window's
+/// menu of its models chooses. One that isn't installed shows only while it is the one in
+/// effect; a command of yours shows as it is, marked, above them.
 fn mark_reviewer(list: &mut Vec<Entry>, now: &crate::review::Reviewer, installed: impl Fn(&str) -> bool) {
     use crate::review::Tool;
-    // In effect as an entry names it: reviewer-claude, reviewer-claude-opus, reviewer-agy, …
-    let effect = match (&now.tool, now.model.as_deref()) {
-        (Tool::Claude, None) => Some("reviewer-claude".to_string()),
-        (Tool::Agy, Some(crate::review::AGY_MODEL)) => Some("reviewer-agy".to_string()),
-        (Tool::Claude | Tool::Agy, Some(m)) => Some(format!("reviewer-{}-{m}", now.name())),
-        _ => None,
+    let effect = match &now.tool {
+        Tool::Claude => Some("claude"),
+        Tool::Agy => Some("agy"),
+        Tool::Command(_) => None,
     };
+    let model = now.model.clone().unwrap_or_else(|| tr("its default model", "su modelo por defecto").into());
+    let at = list.iter().position(|e| e.bare().is_some_and(|id| id.starts_with("reviewer-")));
     list.retain_mut(|e| {
-        let Some(id) = e.bare().and_then(|id| id.strip_prefix("reviewer-")).map(String::from) else { return true };
-        e.current = if effect.as_deref().and_then(|x| x.strip_prefix("reviewer-")) == Some(id.as_str()) { "●" } else { "" };
-        match id.split_once('-') {
-            Some((tool, _)) => installed(tool) || !e.current.is_empty(),
-            None => true,
+        let Some(tool) = e.bare().and_then(|id| id.strip_prefix("reviewer-")).map(String::from) else { return true };
+        let on = effect == Some(tool.as_str());
+        e.current = if on { "●" } else { "" };
+        if on {
+            e.desc = format!("{} · {model}", e.desc);
         }
+        installed(&tool) || on
     });
-    // A command of yours, or a model no option names: shown as it is, marked, above them.
-    let first = list.iter().position(|e| e.bare().is_some_and(|id| id.starts_with("reviewer-")));
-    if let Some(at) = first.filter(|_| !list.iter().any(|e| e.bare().is_some_and(|id| id.starts_with("reviewer-")) && !e.current.is_empty())) {
-        let desc = match &now.tool {
-            Tool::Command(_) => format!("{} (corral config review_agent)", now.shown()),
-            _ => now.shown(),
-        };
-        list.insert(at, Entry { group: Group::Settings, keys: Vec::new(), desc, id: "reviewer-other".into(), run: None, current: "●" });
+    if let (Tool::Command(_), Some(at)) = (&now.tool, at) {
+        let desc = format!("{} (corral config review_agent)", now.shown());
+        list.insert(at.min(list.len()), Entry { group: Group::Settings, keys: Vec::new(), desc, id: "reviewer-other".into(), run: None, current: "●" });
     }
 }
 
@@ -1702,8 +1699,8 @@ mod tests {
         assert_eq!(buttons(false), pairs(&[("editor-buttons-on", ""), ("editor-buttons-off", "●")]));
     }
 
-    /// The reviewer and model in effect are marked, auto's choice too; a reviewer's other
-    /// models show only when it is installed; one no option names shows as it is, marked.
+    /// The reviewers installed are offered, the one in effect marked with its model, auto's
+    /// choice too; one not installed only while it is in effect; a command of yours as it is.
     #[test]
     fn the_settings_mark_the_reviewer_and_its_model() {
         use crate::review::{Reviewer, Tool};
@@ -1713,22 +1710,23 @@ mod tests {
             list.into_iter().map(|e| (e.bare_id().to_string(), e.current, e.desc)).collect()
         };
         let both = ["claude", "agy"];
+        let ids = |l: &[(String, &'static str, String)]| l.iter().map(|e| e.0.clone()).collect::<Vec<_>>();
         let on = |l: &[(String, &'static str, String)]| l.iter().filter(|e| !e.1.is_empty()).map(|e| e.0.clone()).collect::<Vec<_>>();
-        assert_eq!(on(&marks(Tool::Claude, None, &both)), ["reviewer-claude"]);
-        assert_eq!(on(&marks(Tool::Claude, Some("opus"), &both)), ["reviewer-claude-opus"]);
-        assert_eq!(on(&marks(Tool::Agy, Some(crate::review::AGY_MODEL), &both)), ["reviewer-agy"]);
-        assert_eq!(on(&marks(Tool::Agy, Some("gemini-4-neon-low"), &both)), ["reviewer-agy-gemini-4-neon-low"]);
-        // A model no option names, or a command of yours: that one, as it is, first.
-        let other = marks(Tool::Agy, Some("gemini-4-carbon-high"), &both);
-        assert_eq!(on(&other), ["reviewer-other"]);
-        assert!(other[0].2.contains("gemini-4-carbon-high"), "{other:?}");
+        let claude = marks(Tool::Claude, None, &both);
+        assert_eq!((ids(&claude), on(&claude)), (vec!["reviewer-claude".to_string(), "reviewer-agy".into()], vec!["reviewer-claude".to_string()]));
+        assert!(claude[0].2.ends_with(&format!(" · {}", tr("its default model", "su modelo por defecto"))), "{claude:?}");
+        // The model in effect, whatever it is: the menu offers what the reviewer lists.
+        let carbon = marks(Tool::Agy, Some("gemini-4-carbon-high"), &both);
+        assert_eq!(on(&carbon), ["reviewer-agy"]);
+        assert!(carbon[1].2.ends_with(" · gemini-4-carbon-high"), "{carbon:?}");
+        // Only what is installed, and the one in effect even when it isn't.
+        assert_eq!(ids(&marks(Tool::Claude, None, &["claude"])), ["reviewer-claude"]);
+        assert_eq!(ids(&marks(Tool::Agy, Some("x"), &["claude"])), ["reviewer-claude", "reviewer-agy"]);
+        assert_eq!(ids(&marks(Tool::Agy, None, &["agy"])), ["reviewer-agy"]);
+        // A command of yours: as it is, marked, first.
         let mine = marks(Tool::Command("my-reviewer".into()), None, &both);
         assert_eq!(on(&mine), ["reviewer-other"]);
         assert!(mine[0].2.contains("my-reviewer") && mine[0].2.contains("corral config review_agent"), "{mine:?}");
-        // Without agy, only its option with its default model, so it can still be chosen.
-        let ids: Vec<String> = marks(Tool::Claude, None, &["claude"]).into_iter().map(|e| e.0).collect();
-        assert!(ids.contains(&"reviewer-agy".to_string()) && !ids.iter().any(|i| i.starts_with("reviewer-agy-")), "{ids:?}");
-        assert!(ids.contains(&"reviewer-claude-opus".to_string()), "{ids:?}");
     }
 
     #[test]
