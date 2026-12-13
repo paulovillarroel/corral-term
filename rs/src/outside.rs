@@ -81,30 +81,39 @@ impl Found {
     }
 }
 
+/// Corral's place in a record once a turn's calls are read: where it goes when every entry
+/// went in, and, for a record read for the first time, where it goes when one didn't (the
+/// start of what was read, so that the next turn reads it again). A record read before
+/// keeps its place then.
+pub(crate) struct Moved {
+    key: String,
+    done: Value,
+    retry: Option<Value>,
+}
+
 /// The calls since Corral last read the agent's record: from opencode's plugin (which keeps
 /// the calls it hasn't passed, its subagents' included), or from the agent's transcript and
 /// its subagents'. `cursors` is where Corral left off in each (outside-read.json); also
 /// returns where it leaves off now.
-pub(crate) fn turn_calls(input: &Value, cursors: &Value) -> (Vec<Call>, Vec<(String, Value)>) {
+pub(crate) fn turn_calls(input: &Value, cursors: &Value) -> (Vec<Call>, Vec<Moved>) {
     if let Value::Arr(calls) = input.get("tool_calls") {
         return (calls.iter().filter_map(plugin_call).collect(), Vec::new());
     }
     let Some(path) = input.get("transcript_path").str().map(Path::new) else { return (Vec::new(), Vec::new()) };
     let now = unix_now();
     let key = |p: &Path| p.to_string_lossy().into_owned();
-    let place = |at: u64| obj(vec![("at", (at as f64).into()), ("read", (now as f64).into())]);
+    let place = |at: u64, read: u64| obj(vec![("at", (at as f64).into()), ("read", (read as f64).into())]);
     let mine = cursors.get(&key(path));
-    let (mut calls, at) = transcript_calls(path, mine.get("at").num().map(|n| n as u64));
-    let mut moved = vec![(key(path), place(at))];
+    let at = mine.get("at").num().map(|n| n as u64);
+    let (mut calls, start, end) = transcript_calls(path, at);
     // Claude Code's subagents: <session>.jsonl's calls, and <session>/subagents/agent-<id>.jsonl's.
     // One not read yet is read whole if it changed since Corral last read the session.
     let since = mine.get("read").num().map(|n| n as u64).unwrap_or(now.saturating_sub(FIRST_READ_SECONDS));
-    let mut subagents: Vec<(u64, PathBuf)> = std::fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten()
-        .flatten().map(|f| f.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("agent-") && n.ends_with(".jsonl")))
-        .filter_map(|p| Some((modified(&p)?, p)))
-        .collect();
-    subagents.sort();
+    let (subagents, looked) = subagent_files(&path.with_extension("").join("subagents"));
+    // The session counts as read now only if its subagents could be looked at: if not, the
+    // next turn looks for them from the same time.
+    let mut moved = vec![Moved { key: key(path), done: place(end, if looked { now } else { since }),
+                                 retry: at.is_none().then(|| place(start, since)) }];
     for (changed, sub) in subagents {
         let at = cursors.get(&key(&sub)).get("at").num().map(|n| n as u64);
         if at.is_none() && changed < since {
@@ -114,36 +123,64 @@ pub(crate) fn turn_calls(input: &Value, cursors: &Value) -> (Vec<Call>, Vec<(Str
         let (text, end) = lines_from(&sub, at.unwrap_or(0));
         calls.extend(text.lines().filter_map(|l| crate::json::parse(l).ok()).flat_map(|e| calls_in(&e))
             .map(|c| Call { subagent: Some(id.clone()), ..c }));
-        moved.push((key(&sub), place(end)));
+        moved.push(Moved { key: key(&sub), done: place(end, now), retry: at.is_none().then(|| place(0, now)) });
     }
     (calls, moved)
+}
+
+/// The transcripts of a session's subagents, with when each last changed, oldest first, and
+/// whether the folder could be looked at (a session without one could).
+fn subagent_files(dir: &Path) -> (Vec<(u64, PathBuf)>, bool) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return (Vec::new(), e.kind() == std::io::ErrorKind::NotFound),
+    };
+    let (mut files, mut looked) = (Vec::new(), true);
+    for entry in entries {
+        let Ok(entry) = entry else {
+            looked = false;
+            continue;
+        };
+        let path = entry.path();
+        if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("agent-") && n.ends_with(".jsonl")) {
+            continue;
+        }
+        match modified(&path) {
+            Some(t) => files.push((t, path)),
+            None => looked = false,
+        }
+    }
+    files.sort();
+    (files, looked)
 }
 
 /// The calls in an agent's transcript since `at` (bytes into a JSONL transcript; messages
 /// into one of Gemini CLI's older JSON chats), those before the user's last message marked
 /// as an earlier turn's; with no `at`, or one past the end, the calls after that message.
-/// Also returns where the next read starts.
-fn transcript_calls(path: &Path, at: Option<u64>) -> (Vec<Call>, u64) {
+/// Also returns where what it read starts (`at`, or that message) and where the next read
+/// starts.
+fn transcript_calls(path: &Path, at: Option<u64>) -> (Vec<Call>, u64, u64) {
     // Gemini CLI's chats before its JSONL ones: one JSON document, its messages in a list.
     if path.extension().is_some_and(|e| e == "json") {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let doc = crate::json::parse(&text).unwrap_or(Value::Null);
         let messages = doc.get("messages").arr();
-        let calls = match at.map(|n| n as usize) {
-            Some(n) if n <= messages.len() => since_cursor(messages[n..].to_vec()),
-            _ => after_last_request(messages.iter().cloned()),
+        let from = match at.map(|n| n as usize) {
+            Some(n) if n <= messages.len() => return (since_cursor(messages[n..].to_vec()), n as u64, messages.len() as u64),
+            _ => messages.iter().rposition(|e| crate::turn::user_words(e).is_some()).unwrap_or(0),
         };
-        return (calls, messages.len() as u64);
+        return (messages[from..].iter().flat_map(calls_in).collect(), from as u64, messages.len() as u64);
     }
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     match at {
         Some(at) if at <= len => {
             let (text, end) = lines_from(path, at);
-            (since_cursor(text.lines().filter_map(|l| crate::json::parse(l).ok()).collect()), end)
+            (since_cursor(text.lines().filter_map(|l| crate::json::parse(l).ok()).collect()), at, end)
         }
         _ => {
             let (text, end) = lines_from(path, 0);
-            (after_last_request(text.lines().filter_map(|l| crate::json::parse(l).ok())), end)
+            let (calls, from) = after_last_request(&text);
+            (calls, end - text.len() as u64 + from as u64, end)
         }
     }
 }
@@ -155,17 +192,19 @@ fn lines_from(path: &Path, from: u64) -> (String, u64) {
     let Ok(mut f) = std::fs::File::open(path) else { return (String::new(), from) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let start = from.max(len.saturating_sub(TRANSCRIPT_TAIL));
-    if start >= len || f.seek(SeekFrom::Start(start)).is_err() {
+    // Where the most it reads cuts the record, the byte before says whether a line starts there.
+    let cut = start > from;
+    let begin = if cut { start - 1 } else { start };
+    if start >= len || f.seek(SeekFrom::Start(begin)).is_err() {
         return (String::new(), from.min(len));
     }
     let mut bytes = Vec::new();
-    let _ = f.take(len - start).read_to_end(&mut bytes);
+    let _ = f.take(len - begin).read_to_end(&mut bytes);
     let Some(last) = bytes.iter().rposition(|b| *b == b'\n') else { return (String::new(), start) };
-    bytes.truncate(last + 1);
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    // Started inside a line, where the most it reads cut: from the next one.
-    let text = if start > from { text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default() } else { text };
-    (text, start + last as u64 + 1)
+    // Cut inside a line: from the next one.
+    let first = if !cut { 0 } else { bytes.iter().position(|b| *b == b'\n').map_or(last + 1, |i| i + 1) };
+    let text = bytes.get(first..=last).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    (text, begin + last as u64 + 1)
 }
 
 /// The calls in a transcript's entries since Corral last read it: those before the user's
@@ -190,9 +229,11 @@ fn cursor_file() -> PathBuf {
     env::state_dir().join("outside-read.json")
 }
 
-/// Keeps Corral's new place in the records it read, under a lock (two agents' turns can
-/// end together), and lets go of those not read in CURSOR_DAYS.
-fn save_cursors(moved: Vec<(String, Value)>) {
+/// Keeps Corral's new place in the records it read (where it goes when `all_in`, every entry
+/// went in, or else a first read's start), under a lock (two agents' turns can end together),
+/// and lets go of those not read in CURSOR_DAYS.
+fn save_cursors(moved: Vec<Moved>, all_in: bool) {
+    let moved: Vec<(String, Value)> = moved.into_iter().filter_map(|m| Some((m.key, if all_in { m.done } else { m.retry? }))).collect();
     if moved.is_empty() {
         return;
     }
@@ -211,16 +252,19 @@ fn save_cursors(moved: Vec<(String, Value)>) {
     let _ = env::write_private(&cursor_file(), Value::Obj(all.into_iter().collect()).to_json().as_bytes());
 }
 
-/// The calls in a transcript's entries after the last one the user typed.
-fn after_last_request(entries: impl DoubleEndedIterator<Item = Value>) -> Vec<Call> {
-    let mut turn: Vec<Value> = Vec::new();
-    for e in entries.rev() {
+/// The calls in a transcript's lines after the last message the user typed, and where in
+/// `text` that message starts (0 when there is none).
+fn after_last_request(text: &str) -> (Vec<Call>, usize) {
+    let (mut at, mut turn) = (text.len(), Vec::new());
+    for line in text.split_inclusive('\n').rev() {
+        at -= line.len();
+        let Ok(e) = crate::json::parse(line.trim_end()) else { continue };
         if crate::turn::user_words(&e).is_some() {
-            break;
+            return (turn.iter().rev().flat_map(calls_in).collect(), at);
         }
         turn.push(e);
     }
-    turn.iter().rev().flat_map(calls_in).collect()
+    (turn.iter().rev().flat_map(calls_in).collect(), 0)
 }
 
 /// The tool calls in one transcript entry: Claude Code's tool_use, Codex's function and
@@ -678,7 +722,7 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         .filter(|(_, f)| !f.is_empty())
         .collect();
     if calls.is_empty() && unread.is_empty() {
-        save_cursors(moved);
+        save_cursors(moved, true);
         return Vec::new();
     }
     let sensitive = crate::profile::local_only(root);
@@ -741,9 +785,7 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         all_in &= crate::audit::record(e.clone());
         out.push(e);
     }
-    if all_in {
-        save_cursors(moved);
-    }
+    save_cursors(moved, all_in);
     out
 }
 
@@ -852,7 +894,26 @@ mod tests {
     }
 
     fn calls(lines: &[&str]) -> Vec<Call> {
-        after_last_request(lines.iter().filter_map(|l| crate::json::parse(l).ok()))
+        after_last_request(&(lines.join("\n") + "\n")).0
+    }
+
+    #[test]
+    fn a_read_cut_at_its_most_keeps_a_line_that_starts_there() {
+        let dir = std::env::temp_dir().join(format!("corral-lines-from-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tail = TRANSCRIPT_TAIL as usize;
+        // The cut falls where a line starts: that line is read.
+        let at_start = dir.join("start.jsonl");
+        std::fs::write(&at_start, format!("first\n{}\n", "x".repeat(tail - 1))).unwrap();
+        let (text, end) = lines_from(&at_start, 0);
+        assert!(text.len() == tail && text.starts_with('x'), "{}", text.len());
+        assert_eq!(end, 6 + tail as u64);
+        // The cut falls inside a line: the read starts at the next one.
+        let inside = dir.join("inside.jsonl");
+        std::fs::write(&inside, format!("first\n{}\n{}\n", "y".repeat(10), "x".repeat(tail - 6))).unwrap();
+        let (text, _) = lines_from(&inside, 0);
+        assert!(text.starts_with('x') && text.len() == tail - 5, "{}", text.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
