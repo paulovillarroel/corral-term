@@ -28,8 +28,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How much of a transcript is read at most, from its end.
-const TRANSCRIPT_TAIL: u64 = 4 << 20;
+/// How much of a record is read at most, from its end: as much as a turn's review reads
+/// (crate::turn), whose steps a first read also takes.
+const MOST_READ: u64 = crate::turn::TRANSCRIPT_STEPS[crate::turn::TRANSCRIPT_STEPS.len() - 1];
 /// How far back a subagent's transcript, not read yet, counts as this turn's when Corral
 /// has no mark of when it last read the session (as crate::turn's first turn).
 const FIRST_READ_SECONDS: u64 = 30 * 60;
@@ -120,7 +121,7 @@ pub(crate) fn turn_calls(input: &Value, cursors: &Value) -> (Vec<Call>, Vec<Move
             continue;
         }
         let id = sub.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("agent-")).unwrap_or("").to_string();
-        let (text, end) = lines_from(&sub, at.unwrap_or(0));
+        let (text, end) = lines_from(&sub, at.unwrap_or(0), MOST_READ);
         calls.extend(text.lines().filter_map(|l| crate::json::parse(l).ok()).flat_map(|e| calls_in(&e))
             .map(|c| Call { subagent: Some(id.clone()), ..c }));
         moved.push(Moved { key: key(&sub), done: place(end, now), retry: at.is_none().then(|| place(0, now)) });
@@ -174,24 +175,38 @@ fn transcript_calls(path: &Path, at: Option<u64>) -> (Vec<Call>, u64, u64) {
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     match at {
         Some(at) if at <= len => {
-            let (text, end) = lines_from(path, at);
+            let (text, end) = lines_from(path, at, MOST_READ);
             (since_cursor(text.lines().filter_map(|l| crate::json::parse(l).ok()).collect()), at, end)
         }
-        _ => {
-            let (text, end) = lines_from(path, 0);
-            let (calls, from) = after_last_request(&text);
-            (calls, end - text.len() as u64 + from as u64, end)
-        }
+        _ => first_read(path, &crate::turn::TRANSCRIPT_STEPS),
     }
 }
 
-/// The complete lines of `path` from byte `from` (at most TRANSCRIPT_TAIL of them, the
-/// last), and the byte after them: where the next read starts. A line still being written
-/// waits for that read.
-fn lines_from(path: &Path, from: u64) -> (String, u64) {
+/// The calls after the user's last message in a transcript Corral hasn't read: read from its
+/// end in growing steps until it holds that message (a turn whose tool results carry plots
+/// can write more than the first after it), up to the last step. Also returns where that
+/// message starts, or the read when it isn't there, and where the next read starts.
+fn first_read(path: &Path, steps: &[u64]) -> (Vec<Call>, u64, u64) {
+    let mut read = (Vec::new(), 0, 0);
+    for &most in steps {
+        let (text, end) = lines_from(path, 0, most);
+        let start = end - text.len() as u64;
+        let (calls, from) = after_last_request(&text);
+        read = (calls, start + from.unwrap_or(0) as u64, end);
+        if from.is_some() || start == 0 {
+            break;
+        }
+    }
+    read
+}
+
+/// The complete lines of `path` from byte `from` (at most `most` bytes of them, the last),
+/// and the byte after them: where the next read starts. A line still being written waits
+/// for that read.
+fn lines_from(path: &Path, from: u64, most: u64) -> (String, u64) {
     let Ok(mut f) = std::fs::File::open(path) else { return (String::new(), from) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = from.max(len.saturating_sub(TRANSCRIPT_TAIL));
+    let start = from.max(len.saturating_sub(most));
     // Where the most it reads cuts the record, the byte before says whether a line starts there.
     let cut = start > from;
     let begin = if cut { start - 1 } else { start };
@@ -253,18 +268,18 @@ fn save_cursors(moved: Vec<Moved>, all_in: bool) {
 }
 
 /// The calls in a transcript's lines after the last message the user typed, and where in
-/// `text` that message starts (0 when there is none).
-fn after_last_request(text: &str) -> (Vec<Call>, usize) {
+/// `text` that message starts (None when there is none).
+fn after_last_request(text: &str) -> (Vec<Call>, Option<usize>) {
     let (mut at, mut turn) = (text.len(), Vec::new());
     for line in text.split_inclusive('\n').rev() {
         at -= line.len();
         let Ok(e) = crate::json::parse(line.trim_end()) else { continue };
         if crate::turn::user_words(&e).is_some() {
-            return (turn.iter().rev().flat_map(calls_in).collect(), at);
+            return (turn.iter().rev().flat_map(calls_in).collect(), Some(at));
         }
         turn.push(e);
     }
-    (turn.iter().rev().flat_map(calls_in).collect(), 0)
+    (turn.iter().rev().flat_map(calls_in).collect(), None)
 }
 
 /// The tool calls in one transcript entry: Claude Code's tool_use, Codex's function and
@@ -901,19 +916,38 @@ mod tests {
     fn a_read_cut_at_its_most_keeps_a_line_that_starts_there() {
         let dir = std::env::temp_dir().join(format!("corral-lines-from-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let tail = TRANSCRIPT_TAIL as usize;
+        let tail = 400;
         // The cut falls where a line starts: that line is read.
         let at_start = dir.join("start.jsonl");
         std::fs::write(&at_start, format!("first\n{}\n", "x".repeat(tail - 1))).unwrap();
-        let (text, end) = lines_from(&at_start, 0);
+        let (text, end) = lines_from(&at_start, 0, tail as u64);
         assert!(text.len() == tail && text.starts_with('x'), "{}", text.len());
         assert_eq!(end, 6 + tail as u64);
         // The cut falls inside a line: the read starts at the next one.
         let inside = dir.join("inside.jsonl");
         std::fs::write(&inside, format!("first\n{}\n{}\n", "y".repeat(10), "x".repeat(tail - 6))).unwrap();
-        let (text, _) = lines_from(&inside, 0);
+        let (text, _) = lines_from(&inside, 0, tail as u64);
         assert!(text.starts_with('x') && text.len() == tail - 5, "{}", text.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_read_goes_back_in_steps_to_the_user_s_message() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-first-read-{}", std::process::id())));
+        let path = dir.0.join("t.jsonl");
+        let asked = r#"{"type":"user","message":{"role":"user","content":"Share of adults?"}}"#;
+        let call = |id: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"head data/p.csv"}}}}]}}}}"#);
+        let plot = format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","content":"{}"}}]}}}}"#, "x".repeat(600));
+        let text = format!("{asked}\n{}\n{plot}\n{}\n", call("t1"), call("t2"));
+        std::fs::write(&path, &text).unwrap();
+        // The first step holds only the end of the turn; the next one, the user's message.
+        let (calls, from, end) = first_read(&path, &[400, 1600, 6400]);
+        assert_eq!(calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+        assert_eq!((from, end), (0, text.len() as u64));
+        // Past the last step, the calls read so far, from where that read starts.
+        let (calls, from, _) = first_read(&path, &[400]);
+        assert_eq!(calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["t2"]);
+        assert_eq!(from, (text.len() - call("t2").len() - 1) as u64);
     }
 
     #[test]
