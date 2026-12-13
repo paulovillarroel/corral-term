@@ -49,6 +49,16 @@ const LOG_TAIL: u64 = 8 << 20;
 /// holds the user's last message: a turn whose tool results carry plots can write more
 /// than 4 MB after it.
 pub(crate) const TRANSCRIPT_STEPS: [u64; 3] = [4 << 20, 16 << 20, 64 << 20];
+/// What a brief holds from before its turn: how far back, and how much. The user's earlier
+/// messages come from the agent's transcript, the concerns from the project's earlier
+/// reviews (the latest EARLIER_REVIEWS_READ of them), the checks from the audit log.
+const EARLIER_MINUTES: i64 = 24 * 60;
+const MAX_EARLIER_WORDS: usize = 10;
+const EARLIER_WORDS_CHARS: usize = 600;
+const MAX_EARLIER_CONCERNS: usize = 15;
+const EARLIER_WHY_CHARS: usize = 400;
+const MAX_EARLIER_CHECKS: usize = 30;
+const EARLIER_REVIEWS_READ: usize = 200;
 /// How many blocks still running a pane's mark keeps for a later turn, and for how long.
 const MAX_WAITING: usize = 20;
 const WAITING_MINUTES: i64 = 24 * 60;
@@ -60,9 +70,9 @@ pub(crate) fn on() -> bool {
 
 fn usage() -> &'static str {
     tr("usage: corral _turn-review AGENT   (an agent's end-of-turn hook runs it; the hook's input on stdin)\n\
-        \x20      corral _turn-review --entries FILE [--request TEXT] [--root FOLDER]   (blocks as the audit log keeps them; prints the review)",
+        \x20      corral _turn-review --entries FILE [--request TEXT] [--root FOLDER] [--transcript FILE]   (blocks as the audit log keeps them; prints the review)",
        "uso: corral _turn-review AGENTE   (lo corre el hook de fin de turno de un agente; la entrada del hook por stdin)\n\
-        \x20     corral _turn-review --entries ARCHIVO [--request TEXTO] [--root CARPETA]   (bloques como los guarda el registro; imprime la revisión)")
+        \x20     corral _turn-review --entries ARCHIVO [--request TEXTO] [--root CARPETA] [--transcript ARCHIVO]   (bloques como los guarda el registro; imprime la revisión)")
 }
 
 /// `corral _turn-review AGENT`, an agent's end-of-turn hook; or, with --entries, the review
@@ -119,7 +129,8 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
         return said;
     }
     let request = request_of(input);
-    let r = review_turn(&blocks, &root, request.as_deref(), agent);
+    let transcript = input.get("transcript_path").str().map(Path::new);
+    let r = review_turn(&blocks, &root, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
 }
 
@@ -228,11 +239,18 @@ fn transcript_turn(path: &Path) -> String {
 }
 
 fn transcript_turn_in(path: &Path, steps: &[u64]) -> String {
+    transcript_back(path, steps, 1)
+}
+
+/// The end of a transcript that holds the last `want` messages the user typed, read in
+/// growing steps, up to the last one.
+fn transcript_back(path: &Path, steps: &[u64], want: usize) -> String {
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut text = String::new();
     for &max in steps {
         text = tail(path, max);
-        if max >= len || last_user_message(&text).is_some() {
+        let enough = if want <= 1 { last_user_message(&text).is_some() } else { user_messages(&text).len() >= want };
+        if max >= len || enough {
             break;
         }
     }
@@ -373,6 +391,108 @@ fn last_user_message(text: &str) -> Option<String> {
     text.lines().rev().filter(|l| l.contains("\"user\"")).filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
 }
 
+/// Every message the user typed in a transcript, oldest first.
+fn user_messages(text: &str) -> Vec<String> {
+    text.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| crate::json::parse(l).ok()).filter_map(|e| user_words(&e)).collect()
+}
+
+/// `text` cut to `max` characters, with " […]" when it was longer.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() > max { text.chars().take(max).collect::<String>() + " […]" } else { text.to_string() }
+}
+
+/// What a turn's reviewer is told of what came before it, from records the agent doesn't
+/// write: the messages the user typed before this request in the agent's conversation, the
+/// concerns earlier reviews of turns in this project raised in the last day, and the checks
+/// the project's sessions recorded since the first of those. With them, a choice the user
+/// made, or a concern a check settled, isn't raised again; one still open is marked as
+/// raised before.
+#[derive(Default)]
+pub(crate) struct Earlier {
+    pub words: Vec<String>,
+    pub concerns: Vec<String>,
+    pub checks: Vec<String>,
+}
+
+impl Earlier {
+    /// What came before a turn: up to its latest block, `transcript` the agent's (none for
+    /// opencode's plugin, nor in the benchmark), `log` the end of the audit log, `reviews`
+    /// the folder of Corral's reviews.
+    fn of(blocks: &[Value], root: &Path, transcript: Option<&Path>, log: &str, reviews: &Path, restricted: bool) -> Earlier {
+        let until = blocks.iter().filter_map(|e| e.get("time").str()).max().map(String::from).unwrap_or_else(now_text);
+        let since = minutes_before(&until, EARLIER_MINUTES);
+        let words = transcript.map(earlier_words).unwrap_or_default();
+        let (concerns, first) = earlier_concerns(reviews, root, &since, &until, restricted);
+        let checks = first.map(|t| checks_since(log, &crate::audit::project_of(root), &t, &until, blocks)).unwrap_or_default();
+        Earlier { words, concerns, checks }
+    }
+}
+
+/// The messages the user typed before this turn's request (the transcript's last), oldest
+/// first: the latest MAX_EARLIER_WORDS, each on one line and cut.
+fn earlier_words(path: &Path) -> Vec<String> {
+    let mut all = user_messages(&transcript_back(path, &TRANSCRIPT_STEPS, MAX_EARLIER_WORDS + 1));
+    all.pop();
+    let skip = all.len().saturating_sub(MAX_EARLIER_WORDS);
+    all.into_iter().skip(skip).map(|w| cut(&crate::audit::one_line(&w), EARLIER_WORDS_CHARS)).collect()
+}
+
+/// The concerns (wrong, doubtful) earlier reviews of turns in `root` raised between `since`
+/// and `until`, one line each, oldest first, the latest MAX_EARLIER_CONCERNS; and the time of
+/// the first one's review. With the user's rules keeping values from agents, only reviews
+/// made under such rules: a review with full output could quote one.
+fn earlier_concerns(dir: &Path, root: &Path, since: &str, until: &str, restricted: bool) -> (Vec<String>, Option<String>) {
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("turn-") && n.ends_with(".json")).collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    let here = root.display().to_string();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for name in names.iter().take(EARLIER_REVIEWS_READ) {
+        let Some(r) = std::fs::read_to_string(dir.join(name)).ok().and_then(|t| crate::json::parse(&t).ok()) else { continue };
+        let time = r.get("time").str().unwrap_or("");
+        if r.get("root").str() != Some(here.as_str()) || time < since || time >= until || (restricted && r.get("restricted") != &Value::Bool(true)) {
+            continue;
+        }
+        for d in r.get("decisions").arr().iter().rev() {
+            let Some(verdict) = d.get("verdict").str().filter(|v| matches!(*v, "wrong" | "doubtful")) else { continue };
+            found.push((time.to_string(), format!("- {} {verdict}: {}: {}", time.get(11..16).unwrap_or(""),
+                crate::audit::one_line(d.get("decision").str().unwrap_or("")), cut(&crate::audit::one_line(d.get("why").str().unwrap_or("")), EARLIER_WHY_CHARS))));
+        }
+        if found.len() >= MAX_EARLIER_CONCERNS {
+            break;
+        }
+    }
+    found.truncate(MAX_EARLIER_CONCERNS);
+    found.reverse();
+    let first = found.first().map(|(t, _)| t.clone());
+    (found.into_iter().map(|(_, l)| l).collect(), first)
+}
+
+/// The checks (stopifnot, assert) the project's sessions recorded between `since` and
+/// `until`, by their labels, the latest MAX_EARLIER_CHECKS, oldest first: not this turn's
+/// blocks (the brief gives theirs), nor a sensitive session's.
+fn checks_since(log: &str, project: &str, since: &str, until: &str, blocks: &[Value]) -> Vec<String> {
+    let this_turn: Vec<(&str, &str)> = blocks.iter().map(|e| (e.get("time").str().unwrap_or(""), e.get("agent_pane").str().unwrap_or(""))).collect();
+    let mut out = Vec::new();
+    for l in log.lines().filter(|l| l.contains("\"checks\"")) {
+        let Ok(e) = crate::json::parse(l) else { continue };
+        let time = e.get("time").str().unwrap_or("");
+        if e.get("decision").str() != Some("ran") || e.get("project").str() != Some(project) || time < since || time > until
+            || this_turn.contains(&(time, e.get("agent_pane").str().unwrap_or(""))) || in_sensitive_session(std::slice::from_ref(&e)) {
+            continue;
+        }
+        let at = time.get(11..16).unwrap_or("");
+        out.extend(e.get("checks").arr().iter().filter_map(|c| {
+            let label = crate::audit::one_line(c.get("check").str()?);
+            Some(if c.get("ok") == &Value::Bool(true) { trf!("- {at} check held: {label}", "- {at} comprobación cumplida: {label}") }
+                 else { trf!("- {at} check failed: {label}", "- {at} comprobación fallida: {label}") })
+        }));
+    }
+    let skip = out.len().saturating_sub(MAX_EARLIER_CHECKS);
+    out.split_off(skip)
+}
+
 /// What the user typed, when a transcript entry is a message of theirs, as Claude Code
 /// (type user, its text), Codex (a user message's input_text) or Gemini CLI (type user,
 /// its parts' text) keep it. What an agent adds as if the user said it (tool results,
@@ -448,11 +568,18 @@ or say them in the summary. Answer only with the JSON the schema asks for.";
 
 /// What the reviewer is told of a turn: the request, each block with its lines numbered and
 /// what Corral recorded of it, and what to answer.
-pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restricted: bool) -> String {
+pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restricted: bool, earlier: &Earlier) -> String {
     let mut b = String::from("# What the user asked\n\n");
     match request {
         Some(r) => b += &format!("{r}\n"),
         None => b += "Corral doesn't have the user's words for this turn: judge by the code.\n",
+    }
+    if !earlier.words.is_empty() {
+        b += "\n# What the user said before, in this conversation\n\nTheir earlier messages, oldest first (long ones cut). They can state a choice \
+this turn's code makes (a filter, a threshold, a period, a reading): a choice they stated isn't an assumption.\n";
+        for w in &earlier.words {
+            b += &format!("- {w}\n");
+        }
     }
     let shown = shown_blocks(blocks);
     let fits = code_fits(&shown);
@@ -496,6 +623,23 @@ Each block's lines are numbered.\n", shown.len());
             b += "It started in an earlier turn and was still running when that turn ended: the request above may be a later one.\n";
         }
     }
+    if !earlier.concerns.is_empty() {
+        b += "\n# Raised before in this project\n\nReviews of earlier turns in this project, in the last day, raised these concerns \
+(oldest first, at the time of their review):\n";
+        for c in &earlier.concerns {
+            b += &format!("{c}\n");
+        }
+        if !earlier.checks.is_empty() {
+            b += "\nChecks the project's sessions recorded since the first of them (stopifnot or assert, by the label the code gives them):\n";
+            for c in &earlier.checks {
+                b += &format!("{c}\n");
+            }
+        }
+        b += "\nFor each decision of this turn that one of them is about, set raised_before to true. It is settled when what the user said \
+decides it, or when a check recorded since holds and tests the fact the concern was about: then the decision holds, and why says what \
+settled it. A check that a computation does what was meant doesn't settle whether it was the right choice: only the user's words do. \
+One still open keeps its verdict.\n";
+    }
     let reply = if crate::i18n::es() { "Spanish" } else { "English" };
     b += &format!("\n# What to do\n\nFor each decision the agent's results rest on (a filter, a recode, a join, a denominator, a threshold, \
 imputation, a sample, a model or a test), give:\n\
@@ -503,8 +647,11 @@ imputation, a sample, a model or a test), give:\n\
 - lines: where, as \"block 2, lines 3-5\"\n\
 - verdict: holds, doubtful, wrong or cannot_tell\n\
 - why: one to three sentences, in {reply}, naming the evidence\n\
-Leave check empty: Corral can't run checks on a turn.\n\
-Then summary: one sentence, in {reply}, on whether what the agent found can be told to the user as it is.\n");
+Leave check empty: Corral can't run checks on a turn.\n");
+    if !earlier.concerns.is_empty() {
+        b += "Set raised_before to true on a decision a concern raised before is about.\n";
+    }
+    b += &format!("Then summary: one sentence, in {reply}, on whether what the agent found can be told to the user as it is.\n");
     b
 }
 
@@ -537,7 +684,7 @@ fn unseen(blocks: &[Value]) -> usize {
 }
 
 /// The review of a turn's blocks, recorded and audited.
-fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str) -> Value {
+fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str, transcript: Option<&Path>, log: &str) -> Value {
     let dir = crate::verify::verify_dir();
     let _ = std::fs::create_dir_all(&dir);
     env::make_private(&dir);
@@ -546,7 +693,8 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
     let rules = crate::profile::folder_rules(root);
     let restricted = rules.sensitive || rules.output != "full";
     let started = Instant::now();
-    let brief = brief(request, blocks, root, restricted);
+    let earlier = Earlier::of(blocks, root, transcript, log, &dir, restricted);
+    let brief = brief(request, blocks, root, restricted, &earlier);
     let reviewer = crate::review::Reviewer::chosen();
     let mut record = obj(vec![
         ("turn_review", 1.0.into()),
@@ -559,12 +707,15 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("unseen", (unseen(blocks) as f64).into()),
         ("reviewed_for", Value::Arr(review_reasons(blocks, root).into_iter().map(Value::from).collect())),
         ("restricted", restricted.into()),
+        ("earlier", obj(vec![("words", (earlier.words.len() as f64).into()), ("concerns", (earlier.concerns.len() as f64).into()),
+                             ("checks", (earlier.checks.len() as f64).into())])),
         ("review_file", file.display().to_string().into()),
         ("brief", brief.as_str().into()),
     ]);
     let ask_dir = dir.join(format!("turn-{id}-ask"));
     let mut kept: Vec<String> = Vec::new();
-    let answer = crate::review::ask(&reviewer, SYSTEM, &brief, &ask_dir, &mut kept);
+    let schema = if earlier.concerns.is_empty() { crate::review::SCHEMA } else { crate::review::SCHEMA_EARLIER };
+    let answer = crate::review::ask_with(&reviewer, SYSTEM, schema, &brief, &ask_dir, &mut kept);
     let _ = std::fs::remove_dir_all(&ask_dir);
     if !kept.is_empty() {
         record.set("agy_kept", Value::Arr(kept.into_iter().map(Value::from).collect()));
@@ -579,10 +730,23 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
             model = a.model.clone().or(model);
             let count = |v: &str| a.decisions.iter().filter(|d| d.verdict == v).count();
             let (problems, doubts) = (count("wrong"), count("doubtful"));
-            record.set("decisions", Value::Arr(a.decisions.iter().map(|d| obj(vec![
-                ("decision", d.decision.as_str().into()), ("lines", d.lines.as_str().into()),
-                ("verdict", d.verdict.as_str().into()), ("why", d.why.as_str().into()),
-            ])).collect()));
+            record.set("decisions", Value::Arr(a.decisions.iter().map(|d| {
+                let mut v = obj(vec![
+                    ("decision", d.decision.as_str().into()), ("lines", d.lines.as_str().into()),
+                    ("verdict", d.verdict.as_str().into()), ("why", d.why.as_str().into()),
+                ]);
+                if d.raised_before {
+                    v.set("raised_before", true.into());
+                }
+                v
+            }).collect()));
+            // Whether the loop settles what it raised: concerns raised before that are still
+            // open, and those this turn's review saw settled.
+            if !earlier.concerns.is_empty() {
+                let again = |held: bool| a.decisions.iter().filter(|d| d.raised_before && (d.verdict == "holds") == held && d.verdict != "cannot_tell").count();
+                record.set("repeats", (again(false) as f64).into());
+                record.set("settled", (again(true) as f64).into());
+            }
             record.set("summary", a.summary.as_str().into());
             record.set("problems", (problems as f64).into());
             record.set("doubts", (doubts as f64).into());
@@ -595,7 +759,7 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
     record.set("reviewer", obj(vec![("tool", reviewer.name().into()), ("model", model.map(Value::from).unwrap_or(Value::Null))]));
     record.set("seconds", ((started.elapsed().as_secs_f64() * 10.0).round() / 10.0).into());
     let _ = env::write_private(&file, record.to_json_pretty(2).as_bytes());
-    crate::audit::record(obj(vec![
+    let mut line = obj(vec![
         ("decision", "reviewed".into()),
         ("lang", "turn".into()),
         ("agent_pane", record.get("agent_pane").clone()),
@@ -611,7 +775,13 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("tokens", record.get("tokens").clone()),
         ("blocks", (blocks.len() as f64).into()),
         ("asked_by", "end of turn".into()),
-    ]));
+    ]);
+    for k in ["repeats", "settled"] {
+        if !record.get(k).is_null() {
+            line.set(k, record.get(k).clone());
+        }
+    }
+    crate::audit::record(line);
     record
 }
 
@@ -634,7 +804,8 @@ fn concern_lines(r: &Value) -> Vec<String> {
             _ => return None,
         };
         let lines = d.get("lines").str().filter(|l| !l.is_empty()).map(|l| format!(" ({l})")).unwrap_or_default();
-        Some(format!("  {word}: {}{lines}: {}", d.get("decision").str().unwrap_or(""), d.get("why").str().unwrap_or("")))
+        let before = if d.get("raised_before") == &Value::Bool(true) { tr(", raised before", ", planteado antes") } else { "" };
+        Some(format!("  {word}{before}: {}{lines}: {}", d.get("decision").str().unwrap_or(""), d.get("why").str().unwrap_or("")))
     }).collect()
 }
 
@@ -664,8 +835,17 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
                 tr("Settle each doubt you can with a short check in the user's session (corral eval), and change nothing unless a check shows a mistake. Then tell the user, in a few lines, each doubt and what the check showed, or what would settle it. Corral won't review this turn again.",
                    "Resuelve cada duda que puedas con una comprobación corta en la sesión del usuario (corral eval), y no cambies nada salvo que una comprobación muestre un error. Luego cuéntale al usuario, en pocas líneas, cada duda y lo que mostró la comprobación, o qué la resolvería. Corral no revisará de nuevo este turno.")
             };
+            let repeats = r.get("repeats").num().unwrap_or(0.0) as usize;
+            if repeats > 0 {
+                reason += &trf!(" {repeats} of them came up in an earlier review too and are still open: rather than explain one again, ask the user to decide it, saying in a line what it changes.",
+                                " {repeats} ya salieron en una revisión anterior y siguen abiertos: en vez de explicar uno de nuevo, pídele al usuario que lo decida, diciendo en una línea qué cambia.");
+            }
             reason += &unseen;
-            let shown = trf!("Corral reviewed this turn ({who}): {found}; the agent answers them.", "Corral revisó este turno ({who}): {found}; el agente los atiende.") + &unseen;
+            let again = match repeats {
+                0 => String::new(),
+                n => trf!(" ({n} raised before)", " ({n} planteados antes)"),
+            };
+            let shown = trf!("Corral reviewed this turn ({who}): {found}{again}; the agent answers them.", "Corral revisó este turno ({who}): {found}{again}; el agente los atiende.") + &unseen;
             env::toast(tr("Turn reviewed", "Turno revisado"), &shown);
             obj(vec![("decision", "block".into()), ("reason", reason.into()), ("systemMessage", shown.into())])
         }
@@ -696,7 +876,10 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
         return Err(tr("this project or session is sensitive: Corral makes no connections for it", "este proyecto o sesión es sensible: Corral no hace conexiones para él").into());
     }
-    let mut r = review_turn(&blocks, &root, opt("--request").as_deref(), "entries");
+    // The request given, else the transcript's last message of the user's, as the hook takes it.
+    let transcript = opt("--transcript").map(PathBuf::from);
+    let request = opt("--request").or_else(|| transcript.as_deref().and_then(|t| last_user_message(&transcript_turn(t))));
+    let mut r = review_turn(&blocks, &root, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
     r.set("needed", needs_review(&blocks, &root).into());
     println!("{}", r.to_json_pretty(2));
     Ok(())
@@ -788,7 +971,7 @@ mod tests {
         let (_, still) = sort_out(Vec::new(), many, now, ended, alive);
         assert_eq!(still.len(), MAX_WAITING);
         assert_eq!(still[0].get("code").str(), Some("n5 <- 1"));
-        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false);
+        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false, &Earlier::default());
         assert!(earlier.matches("started in an earlier turn").count() == 1, "{earlier}");
     }
 
@@ -880,6 +1063,83 @@ mod tests {
         assert_eq!(last_user_message(&fed_back).as_deref(), Some("What share of adults smoke?"));
     }
 
+    /// The user's earlier messages are those before this turn's request, oldest first, the
+    /// latest that fit, each on one line and cut.
+    #[test]
+    fn the_user_s_earlier_words_come_before_the_request() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-turn-words-{}", std::process::id())));
+        let path = dir.0.join("t.jsonl");
+        let user = |t: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":{}}}}}"#, Value::from(t).to_json());
+        let mut lines: Vec<String> = (1..=12).map(|i| user(&format!("message {i}"))).collect();
+        lines.insert(3, r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"Stop hook feedback:\n[corral] reviewed"}}"#.into());
+        lines.push(user(&format!("keep the 30% cutoff\n{}", "y".repeat(EARLIER_WORDS_CHARS))));
+        lines.push(user("now the recall"));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let words = earlier_words(&path);
+        assert_eq!(words.len(), MAX_EARLIER_WORDS);
+        assert_eq!(words[0], "message 4");
+        assert!(words[MAX_EARLIER_WORDS - 1].starts_with("keep the 30% cutoff yyy") && words[MAX_EARLIER_WORDS - 1].ends_with(" […]"), "{words:?}");
+        assert!(!words.iter().any(|w| w.contains("now the recall") || w.contains("[corral]")));
+    }
+
+    /// The concerns of earlier reviews in this project, of the last day and before this turn,
+    /// oldest first; what held, other projects', and with values kept from agents, reviews
+    /// made with full output, aren't. The checks since the first of them, from the project's
+    /// sessions, but not this turn's blocks.
+    #[test]
+    fn a_brief_has_what_was_raised_before_and_the_checks_since() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-turn-earlier-{}", std::process::id())));
+        let root = Path::new("/work/oncology");
+        let review = |id: &str, time: &str, root: &str, restricted: bool, decisions: &str| {
+            std::fs::write(dir.0.join(format!("turn-{id}.json")),
+                format!(r#"{{"time":"{time}","root":"{root}","restricted":{restricted},"decisions":[{decisions}]}}"#)).unwrap();
+        };
+        let wrong = r#"{"decision":"fn = 0 for M. Norte","verdict":"wrong","why":"keeps its vp, fp and vn"}"#;
+        let holds = r#"{"decision":"join","verdict":"holds","why":"fine"}"#;
+        let doubt = r#"{"decision":"30% cutoff","verdict":"doubtful","why":"not stated"}"#;
+        review("20261212-120000-a", "2026-12-12 09:00:00", "/work/oncology", false, &format!("{wrong},{holds}"));
+        review("20261212-130000-b", "2026-12-12 10:00:00", "/work/oncology", true, doubt);
+        review("20261212-130500-c", "2026-12-12 10:05:00", "/work/other", false, doubt);
+        review("20261210-120000-d", "2026-12-10 09:00:00", "/work/oncology", false, wrong);
+        review("20261212-150000-e", "2026-12-12 12:00:00", "/work/oncology", false, wrong);
+        std::fs::write(dir.0.join("review-20261212-120000-x.json"), "{}").unwrap();
+        let (concerns, first) = earlier_concerns(&dir.0, root, "2026-12-11 11:00:00", "2026-12-12 11:00:00", false);
+        assert_eq!(concerns, vec!["- 09:00 wrong: fn = 0 for M. Norte: keeps its vp, fp and vn".to_string(), "- 10:00 doubtful: 30% cutoff: not stated".into()]);
+        assert_eq!(first.as_deref(), Some("2026-12-12 09:00:00"));
+        let (only, _) = earlier_concerns(&dir.0, root, "2026-12-11 11:00:00", "2026-12-12 11:00:00", true);
+        assert_eq!(only, vec!["- 10:00 doubtful: 30% cutoff: not stated".to_string()]);
+
+        let project = crate::audit::project_of(root);
+        let ran = |time: &str, pane: &str, project: &str, checks: &str| {
+            format!(r#"{{"time":"{time}","decision":"ran","lang":"r","agent_pane":"{pane}","project":"{project}","code":"x","checks":[{checks}]}}"#)
+        };
+        let log = [
+            ran("2026-12-12 08:00:00", "w1:p1", &project, r#"{"check":"before the first concern","ok":true}"#),
+            ran("2026-12-12 09:30:00", "w1:p1", &project, r#"{"check":"sin_mn subtracts the 138 FN","ok":true},{"check":"one row per case","ok":false,"why":"value 52817"}"#),
+            ran("2026-12-12 09:40:00", "w1:p1", "~/elsewhere", r#"{"check":"another project","ok":true}"#),
+            ran("2026-12-12 09:50:00", "w1:p1", &project, r#"{"check":"a sensitive session's","ok":true}"#).replace(r#""code""#, r#""sensitive":true,"code""#),
+            ran("2026-12-12 10:30:00", "w1:p2", &project, r#"{"check":"this turn's","ok":true}"#),
+        ].join("\n");
+        let block = crate::json::parse(&ran("2026-12-12 10:30:00", "w1:p2", &project, "")).unwrap();
+        let checks = checks_since(&log, &project, "2026-12-12 09:00:00", "2026-12-12 11:00:00", std::slice::from_ref(&block));
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        assert_eq!(checks, vec![p("- 09:30 check held: sin_mn subtracts the 138 FN", "- 09:30 comprobación cumplida: sin_mn subtracts the 138 FN"),
+                                p("- 09:30 check failed: one row per case", "- 09:30 comprobación fallida: one row per case")]);
+
+        // The brief has the user's earlier words, what was raised and the checks, and asks
+        // for raised_before; a brief with nothing from before is the one it was.
+        let earlier = Earlier { words: vec!["keep the 30% cutoff".into()], concerns, checks };
+        let b = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &earlier);
+        let (asked, words, ran_at, raised, todo) = (b.find("# What the user asked").unwrap(), b.find("# What the user said before").unwrap(),
+            b.find("# What the agent ran").unwrap(), b.find("# Raised before in this project").unwrap(), b.find("# What to do").unwrap());
+        assert!(asked < words && words < ran_at && ran_at < raised && raised < todo, "{b}");
+        assert!(b.contains("- keep the 30% cutoff\n") && b.contains("- 09:00 wrong: fn = 0 for M. Norte") && b.contains("sin_mn subtracts the 138 FN"), "{b}");
+        assert!(b.contains("only the user's words do") && b.contains("Set raised_before to true"), "{b}");
+        let plain = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &Earlier::default());
+        assert!(!plain.contains("said before") && !plain.contains("Raised before") && !plain.contains("raised_before"), "{plain}");
+        assert!(plain.ends_with("can be told to the user as it is.\n"), "{plain}");
+    }
+
     /// A turn that wrote more than the first step after the user's message (plots in its tool
     /// results) is read back further, up to the last step.
     #[test]
@@ -903,17 +1163,17 @@ mod tests {
         let root = Path::new("/nonexistent-project");
         let e = crate::json::parse(&entry("2026-12-10 10:05:00", "p", "r", "d <- na.omit(d)\nmean(d$x)",
             r#","changes":[{"name":"d","before":[100,3],"after":[90,3]}],"warnings":["NAs introduced by coercion"]"#)).unwrap();
-        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), root, false);
+        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), root, false, &Earlier::default());
         assert!(b.contains("Mean income of adults") && b.contains("## Block 1 (R, 10:05:00)") && b.contains("1 | d <- na.omit(d)"), "{b}");
         assert!(b.contains("na.omit") && b.contains("100 → 90"), "{b}");
         assert!(b.contains("NAs introduced by coercion"), "{b}");
-        let restricted = brief(None, std::slice::from_ref(&e), root, true);
+        let restricted = brief(None, std::slice::from_ref(&e), root, true, &Earlier::default());
         assert!(!restricted.contains("NAs introduced") && restricted.contains("Corral doesn't have the user's words"), "{restricted}");
         // A long block early in the turn leaves out its own code, not the later blocks'.
         let long = crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", &"x <- 1\n".repeat(MAX_CODE_BYTES / 7 + 1), "")).unwrap();
         let later = crate::json::parse(&entry("2026-12-10 10:06:00", "p", "r", "adults <- subset(d, age > 18)", "")).unwrap();
         let blocks = [long, later.clone(), later];
-        let b = brief(None, &blocks, root, false);
+        let b = brief(None, &blocks, root, false, &Earlier::default());
         assert!(b.matches("subset(d, age > 18)").count() == 2 && b.matches("past what the brief holds").count() == 1, "{b}");
         assert_eq!(unseen(&blocks), 1);
         // Past the lines a brief shows of one block, it counts too.
@@ -921,7 +1181,7 @@ mod tests {
         assert_eq!(unseen(std::slice::from_ref(&many)), 1);
         assert_eq!(unseen(&[crate::json::parse(&entry("2026-12-10 10:08:00", "p", "r", &"x\n".repeat(2000), "")).unwrap()]), 0);
         let timed_out = crate::json::parse(&entry("2026-12-10 10:07:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout""#)).unwrap();
-        assert!(brief(None, &[timed_out], root, false).contains("still running when corral eval stopped waiting"));
+        assert!(brief(None, &[timed_out], root, false, &Earlier::default()).contains("still running when corral eval stopped waiting"));
     }
 
     /// A concern goes back to the agent as a block, with each one and what to do; no
@@ -941,6 +1201,14 @@ mod tests {
         // The user hears when the reviewer didn't get some blocks' code.
         let partly = answer_for_agent(&crate::json::parse(r#"{"outcome":"no concerns","unseen":2,"reviewer":{"tool":"claude"}}"#).unwrap());
         assert!(partly.get("systemMessage").str().is_some_and(|m| m.contains(tr("code of 2 block(s)", "código de 2 bloque(s)"))), "{}", partly.to_json());
+        // A concern raised before and still open is marked, and the agent asks the user to
+        // decide it rather than explain it again.
+        let again = answer_for_agent(&crate::json::parse(r#"{"outcome":"concerns","problems":1,"doubts":0,"repeats":1,"reviewer":{"tool":"claude"},
+            "decisions":[{"decision":"fn = 0 for M. Norte","lines":"block 1, line 3","verdict":"wrong","why":"keeps its vp","raised_before":true}]}"#).unwrap());
+        let reason = again.get("reason").str().unwrap();
+        assert!(reason.contains(tr("✗ wrong, raised before: fn = 0 for M. Norte", "✗ equivocado, planteado antes: fn = 0 for M. Norte")), "{reason}");
+        assert!(reason.contains(tr("ask the user to decide it", "pídele al usuario que lo decida")), "{reason}");
+        assert!(again.get("systemMessage").str().unwrap().contains(tr("(1 raised before)", "(1 planteados antes)")));
         let failed = answer_for_agent(&crate::json::parse(r#"{"outcome":"couldn't review","why":"the reviewer didn't answer"}"#).unwrap());
         assert!(failed.get("decision").is_null() && failed.get("systemMessage").str().is_some_and(|m| m.contains("didn't answer")));
     }
