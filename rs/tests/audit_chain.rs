@@ -105,6 +105,15 @@ fn each_line_names_the_one_before_it_and_verify_follows_them() {
     // The last line removed: nothing points at it, and the note of the last one written shows it.
     write_log(&home, &log[..2]);
     assert!(text(&corral(&home, &["audit", "--verify"])).contains("the last line Corral wrote"));
+    // A line written after that names the one removed, so it stays shown.
+    corral(&home, &["eval", "x <- 4"]);
+    let after = lines(&home);
+    assert_eq!(prev(&after[2]), sha(&log[2]));
+    let out = text(&corral(&home, &["audit", "--verify"]));
+    assert!(out.contains("1 place") && out.contains("line 3 (") && out.contains("another line than line 2"), "{out}");
+    // No note of the last line written: the end can't be checked, and --verify says so.
+    std::fs::remove_file(state(&home, "audit-last.json")).unwrap();
+    assert!(text(&corral(&home, &["audit", "--verify"])).contains("Corral has no note of the last line it wrote"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -146,8 +155,32 @@ fn a_line_cut_short_stays_one_and_the_next_starts_its_own() {
     let log = lines(&home);
     assert_eq!(log.len(), 3, "{log:?}");
     assert_eq!(log[1], r#"{"decision":"ran","ti"#);
-    assert_eq!(prev(&log[2]), sha(&log[1]));
+    assert_eq!(prev(&log[2]), sha(&log[0]), "the next line names the last one Corral wrote");
     let out = corral(&home, &["audit", "--verify"]);
     assert!(text(&out).contains("line 2: it isn't a whole line Corral wrote") && text(&out).contains("1 place"), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Lines written at once link one after another, with audit.lock and, when it can't be
+/// opened, with the log itself locked in its place.
+#[test]
+fn lines_written_at_once_link_one_after_another() {
+    for (name, without_lock) in [("audit-links-at-once", false), ("audit-links-nolock", true)] {
+        let home = empty_home(name);
+        if without_lock {
+            // audit.lock can't be opened: a folder in its place.
+            std::fs::create_dir_all(state(&home, "audit.lock")).unwrap();
+        }
+        let writers: Vec<_> = (0..12).map(|i| {
+            let home = home.clone();
+            std::thread::spawn(move || { corral(&home, &["eval", &format!("x <- {i}")]); })
+        }).collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        assert_eq!(lines(&home).len(), 12);
+        let out = corral(&home, &["audit", "--verify"]);
+        assert!(out.status.success(), "without audit.lock: {without_lock}\n{}", text(&out));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
