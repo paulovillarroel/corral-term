@@ -126,6 +126,11 @@
 <span class="p">$ </span>corral config audit_forward off
 <span class="p">$ </span>rm -r ~/.config/corral-grafana</code></pre>
     <p>The volume holds what Grafana stored; leave it if you mean to run the recipe again. Take Claude Code's variables out of <code>~/.claude/settings.json</code> by hand, the ones you added in <a href="#agent">step 3</a>.</p>
+    <p id="from-0-4-5">If you set it up with Corral 0.4.5's <code>corral observability on</code>, which later versions don't have, its container and volume have another name, and Corral kept its files elsewhere:</p>
+    <pre><code><span class="p">$ </span>docker rm -f corral-observability
+<span class="p">$ </span>docker volume rm corral-observability
+<span class="p">$ </span>rm -r ~/.local/share/corral/observability</code></pre>
+    <p>It also added Claude Code's variables of <a href="#agent">step 3</a> to <code>~/.claude/settings.json</code>, where you had none, and kept the file from before beside it (<code>settings.json.before-corral-…</code>). Take them out by hand, or keep them for the recipe, which uses the same address.</p>
 
     <h3 id="local-network">What it downloads</h3>
     <p>The image comes from Docker Hub, once per version. At its first start Grafana downloads the plugins the image comes with from grafana.com, and checks their signatures. Nothing else goes out: <code>grafana.env</code> turns off Grafana's, Loki's, Tempo's and Pyroscope's anonymous usage reports, Grafana's checks for new versions of itself and its plugins, its news feed and Gravatar. Watched for 90 seconds after a restart, with those settings, the container opened no connection beyond the machine. Both downloads are Docker's and Grafana's, not Corral's: Corral itself only sends the copies of the lines, to <code>127.0.0.1:4318</code>.</p>
