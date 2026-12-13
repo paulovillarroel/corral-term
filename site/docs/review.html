@@ -168,8 +168,8 @@
     <table>
     <thead><tr><th>Reviewer</th><th>Its models</th><th>Where it sends what it reviews</th><th>A review, measured</th></tr></thead>
     <tbody>
-    <tr><td>Claude Code (<code>claude</code>)</td><td>Anthropic's: your Claude Code's model, or Opus, Sonnet or Fable</td><td>Anthropic, through your Claude Code and its account</td><td>A short script: about 20 seconds and USD 0.08. A turn: about 9 seconds and USD 0.03</td></tr>
-    <tr><td>Antigravity (<code>agy</code>)</td><td>Google's: Gemini 4 Neon High, its default, or XHigh (slower), Medium or Low (faster)</td><td>Google, through your agy and its account</td><td>A script: a few minutes (142 seconds and 23,330 tokens for both rounds of the benchmark's first case). A turn: about a minute and 9,500 tokens</td></tr>
+    <tr><td>Claude Code (<code>claude</code>)</td><td>Anthropic's: your Claude Code's model, an alias its help names (Opus, Sonnet, Fable), or a model's full name</td><td>Anthropic, through your Claude Code and its account</td><td>A short script: about 20 seconds and USD 0.08. A turn: about 9 seconds and USD 0.03</td></tr>
+    <tr><td>Antigravity (<code>agy</code>)</td><td>Gemini 4 Neon High, its default, or any other <code>agy models</code> lists: Gemini's (Neon, Carbon, Hydrogen, at each effort) and the other providers' models agy offers</td><td>Google, through your agy and its account, whichever model it runs</td><td>A script: a few minutes (142 seconds and 23,330 tokens for both rounds of the benchmark's first case). A turn: about a minute and 9,500 tokens</td></tr>
     <tr><td>A command of yours</td><td>Any: another provider's model, or one on your machine</td><td>Wherever your command sends it</td><td>As your command does</td></tr>
     </tbody>
     </table>
@@ -180,10 +180,11 @@
     <ol>
       <li><strong>Open it.</strong> <kbd>ctrl+b</kbd> <kbd>space</kbd>, then "Settings"; or <code>corral settings review</code> at a terminal, which opens it on the review tab.</li>
       <li><strong>Go to the review tab</strong> with <kbd>←</kbd> <kbd>→</kbd> or <kbd>Tab</kbd>.</li>
-      <li><strong>Choose.</strong> Under "Who reviews, and with which model", <kbd>↑</kbd> <kbd>↓</kbd> to the reviewer and model you want, and <kbd>Enter</kbd>. The "✓" moves there, and a line at the bottom of the window says what changed: the reviewer, its model and where a review now sends the code, or that the reviewer isn't installed, with how to choose the other.</li>
+      <li><strong>Choose the reviewer.</strong> Under "Who reviews, and with which model", the reviewers installed here: <kbd>↑</kbd> <kbd>↓</kbd> to the one you want, and <kbd>Enter</kbd>.</li>
+      <li><strong>Choose its model</strong>, in the menu <kbd>Enter</kbd> opened: its default first, then the models it offers, and <kbd>Enter</kbd> on one. Antigravity's are the ones <code>agy models</code> lists now; Claude Code lists none, so its menu has the aliases its help names, each its latest model. The last line, "another model: type its name", takes any other (letters, digits and <code>. _ - : / @</code>). <kbd>Esc</kbd> or <kbd>←</kbd> goes back without changing anything. The "✓" moves to that reviewer, with its model beside it, and a line at the bottom of the window says what changed: the reviewer, its model and where a review now sends the code.</li>
       <li><strong>Choose when it reviews</strong>, in the two settings below: before an agent asks you to approve a script, and at the end of an agent's turn. <kbd>Esc</kbd> closes the window.</li>
     </ol>
-    <figure class="tui-shot" role="img" aria-label="Corral's settings window on its review tab: who reviews and with which model, Claude Code with Opus ticked and selected, then whether a second agent reviews a script before an agent asks you to approve it, and an agent's turn at its end, both ticked on">
+    <figure class="tui-shot" role="img" aria-label="Corral's settings window on its review tab: who reviews and with which model, the reviewers installed, Antigravity ticked and selected with Gemini 4 Carbon High, then whether a second agent reviews a script before an agent asks you to approve it, and an agent's turn at its end, both ticked on">
       <div class="tui-bar"><span>Corral: settings</span><span>ctrl+b space → Settings</span></div>
       <pre>  <span style="color:#ffffff;font-weight:700;">settings</span>
  <span style="color:#a0a0a0;"> agents </span>  <span style="color:#a0a0a0;"> security </span>  <span style="color:#ffc799;background:#343434;font-weight:700;"> review </span>  <span style="color:#a0a0a0;"> audit </span>  <span style="color:#a0a0a0;"> layout </span>  <span style="color:#a0a0a0;"> general</span>
@@ -191,15 +192,10 @@
 
   <span style="color:#a0a0a0;font-weight:700;">Who reviews, and with which model</span>
   <span style="color:#5c5c5c;">It can be another provider than your agent&#x27;s: it gets the code and Corral&#x27;s record, never the conversation.</span>
+  <span style="color:#5c5c5c;">Those installed here: Enter on one lists the models it offers.</span>
   <span style="color:#5c5c5c;">Any other, with a command of yours: corral config review_agent &#x27;…&#x27;</span>
-    <span style="color:#ffffff;">Claude Code, its default model (Anthropic&#x27;s)</span>
-<span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">Claude Code, with Opus ✓                                                                                    </span>
-    <span style="color:#ffffff;">Claude Code, with Sonnet</span>
-    <span style="color:#ffffff;">Claude Code, with Fable</span>
-    <span style="color:#ffffff;">Antigravity, with Gemini 4 Neon High, its default (Google&#x27;s model)</span>
-    <span style="color:#ffffff;">Antigravity, with Gemini 4 Neon XHigh (slower)</span>
-    <span style="color:#ffffff;">Antigravity, with Gemini 4 Neon Medium (faster)</span>
-    <span style="color:#ffffff;">Antigravity, with Gemini 4 Neon Low (fastest)</span>
+    <span style="color:#ffffff;">Claude Code (Anthropic&#x27;s models)</span>
+<span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">Antigravity (Google&#x27;s models, and others it offers) · gemini-4-carbon-high ✓                                </span>
 
   <span style="color:#a0a0a0;font-weight:700;">Before an agent asks you to approve a script</span>
     <span style="color:#ffffff;">a second agent reviews it ✓</span>
@@ -214,10 +210,32 @@
   <span style="color:#5c5c5c;">↑↓ select   ←→ tab section</span>
                                             <span style="color:#ffc799;background:#343434;font-weight:700;"> ↲ apply </span>  <span style="color:#a0a0a0;"> esc close</span></pre>
     </figure>
+    <figure class="tui-shot" role="img" aria-label="The menu Enter on Antigravity opens in the settings window: its default model, then the models agy lists, Gemini 4 Carbon High ticked and selected, and a last line to type another model's name">
+      <div class="tui-bar"><span>Corral: settings</span><span>Enter on Antigravity</span></div>
+      <pre>  <span style="color:#ffffff;font-weight:700;">settings</span>
+ <span style="color:#a0a0a0;"> agents </span>  <span style="color:#a0a0a0;"> security </span>  <span style="color:#ffc799;background:#343434;font-weight:700;"> review </span>  <span style="color:#a0a0a0;"> audit </span>  <span style="color:#a0a0a0;"> layout </span>  <span style="color:#a0a0a0;"> general</span>
+<span style="color:#5c5c5c;">────────────────────────────────────────────────────────────────────────────────────────────────────────────────</span>
+
+  <span style="color:#a0a0a0;font-weight:700;">Antigravity: which model</span>
+  <span style="color:#5c5c5c;">The models your agy offers now (agy models).</span>
+    <span style="color:#ffffff;">the default, gemini-4-neon-high</span>
+    <span style="color:#ffffff;">Gemini 4 Neon (High) · gemini-4-neon-high</span>
+    <span style="color:#ffffff;">Gemini 4 Neon (XHigh) · gemini-4-neon-xhigh</span>
+    <span style="color:#ffffff;">Gemini 4 Carbon (Medium) · gemini-4-carbon-medium</span>
+<span style="background:#343434;"> </span><span style="color:#ffc799;background:#343434;">▸</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">Gemini 4 Carbon (High) · gemini-4-carbon-high ✓                                                             </span>
+    <span style="color:#ffffff;">Gemini 4 Hydrogen (High) · gemini-4-hydrogen-high</span>
+    <span style="color:#ffffff;">Claude Opus 5.5 (High) · claude-opus-5-5-high</span>
+    <span style="color:#ffffff;">another model: type its name</span>
+
+
+  <span style="color:#5c5c5c;">↑↓ select   ← back</span>
+                                            <span style="color:#ffc799;background:#343434;font-weight:700;"> ↲ choose </span>  <span style="color:#a0a0a0;"> esc back</span></pre>
+    </figure>
     <ul>
-      <li><strong>The options.</strong> Claude Code with its default model (the one your Claude Code uses), Opus, Sonnet or Fable; Antigravity with Gemini 4 Neon High (its default), XHigh (slower), Medium or Low (faster). Each reviewer's default is always listed; its other models show once that reviewer is installed.</li>
-      <li><strong>With no choice saved</strong> (<code>auto</code>), the "✓" is on the reviewer Corral uses: Claude Code when it is installed, else Antigravity. <kbd>Enter</kbd> on it saves it, so it stays when you install the other.</li>
-      <li><strong>A command of yours</strong>, or a model no option names, shows at the top of the setting, ticked; you set those with <code>corral config</code> (below).</li>
+      <li><strong>The reviewers.</strong> Only those installed: Claude Code when <code>claude</code> is on your PATH, Antigravity when <code>agy</code> is. One you chose that is no longer installed still shows, ticked, so you see it and can choose another.</li>
+      <li><strong>The models</strong> come from the reviewer, not from Corral, so a model a provider adds shows up without a new Corral. agy takes a few seconds to list them: the menu shows the list from the last time at once (kept in <code>~/.local/state/corral/review-models.json</code>), or "Asking agy which models it offers…", and updates when agy answers. Asking reaches Google with agy's account and nothing of yours (<a href="security.html#net-reviewer-models">the list of connections</a>).</li>
+      <li><strong>With no choice saved</strong> (<code>auto</code>), the "✓" is on the reviewer Corral uses: Claude Code when it is installed, else Antigravity. Choosing a model in its menu saves it, so it stays when you install the other.</li>
+      <li><strong>A command of yours</strong> shows at the top of the setting, ticked; you set it with <code>corral config</code> (below).</li>
       <li><strong>From an agent's pane</strong>, the window shows the settings and changes nothing: "Only you change these". An agent that runs <code>corral config review_agent …</code> waits for your yes in a popup.</li>
     </ul>
     <p>The installer asks the same question once, the first time you install Corral at a terminal with Claude Code or Antigravity installed and no reviewer chosen (<a href="install.html#reviewer">the reviewer</a>).</p>
@@ -229,7 +247,7 @@
     <tr><td><code>corral config review_agent claude</code></td><td>Claude Code, with the model your Claude Code uses</td></tr>
     <tr><td><code>corral config review_agent claude opus</code></td><td>Claude Code with another model: any name its <code>--model</code> takes, such as <code>opus</code>, <code>sonnet</code>, <code>fable</code> or a full ID like <code>claude-sonnet-5-5</code></td></tr>
     <tr><td><code>corral config review_agent agy</code></td><td>Antigravity, with Gemini 4 Neon High</td></tr>
-    <tr><td><code>corral config review_agent agy gemini-4-neon-medium</code></td><td>Antigravity with another model: <code>agy models</code> lists them</td></tr>
+    <tr><td><code>corral config review_agent agy gemini-4-carbon-high</code></td><td>Antigravity with another model: any <code>agy models</code> lists</td></tr>
     <tr><td><code>corral config review_model sonnet</code></td><td>Only the model, for the reviewer you named</td></tr>
     <tr><td><code>corral config review_model default</code></td><td>The reviewer's own model again</td></tr>
     <tr><td><code>corral config review_agent auto</code></td><td>Claude Code when it is installed, else Antigravity, each with its own model</td></tr>
