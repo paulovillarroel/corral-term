@@ -1572,7 +1572,8 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
     let timed_out = ran.iter().filter(|e| console_of(e) == lang && !in_script(e)).count();
     let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang && in_script(e)).collect();
     let other = ran.iter().filter(|e| console_of(e) != lang).count();
-    let not_run = entries.len() - ran.len();
+    // Requests only: not the lines of what agents did outside Corral, or of reviews and settings.
+    let not_run = entries.iter().filter(|e| !executed(e) && e.get("decision").str() != Some("outside") && other_kind(e).is_none()).count();
     let time = |e: &Value| e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("").to_string();
     let asked = mine.iter().filter(|e| was_asked(e)).count();
     let about = one_line(about);
@@ -1655,16 +1656,23 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
 fn outside_block(e: &Value, scripts: &[&Value]) -> String {
     let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
     let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
-    let with = e.get("runs").arr().first().and_then(Value::str).unwrap_or("").to_string();
+    // Lines before scripts named what ran them: the command's program, when it ran one.
+    let runs = e.get("runs").arr();
+    let only = if runs.len() == 1 { runs[0].str() } else { None };
     let mut out = String::new();
     for s in scripts {
         let path = s.get("path").str().unwrap_or("");
-        let head = trf!("{time} · {pane} · outside Corral, in a process of its own: {with} {path}",
-                        "{time} · {pane} · fuera de Corral, en un proceso propio: {with} {path}");
-        let copy = match crate::outside::kept_copy(s) {
+        let with = s.get("with").str().or(only).map(|w| format!("{w} ")).unwrap_or_default();
+        let head = trf!("{time} · {pane} · outside Corral, in a process of its own: {with}{path}",
+                        "{time} · {pane} · fuera de Corral, en un proceso propio: {with}{path}");
+        let sha = s.get("sha256").str().unwrap_or("");
+        let large = s.get("bytes").num().is_some_and(|b| b > 1_048_576.0);
+        let copy = match (crate::outside::copy_path(s), crate::outside::kept_copy(s)) {
             _ if s.get("missing") == &Value::Bool(true) => tr("It wasn't there when the turn ended: no copy kept.", "No estaba cuando terminó el turno: no hay copia.").to_string(),
-            Some(c) => trf!("As it was when the turn ended: {}", "Como estaba al terminar el turno: {}", crate::profile::short(&c)),
-            None => trf!("No copy kept (larger than 1 MB); its SHA-256: {}", "Sin copia (pesa más de 1 MB); su SHA-256: {}", s.get("sha256").str().unwrap_or("")),
+            (_, Some(c)) => trf!("As it was when the turn ended: {}", "Como estaba al terminar el turno: {}", crate::profile::short(&c)),
+            (Some(_), None) => trf!("Its copy is no longer kept (audit_days); its SHA-256: {sha}", "Su copia ya no se guarda (audit_days); su SHA-256: {sha}"),
+            (None, _) if large => trf!("No copy kept (larger than 1 MB); its SHA-256: {sha}", "Sin copia (pesa más de 1 MB); su SHA-256: {sha}"),
+            (None, _) => trf!("No copy kept: it couldn't be written; its SHA-256: {sha}", "Sin copia: no se pudo escribir; su SHA-256: {sha}"),
         };
         out += &format!("\n# {}\n# {}\n", one_line(&head), one_line(&copy));
         if s.get("edited_after") == &Value::Bool(true) {
@@ -1713,9 +1721,11 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
     let lang = lang.map(String::from).unwrap_or_else(|| match &c.session {
         Some(s) => session_lang(s).into(),
         None => {
+            // Script files agents ran outside Corral count too.
             let ran: Vec<&Value> = c.entries.iter().filter(|e| executed(e)).collect();
-            let py = ran.iter().filter(|e| console_of(e) == "python").count();
-            if py * 2 > ran.len() { "python".into() } else { "r".into() }
+            let (out_py, out_r) = c.entries.iter().fold((0, 0), |(p, r), e| (p + outside_scripts(e, "python").len(), r + outside_scripts(e, "r").len()));
+            let py = ran.iter().filter(|e| console_of(e) == "python").count() + out_py;
+            if py * 2 > ran.len() + out_py + out_r { "python".into() } else { "r".into() }
         }
     });
     let about = match &c.session {
@@ -1871,7 +1881,9 @@ fn outside_lines(entries: &[&Value]) -> String {
         out += &trf!("Outside Corral: {} tool calls of the agents' weren't read, too many in one turn\n",
                      "Fuera de Corral: {} llamadas de los agentes no se leyeron, demasiadas en un turno\n", unread as u64);
     }
-    if entries.iter().any(|e| e.get("sensitive") == &Value::Bool(true)) {
+    // What reached the model: a run or a read, in a sensitive project; a write alone didn't.
+    let reached = |e: &Value| !e.get("runs").arr().is_empty() || !e.get("reads").arr().is_empty();
+    if entries.iter().any(|e| reached(e) && e.get("sensitive") == &Value::Bool(true)) {
         out += tr("! In a sensitive project: whatever they returned went to the model without Corral's rules\n",
                   "! En un proyecto sensible: lo que hayan devuelto llegó al modelo sin las reglas de Corral\n");
     }
@@ -2299,6 +2311,37 @@ mod tests {
         let d = digest("t", &[&unread]);
         assert!(d.contains(&p("Outside Corral: 40 tool calls of the agents' weren't read, too many in one turn",
                               "Fuera de Corral: 40 llamadas de los agentes no se leyeron, demasiadas en un turno")), "{d}");
+        // A data file it only wrote, in a sensitive project, didn't reach the model.
+        let wrote = e(r#"{"decision":"outside","lang":"write","agent_pane":"w1:p2","call":"t5","code":"data/r.csv","writes":["data/r.csv"],"sensitive":true,"time":"2026-12-09 21:56:00"}"#);
+        let d = digest("t", &[&wrote, &peek]);
+        assert!(d.contains(&p("Outside Corral: 1 data files the agents wrote or deleted themselves (data/r.csv)",
+                              "Fuera de Corral: 1 archivos de datos que los agentes escribieron o borraron por su cuenta (data/r.csv)"))
+                && !d.contains("! "), "{d}");
+    }
+
+    /// A script file an agent ran outside Corral is a comment where it ran, with what ran
+    /// it and its copy, or why there is none; the lines of what ran outside aren't counted
+    /// as requests that didn't run.
+    #[test]
+    fn scripts_run_outside_are_comments_in_the_script() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = |s: &str| json::parse(s).unwrap();
+        let ran = e(r#"{"decision":"ran","lang":"r","code":"x <- 1","status":"ok","time":"2026-12-09 21:50:00"}"#);
+        let both = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"t1","code":"Rscript a.R; python b.py","runs":["Rscript","python"],
+                       "scripts":[{"path":"a.R","sha256":"aa","bytes":10,"with":"Rscript"},{"path":"b.py","sha256":"bb","bytes":10,"with":"python"}],"time":"2026-12-09 21:51:00"}"#);
+        let unwritten = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"t2","code":"Rscript c.R","runs":["Rscript"],
+                            "scripts":[{"path":"c.R","sha256":"cc","bytes":20,"kept":false}],"time":"2026-12-09 21:52:00"}"#);
+        let large = e(r#"{"decision":"outside","lang":"shell","agent_pane":"w1:p2","call":"t3","code":"Rscript d.R","runs":["Rscript"],
+                        "scripts":[{"path":"d.R","sha256":"dd","bytes":2000000,"kept":false}],"time":"2026-12-09 21:53:00"}"#);
+        let text = script_text(&[ran.clone(), both.clone(), unwritten, large], "r", "here");
+        assert!(!text.contains(&p("refused or not run", "rechazadas o que no corrieron")), "{text}");
+        assert!(text.contains(&p("outside Corral, in a process of its own: Rscript a.R", "fuera de Corral, en un proceso propio: Rscript a.R")), "{text}");
+        assert!(text.contains(&p("Its copy is no longer kept (audit_days); its SHA-256: aa", "Su copia ya no se guarda (audit_days); su SHA-256: aa")), "{text}");
+        assert!(text.contains(&p("No copy kept: it couldn't be written; its SHA-256: cc", "Sin copia: no se pudo escribir; su SHA-256: cc")), "{text}");
+        assert!(text.contains(&p("No copy kept (larger than 1 MB); its SHA-256: dd", "Sin copia (pesa más de 1 MB); su SHA-256: dd")), "{text}");
+        let text = script_text(&[ran, both], "python", "here");
+        assert!(text.contains(&p("outside Corral, in a process of its own: python b.py", "fuera de Corral, en un proceso propio: python b.py"))
+                && !text.contains("Rscript b.py"), "{text}");
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each

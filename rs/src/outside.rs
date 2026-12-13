@@ -97,6 +97,8 @@ pub(crate) struct Found {
     pub writes: Vec<String>,
     pub removes: Vec<String>,
     pub scripts: Vec<String>,
+    pub script_with: Vec<String>,
+    pub rewritten: Vec<String>,
     pub touched: Vec<String>,
 }
 
@@ -403,20 +405,27 @@ pub(crate) fn found(call: &Call) -> Found {
     let mut f = Found::default();
     let here = call.cwd.as_deref().map(PathBuf::from);
     if let Some(cmd) = &call.shell {
-        // Where each command runs, and the variables set before it, for the files it names.
-        let (mut dir, mut vars) = (here.clone(), Vec::new());
+        // Where each command runs, and the variables set before it, for the files it names:
+        // a subshell's or `sh -c`'s own, from its parent's as it starts, so that its `cd`
+        // stays in it.
+        let mut scopes: std::collections::HashMap<Vec<u32>, Shell> = std::collections::HashMap::new();
         for part in parts(cmd, 0) {
+            if !scopes.contains_key(&part.scope) {
+                let parent = (0..part.scope.len()).rev().find_map(|k| scopes.get(&part.scope[..k]).cloned());
+                scopes.insert(part.scope.clone(), parent.unwrap_or_else(|| (here.clone(), Vec::new())));
+            }
+            let Some((dir, vars)) = scopes.get_mut(&part.scope) else { continue };
             let words = part.words;
             if words.is_empty() {
                 for (name, value) in part.sets {
-                    let value = expand(&value, &vars);
+                    let value = expand(&value, vars);
                     vars.push((name, value));
                 }
                 continue;
             }
             match base(&words[0]) {
                 "cd" | "pushd" => {
-                    dir = match words.get(1).map(|w| expand(w, &vars)) {
+                    *dir = match words.get(1).map(|w| expand(w, vars)) {
                         None => Some(env::home()),
                         Some(to) if to == "-" => None,
                         Some(to) => Some(PathBuf::from(located(dir.as_deref(), &to))).filter(|p| p.is_absolute()),
@@ -425,26 +434,35 @@ pub(crate) fn found(call: &Call) -> Found {
                 }
                 "export" => {
                     for (name, value) in words[1..].iter().filter_map(|w| w.split_once('=').filter(|_| is_assignment(w))) {
-                        let value = expand(value, &vars);
+                        let value = expand(value, vars);
                         vars.push((name.to_string(), value));
                     }
                     continue;
                 }
                 _ => {}
             }
+            let named = |w: &String| expand(w, vars);
+            // What it writes first: `> fit.py` happens before the command runs, and a script
+            // that ran earlier in this call and is written now was changed after it ran.
+            let (written, removed) = changes(&words);
+            let touched: Vec<String> = written.iter().chain(&removed).map(|w| located(dir.as_deref(), &named(w))).collect();
+            f.rewritten.extend(touched.iter().filter(|t| f.scripts.contains(t)).cloned());
             if let Some(p) = runs(&words) {
-                f.runs.push(p);
-                if let Some(s) = script_file(&words) {
-                    f.scripts.push(located(dir.as_deref(), &expand(&s, &vars)));
+                for s in script_files(&words) {
+                    let s = located(dir.as_deref(), &named(&s));
+                    if !f.scripts.contains(&s) {
+                        f.scripts.push(s);
+                        f.script_with.push(p.clone());
+                    }
                 }
+                f.runs.push(p);
             }
             if READERS.contains(&base(&words[0])) {
-                f.reads.extend(operands(&words).into_iter().filter(|a| is_data(a)));
+                f.reads.extend(operands(&words).iter().map(named).filter(|a| is_data(a)));
             }
-            let (written, removed) = changes(&words);
-            f.writes.extend(written.iter().filter(|w| is_data(w)).cloned());
-            f.removes.extend(removed.iter().filter(|w| is_data(w)).cloned());
-            f.touched.extend(written.iter().chain(&removed).map(|w| located(dir.as_deref(), &expand(w, &vars))));
+            f.writes.extend(written.iter().map(named).filter(|w| is_data(w)));
+            f.removes.extend(removed.iter().map(named).filter(|w| is_data(w)));
+            f.touched.extend(touched);
         }
         // Codex's patches, given to its shell.
         if cmd.contains("*** Begin Patch") {
@@ -458,12 +476,15 @@ pub(crate) fn found(call: &Call) -> Found {
     f.writes.extend(call.writes.iter().filter(|p| is_data(p)).cloned());
     f.removes.extend(call.removes.iter().filter(|p| is_data(p)).cloned());
     f.touched.extend(call.writes.iter().chain(&call.removes).map(|w| located(here.as_deref(), w)));
-    for list in [&mut f.reads, &mut f.writes, &mut f.removes, &mut f.scripts] {
+    for list in [&mut f.reads, &mut f.writes, &mut f.removes, &mut f.rewritten] {
         let mut seen = HashSet::new();
         list.retain(|x| seen.insert(x.clone()));
     }
     f
 }
+
+/// A shell's folder, when it is known, and the variables set in it.
+type Shell = (Option<PathBuf>, Vec<(String, String)>);
 
 /// A path as a command names it, from the folder it runs in: whole when that is known (or
 /// the path is whole, or under ~/), as given otherwise; without its `.` and `..`, so that
@@ -513,11 +534,16 @@ fn expand(word: &str, vars: &[(String, String)]) -> String {
     out
 }
 
-/// The script file a command that runs analysis runs, if it names one: `Rscript a.R`,
-/// `R -f a.R`, `python -u a.py`, `uv run a.py`, `./a.R`, `psql -f q.sql`, or a script given
-/// on its input (`R --vanilla < a.R`, `sqlite3 x.db < q.sql`). Not code given inline
-/// (`-e`, `-c`), or a module (`-m`).
-fn script_file(words: &[String]) -> Option<String> {
+/// The script files a command that runs analysis runs, if it names them: `Rscript a.R`,
+/// `R -f a.R`, `python -u a.py`, `uv run a.py`, `./a.R`, each `-f` of psql's (`psql -f
+/// a.sql -f b.sql`), or a script given on its input (`R --vanilla < a.R`, `sqlite3 x.db <
+/// q.sql`). Not code given inline (`-e`, `-c`), or a module (`-m`).
+fn script_files(words: &[String]) -> Vec<String> {
+    script_file(words).map_or_else(Vec::new, |(first, more)| std::iter::once(first).chain(more).collect())
+}
+
+/// script_files(), as the first and the rest.
+fn script_file(words: &[String]) -> Option<(String, Vec<String>)> {
     let program = base(&words[0]);
     if RUNNERS.contains(&program) && words.get(1).map(String::as_str) == Some("run") {
         let mut i = 2;
@@ -525,13 +551,14 @@ fn script_file(words: &[String]) -> Option<String> {
             i += if RUNNER_VALUES.contains(&o.as_str()) { 2 } else { 1 };
         }
         let command = words.get(i..).filter(|c| !c.is_empty())?;
-        return if is_script(&command[0]) { Some(command[0].clone()) } else { script_file(command) };
+        return if is_script(&command[0]) { Some((command[0].clone(), Vec::new())) } else { script_file(command) };
     }
     if is_script(program) && words[0].contains('/') {
-        return Some(words[0].clone());
+        return Some((words[0].clone(), Vec::new()));
     }
     let python = is_python(program) || matches!(program, "ipython" | "ipython3");
     let (mut named, mut input, mut inline, mut i) = (None, None, false, 1);
+    let mut more = Vec::new();
     while let Some(w) = words.get(i).map(String::as_str) {
         i += 1;
         if let Some(t) = redirected_output(w) {
@@ -546,6 +573,12 @@ fn script_file(words: &[String]) -> Option<String> {
         if let Some(f) = w.strip_prefix('<') {
             input = if f.is_empty() { words.get(i).cloned() } else { Some(f.to_string()) };
             i += usize::from(f.is_empty());
+            continue;
+        }
+        // psql and duckdb run each file they are given, in order.
+        if named.is_some() && matches!(program, "psql" | "duckdb") && matches!(w, "-f" | "--file") {
+            more.extend(words.get(i).cloned());
+            i += 1;
             continue;
         }
         if named.is_some() || inline {
@@ -572,7 +605,7 @@ fn script_file(words: &[String]) -> Option<String> {
     if inline {
         return None;
     }
-    named.or(input.filter(|f| is_script(f) || f.to_ascii_lowercase().ends_with(".sql")))
+    named.or(input.filter(|f| is_script(f) || f.to_ascii_lowercase().ends_with(".sql"))).map(|first| (first, more))
 }
 
 /// The files a simple command writes and those it deletes, as it names them: where its
@@ -613,6 +646,7 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
                 ("cp" | "mv" | "install", _) if w.starts_with("--target-directory=") => target = Some(w["--target-directory=".len()..].to_string()),
                 ("cp" | "mv" | "install", "-S" | "--suffix") | ("install", "-m" | "-o" | "-g") | ("truncate", "-s" | "-r" | "--size" | "--reference") => i += 1,
                 ("sed", _) if w.starts_with("-i") || w.starts_with("--in-place") => in_place = true,
+                ("shred", _) if w == "-u" || w.starts_with("--remove") || (!w.starts_with("--") && w.contains('u')) => in_place = true,
                 _ => {}
             }
             continue;
@@ -620,10 +654,18 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
         args.push(w.to_string());
     }
     match program {
-        "rm" | "unlink" | "shred" => removed = args,
+        "rm" | "unlink" => removed = args,
+        // shred writes over a file, and removes it with -u.
+        "shred" => {
+            written.extend(args.iter().cloned());
+            if in_place {
+                removed = args;
+            }
+        }
         "tee" | "truncate" => written.extend(args),
         "sed" if in_place => written.extend(operands(words)),
         "cp" | "mv" | "install" => {
+            let folder = target.is_some();
             let (to, from) = match target {
                 Some(t) => (t, args),
                 None => match args.split_last() {
@@ -631,7 +673,9 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
                     _ => return (written, removed),
                 },
             };
-            if is_data(&to) || from.len() == 1 && !to.ends_with('/') && Path::new(base(&from[0])).extension() == Path::new(base(&to)).extension() {
+            // `-t` names a folder, whatever its name; otherwise a data file, or a file named
+            // like the one copied, is where it goes.
+            if !folder && (is_data(&to) || from.len() == 1 && !to.ends_with('/') && Path::new(base(&from[0])).extension() == Path::new(base(&to)).extension()) {
                 written.push(to);
             } else {
                 written.extend(from.iter().map(|f| format!("{}/{}", to.trim_end_matches('/'), base(f))));
@@ -645,11 +689,16 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
     (written, removed)
 }
 
-/// The files a patch of Codex's (`*** Begin Patch`) writes and those it deletes.
+/// The files a patch of Codex's (`*** Begin Patch`) writes and those it deletes: a file it
+/// moves is deleted where it was and written where it goes.
 fn patch_files(patch: &str) -> (Vec<String>, Vec<String>) {
     let (mut written, mut removed) = (Vec::new(), Vec::new());
     for line in patch.lines().map(str::trim_end) {
-        if let Some(p) = line.strip_prefix("*** Add File: ").or(line.strip_prefix("*** Update File: ")).or(line.strip_prefix("*** Move to: ")) {
+        if let Some(p) = line.strip_prefix("*** Add File: ").or(line.strip_prefix("*** Update File: ")) {
+            written.push(p.trim().to_string());
+        } else if let Some(p) = line.strip_prefix("*** Move to: ") {
+            // The file the update named moves: it is no longer there.
+            removed.extend(written.pop());
             written.push(p.trim().to_string());
         } else if let Some(p) = line.strip_prefix("*** Delete File: ") {
             removed.push(p.trim().to_string());
@@ -766,8 +815,14 @@ fn redirected_output(word: &str) -> Option<&str> {
 /// here-documents they read (the code sent to corral eval), and with what `sh -c` runs in
 /// their place. Corral's own aren't among them.
 fn parts(cmd: &str, depth: usize) -> Vec<Part> {
+    scoped_parts(cmd, depth, &[])
+}
+
+/// parts(), each in `within`'s scope and its own subshells'.
+fn scoped_parts(cmd: &str, depth: usize, within: &[u32]) -> Vec<Part> {
     let mut out = Vec::new();
-    for part in split(&without_heredocs(cmd)) {
+    for (k, (part, inner)) in split(&without_heredocs(cmd)).into_iter().enumerate() {
+        let scope: Vec<u32> = within.iter().chain(&inner).copied().collect();
         let words = env::shell_words(&part);
         let w = bare(&words);
         let Some(first) = w.first() else {
@@ -775,7 +830,7 @@ fn parts(cmd: &str, depth: usize) -> Vec<Part> {
             let sets = words.iter().filter_map(|a| a.split_once('=').filter(|_| is_assignment(a)))
                 .map(|(n, v)| (n.to_string(), v.to_string())).collect::<Vec<_>>();
             if !sets.is_empty() && sets.len() == words.len() {
-                out.push(Part { words: Vec::new(), sets });
+                out.push(Part { words: Vec::new(), sets, scope });
             }
             continue;
         };
@@ -786,20 +841,28 @@ fn parts(cmd: &str, depth: usize) -> Vec<Part> {
         if is_shell(program) {
             let script = w.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c')).and_then(|i| w.get(i + 1));
             if let Some(s) = script.filter(|_| depth < SHELL_DEPTH) {
-                out.extend(parts(s, depth + 1));
+                // A shell of its own: what it changes stays in it.
+                let mut child = scope.clone();
+                child.push(SHELL_SCOPE + k as u32);
+                out.extend(scoped_parts(s, depth + 1, &child));
                 continue;
             }
         }
-        out.push(Part { words: w.to_vec(), sets: Vec::new() });
+        out.push(Part { words: w.to_vec(), sets: Vec::new(), scope });
     }
     out
 }
 
-/// A simple command's words, or, with none, the variables it sets.
+/// A simple command's words, or, with none, the variables it sets; and the subshells it
+/// runs in, outermost first (none for the command line's own shell).
 struct Part {
     words: Vec<String>,
     sets: Vec<(String, String)>,
+    scope: Vec<u32>,
 }
+
+/// Where the ids of `sh -c`'s shells start, apart from those of a line's subshells.
+const SHELL_SCOPE: u32 = 1 << 20;
 
 fn is_shell(program: &str) -> bool {
     matches!(program, "sh" | "bash" | "zsh" | "dash" | "ksh")
@@ -877,10 +940,12 @@ fn without_heredocs(cmd: &str) -> String {
 }
 
 /// The text split where one command ends and another starts, outside quotes: ; & | new
-/// lines, and the parentheses and backquotes around a subshell or a command's output.
-fn split(text: &str) -> Vec<String> {
+/// lines, and the parentheses and backquotes around a subshell or a command's output. Each
+/// part with the subshells it runs in, outermost first, by an id of their own in the text.
+fn split(text: &str) -> Vec<(String, Vec<u32>)> {
     let (mut out, mut cur) = (Vec::new(), String::new());
-    let (mut single, mut double, mut escaped) = (false, false, false);
+    let (mut single, mut double, mut escaped, mut backquote) = (false, false, false, false);
+    let (mut scope, mut ids): (Vec<u32>, u32) = (Vec::new(), 0);
     for c in text.chars() {
         if escaped {
             cur.push(c);
@@ -901,13 +966,23 @@ fn split(text: &str) -> Vec<String> {
                 cur.push(c);
             }
             ';' | '&' | '|' | '\n' | '(' | ')' | '`' if !single && !double => {
-                out.push(std::mem::take(&mut cur));
+                out.push((std::mem::take(&mut cur), scope.clone()));
+                let opens = c == '(' || (c == '`' && !backquote);
+                if opens {
+                    ids += 1;
+                    scope.push(ids);
+                } else if c == ')' || c == '`' {
+                    scope.pop();
+                }
+                if c == '`' {
+                    backquote = !backquote;
+                }
             }
             _ => cur.push(c),
         }
     }
-    out.push(cur);
-    out.into_iter().map(|p| p.trim().trim_end_matches('$').trim().to_string()).filter(|p| !p.is_empty()).collect()
+    out.push((cur, scope));
+    out.into_iter().map(|(p, s)| (p.trim().trim_end_matches('$').trim().to_string(), s)).filter(|(p, _)| !p.is_empty()).collect()
 }
 
 /// `NAME=value`, a variable set for the command after it.
@@ -1043,13 +1118,20 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
             (c, f)
         })
         .collect();
-    // A script the agent changed after it ran, in the calls read now: its copy, from the end
-    // of the turn, may not be what ran.
-    let changed_after = |at: usize, script: &str| calls[at + 1..].iter().any(|(_, f)| f.touched.iter().any(|t| t == script));
+    // A script the agent changed after it ran: later in the same call, or in a later call of
+    // the same record (a subagent's calls aren't in order with the session's). Its copy,
+    // from the end of the turn, may not be what ran.
+    let changed_after = |at: usize, script: &str| {
+        let (call, f) = &calls[at];
+        f.rewritten.iter().any(|t| t == script)
+            || calls[at + 1..].iter().any(|(c, f)| c.subagent == call.subagent && f.touched.iter().any(|t| t == script))
+    };
     let calls: Vec<(Call, Found, Vec<bool>)> = calls.iter().enumerate()
         .filter(|(_, (c, f))| !seen.contains(&c.id) && !f.is_empty())
         .map(|(at, (c, f))| (c.clone(), f.clone(), f.scripts.iter().map(|s| changed_after(at, s)).collect()))
         .collect();
+    // Copies no line named in the days the log keeps go, every turn.
+    prune_kept();
     if calls.is_empty() && unread.is_empty() {
         save_cursors(moved, true);
         return Vec::new();
@@ -1089,13 +1171,16 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
     }
     let mut done: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    let mut kept_any = false;
-    for (call, f, changed) in calls {
+    for (call, f, edited) in calls {
         if !done.insert(call.id.clone()) {
             continue;
         }
         let list = |v: &[String]| Value::Arr(v.iter().map(|s| Value::from(s.as_str())).collect());
+        let changed = || f.writes.iter().chain(&f.removes).cloned().collect::<Vec<_>>().join(", ");
         let (lang, code) = match &call.shell {
+            // A command that only wrote or deleted data files: their names, not what it wrote
+            // in them (a here-document's rows, an echo's values).
+            Some(_) if f.runs.is_empty() && f.reads.is_empty() => ("shell", changed()),
             Some(cmd) => ("shell", cmd.clone()),
             None if call.writes.is_empty() && call.removes.is_empty() => ("read", call.paths.join(", ")),
             // The files its own tool wrote or deleted, not what it wrote in them.
@@ -1106,9 +1191,12 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
             e.set("runs", list(&f.runs));
         }
         if !f.scripts.is_empty() {
-            let scripts: Vec<Value> = f.scripts.iter().zip(changed).map(|(s, after)| {
-                let (mut v, kept) = kept_script(Path::new(s), root);
-                kept_any |= kept;
+            let scripts: Vec<Value> = f.scripts.iter().zip(&f.script_with).zip(edited).map(|((s, with), after)| {
+                let (mut v, _) = kept_script(Path::new(s), root);
+                // What ran it, when that isn't the script itself (`./a.R`).
+                if with != base(s) {
+                    v.set("with", with.as_str().into());
+                }
                 if after {
                     v.set("edited_after", true.into());
                 }
@@ -1136,9 +1224,6 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         }
         all_in &= crate::audit::record(e.clone());
         out.push(e);
-    }
-    if kept_any {
-        prune_kept();
     }
     save_cursors(moved, all_in);
     out
@@ -1205,13 +1290,19 @@ fn kept_ext(path: &Path) -> &'static str {
     }
 }
 
-/// Where the copy of a script a line names is kept, if one is: from its `scripts` entry.
-pub(crate) fn kept_copy(script: &Value) -> Option<PathBuf> {
+/// Where the copy of a script a line names was kept, from its `scripts` entry: None when
+/// none was (it was gone, too large, or couldn't be written).
+pub(crate) fn copy_path(script: &Value) -> Option<PathBuf> {
     let sha = script.get("sha256").str()?;
     if script.get("kept") == &Value::Bool(false) {
         return None;
     }
     Some(kept_dir().join(format!("{sha}.{}", kept_ext(Path::new(script.get("path").str()?)))))
+}
+
+/// The copy of a script a line names, if it is still kept (it goes after audit_days).
+pub(crate) fn kept_copy(script: &Value) -> Option<PathBuf> {
+    copy_path(script).filter(|p| p.is_file())
 }
 
 /// The language of a script a line names, by its extension: "r" or "python".
@@ -1376,6 +1467,32 @@ mod tests {
     }
 
     #[test]
+    fn a_subshell_s_cd_stays_in_it() {
+        let cases: &[(&str, &[&str])] = &[
+            ("sh -c 'cd sub'; python fit.py", &["/p/fit.py"]),
+            ("bash -lc 'cd sub && Rscript a.R'; Rscript b.R", &["/p/sub/a.R", "/p/b.R"]),
+            ("(cd sub && Rscript a.R); python fit.py", &["/p/sub/a.R", "/p/fit.py"]),
+            ("(cd one); (Rscript a.R)", &["/p/a.R"]),
+            ("cd sub; (cd deeper; Rscript a.R); Rscript b.R", &["/p/sub/deeper/a.R", "/p/sub/b.R"]),
+            ("echo $(cd sub; pwd); Rscript a.R", &["/p/a.R"]),
+        ];
+        for (cmd, scripts) in cases {
+            assert_eq!(shell_in(cmd, Some("/p")).scripts, scripts.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn what_ran_each_script_and_a_script_written_over_after_it_ran() {
+        let f = shell_in("Rscript a.R; uv run python b.py; psql -f c.sql -f d.sql", Some("/p"));
+        assert_eq!(f.scripts, ["/p/a.R", "/p/b.py", "/p/c.sql", "/p/d.sql"]);
+        assert_eq!(f.script_with, ["Rscript", "uv run python", "psql", "psql"]);
+        // Written over after it ran, in the same call; written before it ran isn't.
+        assert_eq!(shell_in("python fit.py; cp revised.py fit.py", Some("/p")).rewritten, ["/p/fit.py"]);
+        assert!(shell_in("cp revised.py fit.py && python fit.py", Some("/p")).rewritten.is_empty());
+        assert!(shell_in("python fit.py > fit.log", Some("/p")).rewritten.is_empty());
+    }
+
+    #[test]
     fn a_variable_set_before_is_put_in_and_others_stay() {
         let vars = vec![("S".to_string(), "/tmp/s".to_string()), ("SS".to_string(), "/x".to_string())];
         assert_eq!(expand("$S/a.R", &vars), "/tmp/s/a.R");
@@ -1410,6 +1527,12 @@ mod tests {
             ("echo 1,2 | tee -a data/log.csv", &["data/log.csv"], &[]),
             ("truncate -s 0 data/x.csv", &["data/x.csv"], &[]),
             ("unlink w.xlsx", &[], &["w.xlsx"]),
+            ("OUT=results.csv; echo 1 > \"$OUT\"", &["results.csv"], &[]),
+            // One whose variable isn't known stays out.
+            ("D=data; rm $D/old.csv $X.csv", &[], &["data/old.csv"]),
+            ("shred data/a.csv", &["data/a.csv"], &[]),
+            ("shred -u data/a.csv", &["data/a.csv"], &["data/a.csv"]),
+            ("cp -t backup.csv data/a.csv", &["backup.csv/a.csv"], &[]),
         ];
         for (cmd, writes, removes) in cases {
             let f = shell(cmd);
@@ -1451,6 +1574,10 @@ mod tests {
         let c = calls_in(&crate::json::parse(&codex).unwrap());
         let f = found(&c[0]);
         assert_eq!((f.writes, f.removes), (vec!["data/new.csv".to_string()], vec!["data/old.parquet".to_string()]));
+        let moved = "*** Begin Patch\\n*** Update File: data/old.csv\\n*** Move to: data/new.csv\\n@@\\n-a\\n+b\\n*** End Patch";
+        let codex_move = format!(r#"{{"type":"response_item","payload":{{"type":"custom_tool_call","call_id":"x3","name":"apply_patch","input":"{moved}"}}}}"#);
+        let f = found(&calls_in(&crate::json::parse(&codex_move).unwrap())[0]);
+        assert_eq!((f.writes, f.removes), (vec!["data/new.csv".to_string()], vec!["data/old.csv".to_string()]));
         let shell_patch = format!(r#"{{"type":"response_item","payload":{{"type":"function_call","call_id":"x2","name":"shell","arguments":"{{\"command\":[\"apply_patch\",\"{}\"],\"workdir\":\"/q\"}}"}}}}"#,
                                   patch.replace('\\', "\\\\"));
         let c = calls_in(&crate::json::parse(&shell_patch).unwrap());

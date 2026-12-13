@@ -291,8 +291,10 @@ fn tool(id: &str, name: &str, path: &Path) -> String {
             path.display())
 }
 
+/// A file's SHA-256, by sha256sum, or shasum on a Mac without it.
 fn sha256(path: &Path) -> String {
-    let out = Command::new("sha256sum").arg(path).output().unwrap();
+    let out = Command::new("sha256sum").arg(path).output()
+        .or_else(|_| Command::new("shasum").args(["-a", "256"]).arg(path).output()).unwrap();
     String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string()
 }
 
@@ -330,28 +332,31 @@ fn scripts_the_agent_ran_are_kept_and_the_data_files_it_changed_named() {
         bash("b3", "rm data/old.csv"),
         bash("b4", "Rscript gone.R"),
         bash("b5", "psql -d db -c 'select count(*) from visits'"),
+        bash("b6", "cat <<'EOF' > data/rows.csv\nid,age\n1,40\nEOF"),
     ];
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
     let input = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#, transcript.display(), proj.display());
     corral(&home, &["_turn-review", "claude"], &input);
     let rec = outside(&home);
-    assert_eq!(rec.len(), 6, "the edit of a script isn't a line of its own: {rec:#?}");
+    assert_eq!(rec.len(), 7, "the edit of a script isn't a line of its own: {rec:#?}");
     let (sha_fit, sha_clean) = (sha256(&fit), sha256(&clean));
     assert!(rec[0].contains(r#""call":"w1""#) && rec[0].contains(r#""lang":"write""#)
             && rec[0].contains(&format!(r#""writes":["{}"]"#, proj.join("data/made.csv").display())) && !rec[0].contains("a,b"), "{}", rec[0]);
-    assert!(rec[1].contains(&format!(r#""scripts":[{{"path":"analysis/fit.R","sha256":"{sha_fit}","bytes":16}}]"#)), "{}", rec[1]);
-    assert!(rec[2].contains(&format!(r#""scripts":[{{"path":"~/s/clean.py","sha256":"{sha_clean}","bytes":12,"edited_after":true}}]"#))
+    assert!(rec[1].contains(&format!(r#""scripts":[{{"path":"analysis/fit.R","sha256":"{sha_fit}","bytes":16,"with":"Rscript"}}]"#)), "{}", rec[1]);
+    assert!(rec[2].contains(&format!(r#""scripts":[{{"path":"~/s/clean.py","sha256":"{sha_clean}","bytes":12,"with":"python3","edited_after":true}}]"#))
             && rec[2].contains(r#""writes":["results/out.csv"]"#), "{}", rec[2]);
-    assert!(rec[3].contains(r#""removes":["data/old.csv"]"#), "{}", rec[3]);
-    assert!(rec[4].contains(r#""scripts":[{"path":"gone.R","missing":true}]"#), "{}", rec[4]);
+    // A command that only wrote or deleted: the files' names, not the command or its rows.
+    assert!(rec[3].contains(r#""code":"data/old.csv""#) && rec[3].contains(r#""removes":["data/old.csv"]"#), "{}", rec[3]);
+    assert!(rec[4].contains(r#""scripts":[{"path":"gone.R","missing":true,"with":"Rscript"}]"#), "{}", rec[4]);
     assert!(rec[5].contains(r#""runs":["psql"]"#), "{}", rec[5]);
+    assert!(rec[6].contains(r#""code":"data/rows.csv""#) && !rec[6].contains("1,40"), "{}", rec[6]);
     assert_eq!(std::fs::read_to_string(kept.join(format!("{sha_fit}.R"))).unwrap(), "x <- 1\nprint(x)\n");
     assert_eq!(std::fs::read_to_string(kept.join(format!("{sha_clean}.py"))).unwrap(), "print('hi')\n");
     assert!(!stale.exists(), "a copy older than audit_days is let go");
 
     let summary = String::from_utf8_lossy(&corral(&home, &["audit", "--summary", "--today"], "").stdout).to_string();
     assert!(summary.contains("Outside Corral: 2 script files they ran are kept as they were: corral audit --script"), "{summary}");
-    assert!(summary.contains("Outside Corral: 3 data files the agents wrote or deleted themselves"), "{summary}");
+    assert!(summary.contains("Outside Corral: 4 data files the agents wrote or deleted themselves"), "{summary}");
     let script = String::from_utf8_lossy(&corral(&home, &["audit", "--script", "--today"], "").stdout).to_string();
     assert!(script.contains("outside Corral, in a process of its own: Rscript analysis/fit.R")
             && script.contains(&format!("# As it was when the turn ended: ~/.local/state/corral/scripts/{sha_fit}.R"))
@@ -361,16 +366,27 @@ fn scripts_the_agent_ran_are_kept_and_the_data_files_it_changed_named() {
 
     // The same script run again is kept once; changed, it is kept again.
     lines.push(typed("Again"));
-    lines.push(bash("b6", "cd analysis && Rscript fit.R"));
+    lines.push(bash("b7", "cd analysis && Rscript fit.R"));
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
     corral(&home, &["_turn-review", "claude"], &input);
     let copies = |ext: &str| std::fs::read_dir(&kept).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == ext)).count();
     assert_eq!(copies("R"), 1);
     std::fs::write(&fit, "x <- 2\nprint(x)\n").unwrap();
     lines.push(typed("Once more"));
-    lines.push(bash("b7", "cd analysis && Rscript fit.R"));
+    lines.push(bash("b8", "cd analysis && Rscript fit.R"));
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
     corral(&home, &["_turn-review", "claude"], &input);
     assert_eq!(copies("R"), 2);
+
+    // A copy past audit_days goes on a turn that keeps none, too; the script says so.
+    std::fs::File::options().write(true).open(kept.join(format!("{sha_clean}.py"))).unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86_400)).unwrap();
+    lines.push(typed("Just look"));
+    lines.push(bash("b9", "head data/rows.csv"));
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    assert_eq!(copies("py"), 0);
+    let script = String::from_utf8_lossy(&corral(&home, &["audit", "--script", "--today", "--lang", "python"], "").stdout).to_string();
+    assert!(script.contains(&format!("# Its copy is no longer kept (audit_days); its SHA-256: {sha_clean}")), "{script}");
     let _ = std::fs::remove_dir_all(&home);
 }
