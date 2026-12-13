@@ -300,12 +300,15 @@ enum Item {
 /// The menu Enter on a reviewer opens: its default first, the model you chose for it if
 /// it doesn't list that one, then the models it offers (crate::review::offered_models:
 /// agy's list, Claude Code's aliases), and a line to type any other. The list from the
-/// last time shows at once, and is asked for again while the menu is open.
+/// last time shows at once, and is asked for again while the menu is open; with the
+/// sensitive profile agy isn't asked (it reaches Google), only the list from before shows.
 struct Models {
     tool: &'static str,
     offered: crate::review::Models,
     /// Still asking, with nothing from before to show.
     loading: bool,
+    /// Not asked, for the sensitive profile keeps Corral from connecting.
+    kept_local: bool,
     asking: Option<mpsc::Receiver<Option<crate::review::Models>>>,
     /// Whether this reviewer is the one in effect, and the model saved for it (None: its default).
     chosen: bool,
@@ -318,13 +321,19 @@ struct Models {
 
 impl Models {
     fn open(tool: &'static str) -> Models {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::review::offered_models(tool));
+        // agy asks Google for its list; Claude Code's help reaches nothing.
+        let kept_local = tool == "agy" && crate::profile::local_only(std::env::current_dir().ok().as_deref());
+        let asking = (!kept_local).then(|| {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::review::offered_models(tool));
+            });
+            rx
         });
         let offered = crate::review::cached_models(tool).unwrap_or_default();
         let (chosen, saved) = in_effect_for(tool, &env::config(), |p| env::which(p).is_some());
-        let mut m = Models { tool, loading: offered.is_empty(), offered, asking: Some(rx), chosen, saved, sel: 0, top: 0, typing: None };
+        let loading = offered.is_empty() && asking.is_some();
+        let mut m = Models { tool, loading, kept_local, offered, asking, chosen, saved, sel: 0, top: 0, typing: None };
         // On the one in effect.
         m.sel = m.items().iter().position(|i| m.ticked(i)).unwrap_or(0);
         m
@@ -381,6 +390,10 @@ impl Models {
 
     fn note(&self) -> String {
         match (self.tool, self.loading, self.offered.is_empty()) {
+            ("agy", _, true) if self.kept_local => tr("With the sensitive profile Corral doesn't ask agy: type a model's name (agy models lists them).",
+                                                     "Con el perfil sensible Corral no le pregunta a agy: escribe el nombre de un modelo (agy models los lista).").into(),
+            ("agy", _, false) if self.kept_local => tr("The models agy offered the last time: with the sensitive profile Corral doesn't ask it.",
+                                                      "Los modelos que ofreció agy la última vez: con el perfil sensible Corral no le pregunta.").into(),
             ("agy", true, _) => tr("Asking agy which models it offers…", "Preguntándole a agy qué modelos ofrece…").into(),
             ("agy", false, true) => tr("agy didn't list its models: type one's name (agy models lists them).",
                                       "agy no listó sus modelos: escribe el nombre de uno (agy models los lista).").into(),
@@ -536,18 +549,36 @@ fn draw_models(f: &mut String, c: &Colors, m: &mut Models, cols: usize, height: 
     }
     if let Some(name) = &m.typing {
         let ask = tr("Model: ", "Modelo: ");
-        *f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{name}{}▏{RESET}", height.saturating_sub(2), c.accent, c.text, c.accent);
+        *f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{}{}▏{RESET}", height.saturating_sub(2), c.accent, c.text,
+                       typed_tail(name, cols.saturating_sub(5 + crate::term::width(ask))), c.accent);
     } else if !message.is_empty() {
         *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(2), c.accent, clip(message, cols.saturating_sub(4)));
     }
-    let hint = if m.typing.is_some() { tr("the model's name, as the reviewer takes it", "el nombre del modelo, como lo recibe el revisor") }
-               else { tr("↑↓ select   ← back", "↑↓ elegir   ← volver") };
-    *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(1), c.dim, clip(hint, cols.saturating_sub(4)));
+    // While a name is typed, what went wrong with it shows below it, in place of the hint.
+    match (&m.typing, message.is_empty()) {
+        (Some(_), false) => *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(1), c.accent, clip(message, cols.saturating_sub(4))),
+        _ => {
+            let hint = if m.typing.is_some() { tr("the model's name, as the reviewer takes it", "el nombre del modelo, como lo recibe el revisor") }
+                       else { tr("↑↓ select   ← back", "↑↓ elegir   ← volver") };
+            *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(1), c.dim, clip(hint, cols.saturating_sub(4)));
+        }
+    }
     let choose = if m.typing.is_some() { format!(" ↲ {} ", tr("save", "guardar")) } else { format!(" ↲ {} ", tr("choose", "elegir")) };
     let back = format!(" esc {} ", tr("back", "volver"));
     let w = crate::term::width(&choose) + crate::term::width(&back) + 2;
     let at = (cols.saturating_sub(w) / 2).max(1);
     *f += &format!("\x1b[{height};{at}H{}{}{BOLD}{choose}{RESET}  {}{back}{RESET}", c.sel_bg, c.accent, c.muted);
+}
+
+/// The end of a name being typed that fits in `room` cells, the cursor's end: "…" stands
+/// for what scrolled off to the left.
+fn typed_tail(name: &str, room: usize) -> String {
+    let n = name.chars().count();
+    if n <= room {
+        return name.to_string();
+    }
+    let keep = room.saturating_sub(1);
+    format!("…{}", name.chars().skip(n - keep).collect::<String>())
 }
 
 /// What a key does in a reviewer's menu.
@@ -885,7 +916,7 @@ mod tests {
     fn menu(tool: &'static str, offered: &[(&str, &str)], cfg: &str) -> Models {
         let (chosen, saved) = in_effect_for(tool, &crate::json::parse(cfg).unwrap(), |_| true);
         let offered = offered.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        Models { tool, offered, loading: false, asking: None, chosen, saved, sel: 0, top: 0, typing: None }
+        Models { tool, offered, loading: false, kept_local: false, asking: None, chosen, saved, sel: 0, top: 0, typing: None }
     }
 
     /// The menu: the default first, then what the reviewer offers, a model you chose that it
@@ -933,6 +964,22 @@ mod tests {
         assert_eq!(menu_key(&mut m, "esc"), MenuKey::Moved);
         assert!(m.typing.is_none());
         assert_eq!(menu_key(&mut m, "esc"), MenuKey::Close);
+        // A long name shows its end, where it is typed.
+        assert_eq!(typed_tail("gemini-4-carbon-high", 30), "gemini-4-carbon-high");
+        assert_eq!(typed_tail("gemini-4-carbon-high", 8), "…on-high");
+    }
+
+    /// With the sensitive profile agy isn't asked: the list from before, or a line to type
+    /// one, never a wait that doesn't end.
+    #[test]
+    fn with_the_sensitive_profile_the_menu_doesnt_ask_agy() {
+        let mut m = menu("agy", &[], "{}");
+        m.kept_local = true;
+        assert!(m.note().contains("agy models") && !m.poll());
+        assert_eq!(m.items(), [Item::Default, Item::Type]);
+        let mut m = menu("agy", &[("gemini-4-carbon-high", "Gemini 4 Carbon (High)")], "{}");
+        m.kept_local = true;
+        assert!(m.note().contains(tr("the last time", "la última vez")), "{}", m.note());
     }
 
     /// What the palette never marked is marked here, by its value or its default.
