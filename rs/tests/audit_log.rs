@@ -1,0 +1,110 @@
+//! The audit log itself: each line written whole, even when several processes write at
+//! once (consoles, agents, the end-of-turn hook), the cut of old lines losing none of the
+//! new ones, and a line that couldn't be written shown by `corral doctor`. With an empty
+//! home and no herdr, `corral eval` can't run its code and still writes its line, which is
+//! all these tests need.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn empty_home(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("corral-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".config/corral")).unwrap();
+    std::fs::create_dir_all(dir.join(".local/state/corral")).unwrap();
+    std::fs::write(dir.join(".config/corral/config.json"), r#"{"update_check":"off","telemetry":"off"}"#).unwrap();
+    dir
+}
+
+fn corral(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_corral"))
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CORRAL_LANG", "en")
+        .output()
+        .unwrap()
+}
+
+/// Many processes writing at once, while the first of them cuts the lines older than the
+/// log keeps: every new line is there, once and whole, and the old one is gone. The log
+/// starts with 20,000 recent lines, so that the cut takes long enough for a line written
+/// meanwhile to be lost without the lock; and each new line is long, so that one written
+/// in two pieces would end up glued to another.
+#[test]
+fn lines_written_at_once_stay_whole_and_the_cut_loses_none() {
+    let home = empty_home("audit-at-once");
+    let log = home.join(".local/state/corral/audit.jsonl");
+    for round in 0..3 {
+        // A line from long ago, so that the next line written cuts it, and then recent ones.
+        let mut seed = String::from("{\"time\":\"2000-01-01 00:00:00\",\"decision\":\"old\"}\n");
+        for k in 0..20_000 {
+            seed.push_str(&format!("{{\"time\":\"2099-01-01 00:00:00\",\"decision\":\"kept\",\"n\":{k}}}\n"));
+        }
+        std::fs::write(&log, seed).unwrap();
+        let (writers, each) = (12, 10);
+        let threads: Vec<_> = (0..writers).map(|w| {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                for i in 0..each {
+                    // Long enough that a line written in pieces would show it.
+                    let code = format!("cat('{w}-{i}') # {}", "x".repeat(20_000));
+                    corral(&home, &["eval", &code]);
+                }
+            })
+        }).collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(!text.contains("\"old\""), "round {round}: the old line wasn't cut");
+        for l in &lines {
+            assert!(l.starts_with('{') && l.ends_with('}') && l.matches("\"time\":").count() == 1, "round {round}: a line not whole ({} bytes, {} times, ends …{}): {}…", l.len(), l.matches("\"time\":").count(), &l[l.len().saturating_sub(120)..], &l[..l.len().min(120)]);
+        }
+        for w in 0..writers {
+            for i in 0..each {
+                let mark = format!("cat('{w}-{i}')");
+                let found = lines.iter().filter(|l| l.contains(&mark)).count();
+                assert_eq!(found, 1, "round {round}: {mark} is there {found} times, of {} lines", lines.len());
+            }
+        }
+        assert_eq!(lines.len(), writers * each + 20_000, "round {round}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A line that can't be written doesn't stop the request, and `corral doctor` says how
+/// many were lost, since when and why; once lines go in again, it says so for a week.
+#[test]
+fn a_line_that_cant_be_written_shows_in_doctor() {
+    let home = empty_home("audit-unwritable");
+    let log = home.join(".local/state/corral/audit.jsonl");
+    let doctor_row = || {
+        let out = String::from_utf8_lossy(&corral(&home, &["doctor"]).stdout).to_string();
+        out.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{out}")).to_string()
+    };
+    assert!(doctor_row().starts_with('✓'), "{}", doctor_row());
+
+    // A folder where the log goes: nothing can be appended to it, as with a full disk or
+    // a log made read-only, and it stays so whoever runs the test.
+    std::fs::create_dir_all(&log).unwrap();
+    // Before a line is lost, doctor already sees the log can't be written.
+    let row = doctor_row();
+    assert!(row.starts_with('✗') && row.contains("can't be written: Is a directory"), "{row}");
+    for code in ["cat(1)", "cat(2)"] {
+        let out = corral(&home, &["eval", code]);
+        assert!(String::from_utf8_lossy(&out.stdout).len() + String::from_utf8_lossy(&out.stderr).len() > 0, "the request still answers");
+    }
+    let row = doctor_row();
+    let year = |row: &str, after: &str| row.split(after).nth(1).is_some_and(|rest| rest.trim_start().starts_with("20"));
+    assert!(row.starts_with('✗') && row.contains("2 lines couldn't be written since") && year(&row, "since") && row.contains("Is a directory"), "{row}");
+
+    std::fs::remove_dir(&log).unwrap();
+    corral(&home, &["eval", "cat(3)"]);
+    assert!(std::fs::read_to_string(&log).unwrap().contains("cat(3)"));
+    let row = doctor_row();
+    assert!(row.starts_with('!') && row.contains("2 lines couldn't be written between") && year(&row, "between") && row.contains("written again since"), "{row}");
+    let _ = std::fs::remove_dir_all(&home);
+}

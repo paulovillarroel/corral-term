@@ -382,15 +382,21 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         Some(d) => trf!("{d} days", "{d} días"),
         None => tr("kept for good", "se guarda siempre").to_string(),
     };
-    match crate::audit::forward_command(&cfg) {
-        None => report.check(true, audit_name, trf!("on this machine only ({kept}); a copy elsewhere: corral config audit_forward",
-                                                    "solo en esta máquina ({kept}); una copia en otro lugar: corral config audit_forward")),
+    let (copy_ok, said) = match crate::audit::forward_command(&cfg) {
+        None => (true, trf!("on this machine only ({kept}); a copy elsewhere: corral config audit_forward",
+                            "solo en esta máquina ({kept}); una copia en otro lugar: corral config audit_forward")),
         Some(cmd) => {
             let what = if crate::audit::forward_digest(&cfg) { tr("fingerprints", "huellas") } else { tr("whole lines", "líneas completas") };
             let (ok, how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
             let to = crate::audit::forward_shown(&cmd);
-            report.check(ok, audit_name, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"));
+            (ok, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"))
         }
+    };
+    // Lines that couldn't be written come first: they are missing from the log itself.
+    match crate::audit::write_report() {
+        Some((false, lost)) => report.check(false, audit_name, format!("{lost}; {said}")),
+        Some((true, lost)) if copy_ok => report.warn(audit_name, format!("{lost}; {said}")),
+        _ => report.check(copy_ok, audit_name, said),
     }
     // Who reviews a script's decisions (corral config review_agent, review_model), and
     // where that sends it.
