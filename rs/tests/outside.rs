@@ -227,3 +227,60 @@ fn a_call_that_couldn_t_be_written_is_read_again() {
     assert_eq!(calls, ["t1", "t2", "t3"]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The first read of a transcript whose lines couldn't be written: the next turn reads
+/// those calls again, from the user's message they followed.
+#[test]
+fn a_first_read_that_couldn_t_be_written_is_read_again() {
+    let home = empty_home("outside-first-unwritten");
+    let proj = home.join("proj");
+    let transcript = home.join("transcript.jsonl");
+    let input = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#,
+                        transcript.display(), proj.display());
+    let log = home.join(".local/state/corral/audit.jsonl");
+    std::fs::create_dir_all(&log).unwrap();
+    let mut lines = vec![typed("First question"), bash("t1", "head data/a.csv")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    std::fs::remove_dir(&log).unwrap();
+    lines.extend([typed("Second question"), bash("t2", "cat data/b.csv")]);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert_eq!(rec.len(), 2, "{rec:#?}");
+    assert!(rec[0].contains(r#""call":"t1""#) && rec[0].contains(r#""earlier_turn":true"#), "{}", rec[0]);
+    assert!(rec[1].contains(r#""call":"t2""#), "{}", rec[1]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// When the subagents' folder can't be looked at, the next turn looks for them from the
+/// same time: a subagent that changed before then still counts.
+#[test]
+fn subagents_that_couldn_t_be_looked_at_are_looked_for_again() {
+    let home = empty_home("outside-subagents-unlooked");
+    let proj = home.join("proj");
+    let transcript = home.join("sessions/s1.jsonl");
+    let subagents = home.join("sessions/s1/subagents");
+    std::fs::create_dir_all(subagents.parent().unwrap()).unwrap();
+    // Something that isn't a folder where the subagents go.
+    std::fs::write(&subagents, "").unwrap();
+    let input = format!(r#"{{"session_id":"s1","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#,
+                        transcript.display(), proj.display());
+    let mut lines = vec![typed("Look at the visits"), bash("t1", "head data/a.csv")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    // Then the folder, with a subagent that changed ten minutes ago, before that turn ended.
+    std::fs::remove_file(&subagents).unwrap();
+    std::fs::create_dir_all(&subagents).unwrap();
+    let sub = subagents.join("agent-abc.jsonl");
+    std::fs::write(&sub, [r#"{"isSidechain":true,"type":"user","message":{"role":"user","content":"Profile"}}"#.to_string(),
+                          bash("a1", "head data/visits.csv")].join("\n") + "\n").unwrap();
+    let ten_minutes_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    std::fs::File::options().write(true).open(&sub).unwrap().set_modified(ten_minutes_ago).unwrap();
+    lines.extend([typed("And now?"), bash("t2", "git status")]);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert!(rec.len() == 2 && rec[1].contains(r#""call":"a1""#) && rec[1].contains(r#""subagent":"abc""#), "{rec:#?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
