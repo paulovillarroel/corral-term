@@ -1015,9 +1015,13 @@ pub(crate) fn offered_models(tool: &str) -> Option<Models> {
     }
 }
 
-/// What a command printed, when it ended well within `limit`; it is stopped past it.
+/// What a command printed, when it ended well within `limit`; it is stopped past it. In a
+/// process group of its own, off the terminal's: herdr takes an `agy` it sees in a pane for
+/// an agent, and `corral config` would then take your choice in the settings window for an
+/// agent's, which waits for your yes.
 fn output_within(c: &mut Command, limit: Duration) -> Option<String> {
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    use std::os::unix::process::CommandExt;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut text = String::new();

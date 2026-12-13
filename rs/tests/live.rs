@@ -3802,11 +3802,12 @@ fn the_settings_window_applies_what_you_choose() {
     assert!(palette.contains("herdr:settings") && !palette.contains("herdr:audit-30") && !palette.contains("herdr:agents-ask"), "{palette}");
 
     // The review tab: the reviewers installed, and Enter on one lists the models it offers
-    // (a fake agy's, as agy 1.5 prints them), kept for the next time; the one chosen is saved
-    // with it, and another can be typed.
+    // (a fake agy's, as agy 1.5 prints them, taking 2 s as it does: herdr sees an agent in a
+    // pane while an `agy` runs there), kept for the next time; the one chosen is saved with
+    // it, and another can be typed.
     let agy = live.dir.join("bin/agy");
     std::fs::create_dir_all(agy.parent().unwrap()).unwrap();
-    std::fs::write(&agy, "#!/bin/sh\n[ \"$1\" = models ] || exit 1\necho 'Fetching available models...' >&2\n\
+    std::fs::write(&agy, "#!/bin/sh\n[ \"$1\" = models ] || exit 1\necho 'Fetching available models...' >&2; sleep 2\n\
                           printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-4-carbon-high\\tGemini 4 Carbon (High)\\n'\n").unwrap();
     std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     live.run("herdr", &["pane", "send-keys", &pane, "esc"]);
