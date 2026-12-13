@@ -670,14 +670,62 @@ pub(crate) const SCHEMA: &str = r#"{"type":"object","properties":{"decisions":{"
 /// of them is about each decision.
 pub(crate) const SCHEMA_EARLIER: &str = r#"{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"decision":{"type":"string"},"lines":{"type":"string"},"verdict":{"type":"string","enum":["holds","doubtful","wrong","cannot_tell"]},"why":{"type":"string"},"check":{"type":"string"},"raised_before":{"type":"boolean"}},"required":["decision","verdict","why"]}},"summary":{"type":"string"}},"required":["decisions","summary"]}"#;
 
-/// The scripts the script runs (source(), %run), with their text, for the brief.
+/// The scripts the script runs (source(), %run), with their text, for the brief: not one
+/// whose name says it holds credentials, and secrets left out of the others (hide_secrets).
 fn sourced(read: &[String], root: &Path) -> Vec<(String, String)> {
     read.iter().filter_map(|mark| {
         let name = mark.split_once(' ').map(|(n, _)| n).unwrap_or(mark);
         let path = if Path::new(name).is_absolute() { PathBuf::from(name) } else { root.join(name) };
+        let shown = crate::verify::shown_path(&path, root);
+        if secret_file(&shown) {
+            return None;
+        }
         let text = std::fs::read_to_string(&path).ok()?;
-        Some((crate::verify::shown_path(&path, root), text))
+        Some((shown, hide_secrets(&text)))
     }).take(5).collect()
+}
+
+/// Whether a file's path says it holds credentials: .Renviron, .env, credentials.R…
+pub(crate) fn secret_file(path: &str) -> bool {
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    crate::risk::is_secret_path(path) || crate::risk::is_secret_path(name) || crate::risk::is_secret_name(name)
+}
+
+/// Code as a reviewer gets it from a file: on a line that names a secret (a password, a
+/// token: crate::risk::is_secret_name), what its strings say is left out, as "…".
+pub(crate) fn hide_secrets(code: &str) -> String {
+    code.split_inclusive('\n').map(|line| {
+        if !crate::risk::is_secret_name(line) {
+            return line.to_string();
+        }
+        let (mut out, mut quote, mut escaped) = (String::new(), None, false);
+        for c in line.chars() {
+            match quote {
+                None => {
+                    out.push(c);
+                    if matches!(c, '"' | '\'' | '`') {
+                        quote = Some(c);
+                    }
+                }
+                Some(_) if escaped => escaped = false,
+                Some(_) if c == '\\' => escaped = true,
+                Some(q) if c == q => {
+                    out.push('…');
+                    out.push(c);
+                    quote = None;
+                }
+                Some(_) => {}
+            }
+        }
+        // A string still open at the line's end: the rest of the line is left out.
+        if quote.is_some() {
+            out.push('…');
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    }).collect()
 }
 
 /// The lines of `code` where a call to `name` is.
@@ -1336,6 +1384,14 @@ mod tests {
         let agy = |m: &str| Reviewer { tool: Tool::Agy, model: Some(m.into()) }.sends_to();
         assert!(agy("claude-opus-5-5-high").contains("claude-opus-5-5-high"));
         assert!(!agy("gemini-4-carbon-high").contains("gemini-4-carbon-high"));
+    }
+
+    #[test]
+    fn a_file_shown_to_a_reviewer_keeps_its_secrets() {
+        let code = "con <- dbConnect(user = \"ana\", password = \"hunter2\")\nkey <- 'abc\\'d' # token\nx <- \"keep\"\ntoken <- \"open\n";
+        assert_eq!(hide_secrets(code), "con <- dbConnect(user = \"…\", password = \"…\")\nkey <- '…' # token\nx <- \"keep\"\ntoken <- \"…\n");
+        assert!(secret_file("config/credentials.R") && secret_file(".Renviron") && secret_file("R/api_key.R"));
+        assert!(!secret_file("functions/read_query.R") && !secret_file("sql/b.sql"));
     }
 
     #[test]
