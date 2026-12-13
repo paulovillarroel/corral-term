@@ -386,10 +386,14 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         None => report.check(true, audit_name, trf!("on this machine only ({kept}); a copy elsewhere: corral config audit_forward",
                                                     "solo en esta máquina ({kept}); una copia en otro lugar: corral config audit_forward")),
         Some(cmd) => {
-            let what = if crate::audit::forward_digest(&cfg) { tr("fingerprints", "huellas") } else { tr("whole lines", "líneas completas") };
+            let what = match crate::audit::forward_content(&cfg) {
+                crate::audit::Content::Line => tr("whole lines copied", "líneas completas copiadas"),
+                crate::audit::Content::Metadata => tr("lines' metadata, without code, copied", "metadatos de las líneas, sin código, copiados"),
+                crate::audit::Content::Digest => tr("fingerprints copied", "huellas copiadas"),
+            };
             let (ok, how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
             let to = crate::audit::forward_shown(&cmd);
-            report.check(ok, audit_name, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"));
+            report.check(ok, audit_name, trf!("{kept} here; {what} to {to}; {how}", "{kept} aquí; {what} a {to}; {how}"));
         }
     }
     // Local observability (corral observability), when it is on.

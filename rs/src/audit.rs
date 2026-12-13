@@ -144,22 +144,144 @@ pub fn forward_shown(cmd: &str) -> String {
     }
 }
 
-/// Whether copies get only each line's fingerprint (`corral config audit_forward_content
-/// digest`) rather than the whole line.
-pub fn forward_digest(cfg: &Value) -> bool {
-    cfg.get("audit_forward_content").str() == Some("digest")
+/// What a copy gets of each line (`corral config audit_forward_content`): the whole line
+/// (line, the default), what describes it without the agents' code or anything from the
+/// data (metadata), or only its fingerprint (digest).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Content {
+    Line,
+    Metadata,
+    Digest,
 }
 
-/// What a copy gets for one line: the line as the log has it, or, as a digest, only its
-/// time and the SHA-256 of the line (its bytes, without the newline). A digest copy holds
-/// none of the agents' code, and still shows a line changed or gone: `corral audit
-/// --digests` lists the same for the log on this machine, to compare.
-pub(crate) fn forwarded(line: &str, digest: bool) -> String {
-    if !digest {
-        return line.to_string();
+pub fn forward_content(cfg: &Value) -> Content {
+    match cfg.get("audit_forward_content").str().map(str::trim) {
+        Some("metadata") => Content::Metadata,
+        Some("digest") => Content::Digest,
+        _ => Content::Line,
     }
-    let time = json::parse(line).ok().and_then(|e| e.get("time").str().map(String::from)).unwrap_or_default();
-    json::obj(vec![("time", time.into()), ("sha256", crate::sha256::sha256_hex(line.as_bytes()).into())]).to_json()
+}
+
+/// What a metadata copy keeps of a field.
+enum Keep {
+    /// A number, a yes or no, or an id Corral or herdr made, as it is.
+    AsIs,
+    /// A word from this list; any other string becomes "other".
+    OneOf(&'static [&'static str]),
+    /// Reasons ("deletes files: data.csv"): only each one's kind, in English (risk::kind_of).
+    Kinds,
+    /// A session's grants ("network: https://…"): only each one's kind (risk::GRANT_KINDS).
+    Grants,
+}
+
+/// The fields a metadata copy keeps: what happened (the decision, the status, the
+/// outcome), how (the language, the profile, who asked, which agent and reviewer), where
+/// (the project, the workspace, the pane, the session), what Corral found risky (its kinds
+/// only), and counts and ids. No other field goes: not the code, what the agent or you
+/// wrote (purpose, note), file names and paths (file, files, reads, receipt…), what R and
+/// Python said (warnings, checks), packages, objects, SQL results, nor what a reason
+/// found. The project is the folder's path, with your home folder as `~`.
+const METADATA: &[(&str, Keep)] = &[
+    ("decision", Keep::OneOf(&["ran", "not run", "blocked", "refused", "not approved", "allowed", "not asked", "outside", "reviewed", "approved"])),
+    ("lang", Keep::OneOf(&["r", "python", "sql", "auto", "setting", "verify", "preview", "render", "shell", "read", "review", "turn", "approve"])),
+    ("console", Keep::OneOf(&["r", "python"])),
+    ("access", Keep::OneOf(&["off", "ask", "balanced", "on"])),
+    ("output", Keep::OneOf(&["-", "full", "review", "structure"])),
+    ("status", Keep::OneOf(&["ok", "error", "expired", "timeout", "console ended", "console busy", "no console", "queue timeout",
+                             "herdr not reachable", "couldn't write the request", "couldn't type in the console", "corral send from an agent"])),
+    ("files_unmeasured", Keep::OneOf(&["partial", "slow", "too many files", "unreadable"])),
+    ("random", Keep::OneOf(&["seeded", "unseeded"])),
+    ("verified", Keep::OneOf(&["verified", "failed", "unverified", "differs"])),
+    ("agent", Keep::OneOf(&["claude", "codex", "gemini", "opencode"])),
+    ("outcome", Keep::OneOf(&["no concerns", "concerns", "couldn't review"])),
+    ("reviewer", Keep::OneOf(&["claude", "agy", "custom"])),
+    ("asked_by", Keep::OneOf(&["you", "agent", "end of turn"])),
+    ("risk", Keep::Kinds),
+    ("noted", Keep::Kinds),
+    ("why", Keep::Kinds),
+    ("granted", Keep::Grants),
+    ("allowed", Keep::Grants),
+    ("time", Keep::AsIs),
+    ("project", Keep::AsIs),
+    ("workspace", Keep::AsIs),
+    ("agent_pane", Keep::AsIs),
+    ("session", Keep::AsIs),
+    ("session_started", Keep::AsIs),
+    ("request", Keep::AsIs),
+    ("call", Keep::AsIs),
+    ("model", Keep::AsIs),
+    ("asked", Keep::AsIs),
+    ("sensitive", Keep::AsIs),
+    ("shared", Keep::AsIs),
+    ("changed", Keep::AsIs),
+    ("printed_chars", Keep::AsIs),
+    ("returned_chars", Keep::AsIs),
+    ("plots_shared", Keep::AsIs),
+    ("files_more", Keep::AsIs),
+    ("folders_unread", Keep::AsIs),
+    ("checks_more", Keep::AsIs),
+    ("unread", Keep::AsIs),
+    ("concerns", Keep::AsIs),
+    ("cost_usd", Keep::AsIs),
+    ("tokens", Keep::AsIs),
+    ("blocks", Keep::AsIs),
+];
+
+/// A field as a metadata copy keeps it, or None when nothing of it may go: an AsIs field
+/// keeps a number, a yes or no, null or a string, and an object only of numbers
+/// (checks_more); a list keeps the kinds it can read.
+fn kept(value: &Value, keep: &Keep) -> Option<Value> {
+    let words = |v: &Value, f: &dyn Fn(&str) -> Option<&'static str>| -> Option<Value> {
+        let Value::Arr(items) = v else { return None };
+        let mut out: Vec<Value> = Vec::new();
+        for k in items.iter().filter_map(|i| i.str()).filter_map(f) {
+            if !out.iter().any(|o| o.str() == Some(k)) {
+                out.push(k.into());
+            }
+        }
+        Some(Value::Arr(out))
+    };
+    match keep {
+        Keep::AsIs => match value {
+            Value::Obj(fields) => fields.iter().all(|(_, v)| matches!(v, Value::Num(_))).then(|| value.clone()),
+            Value::Arr(_) => None,
+            _ => Some(value.clone()),
+        },
+        Keep::OneOf(list) => value.str().map(|s| if list.contains(&s) { s.into() } else { "other".into() }),
+        Keep::Kinds => words(value, &crate::risk::kind_of),
+        Keep::Grants => words(value, &|g: &str| {
+            let kind = g.split(": ").next().unwrap_or(g);
+            crate::risk::GRANT_KINDS.iter().find(|k| **k == kind).copied()
+        }),
+    }
+}
+
+/// What a copy gets for one line: the line as the log has it; its metadata (METADATA's
+/// fields, in the line's order, and the SHA-256 of the whole line); or, as a digest, only
+/// its time and that SHA-256 (of its bytes, without the newline). Neither of the last two
+/// holds the agents' code, and both still show a line changed or gone: `corral audit
+/// --digests` lists the line's SHA-256 for the log on this machine, to compare.
+pub(crate) fn forwarded(line: &str, content: Content) -> String {
+    let sha256 = || crate::sha256::sha256_hex(line.as_bytes());
+    let entry = json::parse(line).unwrap_or(Value::Null);
+    match content {
+        Content::Line => line.to_string(),
+        Content::Metadata => {
+            let mut out: Vec<(String, Value)> = match &entry {
+                Value::Obj(fields) => fields.iter().filter_map(|(k, v)| {
+                    let (_, keep) = METADATA.iter().find(|(name, _)| name == k)?;
+                    kept(v, keep).map(|v| (k.clone(), v))
+                }).collect(),
+                _ => Vec::new(),
+            };
+            out.push(("sha256".into(), sha256().into()));
+            Value::Obj(out).to_json()
+        }
+        Content::Digest => {
+            let time = entry.get("time").str().map(String::from).unwrap_or_default();
+            json::obj(vec![("time", time.into()), ("sha256", sha256().into())]).to_json()
+        }
+    }
 }
 
 /// Hand a new line to the audit_forward command without waiting for it: `corral
@@ -175,14 +297,14 @@ pub(crate) fn forwarded(line: &str, digest: bool) -> String {
 fn forward(line: &str) {
     let cfg = env::config();
     let Some(cmd) = forward_command(&cfg) else { return };
-    let digest = forward_digest(&cfg);
+    let content = forward_content(&cfg);
     let payload = match crate::otlp::target(&cmd) {
         Some(url) if !crate::otlp::on_this_machine(&url) && keeps_to_the_machine(line) => {
             note_forward(&cmd, Some(Failed::LocalOnly));
             return;
         }
-        Some(_) => crate::otlp::request(line, digest, crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok().as_deref()),
-        None => format!("{}\n", forwarded(line, digest)),
+        Some(_) => crate::otlp::request(line, content, crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok().as_deref()),
+        None => format!("{}\n", forwarded(line, content)),
     };
     let started = std::env::current_exe().and_then(|me| {
         env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward").arg(&cmd), payload.as_bytes())
@@ -487,7 +609,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             Err(e) => return Err(format!("{}: {e}", file().display())),
         };
         for l in text.lines().filter(|l| !l.trim().is_empty()) {
-            println!("{}", forwarded(l, true));
+            println!("{}", forwarded(l, Content::Digest));
         }
         return Ok(());
     }
@@ -1876,13 +1998,52 @@ mod tests {
     #[test]
     fn a_copy_gets_the_line_or_its_fingerprint() {
         let line = r#"{"decision":"ran","code":"df <- subset(df, rut != '1-9')","time":"2026-12-10 17:03:00"}"#;
-        assert_eq!(forwarded(line, false), line);
-        let digest = json::parse(&forwarded(line, true)).unwrap();
+        assert_eq!(forwarded(line, Content::Line), line);
+        let digest = json::parse(&forwarded(line, Content::Digest)).unwrap();
         assert_eq!(digest.get("time").str(), Some("2026-12-10 17:03:00"));
         assert_eq!(digest.get("sha256").str(), Some(crate::sha256::sha256_hex(line.as_bytes()).as_str()));
-        assert!(!forwarded(line, true).contains("subset"), "a fingerprint holds none of the code");
+        assert!(!forwarded(line, Content::Digest).contains("subset"), "a fingerprint holds none of the code");
         // A line Corral can't read still gets a fingerprint, with no time.
-        assert_eq!(json::parse(&forwarded("not json", true)).unwrap().get("time").str(), Some(""));
+        assert_eq!(json::parse(&forwarded("not json", Content::Digest)).unwrap().get("time").str(), Some(""));
+    }
+
+    /// A metadata copy keeps what happened, how and where, and nothing that came from the
+    /// code, the data, the agent's words or your files: a line with all of that in it.
+    #[test]
+    fn a_metadata_copy_keeps_what_happened_and_nothing_of_the_data() {
+        let line = r#"{"decision":"ran","lang":"r","agent_pane":"w1:p2","workspace":"w1","access":"balanced","output":"full",
+            "code":"df <- subset(df, rut != '11.111.111-1'); download.file('https://x.org/a?token=s3cret', 'data.csv')",
+            "status":"ok","risk":["reaches the network: https://x.org/a?token=s3cret","deletes files: /home/ana/pacientes.csv","something new: rut"],
+            "noted":["fits a model or runs a statistical test: lm (analysis/modelo_rut.R)"],
+            "why":["se conecta a la red: https://x.org/a?token=s3cret"],"granted":["network: https://x.org/a?token=s3cret","files","bogus: x"],
+            "asked":true,"purpose":"remove the patient with rut 11.111.111-1","session":"w1:p3-4242","session_started":1797000000.5,
+            "project":"~/work/survey","sensitive":true,"note":"no, keep Ana","file":"/home/ana/work/survey/clean.R",
+            "files":[{"path":"pacientes.csv","change":"changed","sha256":"ab"}],"warnings":["NAs introduced for rut 11.111.111-1"],
+            "loaded":["dplyr 1.1.4"],"checks":[{"check":"nrow(df) > 0","ok":false,"why":"rut 11.111.111-1"}],"checks_more":{"held":3,"failed":1},
+            "changes":[{"name":"pacientes","before":[10,3],"after":[9,3]}],"models":["lm"],"receipt":"/home/ana/.local/state/corral/verify/a.json",
+            "printed_chars":12,"plots_shared":0,"agent":"claude; rm -rf ~","time":"2026-12-12 10:00:00"}"#.replace('\n', "").replace("  ", "");
+        let line = line.as_str();
+        let copy = forwarded(line, Content::Metadata);
+        let m = json::parse(&copy).unwrap();
+        let Value::Obj(fields) = &m else { panic!("{copy}") };
+        let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["decision", "lang", "agent_pane", "workspace", "access", "output", "status", "risk", "noted", "why", "granted",
+                          "asked", "session", "session_started", "project", "sensitive", "checks_more", "printed_chars", "plots_shared",
+                          "agent", "time", "sha256"], "{copy}");
+        // Reasons keep only their kind, in English; an unknown one, nothing.
+        assert_eq!(m.get("risk").to_json(), r#"["reaches the network","deletes files"]"#);
+        assert_eq!(m.get("noted").to_json(), r#"["fits a model or runs a statistical test"]"#);
+        assert_eq!(m.get("why").to_json(), r#"["reaches the network"]"#, "written in Spanish, copied in English");
+        assert_eq!(m.get("granted").to_json(), r#"["network","files"]"#);
+        // A word that isn't one of the field's becomes "other".
+        assert_eq!(m.get("agent").str(), Some("other"));
+        assert_eq!(m.get("sha256").str(), Some(crate::sha256::sha256_hex(line.as_bytes()).as_str()), "the whole line's, as --digests lists");
+        for leak in ["rut", "11.111", "token", "s3cret", "x.org", "data.csv", "pacientes", "/home", "Ana", "patient", "dplyr", "nrow", "modelo", "rm -rf", ".R"] {
+            assert!(!copy.contains(leak), "{leak} in {copy}");
+        }
+        // Not a line Corral can read: only the fingerprint.
+        assert_eq!(json::parse(&forwarded("not json", Content::Metadata)).unwrap().to_json(),
+                   format!(r#"{{"sha256":"{}"}}"#, crate::sha256::sha256_hex(b"not json")));
     }
 
     #[test]
@@ -1894,8 +2055,10 @@ mod tests {
         assert_eq!(forward_command(&cfg(r#"{"audit_forward":"system"}"#)).as_deref(), Some(system_log_command()));
         assert!(system_log_command().starts_with("logger -t corral"));
         assert_eq!(forward_command(&cfg(r#"{"audit_forward":" cat >> /srv/log "}"#)).as_deref(), Some("cat >> /srv/log"));
-        assert!(!forward_digest(&cfg("{}")));
-        assert!(forward_digest(&cfg(r#"{"audit_forward_content":"digest"}"#)));
+        assert_eq!(forward_content(&cfg("{}")), Content::Line);
+        assert_eq!(forward_content(&cfg(r#"{"audit_forward_content":"line"}"#)), Content::Line);
+        assert_eq!(forward_content(&cfg(r#"{"audit_forward_content":" metadata "}"#)), Content::Metadata);
+        assert_eq!(forward_content(&cfg(r#"{"audit_forward_content":"digest"}"#)), Content::Digest);
     }
 
     /// corral doctor's word on the copy: only what was noted for the command in use counts,

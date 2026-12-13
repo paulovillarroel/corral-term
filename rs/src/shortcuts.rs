@@ -578,13 +578,13 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     mark_turn_review(list, crate::turn::on());
     mark_reviewer(list, &crate::review::Reviewer::chosen(), |p| env::which(p).is_some());
     let cfg = env::config();
-    mark_forward(list, cfg.get("audit_forward").str(), crate::audit::forward_digest(&cfg));
+    mark_forward(list, cfg.get("audit_forward").str(), crate::audit::forward_content(&cfg));
 }
 
 /// Where each new line of the audit log is copied (`corral config audit_forward`: the
 /// system log, a collector of OpenTelemetry's on this machine, off, or a command of yours or
 /// another collector, which no entry marks) and what the copy gets.
-fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
+fn mark_forward(list: &mut [Entry], forward: Option<&str>, content: crate::audit::Content) {
     let to = match forward.map(str::trim) {
         None | Some("" | "off") => "off",
         Some(v) if crate::otlp::target(v).as_deref() == Some(crate::otlp::DEFAULT_ENDPOINT) => "otlp",
@@ -593,8 +593,9 @@ fn mark_forward(list: &mut [Entry], forward: Option<&str>, digest: bool) {
     for e in list.iter_mut() {
         if let Some(v) = e.bare().and_then(|id| id.strip_prefix("audit-forward-")) {
             let on = match v {
-                "line" => !digest,
-                "digest" => digest,
+                "line" => content == crate::audit::Content::Line,
+                "metadata" => content == crate::audit::Content::Metadata,
+                "digest" => content == crate::audit::Content::Digest,
                 _ => v == to,
             };
             e.current = if on { "●" } else { "" };
@@ -1737,23 +1738,27 @@ mod tests {
 
     #[test]
     fn the_palette_marks_where_the_audit_log_is_copied() {
-        let forward = |to: Option<&str>, digest: bool| -> Vec<(String, &'static str)> {
+        use crate::audit::Content;
+        let forward = |to: Option<&str>, content: Content| -> Vec<(String, &'static str)> {
             let mut list: Vec<Entry> = options("audit-forward-");
-            mark_forward(&mut list, to, digest);
+            mark_forward(&mut list, to, content);
             list.into_iter().map(|e| (e.bare_id().to_string(), e.current)).collect()
         };
-        let to = |system: &'static str, otlp: &'static str, off: &'static str, line: bool| {
+        let to = |system: &'static str, otlp: &'static str, off: &'static str, content: Content| {
+            let dot = |c: Content| if c == content { "●" } else { "" };
             pairs(&[("audit-forward-system", system), ("audit-forward-otlp", otlp), ("audit-forward-off", off),
-                    ("audit-forward-line", if line { "●" } else { "" }), ("audit-forward-digest", if line { "" } else { "●" })])
+                    ("audit-forward-line", dot(Content::Line)), ("audit-forward-metadata", dot(Content::Metadata)),
+                    ("audit-forward-digest", dot(Content::Digest))])
         };
-        assert_eq!(forward(None, false), to("", "", "●", true));
-        assert_eq!(forward(Some("system"), true), to("●", "", "", false));
+        assert_eq!(forward(None, Content::Line), to("", "", "●", Content::Line));
+        assert_eq!(forward(Some("system"), Content::Digest), to("●", "", "", Content::Digest));
+        assert_eq!(forward(Some("otlp"), Content::Metadata), to("", "●", "", Content::Metadata));
         // A collector on this machine, however it is written; another is no entry's.
-        assert_eq!(forward(Some("otlp"), false), to("", "●", "", true));
-        assert_eq!(forward(Some("otlp http://localhost:4318/"), false), to("", "●", "", true));
-        assert_eq!(forward(Some("otlp https://collector.example.org"), false), to("", "", "", true));
+        assert_eq!(forward(Some("otlp"), Content::Line), to("", "●", "", Content::Line));
+        assert_eq!(forward(Some("otlp http://localhost:4318/"), Content::Line), to("", "●", "", Content::Line));
+        assert_eq!(forward(Some("otlp https://collector.example.org"), Content::Line), to("", "", "", Content::Line));
         // A command of your own is no entry.
-        assert_eq!(forward(Some("cat >> /srv/copy"), false), to("", "", "", true));
+        assert_eq!(forward(Some("cat >> /srv/copy"), Content::Line), to("", "", "", Content::Line));
     }
 
     #[test]

@@ -219,24 +219,46 @@ enum Kind {
     Model,
 }
 
+const KINDS: [Kind; 14] = [Kind::Files, Kind::Overwrites, Kind::Deletes, Kind::System, Kind::Network, Kind::Packages, Kind::Environment,
+                           Kind::Database, Kind::Secrets, Kind::Exports, Kind::Dynamic, Kind::Destroys, Kind::Bias, Kind::Model];
+
+/// The kind of a reason's line (`risk`, `noted` and `why` in the audit log), as its words
+/// say it in English, whichever language wrote it; None for a line that doesn't start with
+/// one kind's words. Only those words: what the reason found (a file, an address, a
+/// column, a command) stays out, for a copy that must hold nothing of the data.
+pub fn kind_of(line: &str) -> Option<&'static str> {
+    KINDS.into_iter().map(Kind::both).find(|(en, es)| {
+        [en, es].iter().any(|w| line == **w || line.strip_prefix(**w).is_some_and(|rest| rest.starts_with(": ")))
+    }).map(|(en, _)| en)
+}
+
+/// The kinds a session's grant can name (grants): "files", or one of these before ": ".
+pub const GRANT_KINDS: &[&str] = &["files", "secrets", "dynamic", "system", "network", "exports", "database"];
+
 impl Kind {
     fn words(self) -> &'static str {
+        let (en, es) = self.both();
+        tr(en, es)
+    }
+
+    /// What the kind does, in English and in Spanish.
+    fn both(self) -> (&'static str, &'static str) {
         match self {
-            Kind::Files => tr("writes files", "escribe archivos"),
-            Kind::Overwrites => tr("changes or moves files that were there before this session",
-                                   "cambia o mueve archivos que ya estaban antes de esta sesión"),
-            Kind::Deletes => tr("deletes files", "borra archivos"),
-            Kind::System => tr("runs system commands", "ejecuta comandos del sistema"),
-            Kind::Network => tr("reaches the network", "se conecta a la red"),
-            Kind::Packages => tr("installs or removes packages", "instala o quita paquetes"),
-            Kind::Environment => tr("changes the working folder or the environment", "cambia la carpeta de trabajo o el entorno"),
-            Kind::Database => tr("changes data or files through SQL", "cambia datos o archivos con SQL"),
-            Kind::Secrets => tr("reads credentials or secret files", "lee credenciales o archivos secretos"),
-            Kind::Exports => tr("sends data out by the clipboard or email", "saca datos por el portapapeles o el correo"),
-            Kind::Dynamic => tr("runs code it builds or hides", "ejecuta código que arma u oculta"),
-            Kind::Destroys => tr("removes objects or ends the session", "borra objetos o termina la sesión"),
-            Kind::Bias => tr("drops, invents or samples data, which can bias the analysis", "descarta, inventa o muestrea datos, lo que puede sesgar el análisis"),
-            Kind::Model => tr("fits a model or runs a statistical test", "ajusta un modelo o hace una prueba estadística"),
+            Kind::Files => ("writes files", "escribe archivos"),
+            Kind::Overwrites => ("changes or moves files that were there before this session",
+                                 "cambia o mueve archivos que ya estaban antes de esta sesión"),
+            Kind::Deletes => ("deletes files", "borra archivos"),
+            Kind::System => ("runs system commands", "ejecuta comandos del sistema"),
+            Kind::Network => ("reaches the network", "se conecta a la red"),
+            Kind::Packages => ("installs or removes packages", "instala o quita paquetes"),
+            Kind::Environment => ("changes the working folder or the environment", "cambia la carpeta de trabajo o el entorno"),
+            Kind::Database => ("changes data or files through SQL", "cambia datos o archivos con SQL"),
+            Kind::Secrets => ("reads credentials or secret files", "lee credenciales o archivos secretos"),
+            Kind::Exports => ("sends data out by the clipboard or email", "saca datos por el portapapeles o el correo"),
+            Kind::Dynamic => ("runs code it builds or hides", "ejecuta código que arma u oculta"),
+            Kind::Destroys => ("removes objects or ends the session", "borra objetos o termina la sesión"),
+            Kind::Bias => ("drops, invents or samples data, which can bias the analysis", "descarta, inventa o muestrea datos, lo que puede sesgar el análisis"),
+            Kind::Model => ("fits a model or runs a statistical test", "ajusta un modelo o hace una prueba estadística"),
         }
     }
 
@@ -2435,6 +2457,31 @@ fn sql_only_looks(code: &str) -> bool {
                 .iter().any(|w| padded.contains(w))
             && !ranks
     })
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    /// A reason's kind comes from its first words, in either language, and only when they
+    /// are a kind's whole words; what it found never counts.
+    #[test]
+    fn a_reasons_kind_is_its_words_in_english() {
+        assert_eq!(kind_of("deletes files: data.csv, b.csv"), Some("deletes files"));
+        assert_eq!(kind_of("borra archivos: data.csv"), Some("deletes files"));
+        assert_eq!(kind_of("reaches the network"), Some("reaches the network"));
+        assert_eq!(kind_of("se conecta a la red: https://a.org/x?k=v: y"), Some("reaches the network"));
+        assert_eq!(kind_of("fits a model or runs a statistical test: lm (analysis/m.R)"), Some("fits a model or runs a statistical test"));
+        assert_eq!(kind_of("deletes filesX: a"), None);
+        assert_eq!(kind_of("https://a.org: deletes files"), None);
+        assert_eq!(kind_of(""), None);
+        // Each kind is found from its words in both languages, and two kinds never share them.
+        for k in KINDS {
+            let (en, es) = k.both();
+            assert_eq!(kind_of(&format!("{en}: x")), Some(en));
+            assert_eq!(kind_of(&format!("{es}: x")), Some(en));
+        }
+    }
 }
 
 #[cfg(test)]

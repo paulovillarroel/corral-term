@@ -677,6 +677,7 @@ pub(crate) fn meaning_of(key: &str, value: &str) -> Option<(String, String)> {
         }
         ("audit_forward", cmd) => Some((tr("Audit log: a copy elsewhere", "Registro de auditoría: una copia en otro lugar").to_string(), trf!("Each new line also goes, on its input, to this command, which runs as you: {cmd}. corral doctor says whether the last one got there.", "Cada línea nueva va también, por su entrada, a este comando, que corre como tú: {cmd}. corral doctor dice si la última llegó."))),
         ("audit_forward_content", "line") => m(tr("Audit log copies: whole lines", "Copias del registro de auditoría: líneas completas"), tr("The copy gets each line as the log has it, the agents' code included.", "La copia recibe cada línea tal como la tiene el registro, con el código de los agentes.")),
+        ("audit_forward_content", "metadata") => m(tr("Audit log copies: metadata", "Copias del registro de auditoría: metadatos"), tr("The copy gets what each line says happened (the decision, the status, what Corral found risky, the language, the profile, the project, counts and ids) and the SHA-256 of the whole line, without the agents' code, what they wrote, file names or R's and Python's messages.", "La copia recibe lo que cada línea dice que pasó (la decisión, el estado, lo que Corral encontró riesgoso, el lenguaje, el perfil, el proyecto, conteos e identificadores) y el SHA-256 de la línea completa, sin el código de los agentes, lo que escribieron, nombres de archivos ni los mensajes de R y Python.")),
         ("audit_forward_content", "digest") => m(tr("Audit log copies: fingerprints", "Copias del registro de auditoría: huellas"), tr("The copy gets only each line's time and SHA-256, none of its code; corral audit --digests lists the same for the log on this machine, to compare.", "La copia recibe solo la hora y el SHA-256 de cada línea, nada de su código; corral audit --digests lista lo mismo para el registro de esta máquina, para comparar.")),
         ("approval_notice", "on") => m(tr("Approvals: with a notice", "Aprobaciones: con aviso"), tr("When a request waits 3 seconds for your answer, your desktop shows a notice, and herdr too if its notices are on, without the code.", "Cuando una petición espera tu respuesta 3 segundos, tu escritorio muestra un aviso, y herdr también si tiene sus avisos activados, sin el código.")),
         ("agent_hint", "on") => m(tr("Agents: told at their start", "Agentes: avisados al arrancar"), tr("An agent started in a workspace with Corral's panes hears that the user's session is there, to run its code with corral eval.", "Un agente que arranca en un workspace con los paneles de Corral sabe que la sesión del usuario está ahí, para ejecutar su código con corral eval.")),
@@ -960,7 +961,7 @@ pub fn cmd_config(args: &[String]) -> Result<(), String> {
                                          ("ark_frontend", &["corral", "jupyter"]), ("python_lsp", &["ty", "pylsp"]),
                                          ("start", &["r", "python"]), ("telemetry", &["on", "off"]), ("update_check", &["on", "quiet", "off"]),
                                          ("terminal_tab", &["on", "off"]), ("approval_notice", &["on", "off"]), ("approval_review", &["on", "off"]), ("turn_review", &["on", "off"]), ("agent_hint", &["on", "off"]),
-                                         ("editor_buttons", &["on", "off"]), ("audit_forward_content", &["line", "digest"])];
+                                         ("editor_buttons", &["on", "off"]), ("audit_forward_content", &["line", "metadata", "digest"])];
     if let Some((_, values)) = allowed.iter().find(|(k, _)| k == key) {
         if !values.contains(&value.as_str()) {
             let mut v = values.to_vec();
@@ -1060,6 +1061,8 @@ mod harness_tests {
         assert!(meaning_of("audit_forward", "otlp https://collector.example.org").is_some_and(|(_, body)| body.contains("https://collector.example.org/v1/logs")),
                 "and the collector's address, as the copies will use it");
         assert!(meaning_of("audit_forward_content", "digest").is_some_and(|(_, body)| body.contains(&p("none of its code", "nada de su código"))));
+        assert!(meaning_of("audit_forward_content", "metadata").is_some_and(|(_, body)| body.contains(&p("without the agents' code", "sin el código de los agentes"))));
+        assert_eq!(loosens(&none, "audit_forward_content", "metadata"), Some(("line".into(), "metadata".into())));
     }
 
     /// A reviewer an agent chose could say anything, and another one sends the script

@@ -126,6 +126,8 @@ const TABS: &[Tab] = &[
         Setting("What a copy gets", "Lo que recibe la copia", &[
             Opt("audit-forward-line", &["config", "audit_forward_content", "line"], "each whole line, the agents' code included",
                 "cada línea completa, con el código de los agentes"),
+            Opt("audit-forward-metadata", &["config", "audit_forward_content", "metadata"], "what each line says happened, without code, messages or file names",
+                "lo que cada línea dice que pasó, sin código, mensajes ni nombres de archivos"),
             Opt("audit-forward-digest", &["config", "audit_forward_content", "digest"], "only each line's fingerprint (SHA-256), none of its code",
                 "solo la huella de cada línea (SHA-256), nada de su código"),
         ]),

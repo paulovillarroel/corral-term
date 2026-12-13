@@ -8,6 +8,7 @@
 //! would see them only sometimes. It does pass TRACEPARENT when its tracing is on, and a
 //! record made under it carries that trace, so it sits under the tool call that made it.
 
+use crate::audit::Content;
 use crate::json::{self, Value};
 use crate::i18n::tr;
 
@@ -138,10 +139,15 @@ fn os_type() -> &'static str {
 /// a fingerprint says nothing else, not even how serious the line was. `nanos` is when it
 /// was written, in nanoseconds since 1970 (UTC); `traceparent`, the trace it was made in,
 /// if any.
-pub fn request(line: &str, digest: bool, nanos: u128, traceparent: Option<&str>) -> String {
+pub fn request(line: &str, content: Content, nanos: u128, traceparent: Option<&str>) -> String {
     let entry = json::parse(line).unwrap_or(Value::Null);
-    let body = crate::audit::forwarded(line, digest);
-    let ((number, text), attrs) = if digest { ((9, "INFO"), Vec::new()) } else { (severity(&entry), attributes(&entry)) };
+    let body = crate::audit::forwarded(line, content);
+    let ((number, text), attrs) = match content {
+        Content::Line => (severity(&entry), attributes(&entry)),
+        // What the body keeps, and nothing else, goes as attributes too.
+        Content::Metadata => (severity(&entry), attributes(&json::parse(&body).unwrap_or(Value::Null))),
+        Content::Digest => ((9, "INFO"), Vec::new()),
+    };
     let mut record = json::obj(vec![
         ("timeUnixNano", nanos.to_string().into()),
         ("observedTimeUnixNano", nanos.to_string().into()),
@@ -339,7 +345,7 @@ mod tests {
     #[test]
     fn a_whole_line_goes_as_the_body_with_its_fields_as_attributes() {
         let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let r = json::parse(&request(LINE, false, 1_797_000_000_123_456_789, Some(tp))).unwrap();
+        let r = json::parse(&request(LINE, Content::Line, 1_797_000_000_123_456_789, Some(tp))).unwrap();
         let rec = record(&r);
         assert_eq!(rec.get("body").get("stringValue").str(), Some(LINE), "the body is the line as the log has it");
         assert_eq!(rec.get("timeUnixNano").str(), Some("1797000000123456789"), "nanoseconds as a string, not rounded");
@@ -365,19 +371,36 @@ mod tests {
 
     #[test]
     fn a_fingerprint_goes_alone() {
-        let r = json::parse(&request(LINE, true, 1, None)).unwrap();
+        let r = json::parse(&request(LINE, Content::Digest, 1, None)).unwrap();
         let rec = record(&r);
         let body = rec.get("body").get("stringValue").str().unwrap_or("");
-        assert_eq!(body, crate::audit::forwarded(LINE, true), "the same fingerprint corral audit --digests lists");
+        assert_eq!(body, crate::audit::forwarded(LINE, Content::Digest), "the same fingerprint corral audit --digests lists");
         assert!(!r.to_json().contains("unlink") && !r.to_json().contains("not approved"), "no code and no decision: {}", r.to_json());
         assert!(rec.get("attributes").arr().is_empty());
         assert_eq!(rec.get("severityText").str(), Some("INFO"), "how serious it was says something about the line");
         assert!(rec.get("traceId").is_null(), "no TRACEPARENT, no trace");
     }
 
+    /// Metadata: the body and the attributes hold the same fields, what the line says
+    /// happened without its code, and the record keeps how serious it was and its trace.
+    #[test]
+    fn metadata_goes_without_the_code_and_keeps_what_happened() {
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let r = json::parse(&request(LINE, Content::Metadata, 1, Some(tp))).unwrap();
+        let rec = record(&r);
+        let body = rec.get("body").get("stringValue").str().unwrap_or("");
+        assert_eq!(body, crate::audit::forwarded(LINE, Content::Metadata));
+        assert!(!r.to_json().contains("unlink") && !r.to_json().contains("data.csv"), "{}", r.to_json());
+        assert_eq!(rec.get("severityText").str(), Some("WARN"), "not approved, as with the whole line");
+        assert_eq!(rec.get("traceId").str(), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
+        let keys: Vec<&str> = rec.get("attributes").arr().iter().filter_map(|a| a.get("key").str()).collect();
+        assert_eq!(keys, ["corral.decision", "corral.lang", "corral.agent_pane", "corral.workspace", "corral.access", "corral.output",
+                          "corral.risk", "corral.asked", "corral.printed_chars", "corral.sha256"], "{keys:?}");
+    }
+
     #[test]
     fn a_record_carries_a_trace_only_when_traceparent_is_valid() {
-        let r = json::parse(&request(LINE, false, 1, Some("garbage"))).unwrap();
+        let r = json::parse(&request(LINE, Content::Line, 1, Some("garbage"))).unwrap();
         assert!(record(&r).get("traceId").is_null() && record(&r).get("spanId").is_null());
     }
 
