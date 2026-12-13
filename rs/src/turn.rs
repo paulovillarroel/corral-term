@@ -636,9 +636,10 @@ Each block's lines are numbered.\n", shown.len());
             }
         }
         b += "\nFor each decision of this turn that one of them is about, set raised_before to true. It is settled when what the user said \
-decides it, or when a check recorded since holds and tests the fact the concern was about: then the decision holds, and why says what \
-settled it. A check that a computation does what was meant doesn't settle whether it was the right choice: only the user's words do. \
-One still open keeps its verdict.\n";
+decides it, when a check recorded since holds and tests the fact the concern was about, or when a check whose label records the user's \
+decision on it holds and tests that the code does what they chose: then the decision holds, and why says what settled it. A check that a \
+computation does what was meant, with no decision of the user's in its label, doesn't settle whether it was the right choice. One still \
+open keeps its verdict.\n";
     }
     let reply = if crate::i18n::es() { "Spanish" } else { "English" };
     b += &format!("\n# What to do\n\nFor each decision the agent's results rest on (a filter, a recode, a join, a denominator, a threshold, \
@@ -840,6 +841,10 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
                 reason += &trf!(" {repeats} of them came up in an earlier review too and are still open: rather than explain one again, ask the user to decide it, saying in a line what it changes.",
                                 " {repeats} ya salieron en una revisión anterior y siguen abiertos: en vez de explicar uno de nuevo, pídele al usuario que lo decida, diciendo en una línea qué cambia.");
             }
+            // What the user decides goes in Corral's record as a check, where the next reviews,
+            // of this conversation or another in the project, read it.
+            reason += tr(" When the user decides one, back their decision with a check in the session (stopifnot or assert) whose label says it is theirs and what they chose, so that the next reviews read it in Corral's record.",
+                         " Cuando el usuario decida uno, respalda su decisión con una comprobación en la sesión (stopifnot o assert) cuya etiqueta diga que es suya y qué eligió, para que las próximas revisiones la lean en el registro de Corral.");
             reason += &unseen;
             let again = match repeats {
                 0 => String::new(),
@@ -1134,7 +1139,7 @@ mod tests {
             b.find("# What the agent ran").unwrap(), b.find("# Raised before in this project").unwrap(), b.find("# What to do").unwrap());
         assert!(asked < words && words < ran_at && ran_at < raised && raised < todo, "{b}");
         assert!(b.contains("- keep the 30% cutoff\n") && b.contains("- 09:00 wrong: fn = 0 for M. Norte") && b.contains("sin_mn subtracts the 138 FN"), "{b}");
-        assert!(b.contains("only the user's words do") && b.contains("Set raised_before to true"), "{b}");
+        assert!(b.contains("a check whose label records the user's decision") && b.contains("Set raised_before to true"), "{b}");
         let plain = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &Earlier::default());
         assert!(!plain.contains("said before") && !plain.contains("Raised before") && !plain.contains("raised_before"), "{plain}");
         assert!(plain.ends_with("can be told to the user as it is.\n"), "{plain}");
@@ -1208,6 +1213,7 @@ mod tests {
         let reason = again.get("reason").str().unwrap();
         assert!(reason.contains(tr("✗ wrong, raised before: fn = 0 for M. Norte", "✗ equivocado, planteado antes: fn = 0 for M. Norte")), "{reason}");
         assert!(reason.contains(tr("ask the user to decide it", "pídele al usuario que lo decida")), "{reason}");
+        assert!(reason.contains(tr("whose label says it is theirs", "cuya etiqueta diga que es suya")), "{reason}");
         assert!(again.get("systemMessage").str().unwrap().contains(tr("(1 raised before)", "(1 planteados antes)")));
         let failed = answer_for_agent(&crate::json::parse(r#"{"outcome":"couldn't review","why":"the reviewer didn't answer"}"#).unwrap());
         assert!(failed.get("decision").is_null() && failed.get("systemMessage").str().is_some_and(|m| m.contains("didn't answer")));
