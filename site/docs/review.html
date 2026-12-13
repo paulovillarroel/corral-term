@@ -279,7 +279,7 @@ your-model --system "$CORRAL_REVIEW_SYSTEM" --schema "$CORRAL_REVIEW_SCHEMA" "$b
       <li><strong>A sensitive project.</strong> Never, neither review: a review sends code to a model, and Corral makes no connections for a sensitive project. Nor is a turn reviewed when its code ran in a sensitive session, such as one a <code>setwd()</code> took into a sensitive project.</li>
       <li><strong>A turn that only looked at the data,</strong> and the turn an agent continues after a review.</li>
       <li><strong>Turned off.</strong> <code>corral config turn_review off</code>, or <code>approval_review off</code>, which leaves you the review you ask for.</li>
-      <li><strong>What the agent runs in its own shell.</strong> The turn review reads what went through <code>corral eval</code>: an <code>Rscript</code> or <code>python</code> the agent runs itself isn't in Corral's record. Corral writes those commands in the audit log as <em>outside</em> at the end of the turn, reviewed or not (<a href="commands.html#outside">what an agent did outside Corral</a>).</li>
+      <li><strong>What the agent runs in its own shell.</strong> The turn review reads what went through <code>corral eval</code>: an <code>Rscript</code> or <code>python</code> the agent runs itself isn't in Corral's record. Corral writes those commands in the audit log as <em>outside</em> at the end of the turn, reviewed or not, and keeps the script files they ran (<a href="commands.html#outside">what an agent did outside Corral</a>).</li>
       <li><strong>An agent on its own.</strong> It can ask you to approve a script, which brings the review before the popup, but it can't start a review otherwise.</li>
     </ul>
 
