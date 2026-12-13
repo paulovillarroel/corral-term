@@ -583,7 +583,11 @@ pub fn writable(path: &Path) -> bool {
 
 /// Local date and time as (year, month, day, hour, minute, second).
 pub fn local_now() -> (i32, i32, i32, i32, i32, i32) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    local_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+}
+
+/// As local_now, for `now` seconds since 1970.
+pub fn local_at(now: i64) -> (i32, i32, i32, i32, i32, i32) {
     let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
     // SAFETY: localtime_r only writes into the struct we pass.
     unsafe { localtime_r(&now, &mut tm) };

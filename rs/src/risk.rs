@@ -930,6 +930,53 @@ pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<Stri
     out
 }
 
+/// The code files a block of R or Python names, as written, for the caller to find in its
+/// folder: the scripts it runs (source(), sys.source(), runpy, %run) and its strings that
+/// name an R, Python or SQL file (a query read from a .sql file); and the modules a block of
+/// Python imports (`import a.b`, `from a.b import c`; not a relative import). Not a name an
+/// f-string builds, which exists only as the code runs.
+pub(crate) fn code_files_named(code: &str, lang: &str) -> (Vec<String>, Vec<String>) {
+    if lang == "sql" {
+        return (Vec::new(), Vec::new());
+    }
+    let python = lang == "python";
+    let read = read_code(code, python);
+    let calls = Calls::new(&read, python);
+    let mut files = scripts_named(&calls, &read, python, false).unwrap_or_default();
+    files.extend(read.strings.iter().filter(|s| is_code_file(s)).map(|s| s.trim().to_string()));
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|p| !read.formatted.contains(p) && seen.insert(p.clone()));
+    let modules = if python { imported_modules(&read.text) } else { Vec::new() };
+    (files, modules)
+}
+
+/// Whether a string names an R, Python or SQL file.
+fn is_code_file(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty() && s.len() < 500 && !s.contains('\n') && !is_url(s)
+        && Path::new(s).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "r" | "py" | "sql"))
+}
+
+/// The modules Python code (as read_code leaves it) imports by name, each once.
+fn imported_modules(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |m: &str| {
+        let m = m.trim_matches(|c: char| c == '(' || c == ')' || c == ',');
+        if !m.is_empty() && !m.starts_with('.') && m.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !out.iter().any(|o| o == m) {
+            out.push(m.to_string());
+        }
+    };
+    for statement in text.lines().flat_map(|l| l.split(';')) {
+        let words: Vec<&str> = statement.split_whitespace().collect();
+        match words.as_slice() {
+            ["from", module, "import", ..] => add(module),
+            ["import", rest @ ..] => rest.join(" ").split(',').filter_map(|part| part.split_whitespace().next()).for_each(&mut add),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A path without its `.` and with each `..` taking the folder before it, as written: not
 /// through the links on the way.
 fn lexical(path: &Path) -> PathBuf {
@@ -1201,7 +1248,7 @@ fn is_url(s: &str) -> bool {
 
 /// A name that says it holds a secret: password, token, secret, API key… The same
 /// words Corral hides values by (secret_name in r/corral.R, SECRET_NAME in Python).
-fn is_secret_name(s: &str) -> bool {
+pub(crate) fn is_secret_name(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     // The same names as secret_name in r/corral.R and SECRET_NAME in py/corral_py.py.
     ["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "api.key", "access_key", "access-key", "accesskey",
@@ -1209,7 +1256,7 @@ fn is_secret_name(s: &str) -> bool {
 }
 
 /// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
-fn is_secret_path(s: &str) -> bool {
+pub(crate) fn is_secret_path(s: &str) -> bool {
     let s = s.trim().to_ascii_lowercase();
     s.contains(".ssh/") || s.ends_with(".ssh") || s.contains("id_rsa") || s.contains("id_ed25519") || s.contains(".aws/")
         || s.ends_with(".aws") || s.ends_with(".netrc") || s.ends_with(".renviron") || s.ends_with(".pgpass")
@@ -2440,6 +2487,18 @@ fn sql_only_looks(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_code_files_a_block_loads_are_named() {
+        let (files, modules) = code_files_named("source(\"functions/a.R\")\nq <- read_query(\"sql/b.sql\", dias = 7)\nsys.source(f)\nx <- \"notes.txt\"\n# source(\"old.R\")\n", "r");
+        assert_eq!(files, ["functions/a.R", "sql/b.sql"]);
+        assert!(modules.is_empty());
+        let py = "import helpers, numpy as np\nfrom utils.clean import tidy\nfrom . import local\nrunpy.run_path(\"steps.py\")\nq = open(f\"{year}.sql\").read()\n";
+        let (files, modules) = code_files_named(py, "python");
+        assert_eq!(files, ["steps.py"]);
+        assert_eq!(modules, ["helpers", "numpy", "utils.clean"]);
+        assert_eq!(code_files_named("SELECT * FROM 'a.sql'", "sql"), (Vec::new(), Vec::new()));
+    }
 
     /// Looking at data, loading a package or reading a file into a name is all a block may
     /// do to count as looking; a condition, arithmetic, a pipe into another call, a change

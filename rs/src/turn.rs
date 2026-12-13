@@ -15,7 +15,8 @@
 //! The reviewer is the one `review_agent` names, with the isolation `corral review` gives
 //! it (crate::review::ask). Its brief is the user's request, as the agent's transcript
 //! keeps it, and the blocks with what Corral recorded of each (data shapes, files, checks,
-//! warnings as the user's agent_output allows), never the agent's conversation or summary.
+//! warnings as the user's agent_output allows) and the code of the project's files they load,
+//! never the agent's conversation or summary.
 //! It can't run checks here: the blocks ran in a live session, not from scratch.
 //!
 //! A problem or a doubt goes back to the agent before it answers (the hook's block
@@ -35,7 +36,7 @@ use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 
 /// How far back a turn reaches when Corral has no mark of when the one before it ended.
 const FIRST_TURN_MINUTES: i64 = 30;
@@ -59,6 +60,11 @@ const MAX_EARLIER_CONCERNS: usize = 15;
 const EARLIER_WHY_CHARS: usize = 400;
 const MAX_EARLIER_CHECKS: usize = 30;
 const EARLIER_REVIEWS_READ: usize = 200;
+/// What a brief holds of the project's code files the blocks load: as many as fit in
+/// MAX_LOADED_BYTES, at most MAX_LOADED_FILES; the names of MAX_LOADED_LISTED in all.
+const MAX_LOADED_FILES: usize = 12;
+const MAX_LOADED_BYTES: usize = 60_000;
+const MAX_LOADED_LISTED: usize = 30;
 /// How many blocks still running a pane's mark keeps for a later turn, and for how long.
 const MAX_WAITING: usize = 20;
 const WAITING_MINUTES: i64 = 24 * 60;
@@ -568,7 +574,7 @@ or say them in the summary. Answer only with the JSON the schema asks for.";
 
 /// What the reviewer is told of a turn: the request, each block with its lines numbered and
 /// what Corral recorded of it, and what to answer.
-pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restricted: bool, earlier: &Earlier) -> String {
+pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restricted: bool, earlier: &Earlier, loaded: &[Loaded]) -> String {
     let mut b = String::from("# What the user asked\n\n");
     match request {
         Some(r) => b += &format!("{r}\n"),
@@ -623,6 +629,26 @@ Each block's lines are numbered.\n", shown.len());
             b += "It started in an earlier turn and was still running when that turn ended: the request above may be a later one.\n";
         }
     }
+    if !loaded.is_empty() {
+        b += "\n# Code the blocks load\n\nThe blocks load these files of the project (with source(), sys.source(), runpy or an import, or by \
+naming them, as a query read from a .sql file). Each is as it is now, its lines numbered: one that changed after the block that loads it \
+ran may not be what ran. On a line that names a secret (a password, a token), its strings are shown as \"…\". What these files load in \
+turn isn't here.\n";
+        for l in loaded {
+            let Some(code) = &l.code else { continue };
+            let lang = match Path::new(&l.name).extension().and_then(|e| e.to_str()) { Some("py") => "python", Some("sql") => "sql", _ => "r" };
+            let changed = if l.changed { "; changed after it ran" } else { "" };
+            b += &format!("\n## {} (loaded in block {}{changed})\n\n```{lang}\n{code}```\n", l.name, l.block);
+        }
+        let past: Vec<String> = loaded.iter().filter(|l| l.code.is_none() && !l.secret).map(|l| format!("{} (block {})", l.name, l.block)).collect();
+        if !past.is_empty() {
+            b += &format!("\nPast what the brief holds, not shown: {}.\n", past.join(", "));
+        }
+        let secret: Vec<&str> = loaded.iter().filter(|l| l.secret).map(|l| l.name.as_str()).collect();
+        if !secret.is_empty() {
+            b += &format!("\nNot shown, since their names say they hold credentials: {}.\n", secret.join(", "));
+        }
+    }
     if !earlier.concerns.is_empty() {
         b += "\n# Raised before in this project\n\nReviews of earlier turns in this project, in the last day, raised these concerns \
 (oldest first, at the time of their review):\n";
@@ -654,6 +680,61 @@ Leave check empty: Corral can't run checks on a turn.\n");
     }
     b += &format!("Then summary: one sentence, in {reply}, on whether what the agent found can be told to the user as it is.\n");
     b
+}
+
+/// A file of the project's code that a block of the turn loads (crate::risk::code_files_named).
+pub(crate) struct Loaded {
+    /// Its path in the project.
+    name: String,
+    /// The first block that loads it, counted from 1 among those the brief shows.
+    block: usize,
+    /// What it says now, its lines numbered and secrets left out; none when it is past what
+    /// the brief holds, or when its name says it holds credentials (`secret`).
+    code: Option<String>,
+    secret: bool,
+    /// Whether it changed after that block ran.
+    changed: bool,
+}
+
+/// The project's code files the shown blocks load, each once, block by block: those inside
+/// `root` (followed through links), with what fits of their text.
+fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
+    let Ok(top) = std::fs::canonicalize(root) else { return Vec::new() };
+    let (mut out, mut left): (Vec<Loaded>, usize) = (Vec::new(), MAX_LOADED_BYTES);
+    for (i, e) in shown.iter().enumerate() {
+        let (files, modules) = crate::risk::code_files_named(e.get("code").str().unwrap_or(""), e.get("lang").str().unwrap_or("r"));
+        // A module is a .py file, or a folder with __init__.py, from the project's top.
+        let modules = modules.into_iter().flat_map(|m| {
+            let p = m.replace('.', "/");
+            [format!("{p}.py"), format!("{p}/__init__.py")]
+        });
+        for p in files.into_iter().chain(modules) {
+            let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { root.join(&p) };
+            let Ok(real) = std::fs::canonicalize(&path) else { continue };
+            let Ok(name) = real.strip_prefix(&top).map(|n| n.display().to_string()) else { continue };
+            let Ok(meta) = std::fs::metadata(&real) else { continue };
+            if !meta.is_file() || out.iter().any(|l| l.name == name) {
+                continue;
+            }
+            if out.len() >= MAX_LOADED_LISTED {
+                return out;
+            }
+            let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|d| {
+                let (y, mo, dd, h, mi, s) = env::local_at(d.as_secs() as i64);
+                e.get("time").str().is_some_and(|ran| format!("{y:04}-{mo:02}-{dd:02} {h:02}:{mi:02}:{s:02}").as_str() > ran)
+            });
+            let secret = crate::review::secret_file(&name);
+            let room = !secret && out.iter().filter(|l| l.code.is_some()).count() < MAX_LOADED_FILES && meta.len() as usize <= left;
+            let code = room.then(|| std::fs::read(&real).ok()).flatten()
+                .map(|b| crate::review::numbered(&crate::review::hide_secrets(&String::from_utf8_lossy(&b))))
+                .filter(|c| c.len() <= left);
+            if let Some(c) = &code {
+                left -= c.len();
+            }
+            out.push(Loaded { name, block: i + 1, code, secret, changed });
+        }
+    }
+    out
 }
 
 /// The blocks the brief shows: the turn's last MAX_BLOCKS.
@@ -695,7 +776,8 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
     let restricted = rules.sensitive || rules.output != "full";
     let started = Instant::now();
     let earlier = Earlier::of(blocks, root, transcript, log, &dir, restricted);
-    let brief = brief(request, blocks, root, restricted, &earlier);
+    let loaded = loaded_files(&shown_blocks(blocks), root);
+    let brief = brief(request, blocks, root, restricted, &earlier, &loaded);
     let reviewer = crate::review::Reviewer::chosen();
     let mut record = obj(vec![
         ("turn_review", 1.0.into()),
@@ -710,6 +792,7 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("restricted", restricted.into()),
         ("earlier", obj(vec![("words", (earlier.words.len() as f64).into()), ("concerns", (earlier.concerns.len() as f64).into()),
                              ("checks", (earlier.checks.len() as f64).into())])),
+        ("loaded", Value::Arr(loaded.iter().filter(|l| l.code.is_some()).map(|l| l.name.as_str().into()).collect())),
         ("review_file", file.display().to_string().into()),
         ("brief", brief.as_str().into()),
     ]);
@@ -976,7 +1059,7 @@ mod tests {
         let (_, still) = sort_out(Vec::new(), many, now, ended, alive);
         assert_eq!(still.len(), MAX_WAITING);
         assert_eq!(still[0].get("code").str(), Some("n5 <- 1"));
-        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false, &Earlier::default());
+        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false, &Earlier::default(), &[]);
         assert!(earlier.matches("started in an earlier turn").count() == 1, "{earlier}");
     }
 
@@ -1134,13 +1217,13 @@ mod tests {
         // The brief has the user's earlier words, what was raised and the checks, and asks
         // for raised_before; a brief with nothing from before is the one it was.
         let earlier = Earlier { words: vec!["keep the 30% cutoff".into()], concerns, checks };
-        let b = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &earlier);
+        let b = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &earlier, &[]);
         let (asked, words, ran_at, raised, todo) = (b.find("# What the user asked").unwrap(), b.find("# What the user said before").unwrap(),
             b.find("# What the agent ran").unwrap(), b.find("# Raised before in this project").unwrap(), b.find("# What to do").unwrap());
         assert!(asked < words && words < ran_at && ran_at < raised && raised < todo, "{b}");
         assert!(b.contains("- keep the 30% cutoff\n") && b.contains("- 09:00 wrong: fn = 0 for M. Norte") && b.contains("sin_mn subtracts the 138 FN"), "{b}");
         assert!(b.contains("a check whose label records the user's decision") && b.contains("Set raised_before to true"), "{b}");
-        let plain = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &Earlier::default());
+        let plain = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &Earlier::default(), &[]);
         assert!(!plain.contains("said before") && !plain.contains("Raised before") && !plain.contains("raised_before"), "{plain}");
         assert!(plain.ends_with("can be told to the user as it is.\n"), "{plain}");
     }
@@ -1164,21 +1247,53 @@ mod tests {
     /// The brief gives the request, each block numbered with what Corral found and recorded,
     /// and keeps warnings' text out when the user's rules keep values from agents.
     #[test]
+    fn the_brief_has_the_code_the_blocks_load() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-loaded-{}", std::process::id())));
+        let root = dir.0.join("project");
+        for (path, text) in [("functions/a.R", "f <- function(d) subset(d, age >= 18)\n"), ("sql/b.sql", "SELECT * FROM t WHERE dias <= {dias}\n"),
+                             ("utils/clean.py", "def tidy(d):\n    return d.dropna()\n"), ("config/credentials.R", "pwd <- 1\n"),
+                             ("big.R", &"x <- 1\n".repeat(MAX_LOADED_BYTES / 7 + 1))] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        std::fs::write(dir.0.join("elsewhere.R"), "y <- 2\n").unwrap();
+        let block = |time: &str, lang: &str, code: &str| crate::json::parse(&entry(time, "p", lang, code, "")).unwrap();
+        let r = block("2000-01-01 10:00:00", "r", &format!("source(\"big.R\")\nsource(\"functions/a.R\")\nsource(\"{}\")\nsource(\"missing.R\")\n\
+q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", dir.0.join("elsewhere.R").display()));
+        let py = block("2999-01-01 10:01:00", "python", "from utils.clean import tidy\nimport pandas as pd\nsource = 'functions/a.R'\n");
+        let blocks = [r, py];
+        let shown = shown_blocks(&blocks);
+        let loaded = loaded_files(&shown, &root);
+        // In the project only, each once, block by block: in each, the scripts it runs, then the files it names.
+        assert_eq!(loaded.iter().map(|l| (l.name.as_str(), l.block)).collect::<Vec<_>>(),
+                   [("big.R", 1), ("functions/a.R", 1), ("config/credentials.R", 1), ("sql/b.sql", 1), ("utils/clean.py", 2)]);
+        // A file written after its block ran says so; one before it doesn't.
+        assert!(loaded[1].changed && !loaded[4].changed);
+        let b = brief(Some("adults"), &blocks, &root, false, &Earlier::default(), &loaded);
+        assert!(b.contains("# Code the blocks load") && b.contains("## functions/a.R (loaded in block 1; changed after it ran)\n\n```r\n   1 | f <- function(d)"), "{b}");
+        assert!(b.contains("## sql/b.sql (loaded in block 1; changed after it ran)\n\n```sql\n") && b.contains("## utils/clean.py (loaded in block 2)\n\n```python\n"), "{b}");
+        assert!(b.contains("Past what the brief holds, not shown: big.R (block 1).") && b.contains("hold credentials: config/credentials.R."), "{b}");
+        assert!(!b.contains("pwd <- 1") && !b.contains("y <- 2"), "{b}");
+        // No file loaded: the brief is as it was.
+        assert!(!brief(Some("adults"), &blocks, &root, false, &Earlier::default(), &[]).contains("# Code the blocks load"));
+    }
+
+    #[test]
     fn the_brief_is_the_request_and_the_record() {
         let root = Path::new("/nonexistent-project");
         let e = crate::json::parse(&entry("2026-12-10 10:05:00", "p", "r", "d <- na.omit(d)\nmean(d$x)",
             r#","changes":[{"name":"d","before":[100,3],"after":[90,3]}],"warnings":["NAs introduced by coercion"]"#)).unwrap();
-        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), root, false, &Earlier::default());
+        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), root, false, &Earlier::default(), &[]);
         assert!(b.contains("Mean income of adults") && b.contains("## Block 1 (R, 10:05:00)") && b.contains("1 | d <- na.omit(d)"), "{b}");
         assert!(b.contains("na.omit") && b.contains("100 → 90"), "{b}");
         assert!(b.contains("NAs introduced by coercion"), "{b}");
-        let restricted = brief(None, std::slice::from_ref(&e), root, true, &Earlier::default());
+        let restricted = brief(None, std::slice::from_ref(&e), root, true, &Earlier::default(), &[]);
         assert!(!restricted.contains("NAs introduced") && restricted.contains("Corral doesn't have the user's words"), "{restricted}");
         // A long block early in the turn leaves out its own code, not the later blocks'.
         let long = crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", &"x <- 1\n".repeat(MAX_CODE_BYTES / 7 + 1), "")).unwrap();
         let later = crate::json::parse(&entry("2026-12-10 10:06:00", "p", "r", "adults <- subset(d, age > 18)", "")).unwrap();
         let blocks = [long, later.clone(), later];
-        let b = brief(None, &blocks, root, false, &Earlier::default());
+        let b = brief(None, &blocks, root, false, &Earlier::default(), &[]);
         assert!(b.matches("subset(d, age > 18)").count() == 2 && b.matches("past what the brief holds").count() == 1, "{b}");
         assert_eq!(unseen(&blocks), 1);
         // Past the lines a brief shows of one block, it counts too.
@@ -1186,7 +1301,7 @@ mod tests {
         assert_eq!(unseen(std::slice::from_ref(&many)), 1);
         assert_eq!(unseen(&[crate::json::parse(&entry("2026-12-10 10:08:00", "p", "r", &"x\n".repeat(2000), "")).unwrap()]), 0);
         let timed_out = crate::json::parse(&entry("2026-12-10 10:07:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout""#)).unwrap();
-        assert!(brief(None, &[timed_out], root, false, &Earlier::default()).contains("still running when corral eval stopped waiting"));
+        assert!(brief(None, &[timed_out], root, false, &Earlier::default(), &[]).contains("still running when corral eval stopped waiting"));
     }
 
     /// A concern goes back to the agent as a block, with each one and what to do; no
