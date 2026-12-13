@@ -558,17 +558,14 @@ fn settle(waiting: Option<(PathBuf, Value)>, failure: Option<&Failed>) {
 /// content, or older than the log keeps, are let go when `tidy`.
 fn waiting_copies(cmd: &str, digest: bool, tidy: bool) -> Vec<(PathBuf, Value)> {
     let now = unix_seconds();
-    let oldest = keep_days().map(|d| now - d as f64 * 86_400.0);
+    let oldest = oldest_kept(now);
     let mut out: Vec<(PathBuf, Value)> = std::fs::read_dir(waiting_dir()).into_iter().flatten().flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .filter_map(|p| {
             let note = env::read_json(&p);
             let since = note.get("since").num().unwrap_or(0.0);
-            // Its line's age: when the copy was made.
-            let made = note.get("nanos").str().and_then(|n| n.parse::<u128>().ok()).map_or(0.0, |n| (n / 1_000_000_000) as f64);
-            let theirs = note.get("command").str() == Some(cmd) && note.get("digest") == &Value::Bool(digest);
-            if !theirs || oldest.is_some_and(|o| made < o) {
+            if !for_the_copy(&note, cmd, digest, oldest) {
                 if tidy {
                     let _ = std::fs::remove_file(&p);
                 }
@@ -582,6 +579,19 @@ fn waiting_copies(cmd: &str, digest: bool, tidy: bool) -> Vec<(PathBuf, Value)> 
     out
 }
 
+/// The oldest a line the log keeps can be, in unix seconds: None when audit_days keeps them
+/// all.
+fn oldest_kept(now: f64) -> Option<f64> {
+    keep_days().map(|d| now - d as f64 * 86_400.0)
+}
+
+/// Whether a note is for the copy as it is set: the same destination and content, on a
+/// line no older than the log keeps (its age, from when the copy was made).
+fn for_the_copy(note: &Value, cmd: &str, digest: bool, oldest: Option<f64>) -> bool {
+    let made = note.get("nanos").str().and_then(|n| n.parse::<u128>().ok()).map_or(0.0, |n| (n / 1_000_000_000) as f64);
+    note.get("command").str() == Some(cmd) && note.get("digest") == &Value::Bool(digest) && oldest.is_none_or(|o| made >= o)
+}
+
 /// How many copies of lines wait for the destination in effect, for corral doctor.
 pub fn copies_waiting(cfg: &Value) -> usize {
     forward_command(cfg).map_or(0, |cmd| waiting_copies(&cmd, forward_digest(cfg), false).len())
@@ -589,7 +599,8 @@ pub fn copies_waiting(cfg: &Value) -> usize {
 
 /// What a resend did: copies that got there, those that still wait (and why the first of
 /// them didn't get there), those whose line is no longer in the log, those let go because
-/// the copy changed meanwhile, and why the log couldn't be read, when it couldn't.
+/// your settings changed meanwhile, and why nothing was sent, when the log couldn't be read
+/// or the resend lock couldn't be taken.
 #[derive(Default)]
 struct Resent {
     sent: usize,
@@ -597,7 +608,7 @@ struct Resent {
     gone: usize,
     changed: usize,
     why: Option<String>,
-    unread: Option<String>,
+    stopped: Option<String>,
 }
 
 /// Send again the copies that wait, oldest first, from their lines in the log, made as they
@@ -607,8 +618,18 @@ struct Resent {
 /// the copies already tried AUTO_TRIES times.
 fn resend_waiting(manual: bool) -> Resent {
     let mut done = Resent::default();
+    // No note was ever written: nothing waits, and nothing to keep two resends apart for.
+    if !waiting_dir().is_dir() {
+        return done;
+    }
     let turn = if manual { lock("audit-resend.lock") } else { try_lock("audit-resend.lock") };
-    if turn.is_none() && !manual {
+    if turn.is_none() {
+        // Without it, two resends could send the same copies; an automatic one leaves them
+        // to the resend that holds it.
+        if manual {
+            done.stopped = Some(tr("nothing was sent: the lock that keeps two resends apart (audit-resend.lock) can't be taken",
+                                   "no se envió nada: no se puede tomar el candado que separa dos reenvíos (audit-resend.lock)").into());
+        }
         return done;
     }
     let cfg = env::config();
@@ -625,8 +646,8 @@ fn resend_waiting(manual: bool) -> Resent {
     let lines = match lines_by_sha(&waiting) {
         Ok(lines) => lines,
         Err(e) => {
-            done.left = waiting.len();
-            done.unread = Some(e);
+            done.stopped = Some(trf!("the audit log can't be read, so nothing was sent and {} lines still wait: {e}",
+                                     "no se puede leer el registro, así que no se envió nada y {} líneas siguen esperando: {e}", waiting.len()));
             return done;
         }
     };
@@ -640,12 +661,12 @@ fn resend_waiting(manual: bool) -> Resent {
             done.why = Some(tr("the copy was turned off", "la copia se apagó").to_string());
             break;
         };
-        let digest = forward_digest(&cfg);
-        if note.get("command").str() != Some(cmd.as_str()) || note.get("digest") != &Value::Bool(digest) {
+        if !for_the_copy(&note, &cmd, forward_digest(&cfg), oldest_kept(unix_seconds())) {
             let _ = std::fs::remove_file(&path);
             done.changed += 1;
             continue;
         }
+        let digest = forward_digest(&cfg);
         let Some(line) = note.get("sha256").str().and_then(|sha| lines.get(sha)) else {
             let _ = std::fs::remove_file(&path);
             done.gone += 1;
@@ -729,16 +750,15 @@ fn resend_command() -> Result<(), String> {
     };
     let to = forward_shown(&cmd);
     let r = resend_waiting(true);
-    if let Some(e) = r.unread {
-        return Err(trf!("the audit log can't be read, so nothing was sent and {} lines still wait: {e}",
-                        "no se puede leer el registro, así que no se envió nada y {} líneas siguen esperando: {e}", r.left));
+    if let Some(e) = r.stopped {
+        return Err(e);
     }
     let mut not_sent = Vec::new();
     if r.gone > 0 {
         not_sent.push(trf!("{} no longer in the log", "{} ya no están en el registro", r.gone));
     }
     if r.changed > 0 {
-        not_sent.push(trf!("{} let go, since the copy changed meanwhile", "{} descartadas, porque la copia cambió entretanto", r.changed));
+        not_sent.push(trf!("{} let go, since your settings changed meanwhile", "{} descartadas, porque tus ajustes cambiaron entretanto", r.changed));
     }
     let gone = if not_sent.is_empty() { String::new() } else {
         trf!(" (not sent: {})", " (no enviadas: {})", not_sent.join("; "))
