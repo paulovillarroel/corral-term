@@ -42,11 +42,13 @@ const FIRST_TURN_MINUTES: i64 = 30;
 /// What of a turn goes in the brief: blocks, and bytes of code.
 const MAX_BLOCKS: usize = 60;
 const MAX_CODE_BYTES: usize = 150_000;
-/// How much of the user's request, and how much of the audit log and of a transcript
-/// Corral reads from their end.
+/// How much of the user's request, and how much of the audit log Corral reads from its end.
 const REQUEST_CHARS: usize = 4000;
 const LOG_TAIL: u64 = 8 << 20;
-const TRANSCRIPT_TAIL: u64 = 4 << 20;
+/// How much of a transcript Corral reads from its end, one step after another until it
+/// holds the user's last message: a turn whose tool results carry plots can write more
+/// than 4 MB after it.
+pub(crate) const TRANSCRIPT_STEPS: [u64; 3] = [4 << 20, 16 << 20, 64 << 20];
 /// How many blocks still running a pane's mark keeps for a later turn, and for how long.
 const MAX_WAITING: usize = 20;
 const WAITING_MINUTES: i64 = 24 * 60;
@@ -219,6 +221,24 @@ pub(crate) fn tail(path: &Path, max: u64) -> String {
     }
 }
 
+/// The end of an agent's transcript that holds the last message the user typed, and with
+/// it the whole turn since: read in growing steps, up to the last one.
+fn transcript_turn(path: &Path) -> String {
+    transcript_turn_in(path, &TRANSCRIPT_STEPS)
+}
+
+fn transcript_turn_in(path: &Path, steps: &[u64]) -> String {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut text = String::new();
+    for &max in steps {
+        text = tail(path, max);
+        if max >= len || last_user_message(&text).is_some() {
+            break;
+        }
+    }
+    text
+}
+
 /// The blocks `pane`'s agent ran in a console since its last turn ended: requests in R,
 /// Python or SQL that ran (to their end, to an error, or still running when corral eval
 /// stopped waiting: run_ended says whether they have since). The turn starts after `last`, the log's last line when the one before
@@ -341,21 +361,23 @@ fn needs_review(blocks: &[Value], root: &Path) -> bool {
 /// prompt, opencode's plugin), else the last message of theirs in the agent's transcript.
 fn request_of(input: &Value) -> Option<String> {
     let given = input.get("prompt").str().map(String::from)
-        .or_else(|| input.get("transcript_path").str().and_then(|p| last_user_message(&tail(Path::new(p), TRANSCRIPT_TAIL))));
+        .or_else(|| input.get("transcript_path").str().and_then(|p| last_user_message(&transcript_turn(Path::new(p)))));
     given.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).map(|t| {
         if t.chars().count() > REQUEST_CHARS { t.chars().take(REQUEST_CHARS).collect::<String>() + " […]" } else { t }
     })
 }
 
-/// The last message the user typed in a transcript.
+/// The last message the user typed in a transcript. Only a line that names a user can be
+/// one: the others aren't parsed.
 fn last_user_message(text: &str) -> Option<String> {
-    text.lines().rev().filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
+    text.lines().rev().filter(|l| l.contains("\"user\"")).filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
 }
 
 /// What the user typed, when a transcript entry is a message of theirs, as Claude Code
 /// (type user, its text), Codex (a user message's input_text) or Gemini CLI (type user,
 /// its parts' text) keep it. What an agent adds as if the user said it (tool results,
-/// context in tags, a skill's text, a summary, Corral's own review) isn't theirs.
+/// context in tags, a skill's text, a summary, Corral's own review) isn't theirs. A command
+/// they typed (Claude Code's /name and its arguments, which it keeps in tags) is.
 pub(crate) fn user_words(e: &Value) -> Option<String> {
     // Claude Code keeps a skill's text, a compaction's summary and other sessions' messages
     // as the user's, marked as its own.
@@ -384,7 +406,28 @@ pub(crate) fn user_words(e: &Value) -> Option<String> {
         _ => return None,
     };
     let t = text.trim();
-    (!t.is_empty() && !t.starts_with('<') && !t.starts_with("[corral]") && !t.starts_with("# AGENTS.md")).then(|| t.to_string())
+    if t.starts_with("<command-") {
+        return typed_command(t);
+    }
+    // Corral's review, as a Claude Code that doesn't mark it as its own keeps it.
+    let corral = t.strip_prefix("Stop hook feedback:").unwrap_or(t).trim_start().starts_with("[corral]");
+    (!t.is_empty() && !t.starts_with('<') && !corral && !t.starts_with("# AGENTS.md")).then(|| t.to_string())
+}
+
+/// A command the user typed, as "/name its arguments", from Claude Code's tags:
+/// <command-name>/name</command-name> and <command-args>its arguments</command-args>.
+fn typed_command(t: &str) -> Option<String> {
+    let inside = |tag: &str| {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        let start = t.find(&open)? + open.len();
+        let len = t[start..].find(&close)?;
+        Some(t[start..start + len].trim())
+    };
+    let name = inside("command-name").filter(|n| n.starts_with('/') && !n.contains(char::is_whitespace))?;
+    Some(match inside("command-args").filter(|a| !a.is_empty()) {
+        Some(args) => format!("{name} {args}"),
+        None => name.to_string(),
+    })
 }
 
 /// The reviewer's role for a turn, the same every time.
@@ -822,6 +865,35 @@ mod tests {
         assert_eq!(last_user_message(&meta).as_deref(), Some("What share of adults smoke?"));
         let gemini = crate::json::parse(r#"{"prompt":"  Compare the two years  ","transcript_path":"/nonexistent"}"#).unwrap();
         assert_eq!(request_of(&gemini).as_deref(), Some("Compare the two years"));
+        // A command the user typed is theirs, with its arguments: Claude Code keeps it in tags,
+        // and the skill it loads after it as its own.
+        let command = format!("{claude}\n{}\n{}",
+            r#"{"type":"user","message":{"role":"user","content":"<command-message>metricas</command-message>\n<command-name>/metricas</command-name>\n<command-args>globales del 2026, mes a mes</command-args>"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /p/.claude/skills/metricas"}]}}"#);
+        assert_eq!(last_user_message(&command).as_deref(), Some("/metricas globales del 2026, mes a mes"));
+        let bare = format!("{claude}\n{}", r#"{"type":"user","message":{"role":"user","content":"<command-message>panel</command-message>\n<command-name>/panel</command-name>"}}"#);
+        assert_eq!(last_user_message(&bare).as_deref(), Some("/panel"));
+        let neither = format!("{claude}\n{}", r#"{"type":"user","message":{"role":"user","content":"<command-name>not a command</command-name>"}}"#);
+        assert_eq!(last_user_message(&neither).as_deref(), Some("What share of adults smoke?"));
+        // Corral's review is never theirs, also where Claude Code doesn't mark it as its own.
+        let fed_back = format!("{claude}\n{}", r#"{"type":"user","message":{"role":"user","content":"Stop hook feedback:\n[corral] Corral reviewed this turn"}}"#);
+        assert_eq!(last_user_message(&fed_back).as_deref(), Some("What share of adults smoke?"));
+    }
+
+    /// A turn that wrote more than the first step after the user's message (plots in its tool
+    /// results) is read back further, up to the last step.
+    #[test]
+    fn a_long_turn_is_read_back_to_the_request() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-turn-steps-{}", std::process::id())));
+        let path = dir.0.join("t.jsonl");
+        let result = format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","content":"{}"}}]}}}}"#, "x".repeat(300));
+        let lines = [r#"{"type":"user","message":{"role":"user","content":"Plot the waiting times"}}"#.to_string(), result.clone(), result.clone(), result];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(last_user_message(&tail(&path, 400)), None, "the first step has only the plots");
+        let text = transcript_turn_in(&path, &[400, 800, 2000]);
+        assert_eq!(last_user_message(&text).as_deref(), Some("Plot the waiting times"));
+        let short = transcript_turn_in(&path, &[400, 600]);
+        assert_eq!(last_user_message(&short), None, "never past the last step");
     }
 
     /// The brief gives the request, each block numbered with what Corral found and recorded,
