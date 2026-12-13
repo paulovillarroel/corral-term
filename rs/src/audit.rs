@@ -137,7 +137,7 @@ pub fn record(mut entry: Value) {
 /// An exclusive lock on a file in Corral's state folder, held until the file it returns
 /// closes; None when the lock file can't be opened, and then what it guards goes without
 /// it, since a line must never stop a request.
-fn lock(name: &str) -> Option<std::fs::File> {
+pub(crate) fn lock(name: &str) -> Option<std::fs::File> {
     use std::os::fd::AsRawFd;
     let lock = std::fs::File::create(env::state_dir().join(name)).ok()?;
     // SAFETY: flock on a file this function returns open; released when it closes.
