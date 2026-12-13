@@ -5,6 +5,9 @@
 //! Each option runs what `corral config` or `corral profile` runs, so what an agent
 //! changes still waits for your yes, and the window marks what is in effect as the
 //! palette did: the console's stricter rules too, "active" and "global".
+//!
+//! The review tab lists the reviewers installed; Enter on one opens a menu of its models,
+//! as it offers them (`agy models`, Claude Code's aliases), with a line to type any other.
 
 use crate::env;
 use crate::i18n::tr;
@@ -13,6 +16,7 @@ use crate::shortcuts::{self, Entry};
 use crate::term::{clip, out, Screen};
 use crate::vars::Colors;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -29,6 +33,7 @@ fn note(heading: &str) -> &'static [(&'static str, &'static str)] {
         "Who reviews, and with which model" => &[
             ("It can be another provider than your agent's: it gets the code and Corral's record, never the conversation.",
              "Puede ser otro proveedor que el de tu agente: recibe el código y el registro de Corral, nunca la conversación."),
+            ("Those installed here: Enter on one lists the models it offers.", "Los instalados aquí: Enter en uno muestra los modelos que ofrece."),
             ("Any other, with a command of yours: corral config review_agent '…'",
              "Cualquier otro, con un comando tuyo: corral config review_agent '…'"),
         ],
@@ -85,20 +90,11 @@ const TABS: &[Tab] = &[
         ]),
     ]),
     Tab("review", "review", "revisión", &[
+        // The providers installed; Enter on one opens the menu of its models (Models).
         Setting("Who reviews, and with which model", "Quién revisa, y con qué modelo", &[
-            Opt("reviewer-claude", &["config", "review_agent", "claude", "default"], "Claude Code, its default model (Anthropic's)",
-                "Claude Code, con su modelo por defecto (de Anthropic)"),
-            Opt("reviewer-claude-opus", &["config", "review_agent", "claude", "opus"], "Claude Code, with Opus", "Claude Code, con Opus"),
-            Opt("reviewer-claude-sonnet", &["config", "review_agent", "claude", "sonnet"], "Claude Code, with Sonnet", "Claude Code, con Sonnet"),
-            Opt("reviewer-claude-fable", &["config", "review_agent", "claude", "fable"], "Claude Code, with Fable", "Claude Code, con Fable"),
-            Opt("reviewer-agy", &["config", "review_agent", "agy", "default"], "Antigravity, with Gemini 4 Neon High, its default (Google's model)",
-                "Antigravity, con Gemini 4 Neon High, su modelo por defecto (de Google)"),
-            Opt("reviewer-agy-gemini-4-neon-xhigh", &["config", "review_agent", "agy", "gemini-4-neon-xhigh"], "Antigravity, with Gemini 4 Neon XHigh (slower)",
-                "Antigravity, con Gemini 4 Neon XHigh (más lenta)"),
-            Opt("reviewer-agy-gemini-4-neon-medium", &["config", "review_agent", "agy", "gemini-4-neon-medium"], "Antigravity, with Gemini 4 Neon Medium (faster)",
-                "Antigravity, con Gemini 4 Neon Medium (más rápida)"),
-            Opt("reviewer-agy-gemini-4-neon-low", &["config", "review_agent", "agy", "gemini-4-neon-low"], "Antigravity, with Gemini 4 Neon Low (fastest)",
-                "Antigravity, con Gemini 4 Neon Low (la más rápida)"),
+            Opt("reviewer-claude", &["config", "review_agent", "claude"], "Claude Code (Anthropic's models)", "Claude Code (modelos de Anthropic)"),
+            Opt("reviewer-agy", &["config", "review_agent", "agy"], "Antigravity (Google's models, and others it offers)",
+                "Antigravity (modelos de Google, y otros que ofrezca)"),
         ]),
         Setting("Before an agent asks you to approve a script", "Antes de que un agente te pida aprobar un script", &[
             Opt("approval-review-on", &["config", "approval_review", "on"], "a second agent reviews it", "un segundo agente lo revisa"),
@@ -183,12 +179,13 @@ pub(crate) fn options() -> Vec<(&'static str, &'static str, &'static str)> {
     TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).map(|o| (o.0, o.2, o.3)).collect()
 }
 
-/// The reviewers the review tab offers, as (reviewer, model, its text), in its order:
-/// the installer asks with the same words.
+/// The reviewers the review tab offers, as (reviewer, model, its text), in its order, each
+/// with its default model: the installer asks with the same words, and the model is
+/// chosen in the window, from what the reviewer offers.
 pub(crate) fn reviewers() -> Vec<(&'static str, &'static str, &'static str)> {
     TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter())
-        .filter(|o| o.0.starts_with("reviewer-") && o.1.len() == 4)
-        .map(|o| (o.1[2], o.1[3], tr(o.2, o.3)))
+        .filter(|o| o.0.starts_with("reviewer-") && o.1.len() == 3)
+        .map(|o| (o.1[2], "default", tr(o.2, o.3)))
         .collect()
 }
 
@@ -198,9 +195,10 @@ pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
     TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).map(|o| o.0)
 }
 
-/// Every option's id, for the palette, which doesn't list them.
+/// Every option's id, for the palette, which doesn't list them: the reviewer-and-model
+/// ones of 0.4.2 to 0.4.4 (reviewer-claude-opus…) too, so a key saved for one opens the window.
 pub(crate) fn owns(id: &str) -> bool {
-    ids().any(|o| o == id)
+    ids().any(|o| o == id) || id.starts_with("reviewer-")
 }
 
 /// What one tab shows, in order: a setting's heading, then its options (indexes into the entries).
@@ -217,8 +215,9 @@ struct View {
     tabs: Vec<Vec<Line>>,
 }
 
-/// Where an option goes: its tab and its setting.
+/// Where an option goes: its tab and its setting (a command of yours as reviewer, with the reviewers).
 fn place(id: &str) -> Option<(usize, usize)> {
+    let id = if id == "reviewer-other" { "reviewer-claude" } else { id };
     TABS.iter().enumerate().find_map(|(t, tab)| {
         tab.3.iter().position(|s| s.2.iter().any(|o| o.0 == id)).map(|s| (t, s))
     })
@@ -285,6 +284,154 @@ fn mark_the_rest(entries: &mut [Entry], cfg: &Value) {
     }
 }
 
+// ------------------------------------------------------------- a reviewer's models
+
+/// One line of a reviewer's menu.
+#[derive(Clone, Debug, PartialEq)]
+enum Item {
+    /// Its default model (`review_model` unset).
+    Default,
+    /// A model it offers, or the one you chose that it doesn't list: (name, how it shows).
+    Model(String, String),
+    /// Type any other.
+    Type,
+}
+
+/// The menu Enter on a reviewer opens: its default first, the model you chose for it if
+/// it doesn't list that one, then the models it offers (crate::review::offered_models:
+/// agy's list, Claude Code's aliases), and a line to type any other. The list from the
+/// last time shows at once, and is asked for again while the menu is open.
+struct Models {
+    tool: &'static str,
+    offered: crate::review::Models,
+    /// Still asking, with nothing from before to show.
+    loading: bool,
+    asking: Option<mpsc::Receiver<Option<crate::review::Models>>>,
+    /// Whether this reviewer is the one in effect, and the model saved for it (None: its default).
+    chosen: bool,
+    saved: Option<String>,
+    sel: usize,
+    top: usize,
+    /// The model being typed, after Enter on Type.
+    typing: Option<String>,
+}
+
+impl Models {
+    fn open(tool: &'static str) -> Models {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::review::offered_models(tool));
+        });
+        let offered = crate::review::cached_models(tool).unwrap_or_default();
+        let (chosen, saved) = in_effect_for(tool, &env::config(), |p| env::which(p).is_some());
+        let mut m = Models { tool, loading: offered.is_empty(), offered, asking: Some(rx), chosen, saved, sel: 0, top: 0, typing: None };
+        // On the one in effect.
+        m.sel = m.items().iter().position(|i| m.ticked(i)).unwrap_or(0);
+        m
+    }
+
+    fn items(&self) -> Vec<Item> {
+        let mut out = vec![Item::Default];
+        if let Some(m) = self.saved.as_ref().filter(|m| self.chosen && !self.offered.iter().any(|(id, _)| id == *m)) {
+            out.push(Item::Model(m.clone(), m.clone()));
+        }
+        out.extend(self.offered.iter().map(|(id, shown)| Item::Model(id.clone(), shown.clone())));
+        out.push(Item::Type);
+        out
+    }
+
+    fn ticked(&self, item: &Item) -> bool {
+        self.chosen && match item {
+            Item::Default => self.saved.is_none(),
+            Item::Model(id, _) => self.saved.as_deref() == Some(id.as_str()),
+            Item::Type => false,
+        }
+    }
+
+    /// The fresh list, when it came: true when the menu changed. The selection stays on
+    /// the same line.
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.asking else { return false };
+        let fresh = match rx.try_recv() {
+            Ok(list) => list,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.asking = None;
+        self.loading = false;
+        if let Some(list) = fresh.filter(|l| *l != self.offered) {
+            let at = self.items().get(self.sel).cloned();
+            crate::review::remember_models(self.tool, &list);
+            self.offered = list;
+            let items = self.items();
+            self.sel = at.and_then(|a| items.iter().position(|i| match (i, &a) {
+                (Item::Model(x, _), Item::Model(y, _)) => x == y,
+                _ => *i == a,
+            })).unwrap_or(0);
+        }
+        true
+    }
+
+    fn heading(&self) -> String {
+        match self.tool {
+            "agy" => tr("Antigravity: which model", "Antigravity: qué modelo").into(),
+            _ => tr("Claude Code: which model", "Claude Code: qué modelo").into(),
+        }
+    }
+
+    fn note(&self) -> String {
+        match (self.tool, self.loading, self.offered.is_empty()) {
+            ("agy", true, _) => tr("Asking agy which models it offers…", "Preguntándole a agy qué modelos ofrece…").into(),
+            ("agy", false, true) => tr("agy didn't list its models: type one's name (agy models lists them).",
+                                      "agy no listó sus modelos: escribe el nombre de uno (agy models los lista).").into(),
+            ("agy", false, false) => tr("The models your agy offers now (agy models).", "Los modelos que ofrece tu agy ahora (agy models).").into(),
+            (_, false, true) => tr("Claude Code lists no models: type an alias or a model's full name.",
+                                   "Claude Code no lista sus modelos: escribe un alias o el nombre completo de un modelo.").into(),
+            _ => tr("Claude Code's aliases, each its latest model; or type a full name.",
+                    "Los alias de Claude Code, cada uno su último modelo; o escribe un nombre completo.").into(),
+        }
+    }
+
+    fn label(&self, item: &Item) -> String {
+        match item {
+            Item::Default if self.tool == "agy" => trf!("the default, {}", "el predeterminado, {}", crate::review::AGY_MODEL),
+            Item::Default => tr("its default model, the one your Claude Code uses", "su modelo por defecto, el que usa tu Claude Code").into(),
+            Item::Model(id, shown) if shown == id => id.clone(),
+            Item::Model(id, shown) => format!("{shown} · {id}"),
+            Item::Type => tr("another model: type its name", "otro modelo: escribe su nombre").into(),
+        }
+    }
+
+    /// What applies a model: `corral config review_agent TOOL MODEL`.
+    fn args(&self, model: &str) -> Vec<String> {
+        ["config", "review_agent", self.tool, model].iter().map(|a| a.to_string()).collect()
+    }
+}
+
+/// Whether `tool` is the reviewer in effect, and the model saved for it (None: its default),
+/// as crate::review::Reviewer reads them: a model belongs to the reviewer you named.
+fn in_effect_for(tool: &str, cfg: &Value, installed: impl Fn(&str) -> bool) -> (bool, Option<String>) {
+    let now = crate::review::Reviewer::from_config(cfg, installed);
+    let named = matches!(cfg.get("review_agent").str().map(str::trim), Some(c) if !c.is_empty() && c != "auto");
+    let saved = cfg.get("review_model").str().map(str::trim).filter(|m| named && !m.is_empty() && *m != "default").map(String::from);
+    (now.name() == tool, saved)
+}
+
+/// A key typed into a model's name: the name as it is after it, None for a key that isn't text.
+fn type_model(name: &str, key: &str) -> Option<String> {
+    if key == "backspace" {
+        let mut n = name.to_string();
+        n.pop();
+        return Some(n);
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() && name.chars().count() < 100 => Some(format!("{name}{c}")),
+        (Some(c), None) if !c.is_control() => Some(name.to_string()),
+        _ => None,
+    }
+}
+
 // ----------------------------------------------------------------------- the window
 
 /// The first option at or after `from` (going down) or before it (going up).
@@ -299,7 +446,7 @@ fn tick(current: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut usize, message: &str, read_only: bool) {
+fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut usize, message: &str, read_only: bool, menu: Option<&mut Models>) {
     let (cols, height) = scr.size();
     let mut f = String::from("\x1b[H\x1b[2J");
     f += &format!("\x1b[1;3H{BOLD}{}{}{RESET}", c.text, tr("settings", "ajustes"));
@@ -315,8 +462,13 @@ fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut
         x += crate::term::width(&label) + 2;
     }
     f += &format!("\x1b[3;1H{}{}{RESET}", c.dim, "─".repeat(cols));
-    let lines = &view.tabs[tab];
     let rows = height.saturating_sub(8).max(1);
+    if let Some(m) = menu {
+        draw_models(&mut f, c, m, cols, height, rows, message);
+        out(&f);
+        return;
+    }
+    let lines = &view.tabs[tab];
     if sel < *top {
         // A setting's heading (and its note) stays in view above its first option.
         *top = (0..sel).rev().take_while(|&i| !matches!(lines[i], Line::Option(_) | Line::Blank)).last().unwrap_or(sel);
@@ -353,6 +505,107 @@ fn draw(scr: &Screen, c: &Colors, view: &View, tab: usize, sel: usize, top: &mut
     let at = (cols.saturating_sub(w) / 2).max(1);
     f += &format!("\x1b[{height};{at}H{}{}{BOLD}{apply}{RESET}  {}{close}{RESET}", c.sel_bg, c.accent, c.muted);
     out(&f);
+}
+
+/// A reviewer's menu in the window's body: its heading and note, its models, the one in
+/// effect ticked, and the name being typed at the foot.
+fn draw_models(f: &mut String, c: &Colors, m: &mut Models, cols: usize, height: usize, rows: usize, message: &str) {
+    *f += &format!("\x1b[5;3H{BOLD}{}{}{RESET}", c.muted, clip(&m.heading(), cols.saturating_sub(4)));
+    *f += &format!("\x1b[6;3H{}{}{RESET}", c.dim, clip(&m.note(), cols.saturating_sub(4)));
+    let items = m.items();
+    let rows = rows.saturating_sub(2).max(1);
+    m.sel = m.sel.min(items.len().saturating_sub(1));
+    if m.sel < m.top {
+        m.top = m.sel;
+    } else if m.sel >= m.top + rows {
+        m.top = m.sel + 1 - rows;
+    }
+    for (n, item) in items.iter().enumerate().skip(m.top).take(rows) {
+        let y = 7 + n - m.top;
+        let mark = if m.ticked(item) { " ✓" } else { "" };
+        let text = format!("{}{mark}", clip(&m.label(item), cols.saturating_sub(8 + crate::term::width(mark))));
+        if n == m.sel {
+            *f += &format!("\x1b[{y};1H{}\x1b[2K {}▸{RESET}{}  {}{text}\x1b[K{RESET}", c.sel_bg, c.accent, c.sel_bg, c.text);
+        } else {
+            *f += &format!("\x1b[{y};5H{}{text}{RESET}", c.text);
+        }
+    }
+    let below = items.len().saturating_sub(m.top + rows);
+    if below > 0 {
+        *f += &format!("\x1b[{};5H{}{}{RESET}", 7 + rows, c.dim, trf!("↓ {below} more", "↓ {below} más"));
+    }
+    if let Some(name) = &m.typing {
+        let ask = tr("Model: ", "Modelo: ");
+        *f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{name}{}▏{RESET}", height.saturating_sub(2), c.accent, c.text, c.accent);
+    } else if !message.is_empty() {
+        *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(2), c.accent, clip(message, cols.saturating_sub(4)));
+    }
+    let hint = if m.typing.is_some() { tr("the model's name, as the reviewer takes it", "el nombre del modelo, como lo recibe el revisor") }
+               else { tr("↑↓ select   ← back", "↑↓ elegir   ← volver") };
+    *f += &format!("\x1b[{};3H{}{}{RESET}", height.saturating_sub(1), c.dim, clip(hint, cols.saturating_sub(4)));
+    let choose = if m.typing.is_some() { format!(" ↲ {} ", tr("save", "guardar")) } else { format!(" ↲ {} ", tr("choose", "elegir")) };
+    let back = format!(" esc {} ", tr("back", "volver"));
+    let w = crate::term::width(&choose) + crate::term::width(&back) + 2;
+    let at = (cols.saturating_sub(w) / 2).max(1);
+    *f += &format!("\x1b[{height};{at}H{}{}{BOLD}{choose}{RESET}  {}{back}{RESET}", c.sel_bg, c.accent, c.muted);
+}
+
+/// What a key does in a reviewer's menu.
+#[derive(Debug, PartialEq)]
+enum MenuKey {
+    /// Nothing to redraw.
+    Ignored,
+    /// The menu changed.
+    Moved,
+    /// Back to the tab.
+    Close,
+    /// Save this model (`default`: the reviewer's own).
+    Apply(String),
+    /// A name that no reviewer would take.
+    Invalid,
+}
+
+fn menu_key(m: &mut Models, key: &str) -> MenuKey {
+    if let Some(name) = m.typing.clone() {
+        return match key {
+            "esc" => {
+                m.typing = None;
+                MenuKey::Moved
+            }
+            "enter" => {
+                let name = name.trim().to_string();
+                if crate::review::model_name_ok(&name) { MenuKey::Apply(name) } else { MenuKey::Invalid }
+            }
+            _ => match type_model(&name, key) {
+                Some(n) => {
+                    m.typing = Some(n);
+                    MenuKey::Moved
+                }
+                None => MenuKey::Ignored,
+            },
+        };
+    }
+    let last = m.items().len().saturating_sub(1);
+    match key {
+        "up" => m.sel = m.sel.saturating_sub(1),
+        "down" => m.sel = (m.sel + 1).min(last),
+        "home" => m.sel = 0,
+        "end" => m.sel = last,
+        "esc" | "left" | "backtab" | "q" => return MenuKey::Close,
+        "enter" => {
+            return match m.items().get(m.sel) {
+                Some(Item::Default) => MenuKey::Apply("default".into()),
+                Some(Item::Model(id, _)) => MenuKey::Apply(id.clone()),
+                Some(Item::Type) => {
+                    m.typing = Some(String::new());
+                    MenuKey::Moved
+                }
+                None => MenuKey::Ignored,
+            };
+        }
+        _ => return MenuKey::Ignored,
+    }
+    MenuKey::Moved
 }
 
 /// This program, by its path: `console::program()` quotes it for a shell.
@@ -394,18 +647,52 @@ pub fn popup(tab: Option<&str>) -> Result<(), String> {
     };
     let mut size = (0, 0);
     let mut dirty = true;
+    // A reviewer's menu of models, while it is open.
+    let mut menu: Option<Models> = None;
     loop {
         if c.changed() {
             c = Colors::load();
             dirty = true;
         }
+        if menu.as_mut().is_some_and(Models::poll) {
+            dirty = true;
+        }
         if dirty || scr.size() != size {
             size = scr.size();
-            draw(&scr, &c, &view, tab, sel, &mut top, &message, read_only);
+            draw(&scr, &c, &view, tab, sel, &mut top, &message, read_only, menu.as_mut());
             dirty = false;
         }
-        let Some(k) = scr.key(500) else { continue };
+        // Often enough that the list shows as soon as the reviewer gives it.
+        let Some(k) = scr.key(if menu.as_ref().is_some_and(|m| m.asking.is_some()) { 100 } else { 500 }) else { continue };
         dirty = true;
+        if k == "quit" {
+            return Ok(());
+        }
+        if let Some(m) = menu.as_mut() {
+            match menu_key(m, &k) {
+                MenuKey::Ignored => dirty = false,
+                MenuKey::Moved => message.clear(),
+                MenuKey::Close => {
+                    menu = None;
+                    message.clear();
+                }
+                MenuKey::Invalid => message = tr("A model's name has letters, digits and . _ - : / @ only",
+                                                 "El nombre de un modelo tiene solo letras, dígitos y . _ - : / @").into(),
+                MenuKey::Apply(model) => match apply(&m.args(&model)) {
+                    Ok(said) => {
+                        let id = format!("reviewer-{}", m.tool);
+                        menu = None;
+                        message = said;
+                        view = load();
+                        let lines = &view.tabs[tab];
+                        sel = lines.iter().position(|l| matches!(l, Line::Option(j) if view.entries[*j].bare_id() == id))
+                            .unwrap_or_else(|| first(&view, tab));
+                    }
+                    Err(e) => message = e,
+                },
+            }
+            continue;
+        }
         let lines = &view.tabs[tab];
         match k.as_str() {
             "quit" | "esc" | "q" => return Ok(()),
@@ -424,6 +711,12 @@ pub fn popup(tab: Option<&str>) -> Result<(), String> {
             "enter" if !read_only => {
                 let Some(Line::Option(i)) = lines.get(sel) else { continue };
                 let e = &view.entries[*i];
+                // A reviewer: the menu of its models, which applies it with the model chosen.
+                match e.bare_id() {
+                    "reviewer-claude" => { menu = Some(Models::open("claude")); message.clear(); continue; }
+                    "reviewer-agy" => { menu = Some(Models::open("agy")); message.clear(); continue; }
+                    _ => {}
+                }
                 // Even the one ticked: what is in effect isn't always what is saved (auto's
                 // reviewer, a profile inherited from a folder above, DO_NOT_TRACK), and Enter saves it.
                 let Some(args) = e.args().map(<[String]>::to_vec) else { continue };
@@ -577,17 +870,69 @@ mod tests {
         assert!(!owns("layout") && !owns("verify"));
     }
 
-    /// Each reviewer option sets the reviewer and the model its id names, so a model never
-    /// goes to the other reviewer.
+    /// The review tab names the providers, no model: each one's models come from it, in
+    /// the menu Enter opens. A key saved for a reviewer-and-model option of before opens the window.
     #[test]
-    fn each_reviewer_option_names_its_model() {
+    fn the_reviewers_are_the_providers_and_their_models_a_menu() {
         let opts: Vec<&Opt> = TABS.iter().flat_map(|t| t.3.iter()).flat_map(|s| s.2.iter()).filter(|o| o.0.starts_with("reviewer-")).collect();
-        assert_eq!(opts.len(), 8);
-        for o in opts {
-            let rest = o.0.strip_prefix("reviewer-").unwrap();
-            let (tool, model) = rest.split_once('-').unwrap_or((rest, "default"));
-            assert_eq!(o.1, ["config", "review_agent", tool, model], "{}", o.0);
+        let args: Vec<&[&str]> = opts.iter().map(|o| o.1).collect();
+        assert_eq!(args, [&["config", "review_agent", "claude"][..], &["config", "review_agent", "agy"][..]]);
+        assert_eq!(reviewers().iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [("claude", "default"), ("agy", "default")]);
+        assert!(owns("reviewer-claude-opus") && owns("reviewer-agy-gemini-4-neon-low"));
+        assert_eq!(place("reviewer-other"), place("reviewer-claude"));
+    }
+
+    fn menu(tool: &'static str, offered: &[(&str, &str)], cfg: &str) -> Models {
+        let (chosen, saved) = in_effect_for(tool, &crate::json::parse(cfg).unwrap(), |_| true);
+        let offered = offered.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        Models { tool, offered, loading: false, asking: None, chosen, saved, sel: 0, top: 0, typing: None }
+    }
+
+    /// The menu: the default first, then what the reviewer offers, a model you chose that it
+    /// doesn't list, and a line to type any other; the one in effect ticked, for the reviewer in effect only.
+    #[test]
+    fn a_reviewers_menu_lists_its_models_and_ticks_the_one_in_effect() {
+        let agy = [("gemini-4-neon-high", "Gemini 4 Neon (High)"), ("gemini-4-carbon-high", "Gemini 4 Carbon (High)")];
+        let m = menu("agy", &agy, r#"{"review_agent":"agy","review_model":"gemini-4-carbon-high"}"#);
+        let items = m.items();
+        assert_eq!(items.len(), 4);
+        assert_eq!((&items[0], &items[3]), (&Item::Default, &Item::Type));
+        let ticked: Vec<String> = items.iter().filter(|i| m.ticked(i)).map(|i| m.label(i)).collect();
+        assert_eq!(ticked, ["Gemini 4 Carbon (High) · gemini-4-carbon-high"]);
+        assert_eq!(m.args("gemini-4-carbon-high"), ["config", "review_agent", "agy", "gemini-4-carbon-high"]);
+        // Its default, when no model is saved: agy's is Corral's choice, named.
+        let m = menu("agy", &agy, r#"{"review_agent":"agy"}"#);
+        assert!(m.ticked(&Item::Default) && m.label(&Item::Default).contains(crate::review::AGY_MODEL));
+        // A model you typed that it doesn't list: right after the default, ticked.
+        let m = menu("claude", &[("opus", "opus")], r#"{"review_agent":"claude","review_model":"claude-opus-5-5"}"#);
+        assert_eq!(m.items()[1], Item::Model("claude-opus-5-5".into(), "claude-opus-5-5".into()));
+        assert!(m.ticked(&m.items()[1]));
+        // Another reviewer's menu ticks nothing, and keeps no model of the other's.
+        let m = menu("claude", &[("opus", "opus")], r#"{"review_agent":"agy","review_model":"gemini-4-carbon-high"}"#);
+        assert!(m.items().iter().all(|i| !m.ticked(i)) && m.items().len() == 3);
+    }
+
+    /// The keys of a reviewer's menu: Enter on a model applies it, on the last line it asks
+    /// for a name, which applies when it is one a reviewer could take; Esc goes back.
+    #[test]
+    fn a_reviewers_menu_takes_a_model_or_a_typed_name() {
+        let mut m = menu("agy", &[("gemini-4-carbon-high", "Gemini 4 Carbon (High)")], "{}");
+        assert_eq!(menu_key(&mut m, "enter"), MenuKey::Apply("default".into()));
+        assert_eq!(menu_key(&mut m, "down"), MenuKey::Moved);
+        assert_eq!(menu_key(&mut m, "enter"), MenuKey::Apply("gemini-4-carbon-high".into()));
+        assert_eq!(menu_key(&mut m, "end"), MenuKey::Moved);
+        assert_eq!(menu_key(&mut m, "enter"), MenuKey::Moved);
+        assert_eq!(m.typing.as_deref(), Some(""));
+        for k in ["g", "e", "m", " ", "backspace", "x"] {
+            menu_key(&mut m, k);
         }
+        assert_eq!(m.typing.as_deref(), Some("gemx"));
+        assert_eq!(menu_key(&mut m, "enter"), MenuKey::Apply("gemx".into()));
+        m.typing = Some("two words".into());
+        assert_eq!(menu_key(&mut m, "enter"), MenuKey::Invalid);
+        assert_eq!(menu_key(&mut m, "esc"), MenuKey::Moved);
+        assert!(m.typing.is_none());
+        assert_eq!(menu_key(&mut m, "esc"), MenuKey::Close);
     }
 
     /// What the palette never marked is marked here, by its value or its default.

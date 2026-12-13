@@ -2564,9 +2564,10 @@ fn ask_agent(before: &Value, done: &mut Value) {
 }
 
 /// Who reviews your agents' work, asked once, on a first installation in a terminal,
-/// with the questions before anything installs: the reviewers installed, each with its
-/// models, in the words of the settings window's review tab. Enter keeps auto (Claude
-/// Code if it is installed, else agy), and so does any answer that isn't a number listed.
+/// with the questions before anything installs: the reviewers installed, in the words of
+/// the settings window's review tab, each with its default model (the window's menu of
+/// its models chooses another). Enter keeps auto (Claude Code if it is installed, else
+/// agy), and so does any answer that isn't a number listed.
 /// Not when you already chose one, nor on an update, nor without a terminal: Settings
 /// (review) or `corral config review_agent` choose it then. True when it asked, for the
 /// install record.
@@ -2647,8 +2648,8 @@ fn reviewer_step() {
     let reviewer = crate::review::Reviewer::chosen();
     match reviewer.found() {
         Some(false) => step(&trf!("{} (Settings changes it: review)", "{} (Ajustes lo cambia: revisión)", reviewer.missing()), State::Warn),
-        _ => step(&trf!("reviewer: {}; a review sends the code to {} (Settings changes it: review)",
-                        "revisor: {}; una revisión envía el código a {} (Ajustes lo cambia: revisión)",
+        _ => step(&trf!("reviewer: {}; a review sends the code to {} (Settings changes it and its model: review)",
+                        "revisor: {}; una revisión envía el código a {} (Ajustes lo cambia, y su modelo: revisión)",
                         reviewer.shown(), reviewer.sends_to()), State::Ok),
     }
 }
@@ -5610,19 +5611,18 @@ mod tests {
     }
 
     /// The installer asks who reviews with the review tab's options, only the installed
-    /// reviewers', Claude Code's first: Enter, or anything that isn't a number listed, keeps auto.
+    /// reviewers', Claude Code's first, each with its default model (Settings' menu chooses
+    /// another): Enter, or anything that isn't a number listed, keeps auto.
     #[test]
     fn the_reviewer_question_offers_what_is_installed() {
         let both = reviewer_options(|_| true);
-        assert_eq!(both.len(), 8, "{both:?}");
-        assert_eq!((both[0].0, both[0].1), ("claude", "default"));
-        assert!(both.iter().any(|o| o.0 == "agy" && o.1 == "gemini-4-neon-low"), "{both:?}");
+        assert_eq!(both.iter().map(|o| (o.0, o.1)).collect::<Vec<_>>(), [("claude", "default"), ("agy", "default")]);
         let agy = reviewer_options(|p| p == "agy");
-        assert!(agy.len() == 4 && agy.iter().all(|o| o.0 == "agy") && agy[0].1 == "default", "{agy:?}");
+        assert!(agy.len() == 1 && agy[0].0 == "agy", "{agy:?}");
         assert!(reviewer_options(|_| false).is_empty());
-        assert_eq!(chosen_reviewer("2\n", &both).map(|o| (o.0, o.1)), Some(("claude", "opus")));
-        assert_eq!(chosen_reviewer(" 5 ", &both).map(|o| (o.0, o.1)), Some(("agy", "default")));
-        for keeps_auto in ["\n", "", "0", "9", "claude", "-1"] {
+        assert_eq!(chosen_reviewer("2\n", &both).map(|o| (o.0, o.1)), Some(("agy", "default")));
+        assert_eq!(chosen_reviewer(" 1 ", &both).map(|o| (o.0, o.1)), Some(("claude", "default")));
+        for keeps_auto in ["\n", "", "0", "3", "claude", "-1"] {
             assert!(chosen_reviewer(keeps_auto, &both).is_none(), "{keeps_auto:?}");
         }
     }
@@ -5645,8 +5645,8 @@ mod tests {
         let mut cfg = json::parse(start).unwrap();
         assert!(!set_reviewer("\n", &both, &mut cfg));
         assert_eq!(cfg.to_json(), start);
-        assert!(set_reviewer("7", &both, &mut cfg));
-        assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("agy"), Some("gemini-4-neon-medium")));
+        assert!(set_reviewer("2", &both, &mut cfg));
+        assert_eq!((cfg.get("review_agent").str(), cfg.get("review_model").str()), (Some("agy"), None));
         assert_eq!(cfg.get("agents").str(), Some("balanced"));
         let mut cfg = json::parse(start).unwrap();
         assert!(set_reviewer("1", &both, &mut cfg));

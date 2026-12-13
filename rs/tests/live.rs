@@ -3800,6 +3800,59 @@ fn the_settings_window_applies_what_you_choose() {
     // The palette: no settings, one entry that opens them.
     let palette = live.run("corral", &["keys", "--json"]);
     assert!(palette.contains("herdr:settings") && !palette.contains("herdr:audit-30") && !palette.contains("herdr:agents-ask"), "{palette}");
+
+    // The review tab: the reviewers installed, and Enter on one lists the models it offers
+    // (a fake agy's, as agy 1.5 prints them), kept for the next time; the one chosen is saved
+    // with it, and another can be typed.
+    let agy = live.dir.join("bin/agy");
+    std::fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    std::fs::write(&agy, "#!/bin/sh\n[ \"$1\" = models ] || exit 1\necho 'Fetching available models...' >&2\n\
+                          printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-4-carbon-high\\tGemini 4 Carbon (High)\\n'\n").unwrap();
+    std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    live.run("herdr", &["pane", "send-keys", &pane, "esc"]);
+    // Closed, so what follows goes to the shell.
+    let closed = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        !live.screen(&pane).contains("A new layout starts with")
+    });
+    assert!(closed, "{}", live.screen(&pane));
+    // With the fake agy first on the PATH (the pane's shell keeps its own).
+    live.run("herdr", &["pane", "run", &pane, &format!("PATH={}:\"$PATH\" corral _settings review", agy.parent().unwrap().display())]);
+    // Its heading scrolls off in this small pane; its notes stay above its options.
+    live.wait_screen(&pane, &["Those installed here: Enter on one"]);
+    // Claude Code first when it is installed here.
+    if live.screen(&pane).contains("Claude Code (Anthropic's models)") {
+        live.run("herdr", &["pane", "send-keys", &pane, "down"]);
+    }
+    live.wait_screen(&pane, &["▸ Antigravity (Google's models"]);
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    live.wait_screen(&pane, &["Antigravity: which model", "▸ the default, gemini-4-neon-high", "Gemini 4 Neon (High) · gemini-4-neon-high"]);
+    for key in ["down", "down"] {
+        live.run("herdr", &["pane", "send-keys", &pane, key]);
+    }
+    live.wait_screen(&pane, &["▸ Gemini 4 Carbon (High) · gemini-4-carbon-high"]);
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    // Back in the tab, Antigravity ticked (its model, clipped in this narrow pane, is in the settings).
+    let ticked = |name: &str| live.screen(&pane).lines().any(|l| l.contains(name) && l.contains('✓'));
+    assert!((0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); ticked("▸  Antigravity") }), "{}", live.screen(&pane));
+    let config = || std::fs::read_to_string(live.dir.join("config/corral/config.json")).unwrap().replace(' ', "");
+    assert!(config().contains(r#""review_agent":"agy""#) && config().contains(r#""review_model":"gemini-4-carbon-high""#), "{}", config());
+    let kept = std::fs::read_to_string(live.dir.join("state/corral/review-models.json")).unwrap();
+    assert!(kept.contains("gemini-4-carbon-high"), "{kept}");
+    // Opened again, on the model in effect; another, typed on the line the last one opens.
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    live.wait_screen(&pane, &["▸ Gemini 4 Carbon"]);
+    assert!(ticked("▸  Gemini 4 Carbon"), "{}", live.screen(&pane));
+    live.run("herdr", &["pane", "send-keys", &pane, "down", "down", "enter"]);
+    live.wait_screen(&pane, &["Model:"]);
+    for key in ["m", "y", "-", "m", "o", "d", "e", "l", "enter"] {
+        live.run("herdr", &["pane", "send-keys", &pane, key]);
+    }
+    let saved = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        config().contains(r#""review_model":"my-model""#)
+    });
+    assert!(saved, "{}", config());
 }
 
 /// After an update the palette offers the version it replaced, read from the install

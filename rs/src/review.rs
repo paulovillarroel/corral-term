@@ -414,7 +414,11 @@ impl Reviewer {
     pub(crate) fn sends_to(&self) -> String {
         match self.tool {
             Tool::Claude => tr("Anthropic's model, through your Claude Code", "el modelo de Anthropic, a través de tu Claude Code").into(),
-            Tool::Agy => tr("Google's model, through your agy", "el modelo de Google, a través de tu agy").into(),
+            // agy offers other providers' models too: those go through Google's service as well.
+            Tool::Agy => match self.model.as_deref() {
+                Some(m) if !m.starts_with("gemini") => trf!("{m}, through your agy and Google's service", "{m}, a través de tu agy y el servicio de Google"),
+                _ => tr("Google's model, through your agy", "el modelo de Google, a través de tu agy").into(),
+            },
             Tool::Command(_) => tr("wherever your command sends it", "donde lo envíe tu comando").into(),
         }
     }
@@ -985,6 +989,112 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
     }
 }
 
+// ------------------------------------------------------------- the models a reviewer offers
+
+/// Models as (the name a reviewer takes, how it shows).
+pub(crate) type Models = Vec<(String, String)>;
+
+/// The models a reviewer offers, as (the name it takes, how it shows), for the settings
+/// window's menu of a reviewer's models: agy's as `agy models` lists them now, and Claude
+/// Code's aliases, each its latest model, as its help names them (it lists no models; a
+/// full name works too). None when it isn't installed or said nothing Corral could read.
+pub(crate) fn offered_models(tool: &str) -> Option<Models> {
+    match tool {
+        "agy" => {
+            let agy = env::which("agy")?;
+            // net: reviewer-models: agy asks its Google account which models it offers
+            let text = output_within(Command::new(&agy).arg("models"), Duration::from_secs(20))?;
+            agy_models(&text)
+        }
+        "claude" => {
+            // Only its help: nothing leaves the machine.
+            let text = output_within(Command::new(env::which("claude")?).arg("--help"), Duration::from_secs(10))?;
+            claude_aliases(&text)
+        }
+        _ => None,
+    }
+}
+
+/// What a command printed, when it ended well within `limit`; it is stopped past it.
+fn output_within(c: &mut Command, limit: Duration) -> Option<String> {
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+        text
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return reader.join().ok().filter(|_| status.success()),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// `agy models`' lines, "name<TAB>how it shows" (its first line says it is fetching them).
+fn agy_models(text: &str) -> Option<Models> {
+    let list: Models = text.lines().filter_map(|l| l.split_once('\t'))
+        .map(|(id, shown)| (id.trim().to_string(), shown.trim().to_string()))
+        .filter(|(id, _)| model_name_ok(id))
+        .map(|(id, shown)| { let shown = if shown.is_empty() { id.clone() } else { shown }; (id, shown) })
+        .collect();
+    (!list.is_empty()).then_some(list)
+}
+
+/// The aliases Claude Code's help gives for --model: "Use an alias for the latest model
+/// (e.g. 'fable', 'opus', or 'sonnet') or a model's full name."
+fn claude_aliases(help: &str) -> Option<Models> {
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let after = &flat[flat.find("--model")?..];
+    let examples = &after[after.find("(e.g.")? + 5..];
+    let examples = &examples[..examples.find(')')?];
+    let list: Models = examples.split('\'').skip(1).step_by(2).map(str::trim)
+        .filter(|a| model_name_ok(a)).map(|a| (a.to_string(), a.to_string())).collect();
+    (!list.is_empty()).then_some(list)
+}
+
+/// Whether a model's name is one a reviewer could take: letters, digits and . _ - : / @,
+/// at most 100 characters (`claude-opus-5-5`, `gemini-4-carbon-high`).
+pub(crate) fn model_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= 100
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'))
+}
+
+fn models_file() -> PathBuf {
+    env::state_dir().join("review-models.json")
+}
+
+/// The models a reviewer offered the last time the menu asked, so it shows them at once.
+pub(crate) fn cached_models(tool: &str) -> Option<Models> {
+    let all = env::read_json(&models_file());
+    let list: Models = all.get(tool).arr().iter()
+        .filter_map(|m| Some((m.get("id").str()?.to_string(), m.get("shown").str()?.to_string())))
+        .filter(|(id, _)| model_name_ok(id)).collect();
+    (!list.is_empty()).then_some(list)
+}
+
+/// Keep what a reviewer offers for the next time; a file that can't be written only means
+/// the menu waits for the list again.
+pub(crate) fn remember_models(tool: &str, list: &[(String, String)]) {
+    let path = models_file();
+    let mut all = env::read_json(&path);
+    if !matches!(all, Value::Obj(_)) {
+        all = obj(vec![]);
+    }
+    all.set(tool, Value::Arr(list.iter().map(|(id, shown)| obj(vec![("id", id.as_str().into()), ("shown", shown.as_str().into())])).collect()));
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = env::write_private(&path, all.to_json().as_bytes());
+}
+
 /// What to tell the user of a conversation agy didn't delete.
 fn agy_kept(id: &str) -> String {
     trf!("agy didn't delete the review's conversation from its history: agy conversations clean -y {id}",
@@ -1190,6 +1300,39 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What agy 1.5.30's `agy models` printed, and Claude Code 2.1's help for --model: the
+    /// models each offers, as the menu lists them.
+    #[test]
+    fn the_models_a_reviewer_offers_are_read_from_it() {
+        let agy = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\n\
+                   claude-opus-5-5-high\tClaude Opus 5.5 (High)\nnot a model\twith spaces\n";
+        assert_eq!(agy_models(agy).unwrap(), [("gemini-4-neon-high".to_string(), "Gemini 4 Neon (High)".to_string()),
+                                              ("gemini-4-carbon-high".into(), "Gemini 4 Carbon (High)".into()),
+                                              ("claude-opus-5-5-high".into(), "Claude Opus 5.5 (High)".into())]);
+        assert_eq!(agy_models("Fetching available models...\nerror: not signed in\n"), None);
+        let help = "  --fallback-model <model>   Models to fall back to\n  --model <model>                       Model for the current session. Use an\n\
+                    \x20                                       alias for the latest model (e.g.\n                                        'fable', 'opus', or 'sonnet') or a\n\
+                    \x20                                       model's full name.\n";
+        let aliases: Vec<String> = claude_aliases(help).unwrap().into_iter().map(|a| a.0).collect();
+        assert_eq!(aliases, ["fable", "opus", "sonnet"]);
+        assert_eq!(claude_aliases("  --model <model>  Model for the current session.\n"), None);
+        for ok in ["gemini-4-carbon-high", "claude-opus-5-5", "opus", "us.anthropic.claude-x:1", "org/model@v2"] {
+            assert!(model_name_ok(ok), "{ok}");
+        }
+        for bad in ["", "two words", "a;rm", "x$(y)", &"m".repeat(101)] {
+            assert!(!model_name_ok(bad), "{bad}");
+        }
+    }
+
+    /// A model agy runs that isn't Google's still goes through Google's service: the
+    /// installer and Settings say so.
+    #[test]
+    fn where_a_review_goes_names_agys_model_when_it_isnt_googles() {
+        let agy = |m: &str| Reviewer { tool: Tool::Agy, model: Some(m.into()) }.sends_to();
+        assert!(agy("claude-opus-5-5-high").contains("claude-opus-5-5-high"));
+        assert!(!agy("gemini-4-carbon-high").contains("gemini-4-carbon-high"));
+    }
 
     #[test]
     fn calls_are_found_by_their_lines() {
