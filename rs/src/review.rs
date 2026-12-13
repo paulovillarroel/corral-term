@@ -330,6 +330,8 @@ pub(crate) struct Decision {
     pub verdict: String,
     pub why: String,
     pub check: String,
+    /// The review of a turn: a concern an earlier review raised is about it.
+    pub raised_before: bool,
 }
 
 /// The reviewer's answer: its decisions, its summary, and what it cost (in dollars, as
@@ -659,7 +661,10 @@ could add (a median, a baseline, counts), and general advice are not concerns: l
 summary. When a check would settle a verdict, propose it. Answer only with the JSON the schema asks for.";
 
 /// The JSON the reviewer answers in.
-const SCHEMA: &str = r#"{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"decision":{"type":"string"},"lines":{"type":"string"},"verdict":{"type":"string","enum":["holds","doubtful","wrong","cannot_tell"]},"why":{"type":"string"},"check":{"type":"string"}},"required":["decision","verdict","why"]}},"summary":{"type":"string"}},"required":["decisions","summary"]}"#;
+pub(crate) const SCHEMA: &str = r#"{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"decision":{"type":"string"},"lines":{"type":"string"},"verdict":{"type":"string","enum":["holds","doubtful","wrong","cannot_tell"]},"why":{"type":"string"},"check":{"type":"string"}},"required":["decision","verdict","why"]}},"summary":{"type":"string"}},"required":["decisions","summary"]}"#;
+/// The JSON of a turn's review whose brief has concerns raised before: SCHEMA, and whether one
+/// of them is about each decision.
+pub(crate) const SCHEMA_EARLIER: &str = r#"{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"decision":{"type":"string"},"lines":{"type":"string"},"verdict":{"type":"string","enum":["holds","doubtful","wrong","cannot_tell"]},"why":{"type":"string"},"check":{"type":"string"},"raised_before":{"type":"boolean"}},"required":["decision","verdict","why"]}},"summary":{"type":"string"}},"required":["decisions","summary"]}"#;
 
 /// The scripts the script runs (source(), %run), with their text, for the brief.
 fn sourced(read: &[String], root: &Path) -> Vec<(String, String)> {
@@ -869,6 +874,11 @@ fn agy_input(brief: &str) -> String {
 /// you chose in CORRAL_REVIEW_MODEL.
 /// A conversation agy didn't delete goes in `kept`, whether it answered or not.
 pub(crate) fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, kept: &mut Vec<String>) -> Result<Answer, String> {
+    ask_with(reviewer, system, SCHEMA, brief, dir, kept)
+}
+
+/// `ask`, with the JSON its answer takes in `schema`.
+pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &str, dir: &Path, kept: &mut Vec<String>) -> Result<Answer, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     env::make_private(dir);
@@ -884,7 +894,7 @@ pub(crate) fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, ke
             // net: reviewer: the review goes to the model your Claude Code uses, as your agent's requests do
             let mut c = Command::new(claude);
             c.args(["-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
-                    "--output-format", "json", "--max-budget-usd", MAX_BUDGET_USD, "--json-schema", SCHEMA, "--system-prompt", system]);
+                    "--output-format", "json", "--max-budget-usd", MAX_BUDGET_USD, "--json-schema", schema, "--system-prompt", system]);
             if let Some(m) = &reviewer.model {
                 c.args(["--model", m]);
             }
@@ -899,7 +909,7 @@ pub(crate) fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, ke
             let mut c = Command::new(agy);
             // -p last: it takes the next word as its prompt, empty here (the brief is on the input).
             c.args(["--agent", "corral-reviewer", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
-                    "--json-schema", SCHEMA, "--disable-slash-commands", "--settings", AGY_SETTINGS, "--print-timeout", &limit, "-p", ""]);
+                    "--json-schema", schema, "--disable-slash-commands", "--settings", AGY_SETTINGS, "--print-timeout", &limit, "-p", ""]);
             (c, agy_input(brief))
         }
     };
@@ -913,7 +923,7 @@ pub(crate) fn ask(reviewer: &Reviewer, system: &str, brief: &str, dir: &Path, ke
         }
     }
     if matches!(reviewer.tool, Tool::Command(_)) {
-        cmd.env("CORRAL_REVIEW_SYSTEM", system).env("CORRAL_REVIEW_SCHEMA", SCHEMA);
+        cmd.env("CORRAL_REVIEW_SYSTEM", system).env("CORRAL_REVIEW_SCHEMA", schema);
         if let Some(m) = &reviewer.model {
             cmd.env("CORRAL_REVIEW_MODEL", m);
         }
@@ -1070,6 +1080,7 @@ fn answer_of(a: &Value) -> Result<Answer, String> {
             verdict: verdict.into(),
             why: crate::audit::one_line(&clip(d.get("why"), 1000)),
             check: clip(d.get("check"), 2000),
+            raised_before: d.get("raised_before") == &Value::Bool(true),
         }
     }).collect();
     if decisions.is_empty() && a.get("summary").str().is_none() {
@@ -1363,7 +1374,7 @@ mod tests {
 
     #[test]
     fn the_second_round_says_how_each_check_went() {
-        let first = Answer { decisions: vec![Decision { decision: "filter".into(), lines: "3".into(), verdict: "doubtful".into(), why: "w".into(), check: "c".into() }], ..Default::default() };
+        let first = Answer { decisions: vec![Decision { decision: "filter".into(), lines: "3".into(), verdict: "doubtful".into(), why: "w".into(), check: "c".into(), raised_before: false }], ..Default::default() };
         let results = vec![("01".to_string(), "failed", Some("min(d$age) == 18 is not TRUE: 19".to_string())), ("02".to_string(), "held", None)];
         let open = second_round(&first, &results, false);
         assert!(open.contains("01. filter (lines 3): doubtful. w") && open.contains("- 01: failed: min(d$age) == 18 is not TRUE: 19") && open.contains("- 02: held"), "{open}");

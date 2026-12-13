@@ -1751,7 +1751,15 @@ fn others_line(entries: &[&Value]) -> String {
             "verify" => trf!("{n} requests to rerun a script from scratch (corral verify)", "{n} pedidos de volver a correr un script desde cero (corral verify)"),
             "approve" => trf!("{n} approvals of results to go out (corral approve)", "{n} aprobaciones de resultados para salir (corral approve)"),
             "review" => trf!("{n} reviews by a second agent (corral review)", "{n} revisiones de un segundo agente (corral review)"),
-            "turn" => trf!("{n} reviews of an agent's turn", "{n} revisiones del turno de un agente"),
+            "turn" => {
+                // Concerns an earlier review raised that came up again, still open: a loop
+                // that doesn't settle what it raises.
+                let again: f64 = entries.iter().filter(|e| other_kind(e) == Some("turn")).filter_map(|e| e.get("repeats").num()).sum();
+                match again as usize {
+                    0 => trf!("{n} reviews of an agent's turn", "{n} revisiones del turno de un agente"),
+                    r => trf!("{n} reviews of an agent's turn ({r} concerns raised before, still open)", "{n} revisiones del turno de un agente ({r} reparos planteados antes, aún abiertos)"),
+                }
+            }
             _ => trf!("{n} requests to change a setting", "{n} pedidos de cambiar un ajuste"),
         });
     }
@@ -2164,6 +2172,11 @@ mod tests {
         assert!(d.contains(&p("Besides: 2 requests to rerun a script from scratch (corral verify), 1 approvals of results to go out (corral approve), 1 reviews by a second agent (corral review), 1 reviews of an agent's turn",
                               "Además: 2 pedidos de volver a correr un script desde cero (corral verify), 1 aprobaciones de resultados para salir (corral approve), 1 revisiones de un segundo agente (corral review), 1 revisiones del turno de un agente")), "{d}");
         assert!(!d.contains(&p("didn't run", "no corrieron")) && !d.contains(&p("Your decisions", "Tus decisiones")), "{d}");
+        // Concerns an earlier review raised that came up again, still open, are counted.
+        let again = e(r#"{"decision":"reviewed","lang":"turn","outcome":"concerns","repeats":2,"settled":1,"time":"2026-12-09 22:10:00"}"#);
+        let d = digest("t", &[&turn, &again]);
+        assert!(d.contains(&p("2 reviews of an agent's turn (2 concerns raised before, still open)",
+                              "2 revisiones del turno de un agente (2 reparos planteados antes, aún abiertos)")), "{d}");
         // The hint to earlier decisions counts every entry, as `corral audit --last` does.
         let refused = e(r#"{"decision":"refused","access":"ask","lang":"r","code":"x","time":"2026-12-09 21:00:00"}"#);
         let mut all: Vec<&Value> = std::iter::repeat_n(&refused, 13).collect();
