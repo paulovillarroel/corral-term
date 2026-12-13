@@ -16,8 +16,8 @@
 //! Each line names the one before it (`prev`, its SHA-256), so that a line changed,
 //! removed or added after Corral wrote it shows: `corral audit --verify` follows them. The
 //! cut of old lines notes the last one it removed (audit-cut.json), where the first line
-//! left points; and Corral notes the last line it wrote (audit-last.json), since lines
-//! removed from the end leave no line pointing at them.
+//! left points; and Corral notes the last line it wrote (audit-last.json), which the next
+//! line names, since lines removed from the end leave no line pointing at them.
 
 use crate::env;
 use crate::i18n::tr;
@@ -129,11 +129,20 @@ fn start_link(cut: &Value) -> String {
     cut.get("sha256").str().map(String::from).unwrap_or_else(|| crate::sha256::sha256_hex(b""))
 }
 
-/// The link a new line gets (`prev`): the SHA-256 of the log's last line as the file has
-/// it (without its newline); in an empty log, start_link's. Also whether the log ends where
-/// a line does: after one cut short (a full disk), the new line starts a line of its own.
-fn link_to_last(path: &Path) -> (String, bool) {
-    last_line_sha(path).unwrap_or_else(|| (start_link(&env::read_json(&cut_file())), true))
+/// The link a new line gets (`prev`): the last line Corral wrote, as audit-last.json notes
+/// it, so that lines removed from the end, or added after it, show at the next line too,
+/// and stay shown. Without that note (lines from a Corral that didn't link them, or a note
+/// that couldn't be written), the log's last line as the file has it, without its newline;
+/// in an empty log, start_link's. Also whether the log ends where a line does: after one
+/// cut short (a full disk), the new line starts a line of its own.
+fn next_link(path: &Path) -> (String, bool) {
+    let (last, whole) = last_line_sha(path).unwrap_or_else(|| (start_link(&env::read_json(&cut_file())), true));
+    (noted_last(&env::read_json(&last_file())).unwrap_or(last), whole)
+}
+
+/// The SHA-256 a note of the last line written holds, when it is one.
+fn noted_last(note: &Value) -> Option<String> {
+    note.get("sha256").str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(String::from)
 }
 
 /// The SHA-256 of a file's last line and whether a newline ends it; None for a file that
@@ -201,32 +210,46 @@ pub fn record(mut entry: Value) -> bool {
         if held.is_some() {
             prune_held();
         }
+        let mut opened = env::append_private(&path);
+        // Without audit.lock, the log itself is locked, through the file the line goes in,
+        // until the note of the last line is written: two writers can't name the same line
+        // as the one before theirs.
+        if let (None, Ok(f)) = (&held, &opened) {
+            use std::os::fd::AsRawFd;
+            // SAFETY: flock on a file open until the line is written; released when it closes.
+            unsafe { crate::eval::flock(f.as_raw_fd(), crate::eval::LOCK_EX) };
+        }
         // Linked to the line before it, so that one changed, removed or added in between shows.
-        let (prev, whole) = link_to_last(&path);
+        let (prev, whole) = next_link(&path);
         entry.set("prev", prev.into());
         let line = entry.to_json();
         let text = if whole { format!("{line}\n") } else { format!("\n{line}\n") };
-        let wrote = env::append_private(&path).and_then(|mut f| f.write_all(text.as_bytes()));
+        let wrote = match &mut opened {
+            Ok(f) => f.write_all(text.as_bytes()),
+            Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+        };
         let ok = wrote.is_ok();
         write_note(wrote.err());
         if !ok {
             return false;
         }
         note_last(&line, entry.get("time").str().unwrap_or(""));
+        drop(opened);
         line
     };
     forward(&line);
     true
 }
 
-/// Note the line just written as the last one (last_file). In place, without a copy
-/// first, since it goes with every line: one cut short reads as no note, and then the end
-/// of the log isn't checked.
+/// Note the line just written as the last one (last_file): a whole copy first, moved into
+/// place, so the note is the last one or this one, never half. One that can't be written
+/// goes, so the next line links to the log's last line and not to an older one; --verify
+/// then says the end isn't checked until a note is written again.
 fn note_last(line: &str, time: &str) {
-    use std::os::unix::fs::OpenOptionsExt;
     let note = json::obj(vec![("sha256", crate::sha256::sha256_hex(line.as_bytes()).into()), ("time", time.into())]).to_json();
-    let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(last_file())
-        .and_then(|mut f| f.write_all(note.as_bytes()));
+    if env::write_private(&last_file(), note.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(last_file());
+    }
 }
 
 /// What `corral audit --verify` finds following the log's links.
@@ -264,8 +287,15 @@ fn links_in(bytes: &[u8], cut: &Value, last: &Value) -> Links {
     }
     let shas: Vec<String> = lines.iter().map(|l| crate::sha256::sha256_hex(l)).collect();
     let mut out = Links { lines: lines.len(), unlinked: 0, since: None, after_cut: None, breaks: Vec::new() };
+    // The last whole line before each one: a line cut short (a write that failed) is said
+    // once, and the next line names the one Corral wrote before it.
+    let mut whole_before: Option<usize> = None;
     for (i, l) in lines.iter().enumerate() {
         let entry = std::str::from_utf8(l).ok().and_then(|t| json::parse(t).ok());
+        let before = whole_before;
+        if entry.is_some() {
+            whole_before = Some(i);
+        }
         let time = entry.as_ref().and_then(|e| e.get("time").str().map(String::from));
         let at = match &time {
             Some(t) => trf!("line {} ({t})", "línea {} ({t})", i + 1),
@@ -287,10 +317,11 @@ fn links_in(bytes: &[u8], cut: &Value, last: &Value) -> Links {
         if out.since.is_none() {
             out.since = time.clone().or_else(|| Some(String::new()));
         }
-        if i > 0 {
-            if prev != shas[i - 1] {
-                out.breaks.push(trf!("{at}: it was written after another line than line {i}: line {i} was changed, or lines between them were removed or added",
-                                     "{at}: se escribió después de otra línea que la {i}: la línea {i} cambió, o se quitaron o agregaron líneas entre ambas"));
+        if let Some(b) = before {
+            if prev != shas[b] {
+                let n = b + 1;
+                out.breaks.push(trf!("{at}: it was written after another line than line {n}: line {n} was changed, or lines between them were removed or added",
+                                     "{at}: se escribió después de otra línea que la {n}: la línea {n} cambió, o se quitaron o agregaron líneas entre ambas"));
             }
         } else if prev == start_link(cut) {
             out.after_cut = cut.get("time").str().map(|t| (t.to_string(), cut.get("lines").num().unwrap_or(0.0) as u64));
@@ -304,7 +335,12 @@ fn links_in(bytes: &[u8], cut: &Value, last: &Value) -> Links {
         }
     }
     // The end: the last line Corral wrote, or, when every line was cut, the last one cut.
-    if let Some(sha) = last.get("sha256").str() {
+    // Linked lines with no note of it: the end can't be checked.
+    if out.since.is_some() && noted_last(last).is_none() {
+        out.breaks.push(tr("the end: Corral has no note of the last line it wrote (audit-last.json), so lines removed from the end wouldn't show: the note was removed, or couldn't be written",
+                           "el final: Corral no tiene nota de la última línea que escribió (audit-last.json), así que no se verían líneas quitadas del final: la nota se borró, o no se pudo escribir").into());
+    }
+    if let Some(sha) = noted_last(last).as_deref() {
         let time = last.get("time").str().unwrap_or("?");
         let end = shas.last().cloned().unwrap_or_else(|| start_link(cut));
         if end != sha {
@@ -2641,12 +2677,16 @@ mod tests {
         mixed.extend(chain(&sha(&old), 2));
         let l = links_in(&log(&mixed), &none, &last(&mixed[2]));
         assert!(l.breaks.is_empty() && l.unlinked == 1, "{:?}", l.breaks);
-        // A line cut short (a full disk): it is one, and the next one names it.
+        // A line cut short (a full disk): it is said once, and the next one names the line
+        // Corral wrote before it.
         let mut short = lines[..2].to_vec();
         short.push(r#"{"decision":"ran","ti"#.into());
-        short.extend(chain(&sha(r#"{"decision":"ran","ti"#), 1));
+        short.extend(chain(&sha(&lines[1]), 1));
         let l = links_in(&log(&short), &none, &last(&short[3]));
         assert_eq!(l.breaks, [p("line 3: it isn't a whole line Corral wrote: cut short, or changed", "línea 3: no es una línea completa escrita por Corral: cortada, o cambiada")]);
+        // Linked lines, and no note of the last one written: the end can't be checked.
+        let l = links_in(&log(&lines), &none, &none);
+        assert!(l.breaks.len() == 1 && l.breaks[0].contains("audit-last.json"), "{:?}", l.breaks);
     }
 
     /// The last line's SHA-256, read from the end: one longer than the first step, and one
