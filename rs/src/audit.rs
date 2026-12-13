@@ -106,8 +106,8 @@ pub(crate) fn project_of(dir: &Path) -> String {
 /// The line goes in whole, in one write, under audit.lock with the cut of old lines:
 /// consoles, agents and the end-of-turn hook write at once, and a line written in two
 /// pieces could end up glued to another one. With `corral config audit_forward`, the line
-/// also goes to that command, in the background (forward).
-pub fn record(mut entry: Value) {
+/// also goes to that command, in the background (forward). Returns whether the line went in.
+pub fn record(mut entry: Value) -> bool {
     if entry.get("project").is_null() {
         if let Ok(dir) = std::env::current_dir() {
             entry.set("project", project_of(&dir).into());
@@ -129,9 +129,14 @@ pub fn record(mut entry: Value) {
             prune_held();
         }
         let wrote = env::append_private(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        let ok = wrote.is_ok();
         write_note(wrote.err());
+        if !ok {
+            return false;
+        }
     }
     forward(&line);
+    true
 }
 
 /// An exclusive lock on a file in Corral's state folder, held until the file it returns
