@@ -409,6 +409,16 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         Some((true, lost)) => report.check(false, audit_name, format!("{lost}; {said}")),
         None => report.check(copy_ok, audit_name, said),
     }
+    // Whether the log's lines still follow one another as Corral wrote them (audit::links).
+    let chain = tr("audit log links", "enlaces del registro");
+    match crate::audit::links() {
+        Ok(l) if !l.breaks.is_empty() => report.check(false, chain, trf!("{} break(s); the first, {}; corral audit --verify",
+                                                                         "{} corte(s); el primero, {}; corral audit --verify", l.breaks.len(), l.breaks[0])),
+        Ok(l) if l.lines > l.unlinked => report.check(true, chain, trf!("{} lines, each following the one it was written after",
+                                                                        "{} líneas, cada una sigue a la que tenía al escribirse", l.lines - l.unlinked)),
+        Ok(_) => {}
+        Err(e) => report.check(false, chain, e),
+    }
     // Who reviews a script's decisions (corral config review_agent, review_model), and
     // where that sends it.
     let reviewer = crate::review::Reviewer::chosen();
