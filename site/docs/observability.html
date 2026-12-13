@@ -79,7 +79,7 @@
     <ul>
       <li><strong>The agents' work across days and projects, at a glance.</strong> <code>corral audit --summary</code> answers for one session. The dashboard, called Corral, counts the requests that ran, the ones that asked you, the ones refused or not answered, and what the agent ran outside Corral, over any time range, for all your projects or the one you type (<code>~/work/sales</code>).</li>
       <li><strong>What asked you, and why, in one list.</strong> Each request that waited for your yes, with what Corral found risky and what the agent said it was for. When the same reason asks you again and again, that's something to settle once, with <kbd>a</kbd> in the popup (<a href="profiles.html#allow-session">allow it for the rest of the session</a>) or the project's profile, so that you are asked only about what needs you.</li>
-      <li><strong>What the agent did outside Corral.</strong> The R, Python or DuckDB it ran in its own shell, and the data files it opened itself, with the command. Nobody checked that work, so it's the first place to look when a result surprises you.</li>
+      <li><strong>What the agent did outside Corral.</strong> The R, Python, DuckDB or SQL it ran in its own shell, the script files it ran, and the data files it opened, wrote or deleted itself, with the command. Nobody checked that work, so it's the first place to look when a result surprises you.</li>
       <li><strong>Each request inside the agent's trace (Claude Code).</strong> Its calls to the model with their tokens and cost, how long each step took and how long it waited for you, with Corral's line for each request one click away: Related logs is already set up (<a href="#follow">following a request</a>).</li>
       <li><strong>Nothing leaves your machine.</strong> Its ports listen on <code>127.0.0.1</code> only, what Grafana and the rest would report on their own is turned off, and what it stores stays in a Docker volume of its own (<a href="#local-network">what it downloads</a>).</li>
       <li><strong>The same records your organization's tools read.</strong> It is OpenTelemetry. When your team has a collector, <code>corral config audit_forward "otlp https://…"</code> sends there instead, and the records are the same.</li>
@@ -155,7 +155,7 @@
     <tr><td>Backend</td><td>Where the records are stored and searched: Grafana, Datadog, Honeycomb, Elastic and others.</td></tr>
     <tr><td>Grafana, Loki, Tempo, Prometheus</td><td>Grafana is the screen you search in. Loki keeps the logs, where Corral's lines go; Tempo keeps the traces; Prometheus keeps the metrics, such as tokens and cost.</td></tr>
     <tr><td>Corral's line</td><td>One line of the audit log: a request and what became of it, a turn's review, a setting an agent asked to change. In OpenTelemetry, each line is one log record.</td></tr>
-    <tr><td><code>outside</code> line</td><td>A line Corral writes at the end of the agent's turn for each command the agent ran in its own shell with R, Python or DuckDB, and each data file it opened itself, without going through Corral.</td></tr>
+    <tr><td><code>outside</code> line</td><td>A line Corral writes at the end of the agent's turn for each command the agent ran in its own shell with R, Python, DuckDB or a SQL client, and each data file it opened, wrote or deleted itself, without going through Corral.</td></tr>
     </tbody>
     </table>
 
@@ -233,7 +233,7 @@
     <thead><tr><th>What</th><th>Claude Code</th><th>Codex, Gemini CLI, opencode</th></tr></thead>
     <tbody>
     <tr><td>Corral's lines in OpenTelemetry: each request through <code>corral eval</code>, its decision and what it changed</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>What the agent ran with R, Python or DuckDB in its own shell, and the data files it opened itself, as <code>outside</code> lines at the end of each turn</td><td>Yes</td><td>Yes: Corral reads each one's record of its tool calls</td></tr>
+    <tr><td>What the agent ran with R, Python, DuckDB or a SQL client in its own shell, and the data files it opened, wrote or deleted itself, as <code>outside</code> lines at the end of each turn</td><td>Yes</td><td>Yes: Corral reads each one's record of its tool calls</td></tr>
     <tr><td>The agent's own telemetry beside Corral's: its model calls, tool calls, tokens and cost (<a href="#agent">step 3</a>)</td><td>Yes</td><td>Their own, where they have it; this page doesn't cover it</td></tr>
     <tr><td>Corral's line inside the agent's trace, through <code>TRACEPARENT</code> (<a href="#follow">following a request</a>)</td><td>Yes, with its tracing on (in beta)</td><td>No. Codex uses <code>TRACEPARENT</code> for its own connections, and its source (December 2026) shows no sign of passing it to the commands it runs; Gemini CLI's and opencode's don't use it.</td></tr>
     <tr><td>From a tool call in the trace to its <code>outside</code> line, by the call's id (Related logs, Grafana's button that opens a span's logs)</td><td>Yes</td><td>No, since it starts from the agent's trace</td></tr>
@@ -322,7 +322,7 @@ service:
     <tbody>
     <tr><td><code>decision</code></td><td>What happened to the request (the values are in the next table).</td></tr>
     <tr><td><code>code</code></td><td>The code exactly as it ran in your console.</td></tr>
-    <tr><td><code>lang</code></td><td><code>r</code>, <code>python</code> or <code>sql</code>; <code>shell</code> for what the agent ran outside Corral, <code>turn</code> for the review of a turn, <code>setting</code> for a change of settings.</td></tr>
+    <tr><td><code>lang</code></td><td><code>r</code>, <code>python</code> or <code>sql</code>; <code>shell</code>, <code>read</code> and <code>write</code> for what the agent ran, opened and wrote outside Corral, <code>turn</code> for the review of a turn, <code>setting</code> for a change of settings.</td></tr>
     <tr><td><code>purpose</code></td><td>The agent's own line on what the request is for (its <code>--why</code>). It is the agent's word, not Corral's.</td></tr>
     <tr><td><code>asked</code>, <code>why</code></td><td>Whether Corral's popup asked you, and the reasons it showed you.</td></tr>
     <tr><td><code>risk</code></td><td>In the balanced profile, what in the code needs your yes. <code>[]</code> is nothing, so it ran without asking.</td></tr>
@@ -343,7 +343,7 @@ service:
     <tr><td><code>not approved</code></td><td>The popup got no answer: you didn't answer in time, or it couldn't be shown. Nothing ran.</td></tr>
     <tr><td><code>blocked</code></td><td>Agents can't run code (<code>corral config agents off</code>). Nothing ran.</td></tr>
     <tr><td><code>not run</code></td><td>It never got to run: no console, the console was busy, or its turn didn't come.</td></tr>
-    <tr><td><code>outside</code></td><td>A command the agent ran in its own shell with R, Python or DuckDB, or a data file it opened itself, without going through Corral. Written at the end of its turn.</td></tr>
+    <tr><td><code>outside</code></td><td>A command the agent ran in its own shell with R, Python, DuckDB or a SQL client, or a data file it opened, wrote or deleted itself, without going through Corral. Written at the end of its turn, with <code>runs</code>, <code>reads</code>, <code>writes</code>, <code>removes</code> and <code>scripts</code> (each script file it ran, by its SHA-256: <a href="commands.html#outside-scripts">scripts the agent ran</a>). The lists of names go as attributes; <code>scripts</code>, a list of objects, only in the body.</td></tr>
     <tr><td><code>reviewed</code></td><td>The review of the agent's turn by a second agent, with what it found.</td></tr>
     <tr><td><code>allowed</code></td><td>An agent's request to change a setting, which you allowed. The <code>allowed</code> field in the table above is another thing.</td></tr>
     </tbody>
@@ -403,7 +403,7 @@ service:
     <tr><td>Requests Corral asked you about</td><td><code>{service_name="corral"} | corral_asked="true"</code></td></tr>
     <tr><td>Requests you refused</td><td><code>{service_name="corral"} | corral_decision="refused"</code></td></tr>
     <tr><td>Requests nobody answered</td><td><code>{service_name="corral"} | corral_decision="not approved"</code></td></tr>
-    <tr><td>R, Python or DuckDB the agents ran outside Corral, and data files they opened</td><td><code>{service_name="corral"} | corral_decision="outside"</code></td></tr>
+    <tr><td>R, Python, DuckDB or SQL the agents ran outside Corral, and data files they opened, wrote or deleted</td><td><code>{service_name="corral"} | corral_decision="outside"</code></td></tr>
     <tr><td>Requests in R</td><td><code>{service_name="corral"} | corral_lang="r"</code></td></tr>
     <tr><td>Code that called a given function</td><td><code>{service_name="corral"} |= "unlink("</code></td></tr>
     <tr><td>Each line's own fields, the code included, to filter on</td><td><code>{service_name="corral"} | json</code></td></tr>
@@ -473,7 +473,7 @@ table(survey$decision)</code></pre>
     <p>A long log is the kind of reading an agent is good for, and the log is data like any other: ask for it as you would ask for an analysis, and the agent runs it with <code>corral eval</code> in your console, where the table stays for you to see. For example:</p>
     <ul>
       <li>"Load Corral's audit log into R as <code>audit</code> and tell me what asked for my approval in this project this month, and why."</li>
-      <li>"From the audit log, list what you ran outside Corral in this project last week: the R, Python or DuckDB commands and the data files you opened."</li>
+      <li>"From the audit log, list what you ran outside Corral in this project last week: the R, Python, DuckDB or SQL commands, the script files, and the data files you opened, wrote or deleted."</li>
       <li>"In the audit log, which requests in this project wrote files or changed a data frame's rows? Group them by session."</li>
     </ul>
     <p>Three things to keep in mind:</p>
@@ -490,7 +490,7 @@ table(survey$decision)</code></pre>
       <li><strong>One record at a time.</strong> Each line goes on its own, as it is written; the collector batches them for your backend.</li>
       <li><strong>Logs, not spans or metrics.</strong> Corral sends log records only. The timing comes from the agent's spans; the counts, from queries over the records, as in the table above.</li>
       <li><strong>No time for the popup.</strong> The record says whether Corral asked you and what you answered, not how long the popup waited (<a href="#trace">the two waits</a>).</li>
-      <li><strong>What ran outside, at the end of the turn.</strong> Corral writes the <code>outside</code> lines when the turn ends, from the agent's own record of its tool calls, so their time is the turn's end, not the command's. Each carries the agent's tool call id, which is how Related logs finds it from its span. Corral finds the common forms of a command; one built from a variable, or a file read by a script of the agent's own, escapes it.</li>
+      <li><strong>What ran outside, at the end of the turn.</strong> Corral writes the <code>outside</code> lines when the turn ends, from the agent's own record of its tool calls, so their time is the turn's end, not the command's. Each carries the agent's tool call id, which is how Related logs finds it from its span. Corral finds the common forms of a command; one built from a variable the command didn't set, or a file read or written by a script of the agent's own, escapes it.</li>
       <li><strong>Only from when you turn it on.</strong> Lines written before you turned the copy on aren't sent later. They are in your log, and <a href="#from-log">the SQL in Analyze the log</a> reads them.</li>
       <li><strong>A trace only from an agent that passes one.</strong> Claude Code does, with its tracing on. Without <code>TRACEPARENT</code> the records still arrive, without a trace.</li>
       <li><strong>The agents' work, not yours.</strong> The audit log keeps what agents ran through Corral; the code you run yourself, from the editor or the console, isn't in it, so it isn't in the copy either.</li>
