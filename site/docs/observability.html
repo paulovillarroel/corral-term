@@ -86,20 +86,28 @@
     </ul>
 
     <h3 id="local-setup">Set it up</h3>
-    <p>With Docker running, in a folder that keeps Corral's four files (the container reads them from there):</p>
-    <pre><code><span class="p">$ </span>mkdir -p ~/.config/corral-grafana &amp;&amp; cd ~/.config/corral-grafana
-<span class="p">$ </span>for f in datasources.yaml dashboards.yaml corral-dashboard.json grafana.env; do
-    curl -fsSLO "https://corral-term.dev/observability/$f"; done
-<span class="p">$ </span>docker run -d --name corral-grafana --restart unless-stopped \
+    <p>Docker must be running. Then, once:</p>
+    <p><strong>1. A folder for Corral's four files.</strong> The container reads them from there, so keep it while you use Grafana.</p>
+    <pre><code><span class="p">$ </span>mkdir -p ~/.config/corral-grafana &amp;&amp; cd ~/.config/corral-grafana</code></pre>
+    <p><strong>2. The four files</strong>, from this site (<a href="#local-files">what each one does</a>).</p>
+    <pre><code><span class="p">$ </span>for f in datasources.yaml dashboards.yaml corral-dashboard.json grafana.env; do curl -fsSLO "https://corral-term.dev/observability/$f"; done</code></pre>
+    <p><strong>3. Grafana</strong>, in Docker, on <code>127.0.0.1</code> only. Docker starts it again each time Docker starts.</p>
+    <pre><code><span class="p">$ </span>docker run -d --name corral-grafana --restart unless-stopped \
     -p 127.0.0.1:3000:3000 -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
     -v corral-grafana:/data --env-file grafana.env \
     -v "$PWD/datasources.yaml:/otel-lgtm/grafana/conf/provisioning/datasources/grafana-datasources.yaml:ro" \
     -v "$PWD/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/corral.yaml:ro" \
     -v "$PWD/corral-dashboard.json:/otel-lgtm/corral-dashboard.json:ro" \
-    grafana/otel-lgtm:0.43.0@sha256:6e5adca86c16a083ab3b0b64a2b023e0edf2ab4aafd2135482fabc2e0e443de2
-<span class="p">$ </span>corral config audit_forward otlp</code></pre>
-    <p>Then add Claude Code's telemetry (<a href="#agent">step 3</a>, below) and restart it, and open Corral's dashboard at <code>http://localhost:3000/d/corral/corral</code>; Grafana asks for no login. Ask your agent for something that runs through Corral, and its lines show up within seconds.</p>
-    <table>
+    grafana/otel-lgtm:0.43.0@sha256:6e5adca86c16a083ab3b0b64a2b023e0edf2ab4aafd2135482fabc2e0e443de2</code></pre>
+    <p><strong>4. Corral's copy</strong>, each new line of the audit log to Grafana's collector.</p>
+    <pre><code><span class="p">$ </span>corral config audit_forward otlp</code></pre>
+    <p><strong>5. Open it</strong> at <code>http://localhost:3000/d/corral/corral</code>, Corral's dashboard; Grafana asks for no login. Ask your agent for something that runs through Corral, and its lines show up within seconds.</p>
+    <p><strong>6. Optional: each request inside Claude Code's trace.</strong> Add Claude Code's telemetry variables to the <code>env</code> block of <code>~/.claude/settings.json</code> (<a href="#agent">the list</a>) and restart Claude Code. Without them, the dashboard has all of Corral's lines, without the agent's traces.</p>
+    <p id="local-stop"><strong>To stop it for a while</strong>, stop the container and the copy; while the container is stopped, a copy left on would fail (<code>corral doctor</code> shows it), and the log on your disk keeps every line either way:</p>
+    <pre><code><span class="p">$ </span>docker stop corral-grafana
+<span class="p">$ </span>corral config audit_forward off</code></pre>
+    <p>To start it again, <code>docker start corral-grafana</code> and <code>corral config audit_forward otlp</code>. To take it out for good, see <a href="#local-changes">How to take it out</a>.</p>
+    <table id="local-files">
     <thead><tr><th>File</th><th>What it does</th></tr></thead>
     <tbody>
     <tr><td><a href="../observability/datasources.yaml"><code>datasources.yaml</code></a></td><td>Grafana's data sources, as the image has them, with Related logs on a trace's step set to open Corral's lines (the setting <a href="#follow">Follow a request</a> describes).</td></tr>
@@ -233,8 +241,8 @@
     </table>
     <p>Without a trace, the lines still arrive with everything else they hold, and each says which agent's pane it came from.</p>
 
-    <h2 id="setup">Set it up yourself</h2>
-    <p>The recipe <a href="#local-setup">above</a> does steps 1 and 2 on your machine, with Grafana. These steps are for another collector, or for doing it piece by piece.</p>
+    <h2 id="setup">With another collector, step by step</h2>
+    <p>For Grafana on your machine, <a href="#local-setup">Set it up</a>, above, is all you need. These steps are for sending to another collector, such as your organization's, or for setting it up piece by piece.</p>
     <h3 id="collector">1. A collector on your machine</h3>
     <p>To try it, the <a href="#local-setup">recipe above</a> runs Grafana's all-in-one image, which has a collector with Loki, Tempo, Prometheus and Grafana in one container. The <code>127.0.0.1</code> in each port keeps it on your machine.</p>
     <p>For daily use, send to your organization's collector if it has one. Otherwise run the <a href="https://opentelemetry.io/docs/collector/">OpenTelemetry Collector</a> with a configuration like this one, which takes OTLP on your machine and sends it on to your backend. Replace the endpoint with your backend's, and set <code>OTLP_TOKEN</code> to its access token. <code>otelcol validate</code> (0.167.0) accepts it as it is:</p>
