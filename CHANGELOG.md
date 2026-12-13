@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The audit log's copy can keep only its metadata.** `corral config audit_forward_content metadata` sends, for each line, what it says happened, and nothing from the code or the data: the decision, the status and the outcome, the language, the profile, the agent and the reviewer, the project, the workspace and the session, what Corral found risky as each reason's kind only, in English (`reaches the network`, without the address), and counts and ids, with the SHA-256 of the whole line, so `corral audit --digests` still matches it. It leaves out the code, the agent's purpose, your notes, file names and paths, R's and Python's warnings and checks, the packages, the objects that changed, SQL results and what a risk found. Before, a copy got the whole line, its free text in the attributes too (the agent's purpose, R's warnings, file names), or only a fingerprint, with nothing to count by. Each field keeps only the values Corral writes for it, and any other word goes as `other`, so a value from elsewhere can't slip through. A central log can count by project, outcome and risk while the code stays on each machine. On a real log of 343 lines nothing of the code, the paths or the agent's words went out, and the copy weighed 28% of the whole lines. The settings window's audit tab has it, and the Observability page lists its fields ([Observability](https://corral-term.dev/docs/observability.html#metadata)).
+
 ## 0.4.5
 
 Corral can show what agents did on a dashboard on your machine: `corral observability on`, optional, runs Grafana in Docker, on 127.0.0.1 only, with the requests that ran, the ones that asked you and why, the ones refused or not answered, and what agents ran outside Corral. The audit log's copy can now go to an OpenTelemetry collector, and each line names its project, so a log of several projects can be read one at a time.
