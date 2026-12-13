@@ -214,10 +214,12 @@ pub fn record(mut entry: Value) -> bool {
         // Without audit.lock, the log itself is locked, through the file the line goes in,
         // until the note of the last line is written: two writers can't name the same line
         // as the one before theirs.
+        // Should that fail too, the line still goes in, linked as if it were alone: a line
+        // must never be lost, and one written at the same instant would show as a break in
+        // --verify, not be hidden.
         if let (None, Ok(f)) = (&held, &opened) {
             use std::os::fd::AsRawFd;
-            // SAFETY: flock on a file open until the line is written; released when it closes.
-            unsafe { crate::eval::flock(f.as_raw_fd(), crate::eval::LOCK_EX) };
+            lock_fd(f.as_raw_fd());
         }
         // Linked to the line before it, so that one changed, removed or added in between shows.
         let (prev, whole) = next_link(&path);
@@ -403,8 +405,21 @@ fn verify_command() -> Result<(), String> {
 pub(crate) fn lock(name: &str) -> Option<std::fs::File> {
     use std::os::fd::AsRawFd;
     let lock = std::fs::File::create(env::state_dir().join(name)).ok()?;
-    // SAFETY: flock on a file this function returns open; released when it closes.
-    (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX) } == 0).then_some(lock)
+    lock_fd(lock.as_raw_fd()).then_some(lock)
+}
+
+/// An exclusive flock(2) on an open file, waiting for it, and waiting again when a signal
+/// interrupts the wait; whether it was taken. Released when the file closes.
+fn lock_fd(fd: i32) -> bool {
+    loop {
+        // SAFETY: flock on a descriptor the caller keeps open.
+        if unsafe { crate::eval::flock(fd, crate::eval::LOCK_EX) } == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
 }
 
 /// lock(), without waiting: None when another process holds it, or its file can't be opened.
