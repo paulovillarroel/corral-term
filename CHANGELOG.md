@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Grafana is a recipe on the Observability page, outside Corral.** `corral observability`, its palette entry, its line in `corral doctor` and the installer's question about it are gone: Corral no longer installs, starts or needs Docker. Corral's dashboard and Grafana's settings for it are four files on the site, and the Observability page has the one `docker run` that sets them up, the same Grafana `corral observability on` did: tested from the page, with the dashboard and Related logs set up and a record in Corral's shape counted within seconds ([On your machine](https://corral-term.dev/docs/observability.html#local)). Docker starts it again by itself (`--restart unless-stopped`). Why: it made Corral look after a 3.8 GB image and a container of about 650 MB of memory, four times Corral's own, and it was the only part of Corral that needed Docker. The audit log's copy to OpenTelemetry stays as it was, off until you turn it on. If you ran `corral observability on` in 0.4.5: `docker rm -f corral-observability`, `docker volume rm corral-observability` unless you want what it stored, `rm -r ~/.local/share/corral/observability`, and the telemetry variables it added to `~/.claude/settings.json` (the copy from before is beside it, `settings.json.before-corral-…`) out by hand, or kept for the recipe, which takes them as they are.
+
 ## 0.4.5
 
 Corral can show what agents did on a dashboard on your machine: `corral observability on`, optional, runs Grafana in Docker, on 127.0.0.1 only, with the requests that ran, the ones that asked you and why, the ones refused or not answered, and what agents ran outside Corral. The audit log's copy can now go to an OpenTelemetry collector, and each line names its project, so a log of several projects can be read one at a time.
