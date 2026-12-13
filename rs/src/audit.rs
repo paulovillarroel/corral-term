@@ -62,8 +62,11 @@ fn entry_day(line: &str) -> Option<i64> {
 /// Delete the entries older than the days the log keeps. Only the first line is
 /// read when there is nothing to delete, which is almost always.
 pub fn prune() {
-    let _lock = lock("audit.lock");
-    prune_held();
+    // Without the lock the cut waits for a later line: old lines kept a while longer
+    // lose nothing, and a cut that ran alongside a line being written could.
+    if let Some(_lock) = lock("audit.lock") {
+        prune_held();
+    }
 }
 
 /// prune(), for a caller that holds audit.lock: the cut reads the whole log and puts a
@@ -118,8 +121,13 @@ pub fn record(mut entry: Value) {
     }
     let line = entry.to_json();
     {
-        let _lock = lock("audit.lock");
-        prune_held();
+        // Without the lock (audit.lock can't be opened), the line still goes in: one
+        // write at the end of the file can't undo another's, and the line would otherwise
+        // be lost for sure. Only the cut, which replaces the whole file, waits for it.
+        let held = lock("audit.lock");
+        if held.is_some() {
+            prune_held();
+        }
         let wrote = env::append_private(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
         write_note(wrote.err());
     }
@@ -141,17 +149,50 @@ pub fn write_state_file() -> PathBuf {
     env::state_dir().join("audit-write.json")
 }
 
-/// A line that couldn't be written is counted, with when and why, in audit-write.json;
-/// the first line written after that notes when writing worked again, and the note goes
-/// away a week later. Called under audit.lock. While nothing failed, the only cost is
-/// checking that the file isn't there.
+/// Where the note goes when the state folder can't take it (a full disk, a read-only
+/// folder): your own runtime folder, in memory on Linux (XDG_RUNTIME_DIR), or your own
+/// temporary folder on macOS (TMPDIR). Both are yours alone; a shared /tmp isn't used.
+fn write_state_fallback() -> Option<PathBuf> {
+    let var = if cfg!(target_os = "macos") { "TMPDIR" } else { "XDG_RUNTIME_DIR" };
+    let dir = PathBuf::from(std::env::var_os(var).filter(|v| !v.is_empty())?);
+    dir.is_dir().then(|| dir.join("corral-audit-write.json"))
+}
+
+/// The note on lines that couldn't be written, from the state folder or, when it isn't
+/// there, from the fallback.
+fn read_write_note() -> Value {
+    let note = env::read_json(&write_state_file());
+    if !note.get("lost").is_null() {
+        return note;
+    }
+    write_state_fallback().map(|p| env::read_json(&p)).unwrap_or(note)
+}
+
+/// The note written to the state folder, or to the fallback when that fails; once it is in
+/// the state folder, the fallback's copy goes.
+fn save_write_note(note: &Value) {
+    let fallback = write_state_fallback();
+    if env::write_private(&write_state_file(), note.to_json().as_bytes()).is_ok() {
+        if let Some(f) = fallback.filter(|f| f.exists()) {
+            let _ = std::fs::remove_file(f);
+        }
+    } else if let Some(f) = fallback {
+        let _ = env::write_private(&f, note.to_json().as_bytes());
+    }
+}
+
+/// A line that couldn't be written is counted, with when and why, in audit-write.json (or
+/// its fallback, write_state_fallback); the first line written after that notes when
+/// writing worked again, and the note goes away a week later. Called under audit.lock.
+/// While nothing failed, the only cost is checking that the two files aren't there.
 fn write_note(failed: Option<std::io::Error>) {
     let path = write_state_file();
+    let fallback = write_state_fallback();
     let (y, mo, d, h, mi, s) = env::local_now();
     let now = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
     match failed {
         Some(e) => {
-            let mut note = env::read_json(&path);
+            let mut note = read_write_note();
             // A new run of failures: none noted yet (the file is missing, or holds no start),
             // or the last run ended.
             if note.get("since").str().is_none() || !note.get("ok_again").is_null() {
@@ -161,23 +202,43 @@ fn write_note(failed: Option<std::io::Error>) {
             note.set("lost", lost.into());
             note.set("last", now.into());
             note.set("error", e.to_string().into());
-            let _ = env::write_private(&path, note.to_json().as_bytes());
+            save_write_note(&note);
         }
-        None if path.exists() => {
-            let mut note = env::read_json(&path);
+        None if path.exists() || fallback.as_ref().is_some_and(|f| f.exists()) => {
+            let mut note = read_write_note();
             match note.get("ok_again").str() {
                 None => {
                     note.set("ok_again", now.into());
-                    let _ = env::write_private(&path, note.to_json().as_bytes());
+                    save_write_note(&note);
                 }
                 Some(t) if day_of(t).zip(day_of(&now)).is_some_and(|(then, today)| today - then >= 7) => {
                     let _ = std::fs::remove_file(&path);
+                    if let Some(f) = fallback {
+                        let _ = std::fs::remove_file(f);
+                    }
                 }
                 Some(_) => {}
             }
         }
         None => {}
     }
+}
+
+/// Why `path`, not there yet, couldn't be created: the nearest folder above it that exists
+/// must be a folder you can write in (access(2), which makes nothing). None when it can.
+fn cant_create(path: &Path) -> Option<std::io::Error> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+    }
+    const W_OK_X_OK: i32 = 2 | 1;
+    let dir = path.ancestors().skip(1).find(|d| d.exists())?;
+    if !dir.is_dir() {
+        return Some(std::io::Error::other(trf!("{} isn't a folder", "{} no es una carpeta", dir.display())));
+    }
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a NUL-terminated path that lives through the call.
+    (unsafe { access(c.as_ptr(), W_OK_X_OK) } != 0).then(std::io::Error::last_os_error)
 }
 
 /// The day number of a "YYYY-MM-DD…" time, as entry_day counts them.
@@ -193,17 +254,22 @@ fn day_of(time: &str) -> Option<i64> {
 /// when; None when every line went in. Its own check that the log opens for writing
 /// catches a log that can't be written before a line is lost.
 pub fn write_report() -> Option<(bool, String)> {
-    let note = env::read_json(&write_state_file());
+    let note = read_write_note();
     let path = file();
-    let cant_open = path.exists().then(|| std::fs::OpenOptions::new().append(true).open(&path).err()).flatten();
+    let cant_open = if path.exists() {
+        std::fs::OpenOptions::new().append(true).open(&path).err()
+    } else {
+        cant_create(&path)
+    };
     let lost = note.get("lost").num().map(|n| n as u64);
     let (since, last, error) = (note.get("since").str().unwrap_or("?"), note.get("last").str().unwrap_or("?"), note.get("error").str().unwrap_or("?"));
+    let lines = |n: u64| if n == 1 { tr("1 line couldn't be written", "1 línea no se pudo escribir").to_string() }
+                         else { trf!("{n} lines couldn't be written", "{n} líneas no se pudieron escribir") };
     match (lost, note.get("ok_again").str(), cant_open) {
-        (Some(lost), None, _) => Some((false, trf!("{lost} lines couldn't be written since {since}, the last at {last}: {error}",
-                                                   "{lost} líneas no se pudieron escribir desde {since}, la última a las {last}: {error}"))),
+        (Some(lost), None, _) => Some((false, trf!("{} since {since}, the last at {last}: {error}", "{} desde {since}, la última a las {last}: {error}", lines(lost)))),
         (_, _, Some(e)) => Some((false, trf!("can't be written: {e}", "no se puede escribir: {e}"))),
-        (Some(lost), Some(again), None) => Some((true, trf!("{lost} lines couldn't be written between {since} and {last} ({error}); written again since {again}",
-                                                             "{lost} líneas no se pudieron escribir entre {since} y {last} ({error}); se escriben de nuevo desde {again}"))),
+        (Some(lost), Some(again), None) => Some((true, trf!("{} between {since} and {last} ({error}); written again since {again}",
+                                                             "{} entre {since} y {last} ({error}); se escriben de nuevo desde {again}", lines(lost)))),
         (None, _, None) => None,
     }
 }
