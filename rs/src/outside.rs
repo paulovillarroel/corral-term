@@ -1,8 +1,16 @@
 //! What an agent did outside Corral in a turn: the shell commands of its own that ran R,
-//! Python or DuckDB, and the data files it opened itself (cat, head… in its shell, or its
-//! own read tool). Corral's consoles record what goes through `corral eval`; this is the
-//! rest, which the audit log otherwise never sees: analysis no one can trace, and, in a
-//! sensitive project, values that reached the model without Corral's output rules.
+//! Python, DuckDB or a SQL client (psql, sqlite3, bq…), the data files it opened itself
+//! (cat, head… in its shell, or its own read tool), and those it wrote or deleted itself
+//! (its write and edit tools, or rm, mv, cp, tee, `sed -i` and `>` in its shell). Corral's
+//! consoles record what goes through `corral eval`; this is the rest, which the audit log
+//! otherwise never sees: analysis no one can trace, and, in a sensitive project, values
+//! that reached the model without Corral's output rules.
+//!
+//! A script file the agent ran (`Rscript clean.R`, `python fit.py`, `psql -f q.sql`) is
+//! kept as it was at the end of the turn, once for each SHA-256, in
+//! ~/.local/state/corral/scripts/: the command alone doesn't say what ran, and the agent's
+//! scripts are often edited again or deleted. The line names it by its SHA-256, and says
+//! when the agent changed it after it ran, in the calls Corral read.
 //!
 //! It is read at the end of each turn, by the hook that reviews it (crate::turn), from the
 //! agent's own record of its tool calls: Claude Code's and Codex's transcripts, Gemini
@@ -16,9 +24,10 @@
 //! own, next to the session's; those that changed since are read too.
 //!
 //! It finds the common forms: a command through env, timeout or nice, by its full path,
-//! in a pipeline, or inside `sh -c`, and a data file by its extension. A command built
-//! from a variable, a file read by a script of the agent's own, and the subagents of
-//! Codex and Gemini CLI escape it.
+//! in a pipeline, or inside `sh -c`, and a data file by its extension. A script's folder
+//! follows the command's `cd` and the variables it set (`S=/tmp/x; Rscript $S/a.R`). A
+//! command built from a variable, a file read or written by a script of the agent's own,
+//! and the subagents of Codex and Gemini CLI escape it.
 
 use crate::env;
 use crate::i18n::tr;
@@ -40,6 +49,10 @@ const CURSOR_DAYS: u64 = 30;
 const SHELL_DEPTH: usize = 3;
 /// Programs that run analysis: R's, Python's and DuckDB's.
 const INTERPRETERS: &[&str] = &["Rscript", "R", "radian", "ipython", "ipython3", "jupyter", "duckdb"];
+/// SQL clients: what they run reaches a database, and comes back to the agent.
+const SQL_CLIENTS: &[&str] = &["psql", "sqlite3", "mysql", "mariadb", "bq", "sqlcmd", "snowsql", "clickhouse-client"];
+/// A script file larger than this is named by its SHA-256 without a copy kept.
+const KEPT_MOST: u64 = 1 << 20;
 /// Programs that run another in a project's environment (`uv run python …`).
 const RUNNERS: &[&str] = &["uv", "poetry", "pixi", "pdm", "hatch", "conda", "mamba", "micromamba", "rye", "pipenv"];
 /// Their options that take a value, as a separate word.
@@ -56,7 +69,8 @@ const DATA_EXTENSIONS: &[&str] = &["csv", "tsv", "tab", "psv", "dat", "fwf", "pa
     "xlsx", "xls", "xlsm", "xlsb", "ods", "sav", "zsav", "por", "dta", "sas7bdat", "xpt", "rds", "rda", "rdata", "sqlite",
     "sqlite3", "db", "duckdb", "dbf", "ndjson"];
 
-/// A tool call of the agent's: a shell command, or what its own read or search tool opened;
+/// A tool call of the agent's: a shell command, what its own read or search tool opened, or
+/// what its write or edit tool wrote or deleted; the folder it ran in, when its record says;
 /// whether it came in a turn before the one that just ended (one the user interrupted),
 /// and the subagent that made it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -64,21 +78,31 @@ pub(crate) struct Call {
     pub id: String,
     pub shell: Option<String>,
     pub paths: Vec<String>,
+    pub writes: Vec<String>,
+    pub removes: Vec<String>,
+    pub cwd: Option<String>,
     pub earlier: bool,
     pub subagent: Option<String>,
 }
 
-/// What a call did outside Corral: the programs it ran analysis with, and the data files
-/// it opened.
-#[derive(Debug, Default, PartialEq)]
+/// What a call did outside Corral: the programs it ran analysis with, the data files it
+/// opened, wrote and deleted (as the call names them), and the script files it ran. Also
+/// every file it wrote, of any kind, to tell a script changed after it ran. Scripts and
+/// those files are where the call ran (its `cd` and variables followed): whole paths when
+/// its folder is known.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Found {
     pub runs: Vec<String>,
     pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub removes: Vec<String>,
+    pub scripts: Vec<String>,
+    pub touched: Vec<String>,
 }
 
 impl Found {
     fn is_empty(&self) -> bool {
-        self.runs.is_empty() && self.reads.is_empty()
+        self.runs.is_empty() && self.reads.is_empty() && self.writes.is_empty() && self.removes.is_empty()
     }
 }
 
@@ -289,14 +313,24 @@ fn calls_in(e: &Value) -> Vec<Call> {
     let call = |id: &Value, shell: Option<String>, paths: Vec<String>| {
         id.str().map(|id| Call { id: id.to_string(), shell, paths, ..Call::default() })
     };
+    let wrote = |id: &Value, writes: Vec<String>| id.str().map(|id| Call { id: id.to_string(), writes, ..Call::default() });
+    let patched = |id: &Value, patch: &str| {
+        let (writes, removes) = patch_files(patch);
+        id.str().map(|id| Call { id: id.to_string(), writes, removes, ..Call::default() })
+    };
     let strs = |vs: &[&Value]| vs.iter().filter_map(|v| v.str()).map(String::from).collect::<Vec<_>>();
+    // A shell call's folder, as its tool was given it.
+    let within = |c: Option<Call>, dir: &Value| c.map(|c| Call { cwd: dir.str().map(String::from), ..c });
     if e.get("type").str() == Some("assistant") {
         for c in e.get("message").get("content").arr().iter().filter(|c| c.get("type").str() == Some("tool_use")) {
             let i = c.get("input");
             out.extend(match c.get("name").str() {
-                Some("Bash") => call(c.get("id"), i.get("command").str().map(String::from), Vec::new()),
+                // Claude Code's shell keeps its folder from call to call: the entry's.
+                Some("Bash") => within(call(c.get("id"), i.get("command").str().map(String::from), Vec::new()), e.get("cwd")),
                 Some("Read") => call(c.get("id"), None, strs(&[i.get("file_path")])),
                 Some("Grep") => call(c.get("id"), None, strs(&[i.get("path"), i.get("glob")])),
+                Some("Write" | "Edit" | "MultiEdit") => wrote(c.get("id"), strs(&[i.get("file_path")])),
+                Some("NotebookEdit") => wrote(c.get("id"), strs(&[i.get("notebook_path")])),
                 _ => None,
             });
         }
@@ -307,6 +341,9 @@ fn calls_in(e: &Value) -> Vec<Call> {
         match p.get("type").str() {
             Some("function_call") => {
                 let args = p.get("arguments").str().and_then(|a| crate::json::parse(a).ok()).unwrap_or(Value::Null);
+                if p.get("name").str() == Some("apply_patch") {
+                    out.extend(patched(id, args.get("input").str().or(p.get("arguments").str()).unwrap_or("")));
+                }
                 let command = match p.get("name").str() {
                     Some("exec_command") => args.get("cmd").str().map(String::from),
                     Some("shell_command") => args.get("command").str().map(String::from),
@@ -314,17 +351,22 @@ fn calls_in(e: &Value) -> Vec<Call> {
                     Some("shell" | "container.exec") => argv_command(args.get("command")),
                     _ => None,
                 };
-                out.extend(command.and_then(|c| call(id, Some(c), Vec::new())));
+                out.extend(within(command.and_then(|c| call(id, Some(c), Vec::new())), args.get("workdir")));
             }
-            Some("local_shell_call") => out.extend(argv_command(p.get("action").get("command")).and_then(|c| call(id, Some(c), Vec::new()))),
+            // Its own edit tool: a patch that adds, changes, moves and deletes files.
+            Some("custom_tool_call") if p.get("name").str() == Some("apply_patch") => out.extend(patched(id, p.get("input").str().unwrap_or(""))),
+            Some("local_shell_call") => out.extend(within(argv_command(p.get("action").get("command")).and_then(|c| call(id, Some(c), Vec::new())),
+                                                          p.get("action").get("working_directory"))),
             _ => {}
         }
     }
     for c in e.get("toolCalls").arr() {
         let a = c.get("args");
         out.extend(match c.get("name").str() {
-            Some("run_shell_command") => call(c.get("id"), a.get("command").str().map(String::from), Vec::new()),
+            Some("run_shell_command") => within(call(c.get("id"), a.get("command").str().map(String::from), Vec::new()),
+                                                if a.get("dir_path").is_null() { a.get("directory") } else { a.get("dir_path") }),
             Some("read_file") => call(c.get("id"), None, strs(&[a.get("file_path")])),
+            Some("write_file" | "replace") => wrote(c.get("id"), strs(&[a.get("file_path")])),
             Some("read_many_files") => call(c.get("id"), None, a.get("include").arr().iter().chain(a.get("paths").arr()).filter_map(Value::str).map(String::from).collect()),
             Some("grep_search") => call(c.get("id"), None, strs(&[a.get("dir_path"), a.get("include_pattern")])),
             _ => None,
@@ -338,8 +380,9 @@ fn plugin_call(c: &Value) -> Option<Call> {
     let a = c.get("args");
     let id = c.get("id").str()?.to_string();
     match c.get("tool").str()? {
-        "bash" => Some(Call { id, shell: Some(a.get("command").str()?.to_string()), ..Call::default() }),
+        "bash" => Some(Call { id, shell: Some(a.get("command").str()?.to_string()), cwd: a.get("workdir").str().map(String::from), ..Call::default() }),
         "read" => Some(Call { id, paths: a.get("filePath").str().map(String::from).into_iter().collect(), ..Call::default() }),
+        "write" | "edit" => Some(Call { id, writes: a.get("filePath").str().map(String::from).into_iter().collect(), ..Call::default() }),
         "grep" => Some(Call { id, paths: [a.get("path"), a.get("include")].iter().filter_map(|v| v.str()).map(String::from).collect(), ..Call::default() }),
         _ => None,
     }
@@ -358,19 +401,261 @@ fn argv_command(words: &Value) -> Option<String> {
 /// What a call did outside Corral.
 pub(crate) fn found(call: &Call) -> Found {
     let mut f = Found::default();
+    let here = call.cwd.as_deref().map(PathBuf::from);
     if let Some(cmd) = &call.shell {
-        for words in parts(cmd, 0) {
+        // Where each command runs, and the variables set before it, for the files it names.
+        let (mut dir, mut vars) = (here.clone(), Vec::new());
+        for part in parts(cmd, 0) {
+            let words = part.words;
+            if words.is_empty() {
+                for (name, value) in part.sets {
+                    let value = expand(&value, &vars);
+                    vars.push((name, value));
+                }
+                continue;
+            }
+            match base(&words[0]) {
+                "cd" | "pushd" => {
+                    dir = match words.get(1).map(|w| expand(w, &vars)) {
+                        None => Some(env::home()),
+                        Some(to) if to == "-" => None,
+                        Some(to) => Some(PathBuf::from(located(dir.as_deref(), &to))).filter(|p| p.is_absolute()),
+                    };
+                    continue;
+                }
+                "export" => {
+                    for (name, value) in words[1..].iter().filter_map(|w| w.split_once('=').filter(|_| is_assignment(w))) {
+                        let value = expand(value, &vars);
+                        vars.push((name.to_string(), value));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(p) = runs(&words) {
                 f.runs.push(p);
+                if let Some(s) = script_file(&words) {
+                    f.scripts.push(located(dir.as_deref(), &expand(&s, &vars)));
+                }
             }
             if READERS.contains(&base(&words[0])) {
                 f.reads.extend(operands(&words).into_iter().filter(|a| is_data(a)));
             }
+            let (written, removed) = changes(&words);
+            f.writes.extend(written.iter().filter(|w| is_data(w)).cloned());
+            f.removes.extend(removed.iter().filter(|w| is_data(w)).cloned());
+            f.touched.extend(written.iter().chain(&removed).map(|w| located(dir.as_deref(), &expand(w, &vars))));
+        }
+        // Codex's patches, given to its shell.
+        if cmd.contains("*** Begin Patch") {
+            let (written, removed) = patch_files(cmd);
+            f.writes.extend(written.iter().filter(|w| is_data(w)).cloned());
+            f.removes.extend(removed.iter().filter(|w| is_data(w)).cloned());
+            f.touched.extend(written.iter().chain(&removed).map(|w| located(here.as_deref(), w)));
         }
     }
     f.reads.extend(call.paths.iter().filter(|p| is_data(p)).cloned());
-    f.reads.dedup();
+    f.writes.extend(call.writes.iter().filter(|p| is_data(p)).cloned());
+    f.removes.extend(call.removes.iter().filter(|p| is_data(p)).cloned());
+    f.touched.extend(call.writes.iter().chain(&call.removes).map(|w| located(here.as_deref(), w)));
+    for list in [&mut f.reads, &mut f.writes, &mut f.removes, &mut f.scripts] {
+        let mut seen = HashSet::new();
+        list.retain(|x| seen.insert(x.clone()));
+    }
     f
+}
+
+/// A path as a command names it, from the folder it runs in: whole when that is known (or
+/// the path is whole, or under ~/), as given otherwise; without its `.` and `..`, so that
+/// `./a.R` run in /p and /p/a.R written are the same file.
+fn located(dir: Option<&Path>, path: &str) -> String {
+    let whole = match (path.strip_prefix("~/"), dir) {
+        (Some(rest), _) => env::home().join(rest),
+        (None, _) if Path::new(path).is_absolute() => PathBuf::from(path),
+        (None, Some(d)) => d.join(path),
+        (None, None) => return path.to_string(),
+    };
+    let mut out = PathBuf::new();
+    for part in whole.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out.display().to_string()
+}
+
+/// A word with the variables a command set before it (`$S`, `${S}`) put in; others stay.
+fn expand(word: &str, vars: &[(String, String)]) -> String {
+    if !word.contains('$') {
+        return word.to_string();
+    }
+    let mut out = word.to_string();
+    // The last one set wins; longer names first, so that $SS isn't read as $S.
+    let mut known: Vec<&(String, String)> = vars.iter().rev().collect();
+    known.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    for (name, value) in known {
+        out = out.replace(&format!("${{{name}}}"), value);
+        let mut from = 0;
+        while let Some(i) = out[from..].find(&format!("${name}")).map(|i| i + from) {
+            let end = i + 1 + name.len();
+            if out[end..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                from = end;
+                continue;
+            }
+            out.replace_range(i..end, value);
+            from = i + value.len();
+        }
+    }
+    out
+}
+
+/// The script file a command that runs analysis runs, if it names one: `Rscript a.R`,
+/// `R -f a.R`, `python -u a.py`, `uv run a.py`, `./a.R`, `psql -f q.sql`, or a script given
+/// on its input (`R --vanilla < a.R`, `sqlite3 x.db < q.sql`). Not code given inline
+/// (`-e`, `-c`), or a module (`-m`).
+fn script_file(words: &[String]) -> Option<String> {
+    let program = base(&words[0]);
+    if RUNNERS.contains(&program) && words.get(1).map(String::as_str) == Some("run") {
+        let mut i = 2;
+        while let Some(o) = words.get(i).filter(|w| w.starts_with('-')) {
+            i += if RUNNER_VALUES.contains(&o.as_str()) { 2 } else { 1 };
+        }
+        let command = words.get(i..).filter(|c| !c.is_empty())?;
+        return if is_script(&command[0]) { Some(command[0].clone()) } else { script_file(command) };
+    }
+    if is_script(program) && words[0].contains('/') {
+        return Some(words[0].clone());
+    }
+    let python = is_python(program) || matches!(program, "ipython" | "ipython3");
+    let (mut named, mut input, mut inline, mut i) = (None, None, false, 1);
+    while let Some(w) = words.get(i).map(String::as_str) {
+        i += 1;
+        if let Some(t) = redirected_output(w) {
+            i += usize::from(t.is_empty());
+            continue;
+        }
+        if w.starts_with("<<") {
+            inline = true;
+            i += usize::from(matches!(w, "<<" | "<<-"));
+            continue;
+        }
+        if let Some(f) = w.strip_prefix('<') {
+            input = if f.is_empty() { words.get(i).cloned() } else { Some(f.to_string()) };
+            i += usize::from(f.is_empty());
+            continue;
+        }
+        if named.is_some() || inline {
+            continue;
+        }
+        match w {
+            "-e" | "--expr" if program == "Rscript" => inline = true,
+            "-c" | "-m" if python => inline = true,
+            "-W" | "-X" | "-Q" if python => i += 1,
+            "-f" | "--file" if matches!(program, "R" | "psql" | "duckdb") => {
+                named = words.get(i).cloned();
+                i += 1;
+            }
+            "-init" if matches!(program, "sqlite3" | "duckdb") => {
+                named = words.get(i).cloned();
+                i += 1;
+            }
+            _ if w.starts_with("--file=") && matches!(program, "R" | "psql") => named = Some(w["--file=".len()..].to_string()),
+            // Rscript's and Python's first word that isn't an option.
+            _ if !w.starts_with('-') && (program == "Rscript" || python) => named = Some(w.to_string()),
+            _ => {}
+        }
+    }
+    if inline {
+        return None;
+    }
+    named.or(input.filter(|f| is_script(f) || f.to_ascii_lowercase().ends_with(".sql")))
+}
+
+/// The files a simple command writes and those it deletes, as it names them: where its
+/// output goes (`> out.csv`, `>> log.csv`), and what rm, unlink, shred, mv, cp, install,
+/// tee, truncate and `sed -i` change. A copy or move into a folder writes the file there.
+fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
+    let program = base(&words[0]);
+    let (mut written, mut removed, mut args, mut target) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let (mut options, mut i) = (true, 1);
+    let mut in_place = false;
+    while let Some(w) = words.get(i).map(String::as_str) {
+        i += 1;
+        if let Some(t) = redirected_output(w) {
+            let file = if t.is_empty() { i += 1; words.get(i - 1).map(String::as_str).unwrap_or("") } else { t };
+            if !file.is_empty() && !file.starts_with('&') && !file.starts_with("/dev/") {
+                written.push(file.to_string());
+            }
+            continue;
+        }
+        if w.starts_with("<<") {
+            i += usize::from(matches!(w, "<<" | "<<-"));
+            continue;
+        }
+        if w.starts_with('<') {
+            i += usize::from(w == "<");
+            continue;
+        }
+        if options && w == "--" {
+            options = false;
+            continue;
+        }
+        if options && w.starts_with('-') && w != "-" {
+            match (program, w) {
+                ("cp" | "mv" | "install", "-t" | "--target-directory") => {
+                    target = words.get(i).cloned();
+                    i += 1;
+                }
+                ("cp" | "mv" | "install", _) if w.starts_with("--target-directory=") => target = Some(w["--target-directory=".len()..].to_string()),
+                ("cp" | "mv" | "install", "-S" | "--suffix") | ("install", "-m" | "-o" | "-g") | ("truncate", "-s" | "-r" | "--size" | "--reference") => i += 1,
+                ("sed", _) if w.starts_with("-i") || w.starts_with("--in-place") => in_place = true,
+                _ => {}
+            }
+            continue;
+        }
+        args.push(w.to_string());
+    }
+    match program {
+        "rm" | "unlink" | "shred" => removed = args,
+        "tee" | "truncate" => written.extend(args),
+        "sed" if in_place => written.extend(operands(words)),
+        "cp" | "mv" | "install" => {
+            let (to, from) = match target {
+                Some(t) => (t, args),
+                None => match args.split_last() {
+                    Some((to, from)) if !from.is_empty() => (to.clone(), from.to_vec()),
+                    _ => return (written, removed),
+                },
+            };
+            if is_data(&to) || from.len() == 1 && !to.ends_with('/') && Path::new(base(&from[0])).extension() == Path::new(base(&to)).extension() {
+                written.push(to);
+            } else {
+                written.extend(from.iter().map(|f| format!("{}/{}", to.trim_end_matches('/'), base(f))));
+            }
+            if program == "mv" {
+                removed = from;
+            }
+        }
+        _ => {}
+    }
+    (written, removed)
+}
+
+/// The files a patch of Codex's (`*** Begin Patch`) writes and those it deletes.
+fn patch_files(patch: &str) -> (Vec<String>, Vec<String>) {
+    let (mut written, mut removed) = (Vec::new(), Vec::new());
+    for line in patch.lines().map(str::trim_end) {
+        if let Some(p) = line.strip_prefix("*** Add File: ").or(line.strip_prefix("*** Update File: ")).or(line.strip_prefix("*** Move to: ")) {
+            written.push(p.trim().to_string());
+        } else if let Some(p) = line.strip_prefix("*** Delete File: ") {
+            removed.push(p.trim().to_string());
+        }
+    }
+    (written, removed)
 }
 
 /// A reader's files: its words that aren't options, what an option of grep, rg, ag, awk,
@@ -480,12 +765,20 @@ fn redirected_output(word: &str) -> Option<&str> {
 /// variables set before them, the programs that wrap them (env, timeout, nice…) or the
 /// here-documents they read (the code sent to corral eval), and with what `sh -c` runs in
 /// their place. Corral's own aren't among them.
-fn parts(cmd: &str, depth: usize) -> Vec<Vec<String>> {
+fn parts(cmd: &str, depth: usize) -> Vec<Part> {
     let mut out = Vec::new();
     for part in split(&without_heredocs(cmd)) {
         let words = env::shell_words(&part);
         let w = bare(&words);
-        let Some(first) = w.first() else { continue };
+        let Some(first) = w.first() else {
+            // Variables set for the commands after it (`S=/tmp/x`).
+            let sets = words.iter().filter_map(|a| a.split_once('=').filter(|_| is_assignment(a)))
+                .map(|(n, v)| (n.to_string(), v.to_string())).collect::<Vec<_>>();
+            if !sets.is_empty() && sets.len() == words.len() {
+                out.push(Part { words: Vec::new(), sets });
+            }
+            continue;
+        };
         let program = base(first);
         if program == "corral" {
             continue;
@@ -497,9 +790,15 @@ fn parts(cmd: &str, depth: usize) -> Vec<Vec<String>> {
                 continue;
             }
         }
-        out.push(w.to_vec());
+        out.push(Part { words: w.to_vec(), sets: Vec::new() });
     }
     out
+}
+
+/// A simple command's words, or, with none, the variables it sets.
+struct Part {
+    words: Vec<String>,
+    sets: Vec<(String, String)>,
 }
 
 fn is_shell(program: &str) -> bool {
@@ -662,9 +961,9 @@ fn is_script(word: &str) -> bool {
     w.ends_with(".r") || w.ends_with(".py")
 }
 
-/// The program a command ran analysis with, if it did: R, Python or DuckDB, or a script of
-/// theirs, directly or through `uv run` and the like. Not installing packages, making an
-/// environment, asking a version or building an R package.
+/// The program a command ran analysis with, if it did: R, Python, DuckDB or a SQL client,
+/// or a script of theirs, directly or through `uv run` and the like. Not installing
+/// packages, making an environment, asking a version or building an R package.
 fn runs(words: &[String]) -> Option<String> {
     let program = base(&words[0]);
     if RUNNERS.contains(&program) && words.get(1).map(String::as_str) == Some("run") {
@@ -682,14 +981,14 @@ fn runs(words: &[String]) -> Option<String> {
     if is_script(program) && words[0].contains('/') {
         return Some(program.to_string());
     }
-    if !is_interpreter(program) {
+    if !is_interpreter(program) && !SQL_CLIENTS.contains(&program) {
         return None;
     }
     let rest: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let setup = match rest.as_slice() {
         [] => false,
         ["CMD", ..] if program == "R" => true,
-        ["--version" | "-V" | "--help" | "-h"] => true,
+        ["--version" | "-V" | "--help" | "-h" | "-version" | "-help"] => true,
         ["-m", module, ..] => matches!(*module, "pip" | "venv" | "ensurepip" | "virtualenv"),
         _ => false,
     };
@@ -731,10 +1030,25 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         .filter_map(|b| Some((b.get("id").str()?.to_string(), b.get("n").num().filter(|n| *n >= 1.0)?)))
         .filter(|(id, _)| !seen.contains(id))
         .collect();
+    // Each call where it ran: its folder as its record says (under the agent's, when given
+    // from there), else the agent's.
     let calls: Vec<(Call, Found)> = calls.into_iter()
-        .filter(|c| !seen.contains(&c.id))
-        .map(|c| { let f = found(&c); (c, f) })
-        .filter(|(_, f)| !f.is_empty())
+        .map(|mut c| {
+            c.cwd = match (c.cwd.take(), root) {
+                (Some(d), Some(r)) if !Path::new(&d).is_absolute() => Some(r.join(d).display().to_string()),
+                (Some(d), _) => Some(d),
+                (None, r) => r.map(|r| r.display().to_string()),
+            };
+            let f = found(&c);
+            (c, f)
+        })
+        .collect();
+    // A script the agent changed after it ran, in the calls read now: its copy, from the end
+    // of the turn, may not be what ran.
+    let changed_after = |at: usize, script: &str| calls[at + 1..].iter().any(|(_, f)| f.touched.iter().any(|t| t == script));
+    let calls: Vec<(Call, Found, Vec<bool>)> = calls.iter().enumerate()
+        .filter(|(_, (c, f))| !seen.contains(&c.id) && !f.is_empty())
+        .map(|(at, (c, f))| (c.clone(), f.clone(), f.scripts.iter().map(|s| changed_after(at, s)).collect()))
         .collect();
     if calls.is_empty() && unread.is_empty() {
         save_cursors(moved, true);
@@ -775,18 +1089,41 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
     }
     let mut done: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for (call, f) in calls {
+    let mut kept_any = false;
+    for (call, f, changed) in calls {
         if !done.insert(call.id.clone()) {
             continue;
         }
         let list = |v: &[String]| Value::Arr(v.iter().map(|s| Value::from(s.as_str())).collect());
-        let mut e = entry(if call.shell.is_some() { "shell" } else { "read" }, &call.id,
-                          call.shell.clone().unwrap_or_else(|| call.paths.join(", ")));
+        let (lang, code) = match &call.shell {
+            Some(cmd) => ("shell", cmd.clone()),
+            None if call.writes.is_empty() && call.removes.is_empty() => ("read", call.paths.join(", ")),
+            // The files its own tool wrote or deleted, not what it wrote in them.
+            None => ("write", call.writes.iter().chain(&call.removes).cloned().collect::<Vec<_>>().join(", ")),
+        };
+        let mut e = entry(lang, &call.id, code);
         if !f.runs.is_empty() {
             e.set("runs", list(&f.runs));
         }
+        if !f.scripts.is_empty() {
+            let scripts: Vec<Value> = f.scripts.iter().zip(changed).map(|(s, after)| {
+                let (mut v, kept) = kept_script(Path::new(s), root);
+                kept_any |= kept;
+                if after {
+                    v.set("edited_after", true.into());
+                }
+                v
+            }).collect();
+            e.set("scripts", Value::Arr(scripts));
+        }
         if !f.reads.is_empty() {
             e.set("reads", list(&f.reads));
+        }
+        if !f.writes.is_empty() {
+            e.set("writes", list(&f.writes));
+        }
+        if !f.removes.is_empty() {
+            e.set("removes", list(&f.removes));
         }
         if call.earlier {
             e.set("earlier_turn", true.into());
@@ -800,23 +1137,117 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         all_in &= crate::audit::record(e.clone());
         out.push(e);
     }
+    if kept_any {
+        prune_kept();
+    }
     save_cursors(moved, all_in);
     out
+}
+
+/// Where the scripts agents ran are kept, each as it was once its turn ended, by its SHA-256.
+pub(crate) fn kept_dir() -> PathBuf {
+    env::state_dir().join("scripts")
+}
+
+/// A script the agent ran, for its line: where it is (from the project, or ~/…), its
+/// SHA-256 and size, and a copy kept by that SHA-256 (the same script, run again, once);
+/// or that it wasn't there when the turn ended. Also returns whether a copy is kept.
+fn kept_script(path: &Path, root: Option<&Path>) -> (Value, bool) {
+    let shown = match root.and_then(|r| path.strip_prefix(r).ok()) {
+        Some(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => crate::profile::short(path),
+    };
+    let missing = || (obj(vec![("path", shown.as_str().into()), ("missing", true.into())]), false);
+    // A script whose folder isn't known can't be found: not from where this hook runs.
+    let Some(size) = std::fs::metadata(path).ok().filter(|m| path.is_absolute() && m.is_file()).map(|m| m.len()) else { return missing() };
+    // One too large to keep is named by its SHA-256, read a part at a time.
+    if size > KEPT_MOST {
+        let Ok(mut f) = std::fs::File::open(path) else { return missing() };
+        let (mut hash, mut buf) = (crate::sha256::Sha256::new(), vec![0u8; 1 << 16]);
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&buf[..n]),
+                Err(_) => return missing(),
+            }
+        }
+        let sha: String = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
+        return (obj(vec![("path", shown.into()), ("sha256", sha.into()), ("bytes", (size as f64).into()), ("kept", false.into())]), false);
+    }
+    let Ok(body) = std::fs::read(path) else { return missing() };
+    let sha = crate::sha256::sha256_hex(&body);
+    let mut v = obj(vec![("path", shown.into()), ("sha256", sha.as_str().into()), ("bytes", (body.len() as f64).into())]);
+    let dir = kept_dir();
+    env::make_private(&dir);
+    let copy = dir.join(format!("{sha}.{}", kept_ext(path)));
+    // Kept already: it stays as long as a line names it again.
+    let kept = match std::fs::File::options().write(true).open(&copy) {
+        Ok(f) => {
+            let _ = f.set_modified(SystemTime::now());
+            true
+        }
+        Err(_) => env::write_private(&copy, &body).is_ok(),
+    };
+    if !kept {
+        v.set("kept", false.into());
+    }
+    (v, kept)
+}
+
+/// A kept copy's extension: the script's own, for R, Python and SQL.
+fn kept_ext(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("r") => "R",
+        Some("py") => "py",
+        Some("sql") => "sql",
+        Some("ipy") => "ipy",
+        _ => "txt",
+    }
+}
+
+/// Where the copy of a script a line names is kept, if one is: from its `scripts` entry.
+pub(crate) fn kept_copy(script: &Value) -> Option<PathBuf> {
+    let sha = script.get("sha256").str()?;
+    if script.get("kept") == &Value::Bool(false) {
+        return None;
+    }
+    Some(kept_dir().join(format!("{sha}.{}", kept_ext(Path::new(script.get("path").str()?)))))
+}
+
+/// The language of a script a line names, by its extension: "r" or "python".
+pub(crate) fn script_lang(script: &Value) -> Option<&'static str> {
+    match kept_ext(Path::new(script.get("path").str()?)) {
+        "R" => Some("r"),
+        "py" | "ipy" => Some("python"),
+        _ => None,
+    }
+}
+
+/// Lets go of the copies of scripts no line named in the days the audit log keeps.
+fn prune_kept() {
+    let Some(days) = crate::audit::keep_days() else { return };
+    let old = unix_now().saturating_sub(days.max(0) as u64 * 86_400);
+    for entry in std::fs::read_dir(kept_dir()).into_iter().flatten().flatten() {
+        if modified(&entry.path()).is_some_and(|t| t < old) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The line for the user at the end of a turn in a sensitive project, when the agent did
 /// something outside Corral: whatever those calls returned went to the model without
 /// Corral's rules. Corral reads the calls the agent made, not whether each one worked.
 pub(crate) fn line_for_user(entries: &[Value]) -> Option<Value> {
-    if entries.is_empty() {
-        return None;
-    }
     let runs = entries.iter().filter(|e| !e.get("runs").arr().is_empty()).count();
     let mut files: Vec<&str> = entries.iter().flat_map(|e| e.get("reads").arr().iter().filter_map(Value::str)).collect();
     files.dedup();
+    // What it wrote or deleted didn't reach the model: the line is about what did.
+    if runs == 0 && files.is_empty() {
+        return None;
+    }
     let mut did = Vec::new();
     if runs > 0 {
-        did.push(trf!("ran {runs} command(s) with R, Python or DuckDB outside Corral", "corrió {runs} comando(s) con R, Python o DuckDB fuera de Corral"));
+        did.push(trf!("ran {runs} command(s) with R, Python, DuckDB or a SQL client outside Corral", "corrió {runs} comando(s) con R, Python, DuckDB o un cliente SQL fuera de Corral"));
     }
     if !files.is_empty() {
         let shown: Vec<&str> = files.iter().take(3).copied().collect();
@@ -890,11 +1321,12 @@ mod tests {
             "uv run pytest", "R CMD check .", "head -5 R/clean.R", "cat package.json", "grep -n pattern notes.txt",
             "echo 'Rscript a.R; head data/x.csv'",
             "grep -n 'sas7bdat\\|\"xlsx\"\\|\\.xlsx' rs/src/*.rs", "rg -l '\\.csv$' R/", "grep data.csv notes.md",
-            "cat notes.md > results.csv", "head -3 notes.md >> out.tsv", "grep -e data.csv notes.md", "grep -A 2 data.csv notes.md",
+            "grep -e data.csv notes.md", "grep -A 2 data.csv notes.md",
             "uv run python -m pip install pandas", "uv run python --version", "uv run which python", "uv run pytest",
-            "cat <<'EOF' > data/new.csv\na,b\nEOF", "awk -v f=x.csv '{print}' notes.md",
+            "awk -v f=x.csv '{print}' notes.md", "rm -rf build", "cp a.R b.R", "ls > /dev/null 2>&1", "sqlite3 -version", "sqlite3 -help",
         ] {
-            assert_eq!(shell(cmd), Found::default(), "{cmd}");
+            let f = shell(cmd);
+            assert!(f.is_empty() && f.scripts.is_empty(), "{cmd}: {f:?}");
         }
     }
 
@@ -906,6 +1338,157 @@ mod tests {
         for p in ["a.json", "notes.txt", "clean.R", ".csv", "data/", "Makefile", "x.jsonl"] {
             assert!(!is_data(p), "{p}");
         }
+    }
+
+    fn shell_in(cmd: &str, cwd: Option<&str>) -> Found {
+        found(&Call { id: "x".into(), shell: Some(cmd.into()), cwd: cwd.map(String::from), ..Call::default() })
+    }
+
+    #[test]
+    fn script_files_are_found_where_they_ran() {
+        let home = env::home().display().to_string();
+        let cases: &[(&str, Option<&str>, &[&str])] = &[
+            ("Rscript analysis.R", Some("/p"), &["/p/analysis.R"]),
+            ("timeout 60 Rscript --vanilla analysis.R arg", Some("/p"), &["/p/analysis.R"]),
+            ("cd sub && Rscript -e 'x <- 1' && Rscript a.R > out.log 2>&1", Some("/p"), &["/p/sub/a.R"]),
+            ("S=/tmp/s; python3 $S/fit.py", Some("/p"), &["/tmp/s/fit.py"]),
+            ("export D=/w; cd ${D}/x && uv run --with pandas python -u clean.py --fast", Some("/p"), &["/w/x/clean.py"]),
+            ("uv run fit.py", Some("/p"), &["/p/fit.py"]),
+            ("./scripts/clean.R --fast", Some("/p"), &["/p/scripts/clean.R"]),
+            ("cd ../q && python ../p/./a.py", Some("/p/r"), &["/p/p/a.py"]),
+            ("R --vanilla < model.R", Some("/p"), &["/p/model.R"]),
+            ("R -f model.R", Some("/p"), &["/p/model.R"]),
+            ("psql -d db -f q.sql", Some("/p"), &["/p/q.sql"]),
+            ("sqlite3 x.db < q.sql", Some("/p"), &["/p/q.sql"]),
+            ("python3 ~/tools/a.py", Some("/p"), &[&format!("{home}/tools/a.py")]),
+            ("Rscript a.R", None, &["a.R"]),
+            ("cd - && Rscript a.R", Some("/p"), &["a.R"]),
+            ("python -m pytest tests/t.py", Some("/p"), &[]),
+            ("python -c 'print(1)' a.py", Some("/p"), &[]),
+            ("Rscript -e 'source(\"a.R\")'", Some("/p"), &[]),
+            ("python3 - <<'EOF'\nprint(1)\nEOF", Some("/p"), &[]),
+            ("sqlite3 x.db 'select 1'", Some("/p"), &[]),
+            ("python3 --version", Some("/p"), &[]),
+        ];
+        for (cmd, cwd, scripts) in cases {
+            assert_eq!(shell_in(cmd, *cwd).scripts, scripts.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_variable_set_before_is_put_in_and_others_stay() {
+        let vars = vec![("S".to_string(), "/tmp/s".to_string()), ("SS".to_string(), "/x".to_string())];
+        assert_eq!(expand("$S/a.R", &vars), "/tmp/s/a.R");
+        assert_eq!(expand("${S}x/a.R", &vars), "/tmp/sx/a.R");
+        assert_eq!(expand("$SS/a.R", &vars), "/x/a.R");
+        assert_eq!(expand("$SA/a.R", &vars), "$SA/a.R", "another variable");
+        assert_eq!(expand("$HOME/a.R", &vars), "$HOME/a.R");
+    }
+
+    #[test]
+    fn sql_clients_run_queries_outside_corral() {
+        for (cmd, runs) in [("psql -d db -c 'select 1'", &["psql"][..]), ("bq query --use_legacy_sql=false 'select 1'", &["bq"]),
+                            ("sqlite3 x.db 'select count(*) from t'", &["sqlite3"]), ("mysql -e 'show tables' db", &["mysql"]),
+                            ("psql --version", &[]), ("mysql -V", &[])] {
+            assert_eq!(shell(cmd).runs, runs.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn data_files_written_or_deleted_in_the_shell_are_found() {
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("cat notes.md > results.csv", &["results.csv"], &[]),
+            ("head -3 notes.md >> out.tsv", &["out.tsv"], &[]),
+            ("cat <<'EOF' > data/new.csv\na,b\nEOF", &["data/new.csv"], &[]),
+            ("python3 fit.py > results/pred.csv 2>&1", &["results/pred.csv"], &[]),
+            ("rm -f data/old.csv notes.md", &[], &["data/old.csv"]),
+            ("mv data/a.csv data/b.csv", &["data/b.csv"], &["data/a.csv"]),
+            ("mv data/a.csv archive", &["archive/a.csv"], &["data/a.csv"]),
+            ("cp -n results/eq_*.csv results/prev/", &["results/prev/eq_*.csv"], &[]),
+            ("cp -t backup data/a.parquet data/b.parquet", &["backup/a.parquet", "backup/b.parquet"], &[]),
+            ("sed -i 's/a/b/' data/x.csv", &["data/x.csv"], &[]),
+            ("echo 1,2 | tee -a data/log.csv", &["data/log.csv"], &[]),
+            ("truncate -s 0 data/x.csv", &["data/x.csv"], &[]),
+            ("unlink w.xlsx", &[], &["w.xlsx"]),
+        ];
+        for (cmd, writes, removes) in cases {
+            let f = shell(cmd);
+            assert_eq!(f.writes, writes.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{cmd}");
+            assert_eq!(f.removes, removes.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{cmd}");
+        }
+        // Every file it writes, data or not, where it ran: to tell a script changed after.
+        assert_eq!(shell_in("cd R && sed -i 's/a/b/' clean.R", Some("/p")).touched, ["/p/R/clean.R"]);
+    }
+
+    #[test]
+    fn what_the_agents_own_tools_wrote_or_deleted_is_found() {
+        let claude = |name: &str, input: &str| format!(r#"{{"type":"assistant","cwd":"/p","message":{{"content":[{{"type":"tool_use","id":"t","name":"{name}","input":{input}}}]}}}}"#);
+        let one = |line: String| {
+            let c = calls_in(&crate::json::parse(&line).unwrap());
+            assert_eq!(c.len(), 1, "{line}");
+            let f = found(&c[0]);
+            (c[0].clone(), f)
+        };
+        let (c, f) = one(claude("Write", r#"{"file_path":"/p/data/made.csv","content":"a,b\n1,2\n"}"#));
+        assert_eq!((c.writes, f.writes), (vec!["/p/data/made.csv".to_string()], vec!["/p/data/made.csv".to_string()]));
+        let (_, f) = one(claude("Edit", r#"{"file_path":"/p/R/clean.R","old_string":"a","new_string":"b"}"#));
+        assert!(f.writes.is_empty() && f.is_empty() && f.touched == ["/p/R/clean.R"], "{f:?}");
+        let (_, f) = one(claude("NotebookEdit", r#"{"notebook_path":"/p/a.ipynb","new_source":"x"}"#));
+        assert_eq!(f.touched, ["/p/a.ipynb"]);
+        // Claude Code's shell, in the folder its entry names.
+        let (c, f) = one(claude("Bash", r#"{"command":"Rscript fit.R"}"#));
+        assert_eq!((c.cwd.as_deref(), f.scripts), (Some("/p"), vec!["/p/fit.R".to_string()]));
+        // Gemini CLI's.
+        let gemini = r#"{"type":"gemini","toolCalls":[{"id":"g1","name":"write_file","args":{"file_path":"out/t.xlsx","content":"x"}},
+                        {"id":"g2","name":"replace","args":{"file_path":"data/a.csv","old_string":"1","new_string":"2"}},
+                        {"id":"g3","name":"run_shell_command","args":{"command":"Rscript a.R","dir_path":"sub"}}]}"#;
+        let c = calls_in(&crate::json::parse(gemini).unwrap());
+        assert_eq!(c.iter().map(|c| found(c).writes).collect::<Vec<_>>(), [vec!["out/t.xlsx".to_string()], vec!["data/a.csv".to_string()], vec![]]);
+        assert_eq!(c[2].cwd.as_deref(), Some("sub"));
+        // Codex's patch, as its own tool and in its shell.
+        let patch = "*** Begin Patch\n*** Add File: data/new.csv\n+a,b\n*** Update File: R/a.R\n@@\n-x\n+y\n*** Delete File: data/old.parquet\n*** End Patch";
+        let codex = format!(r#"{{"type":"response_item","payload":{{"type":"custom_tool_call","call_id":"x1","name":"apply_patch","input":"{patch}"}}}}"#);
+        let c = calls_in(&crate::json::parse(&codex).unwrap());
+        let f = found(&c[0]);
+        assert_eq!((f.writes, f.removes), (vec!["data/new.csv".to_string()], vec!["data/old.parquet".to_string()]));
+        let shell_patch = format!(r#"{{"type":"response_item","payload":{{"type":"function_call","call_id":"x2","name":"shell","arguments":"{{\"command\":[\"apply_patch\",\"{}\"],\"workdir\":\"/q\"}}"}}}}"#,
+                                  patch.replace('\\', "\\\\"));
+        let c = calls_in(&crate::json::parse(&shell_patch).unwrap());
+        assert_eq!(c[0].cwd.as_deref(), Some("/q"));
+        let f = found(&c[0]);
+        assert!(f.touched.contains(&"/q/R/a.R".to_string()), "{f:?}");
+        assert_eq!((f.writes, f.removes), (vec!["data/new.csv".to_string()], vec!["data/old.parquet".to_string()]));
+        // opencode's, as Corral's plugin passes them.
+        let c = plugin_call(&crate::json::parse(r#"{"id":"o1","tool":"write","args":{"filePath":"data/b.csv"}}"#).unwrap()).unwrap();
+        assert_eq!(found(&c).writes, ["data/b.csv"]);
+        let c = plugin_call(&crate::json::parse(r#"{"id":"o2","tool":"bash","args":{"command":"Rscript a.R","workdir":"/w"}}"#).unwrap()).unwrap();
+        assert_eq!(found(&c).scripts, ["/w/a.R"]);
+    }
+
+    #[test]
+    fn a_script_too_large_to_keep_or_whose_folder_isn_t_known_has_no_copy() {
+        let dir = std::env::temp_dir().join(format!("corral-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.R");
+        let body = vec![b'#'; KEPT_MOST as usize + 10];
+        std::fs::write(&big, &body).unwrap();
+        let (v, kept) = kept_script(&big, Some(&dir));
+        assert!(!kept);
+        assert_eq!(v.to_json(), format!(r#"{{"path":"big.R","sha256":"{}","bytes":{},"kept":false}}"#,
+                                        crate::sha256::sha256_hex(&body), body.len()));
+        assert!(kept_copy(&v).is_none());
+        // Relative: not looked for where this process happens to be (the tests run in rs/,
+        // which has a Cargo.toml).
+        assert!(Path::new("Cargo.toml").is_file());
+        let (v, kept) = kept_script(Path::new("Cargo.toml"), None);
+        assert!(!kept && v.get("missing") == &Value::Bool(true), "{}", v.to_json());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writing_files_alone_says_nothing_to_the_user() {
+        let wrote = obj(vec![("writes", Value::Arr(vec!["data/a.csv".into()]))]);
+        assert!(line_for_user(&[wrote]).is_none());
     }
 
     fn calls(lines: &[&str]) -> Vec<Call> {
@@ -1011,10 +1594,12 @@ mod tests {
     #[test]
     fn opencode_s_calls_come_from_corral_s_plugin() {
         let input = crate::json::parse(r#"{"tool_calls":[{"id":"o1","tool":"bash","args":{"command":"head data/a.csv"}},
-            {"id":"o2","tool":"read","args":{"filePath":"/p/data/a.parquet"}},{"id":"o3","tool":"edit","args":{}}]}"#).unwrap();
+            {"id":"o2","tool":"read","args":{"filePath":"/p/data/a.parquet"}},{"id":"o3","tool":"glob","args":{"pattern":"*.csv"}},
+            {"id":"o4","tool":"edit","args":{"filePath":"data/a.csv"}}]}"#).unwrap();
         let (c, moved) = turn_calls(&input, &Value::Null);
         assert!(moved.is_empty());
-        assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["o1", "o2"]);
+        assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["o1", "o2", "o4"]);
+        assert_eq!(found(&c[2]).writes, ["data/a.csv"]);
         assert_eq!(found(&c[1]).reads, ["/p/data/a.parquet"]);
     }
 
