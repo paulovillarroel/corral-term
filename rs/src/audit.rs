@@ -56,16 +56,19 @@ pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// The day of an entry, from its "time" ("YYYY-MM-DD hh:mm:ss", local).
 fn entry_day(line: &str) -> Option<i64> {
-    let entry = json::parse(line).ok()?;
-    let date = entry.get("time").str()?.get(..10)?.to_string();
-    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
-    Some(days_from_civil(y, m, d))
+    day_of(json::parse(line).ok()?.get("time").str()?)
 }
 
 /// Delete the entries older than the days the log keeps. Only the first line is
 /// read when there is nothing to delete, which is almost always.
 pub fn prune() {
+    let _lock = lock("audit.lock");
+    prune_held();
+}
+
+/// prune(), for a caller that holds audit.lock: the cut reads the whole log and puts a
+/// new one in its place, so a line another process added in between would be lost.
+fn prune_held() {
     let Some(cutoff) = cutoff_day() else { return };
     let path = file();
     let Ok(f) = std::fs::File::open(&path) else { return };
@@ -96,10 +99,12 @@ pub(crate) fn project_of(dir: &Path) -> String {
 }
 
 /// One line in the log. `time` is added here, and `project` when the caller didn't say;
-/// failures to write never stop the request. With `corral config audit_forward`, the line
+/// failures to write never stop the request, and `corral doctor` shows them (write_note).
+/// The line goes in whole, in one write, under audit.lock with the cut of old lines:
+/// consoles, agents and the end-of-turn hook write at once, and a line written in two
+/// pieces could end up glued to another one. With `corral config audit_forward`, the line
 /// also goes to that command, in the background (forward).
 pub fn record(mut entry: Value) {
-    prune();
     if entry.get("project").is_null() {
         if let Ok(dir) = std::env::current_dir() {
             entry.set("project", project_of(&dir).into());
@@ -112,10 +117,95 @@ pub fn record(mut entry: Value) {
         let _ = std::fs::create_dir_all(dir);
     }
     let line = entry.to_json();
-    if let Ok(mut f) = env::append_private(&path) {
-        let _ = writeln!(f, "{line}");
+    {
+        let _lock = lock("audit.lock");
+        prune_held();
+        let wrote = env::append_private(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        write_note(wrote.err());
     }
     forward(&line);
+}
+
+/// An exclusive lock on a file in Corral's state folder, held until the file it returns
+/// closes; None when the lock file can't be opened, and then what it guards goes without
+/// it, since a line must never stop a request.
+fn lock(name: &str) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::create(env::state_dir().join(name)).ok()?;
+    // SAFETY: flock on a file this function returns open; released when it closes.
+    (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX) } == 0).then_some(lock)
+}
+
+/// Where record() notes lines it couldn't write, for `corral doctor`.
+pub fn write_state_file() -> PathBuf {
+    env::state_dir().join("audit-write.json")
+}
+
+/// A line that couldn't be written is counted, with when and why, in audit-write.json;
+/// the first line written after that notes when writing worked again, and the note goes
+/// away a week later. Called under audit.lock. While nothing failed, the only cost is
+/// checking that the file isn't there.
+fn write_note(failed: Option<std::io::Error>) {
+    let path = write_state_file();
+    let (y, mo, d, h, mi, s) = env::local_now();
+    let now = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
+    match failed {
+        Some(e) => {
+            let mut note = env::read_json(&path);
+            // A new run of failures: none noted yet (the file is missing, or holds no start),
+            // or the last run ended.
+            if note.get("since").str().is_none() || !note.get("ok_again").is_null() {
+                note = json::obj(vec![("since", now.clone().into())]);
+            }
+            let lost = note.get("lost").num().unwrap_or(0.0) + 1.0;
+            note.set("lost", lost.into());
+            note.set("last", now.into());
+            note.set("error", e.to_string().into());
+            let _ = env::write_private(&path, note.to_json().as_bytes());
+        }
+        None if path.exists() => {
+            let mut note = env::read_json(&path);
+            match note.get("ok_again").str() {
+                None => {
+                    note.set("ok_again", now.into());
+                    let _ = env::write_private(&path, note.to_json().as_bytes());
+                }
+                Some(t) if day_of(t).zip(day_of(&now)).is_some_and(|(then, today)| today - then >= 7) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Some(_) => {}
+            }
+        }
+        None => {}
+    }
+}
+
+/// The day number of a "YYYY-MM-DD…" time, as entry_day counts them.
+fn day_of(time: &str) -> Option<i64> {
+    let date = time.get(..10)?;
+    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    Some(days_from_civil(y, m, d))
+}
+
+/// What `corral doctor` says about writing the log: Some((false, …)) while lines can't be
+/// written, Some((true, …)) for a week after it worked again, with how many were lost and
+/// when; None when every line went in. Its own check that the log opens for writing
+/// catches a log that can't be written before a line is lost.
+pub fn write_report() -> Option<(bool, String)> {
+    let note = env::read_json(&write_state_file());
+    let path = file();
+    let cant_open = path.exists().then(|| std::fs::OpenOptions::new().append(true).open(&path).err()).flatten();
+    let lost = note.get("lost").num().map(|n| n as u64);
+    let (since, last, error) = (note.get("since").str().unwrap_or("?"), note.get("last").str().unwrap_or("?"), note.get("error").str().unwrap_or("?"));
+    match (lost, note.get("ok_again").str(), cant_open) {
+        (Some(lost), None, _) => Some((false, trf!("{lost} lines couldn't be written since {since}, the last at {last}: {error}",
+                                                   "{lost} líneas no se pudieron escribir desde {since}, la última a las {last}: {error}"))),
+        (_, _, Some(e)) => Some((false, trf!("can't be written: {e}", "no se puede escribir: {e}"))),
+        (Some(lost), Some(again), None) => Some((true, trf!("{lost} lines couldn't be written between {since} and {last} ({error}); written again since {again}",
+                                                             "{lost} líneas no se pudieron escribir entre {since} y {last} ({error}); se escriben de nuevo desde {again}"))),
+        (None, _, None) => None,
+    }
 }
 
 /// The system log, for `corral config audit_forward system`: logger, which Linux and
@@ -387,10 +477,7 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
 /// An exclusive lock on audit-forward.lock, held until the file it returns closes; None
 /// when the lock file can't be opened, and then the note goes without it.
 fn forward_lock() -> Option<std::fs::File> {
-    use std::os::fd::AsRawFd;
-    let lock = std::fs::File::create(env::state_dir().join("audit-forward.lock")).ok()?;
-    // SAFETY: flock on a file this function returns open; released when it closes.
-    (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX) } == 0).then_some(lock)
+    lock("audit-forward.lock")
 }
 
 /// Why the last copy failed, in your language, from what audit-forward.json kept.
