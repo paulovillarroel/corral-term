@@ -418,7 +418,7 @@ fn corral_audit_resend_sends_the_waiting_copies_now() {
     std::fs::write(&up, "").unwrap();
     let out = corral(&home, &["audit", "--resend"]);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success() && said.contains("2 of 2 lines got to") && said.contains("(1 no longer in the log, so not sent)"), "{said}");
+    assert!(out.status.success() && said.contains("2 of 2 lines got to") && said.contains("(not sent: 1 no longer in the log)"), "{said}");
     assert_eq!(copied_codes(&copy), ["cat(2)", "cat(3)"]);
     assert!(waiting(&home).is_empty());
 
@@ -456,5 +456,59 @@ fn a_record_sent_again_is_the_record_first_made() {
     let sha = digests.lines().next().and_then(|l| l.split(r#""sha256":""#).nth(1)).and_then(|r| r.split('"').next()).unwrap().to_string();
     assert!(again.contains(&format!(r#"{{"key":"corral.sha256","value":{{"stringValue":"{sha}"}}}}"#)), "{again}");
     wait_for("its note to go", || waiting(&home).is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A log that can't be read leaves the waiting copies as they are: they go once it can.
+#[test]
+fn copies_wait_while_the_log_cant_be_read() {
+    let home = empty_home("audit-copy-unread-log");
+    let (up, copy) = (home.join("up"), home.join("copy.jsonl"));
+    settings(&home, &format!("test -e '{}' && cat >> '{}'", up.display(), copy.display()), "line");
+    corral(&home, &["eval", "cat(1)"]);
+    corral(&home, &["eval", "cat(2)"]);
+    wait_for("two failed copies", || waiting(&home).iter().filter(|n| n.contains(r#""state":"failed""#)).count() == 2);
+    // A folder where the log goes, the log itself kept aside.
+    let log = home.join(".local/state/corral/audit.jsonl");
+    let aside = home.join("audit.jsonl");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    std::fs::write(&up, "").unwrap();
+    let out = corral(&home, &["audit", "--resend"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success() && said.contains("the audit log can't be read, so nothing was sent and 2 lines still wait"), "{said}");
+    assert_eq!(waiting(&home).len(), 2, "the notes are kept");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    let out = corral(&home, &["audit", "--resend"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("2 of 2 lines got to"), "{out:?}");
+    assert_eq!(copied_codes(&copy), ["cat(1)", "cat(2)"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Settings changed while copies are sent again apply to the next one: a copy for whole
+/// lines isn't sent once you choose fingerprints.
+#[test]
+fn a_change_meanwhile_applies_to_the_next_copy_sent_again() {
+    let home = empty_home("audit-copy-resend-change");
+    let (up, copy) = (home.join("up"), home.join("copy.jsonl"));
+    let cmd = format!("test -e '{}' && sleep 2 && cat >> '{}'", up.display(), copy.display());
+    settings(&home, &cmd, "line");
+    for i in 1..=3 {
+        corral(&home, &["eval", &format!("cat({i})")]);
+    }
+    wait_for("three failed copies", || waiting(&home).iter().filter(|n| n.contains(r#""state":"failed""#)).count() == 3);
+    std::fs::write(&up, "").unwrap();
+    let resend = Command::new(env!("CARGO_BIN_EXE_corral"))
+        .args(["audit", "--resend"]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin").env("CORRAL_LANG", "en")
+        .stdout(std::process::Stdio::piped()).spawn().unwrap();
+    // While the first copy is being sent (two seconds), you choose fingerprints.
+    wait_for("the first copy to be sending", || waiting(&home).iter().any(|n| n.contains(r#""state":"sending""#)));
+    settings(&home, &cmd, "digest");
+    let out = resend.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success() && said.contains("1 of 1 lines got to") && said.contains("(not sent: 2 let go, since the copy changed meanwhile)"), "{said}");
+    assert_eq!(copied_codes(&copy), ["cat(1)"], "only the copy sent before the change");
+    assert!(waiting(&home).is_empty(), "the others are let go: {:#?}", waiting(&home));
     let _ = std::fs::remove_dir_all(&home);
 }

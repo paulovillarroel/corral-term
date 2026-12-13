@@ -588,13 +588,16 @@ pub fn copies_waiting(cfg: &Value) -> usize {
 }
 
 /// What a resend did: copies that got there, those that still wait (and why the first of
-/// them didn't get there), and those whose line is no longer in the log.
+/// them didn't get there), those whose line is no longer in the log, those let go because
+/// the copy changed meanwhile, and why the log couldn't be read, when it couldn't.
 #[derive(Default)]
 struct Resent {
     sent: usize,
     left: usize,
     gone: usize,
+    changed: usize,
     why: Option<String>,
+    unread: Option<String>,
 }
 
 /// Send again the copies that wait, oldest first, from their lines in the log, made as they
@@ -617,17 +620,39 @@ fn resend_waiting(manual: bool) -> Resent {
     if waiting.is_empty() {
         return done;
     }
-    let lines = lines_by_sha(&waiting);
-    let remote = crate::otlp::target(&cmd).is_some_and(|url| !crate::otlp::on_this_machine(&url));
+    // A log that can't be read leaves every note as it is: only a line the log no longer
+    // has is let go.
+    let lines = match lines_by_sha(&waiting) {
+        Ok(lines) => lines,
+        Err(e) => {
+            done.left = waiting.len();
+            done.unread = Some(e);
+            return done;
+        }
+    };
     let mut queue = waiting.into_iter();
     for (path, note) in queue.by_ref() {
+        // Your settings as they are now, before each copy: one changed meanwhile never sends
+        // what you chose not to send, nor to where you no longer send.
+        let cfg = env::config();
+        let Some(cmd) = forward_command(&cfg) else {
+            done.left = 1;
+            done.why = Some(tr("the copy was turned off", "la copia se apagó").to_string());
+            break;
+        };
+        let digest = forward_digest(&cfg);
+        if note.get("command").str() != Some(cmd.as_str()) || note.get("digest") != &Value::Bool(digest) {
+            let _ = std::fs::remove_file(&path);
+            done.changed += 1;
+            continue;
+        }
         let Some(line) = note.get("sha256").str().and_then(|sha| lines.get(sha)) else {
             let _ = std::fs::remove_file(&path);
             done.gone += 1;
             continue;
         };
         // The sensitive profile as it is now, for the project the line comes from.
-        if remote && kept_here(line) {
+        if crate::otlp::target(&cmd).is_some_and(|url| !crate::otlp::on_this_machine(&url)) && kept_here(line) {
             let _ = std::fs::remove_file(&path);
             note_forward(&cmd, Some(Failed::LocalOnly));
             continue;
@@ -658,29 +683,41 @@ fn resend_waiting(manual: bool) -> Resent {
 }
 
 /// The lines of the log whose SHA-256 a waiting copy names, by it: only lines with a
-/// waiting copy's time are hashed.
-fn lines_by_sha(waiting: &[(PathBuf, Value)]) -> std::collections::HashMap<String, String> {
+/// waiting copy's time are hashed. No log has none of them; one that can't be read is an
+/// error.
+fn lines_by_sha(waiting: &[(PathBuf, Value)]) -> Result<std::collections::HashMap<String, String>, String> {
     let shas: std::collections::HashSet<&str> = waiting.iter().filter_map(|(_, n)| n.get("sha256").str()).collect();
     let times: Vec<String> = waiting.iter().filter_map(|(_, n)| n.get("time").str()).map(|t| format!("\"time\":\"{t}\"")).collect();
-    let text = std::fs::read_to_string(file()).unwrap_or_default();
-    text.lines()
+    let text = match std::fs::read_to_string(file()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(text.lines()
         .filter(|l| times.iter().any(|t| l.contains(t.as_str())))
         .filter_map(|l| {
             let sha = crate::sha256::sha256_hex(l.as_bytes());
             shas.contains(sha.as_str()).then(|| (sha, l.to_string()))
         })
-        .collect()
+        .collect())
 }
 
 /// Whether the sensitive profile keeps a line here: marked so, or from a project it covers
-/// now (the line's project, as `~/…` under your home folder).
+/// now (the line's project, project_folder).
 fn kept_here(line: &str) -> bool {
     let e = json::parse(line).unwrap_or(Value::Null);
-    let project = e.get("project").str().map(|p| match p.strip_prefix("~/") {
-        Some(rest) => env::home().join(rest),
-        None => PathBuf::from(p),
-    });
+    let project = e.get("project").str().map(|p| project_folder(p, &env::home()));
     matches!(e.get("sensitive"), Value::Bool(true)) || crate::profile::local_only(project.as_deref())
+}
+
+/// The folder a line's project names, as project_of writes it: `~` is your home folder and
+/// `~/…` a folder under it; anything else, its own path.
+fn project_folder(project: &str, home: &Path) -> PathBuf {
+    match project.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => PathBuf::from(project),
+    }
 }
 
 /// `corral audit --resend`: send the copies that wait now, and say how it went; an error
@@ -692,10 +729,19 @@ fn resend_command() -> Result<(), String> {
     };
     let to = forward_shown(&cmd);
     let r = resend_waiting(true);
-    let gone = if r.gone > 0 {
-        trf!(" ({} no longer in the log, so not sent)", " ({} ya no están en el registro, así que no se envían)", r.gone)
-    } else {
-        String::new()
+    if let Some(e) = r.unread {
+        return Err(trf!("the audit log can't be read, so nothing was sent and {} lines still wait: {e}",
+                        "no se puede leer el registro, así que no se envió nada y {} líneas siguen esperando: {e}", r.left));
+    }
+    let mut not_sent = Vec::new();
+    if r.gone > 0 {
+        not_sent.push(trf!("{} no longer in the log", "{} ya no están en el registro", r.gone));
+    }
+    if r.changed > 0 {
+        not_sent.push(trf!("{} let go, since the copy changed meanwhile", "{} descartadas, porque la copia cambió entretanto", r.changed));
+    }
+    let gone = if not_sent.is_empty() { String::new() } else {
+        trf!(" (not sent: {})", " (no enviadas: {})", not_sent.join("; "))
     };
     if r.sent + r.left == 0 {
         println!("{}{gone}", trf!("No line waits to be copied to {to}.", "Ninguna línea espera copiarse a {to}."));
@@ -1960,6 +2006,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_line_s_project_names_its_folder() {
+        let home = Path::new("/home/ana");
+        assert_eq!(project_folder("~", home), PathBuf::from("/home/ana"), "the home folder itself");
+        assert_eq!(project_folder("~/proj/a", home), PathBuf::from("/home/ana/proj/a"));
+        assert_eq!(project_folder("/srv/data", home), PathBuf::from("/srv/data"));
+        assert_eq!(project_folder("~ana/x", home), PathBuf::from("~ana/x"), "not ~ followed by a name");
+    }
 
     /// A line's project: your home folder as ~, a folder in it as ~/…, any other as its
     /// real path, and a home folder's name inside another path left as it is.
