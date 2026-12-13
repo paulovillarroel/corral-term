@@ -10,19 +10,31 @@
 //! audit log once, as an "outside" entry. It records and never blocks: the agent ran
 //! these before Corral could see them.
 //!
+//! Corral notes how far it has read each record (outside-read.json), and each turn reads
+//! what came after: the turn that just ended and any the user interrupted before it (no
+//! hook runs for those). Claude Code keeps each subagent's calls in a transcript of its
+//! own, next to the session's; those that changed since are read too.
+//!
 //! It finds the common forms: a command through env, timeout or nice, by its full path,
 //! in a pipeline, or inside `sh -c`, and a data file by its extension. A command built
-//! from a variable, a file read by a script of the agent's own, a subagent's calls kept in
-//! a transcript of their own, and a turn the user interrupted (no hook runs) escape it.
+//! from a variable, a file read by a script of the agent's own, and the subagents of
+//! Codex and Gemini CLI escape it.
 
 use crate::env;
 use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How much of a transcript is read, from its end.
+/// How much of a transcript is read at most, from its end.
 const TRANSCRIPT_TAIL: u64 = 4 << 20;
+/// How far back a subagent's transcript, not read yet, counts as this turn's when Corral
+/// has no mark of when it last read the session (as crate::turn's first turn).
+const FIRST_READ_SECONDS: u64 = 30 * 60;
+/// How long Corral keeps its place in a record it hasn't read since.
+const CURSOR_DAYS: u64 = 30;
 /// How deep `sh -c '…'` inside `sh -c '…'` is followed.
 const SHELL_DEPTH: usize = 3;
 /// Programs that run analysis: R's, Python's and DuckDB's.
@@ -43,12 +55,16 @@ const DATA_EXTENSIONS: &[&str] = &["csv", "tsv", "tab", "psv", "dat", "fwf", "pa
     "xlsx", "xls", "xlsm", "xlsb", "ods", "sav", "zsav", "por", "dta", "sas7bdat", "xpt", "rds", "rda", "rdata", "sqlite",
     "sqlite3", "db", "duckdb", "dbf", "ndjson"];
 
-/// A tool call of the agent's: a shell command, or what its own read or search tool opened.
-#[derive(Debug, Clone, PartialEq)]
+/// A tool call of the agent's: a shell command, or what its own read or search tool opened;
+/// whether it came in a turn before the one that just ended (one the user interrupted),
+/// and the subagent that made it.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Call {
     pub id: String,
     pub shell: Option<String>,
     pub paths: Vec<String>,
+    pub earlier: bool,
+    pub subagent: Option<String>,
 }
 
 /// What a call did outside Corral: the programs it ran analysis with, and the data files
@@ -65,21 +81,134 @@ impl Found {
     }
 }
 
-/// The calls of the turn that just ended: from opencode's plugin, or from the agent's
-/// transcript after the last message the user typed.
-pub(crate) fn turn_calls(input: &Value) -> Vec<Call> {
+/// The calls since Corral last read the agent's record: from opencode's plugin (which keeps
+/// the calls it hasn't passed, its subagents' included), or from the agent's transcript and
+/// its subagents'. `cursors` is where Corral left off in each (outside-read.json); also
+/// returns where it leaves off now.
+pub(crate) fn turn_calls(input: &Value, cursors: &Value) -> (Vec<Call>, Vec<(String, Value)>) {
     if let Value::Arr(calls) = input.get("tool_calls") {
-        return calls.iter().filter_map(plugin_call).collect();
+        return (calls.iter().filter_map(plugin_call).collect(), Vec::new());
     }
-    let Some(path) = input.get("transcript_path").str().map(Path::new) else { return Vec::new() };
+    let Some(path) = input.get("transcript_path").str().map(Path::new) else { return (Vec::new(), Vec::new()) };
+    let now = unix_now();
+    let key = |p: &Path| p.to_string_lossy().into_owned();
+    let place = |at: u64| obj(vec![("at", (at as f64).into()), ("read", (now as f64).into())]);
+    let mine = cursors.get(&key(path));
+    let (mut calls, at) = transcript_calls(path, mine.get("at").num().map(|n| n as u64));
+    let mut moved = vec![(key(path), place(at))];
+    // Claude Code's subagents: <session>.jsonl's calls, and <session>/subagents/agent-<id>.jsonl's.
+    // One not read yet is read whole if it changed since Corral last read the session.
+    let since = mine.get("read").num().map(|n| n as u64).unwrap_or(now.saturating_sub(FIRST_READ_SECONDS));
+    let mut subagents: Vec<(u64, PathBuf)> = std::fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten()
+        .flatten().map(|f| f.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("agent-") && n.ends_with(".jsonl")))
+        .filter_map(|p| Some((modified(&p)?, p)))
+        .collect();
+    subagents.sort();
+    for (changed, sub) in subagents {
+        let at = cursors.get(&key(&sub)).get("at").num().map(|n| n as u64);
+        if at.is_none() && changed < since {
+            continue;
+        }
+        let id = sub.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("agent-")).unwrap_or("").to_string();
+        let (text, end) = lines_from(&sub, at.unwrap_or(0));
+        calls.extend(text.lines().filter_map(|l| crate::json::parse(l).ok()).flat_map(|e| calls_in(&e))
+            .map(|c| Call { subagent: Some(id.clone()), ..c }));
+        moved.push((key(&sub), place(end)));
+    }
+    (calls, moved)
+}
+
+/// The calls in an agent's transcript since `at` (bytes into a JSONL transcript; messages
+/// into one of Gemini CLI's older JSON chats), those before the user's last message marked
+/// as an earlier turn's; with no `at`, or one past the end, the calls after that message.
+/// Also returns where the next read starts.
+fn transcript_calls(path: &Path, at: Option<u64>) -> (Vec<Call>, u64) {
     // Gemini CLI's chats before its JSONL ones: one JSON document, its messages in a list.
     if path.extension().is_some_and(|e| e == "json") {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let doc = crate::json::parse(&text).unwrap_or(Value::Null);
-        return after_last_request(doc.get("messages").arr().iter().cloned());
+        let messages = doc.get("messages").arr();
+        let calls = match at.map(|n| n as usize) {
+            Some(n) if n <= messages.len() => since_cursor(messages[n..].to_vec()),
+            _ => after_last_request(messages.iter().cloned()),
+        };
+        return (calls, messages.len() as u64);
     }
-    let text = crate::turn::tail(path, TRANSCRIPT_TAIL);
-    after_last_request(text.lines().filter_map(|l| crate::json::parse(l).ok()))
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    match at {
+        Some(at) if at <= len => {
+            let (text, end) = lines_from(path, at);
+            (since_cursor(text.lines().filter_map(|l| crate::json::parse(l).ok()).collect()), end)
+        }
+        _ => {
+            let (text, end) = lines_from(path, 0);
+            (after_last_request(text.lines().filter_map(|l| crate::json::parse(l).ok())), end)
+        }
+    }
+}
+
+/// The complete lines of `path` from byte `from` (at most TRANSCRIPT_TAIL of them, the
+/// last), and the byte after them: where the next read starts. A line still being written
+/// waits for that read.
+fn lines_from(path: &Path, from: u64) -> (String, u64) {
+    let Ok(mut f) = std::fs::File::open(path) else { return (String::new(), from) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = from.max(len.saturating_sub(TRANSCRIPT_TAIL));
+    if start >= len || f.seek(SeekFrom::Start(start)).is_err() {
+        return (String::new(), from.min(len));
+    }
+    let mut bytes = Vec::new();
+    let _ = f.take(len - start).read_to_end(&mut bytes);
+    let Some(last) = bytes.iter().rposition(|b| *b == b'\n') else { return (String::new(), start) };
+    bytes.truncate(last + 1);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // Started inside a line, where the most it reads cut: from the next one.
+    let text = if start > from { text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default() } else { text };
+    (text, start + last as u64 + 1)
+}
+
+/// The calls in a transcript's entries since Corral last read it: those before the user's
+/// last message came in a turn that ended without the hook (the user interrupted it).
+fn since_cursor(entries: Vec<Value>) -> Vec<Call> {
+    let last = entries.iter().rposition(|e| crate::turn::user_words(e).is_some());
+    entries.iter().enumerate()
+        .flat_map(|(i, e)| calls_in(e).into_iter().map(move |c| Call { earlier: last.is_some_and(|l| i < l), ..c }))
+        .collect()
+}
+
+/// Seconds since 1970, now and when a file last changed.
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+fn modified(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// Where Corral keeps its place in each agent's record: {path: {at, read}}.
+fn cursor_file() -> PathBuf {
+    env::state_dir().join("outside-read.json")
+}
+
+/// Keeps Corral's new place in the records it read, under a lock (two agents' turns can
+/// end together), and lets go of those not read in CURSOR_DAYS.
+fn save_cursors(moved: Vec<(String, Value)>) {
+    if moved.is_empty() {
+        return;
+    }
+    let _lock = crate::audit::lock("outside-read.lock");
+    let old = unix_now().saturating_sub(CURSOR_DAYS * 86_400) as f64;
+    let mut all = match env::read_json(&cursor_file()) {
+        Value::Obj(m) => m.into_iter().filter(|(_, v)| v.get("read").num().is_some_and(|t| t >= old)).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    for (path, place) in moved {
+        match all.iter_mut().find(|(k, _)| *k == path) {
+            Some((_, v)) => *v = place,
+            None => all.push((path, place)),
+        }
+    }
+    let _ = env::write_private(&cursor_file(), Value::Obj(all.into_iter().collect()).to_json().as_bytes());
 }
 
 /// The calls in a transcript's entries after the last one the user typed.
@@ -99,7 +228,7 @@ fn after_last_request(entries: impl DoubleEndedIterator<Item = Value>) -> Vec<Ca
 fn calls_in(e: &Value) -> Vec<Call> {
     let mut out = Vec::new();
     let call = |id: &Value, shell: Option<String>, paths: Vec<String>| {
-        id.str().map(|id| Call { id: id.to_string(), shell, paths })
+        id.str().map(|id| Call { id: id.to_string(), shell, paths, ..Call::default() })
     };
     let strs = |vs: &[&Value]| vs.iter().filter_map(|v| v.str()).map(String::from).collect::<Vec<_>>();
     if e.get("type").str() == Some("assistant") {
@@ -150,9 +279,9 @@ fn plugin_call(c: &Value) -> Option<Call> {
     let a = c.get("args");
     let id = c.get("id").str()?.to_string();
     match c.get("tool").str()? {
-        "bash" => Some(Call { id, shell: Some(a.get("command").str()?.to_string()), paths: Vec::new() }),
-        "read" => Some(Call { id, shell: None, paths: a.get("filePath").str().map(String::from).into_iter().collect() }),
-        "grep" => Some(Call { id, shell: None, paths: [a.get("path"), a.get("include")].iter().filter_map(|v| v.str()).map(String::from).collect() }),
+        "bash" => Some(Call { id, shell: Some(a.get("command").str()?.to_string()), ..Call::default() }),
+        "read" => Some(Call { id, paths: a.get("filePath").str().map(String::from).into_iter().collect(), ..Call::default() }),
+        "grep" => Some(Call { id, paths: [a.get("path"), a.get("include")].iter().filter_map(|v| v.str()).map(String::from).collect(), ..Call::default() }),
         _ => None,
     }
 }
@@ -529,18 +658,20 @@ fn recorded_ids(log: &str, pane: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Records in the audit log what `pane`'s agent did outside Corral in the turn that just
-/// ended, each call once (the turn it continues after a review is read again), and returns
-/// the entries.
+/// Records in the audit log what `pane`'s agent did outside Corral since its record was last
+/// read (the turn that just ended, turns the user interrupted before it, its subagents),
+/// each call once, and returns the entries.
 pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, root: Option<&Path>) -> Vec<Value> {
     let seen = recorded_ids(log, pane);
+    let (calls, moved) = turn_calls(input, &env::read_json(&cursor_file()));
+    save_cursors(moved);
     // Calls opencode's plugin couldn't pass (too many in one turn), in batches it names:
     // each counted once, so that the record says it is incomplete.
     let unread: Vec<(String, f64)> = input.get("tool_calls_dropped").arr().iter()
         .filter_map(|b| Some((b.get("id").str()?.to_string(), b.get("n").num().filter(|n| *n >= 1.0)?)))
         .filter(|(id, _)| !seen.contains(id))
         .collect();
-    let calls: Vec<(Call, Found)> = turn_calls(input).into_iter()
+    let calls: Vec<(Call, Found)> = calls.into_iter()
         .filter(|c| !seen.contains(&c.id))
         .map(|c| { let f = found(&c); (c, f) })
         .filter(|(_, f)| !f.is_empty())
@@ -595,6 +726,12 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         if !f.reads.is_empty() {
             e.set("reads", list(&f.reads));
         }
+        if call.earlier {
+            e.set("earlier_turn", true.into());
+        }
+        if let Some(id) = &call.subagent {
+            e.set("subagent", id.as_str().into());
+        }
         if sensitive {
             e.set("sensitive", true.into());
         }
@@ -635,7 +772,7 @@ mod tests {
     use super::*;
 
     fn shell(cmd: &str) -> Found {
-        found(&Call { id: "x".into(), shell: Some(cmd.into()), paths: Vec::new() })
+        found(&Call { id: "x".into(), shell: Some(cmd.into()), ..Call::default() })
     }
 
     #[test]
@@ -752,10 +889,30 @@ mod tests {
     }
 
     #[test]
+    fn calls_before_the_user_s_last_message_came_in_an_interrupted_turn() {
+        let entries = |lines: &[&str]| lines.iter().filter_map(|l| crate::json::parse(l).ok()).collect::<Vec<_>>();
+        let read = since_cursor(entries(&[
+            r#"{"type":"user","message":{"role":"user","content":"Second question"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"Rscript -e 1"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Third question"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"head data/b.csv"}}]}}"#,
+        ]));
+        assert_eq!(read.iter().map(|c| (c.id.as_str(), c.earlier)).collect::<Vec<_>>(), [("t2", true), ("t3", false)]);
+        // The turn the agent goes on with after Corral's review: no new message of the user's.
+        let read = since_cursor(entries(&[
+            r#"{"type":"user","message":{"role":"user","content":"[corral] Corral reviewed this turn"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"head data/b.csv"}}]}}"#,
+        ]));
+        assert!(read.len() == 1 && !read[0].earlier);
+    }
+
+    #[test]
     fn opencode_s_calls_come_from_corral_s_plugin() {
         let input = crate::json::parse(r#"{"tool_calls":[{"id":"o1","tool":"bash","args":{"command":"head data/a.csv"}},
             {"id":"o2","tool":"read","args":{"filePath":"/p/data/a.parquet"}},{"id":"o3","tool":"edit","args":{}}]}"#).unwrap();
-        let c = turn_calls(&input);
+        let (c, moved) = turn_calls(&input, &Value::Null);
+        assert!(moved.is_empty());
         assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["o1", "o2"]);
         assert_eq!(found(&c[1]).reads, ["/p/data/a.parquet"]);
     }
@@ -785,3 +942,4 @@ mod tests {
         assert!(line.contains(tr("1 command(s)", "1 comando(s)")) && line.contains("data/a.csv, data/b.csv"), "{line}");
     }
 }
+

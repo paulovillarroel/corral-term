@@ -107,3 +107,93 @@ fn a_turn_s_commands_and_reads_outside_corral_are_recorded_once() {
     assert!(rec.len() == 5 && rec[4].contains(r#""sensitive":true"#), "{rec:#?}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+fn interrupted() -> String {
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#.to_string()
+}
+
+/// A turn the user interrupted ends without the hook; its calls are recorded when the next
+/// turn ends, marked as an earlier turn's. A line still being written waits for the next read.
+#[test]
+fn an_interrupted_turn_s_calls_are_recorded_with_the_next_turn() {
+    let home = empty_home("outside-interrupted");
+    let proj = home.join("proj");
+    let transcript = home.join("transcript.jsonl");
+    let input = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#,
+                        transcript.display(), proj.display());
+    let mut lines = vec![typed("First question"), bash("t1", "head data/a.csv")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    assert_eq!(outside(&home).len(), 1);
+
+    // The user interrupts the next turn (no hook), then asks again; the hook reads the
+    // transcript while its last line is still being written.
+    lines.extend([typed("Second question"), bash("t2", "Rscript -e 'summary(1)'"), interrupted(),
+                  typed("Third question"), bash("t3", "cat data/b.csv")]);
+    let partial = bash("t4", "head data/c.csv");
+    std::fs::write(&transcript, lines.join("\n") + "\n" + &partial[..partial.len() / 2]).unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert_eq!(rec.len(), 3, "{rec:#?}");
+    assert!(rec[1].contains(r#""call":"t2""#) && rec[1].contains(r#""earlier_turn":true"#), "{}", rec[1]);
+    assert!(rec[2].contains(r#""call":"t3""#) && !rec[2].contains("earlier_turn"), "{}", rec[2]);
+
+    // The line is finished by the next read, and the calls read before aren't read again.
+    lines.push(partial);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert_eq!(rec.len(), 4, "{rec:#?}");
+    assert!(rec[3].contains(r#""call":"t4""#), "{}", rec[3]);
+
+    // A transcript that starts over (shorter than where Corral left off): its last turn.
+    std::fs::write(&transcript, [typed("New start"), bash("t9", "head data/z.csv")].join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert!(rec.len() == 5 && rec[4].contains(r#""call":"t9""#), "{rec:#?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Claude Code keeps each subagent's calls in a transcript of its own, next to the
+/// session's: those that changed since Corral last read the session are recorded, named
+/// by the subagent, and a subagent still running is read again from where Corral left off.
+#[test]
+fn a_subagent_s_calls_are_recorded() {
+    let home = empty_home("outside-subagents");
+    let proj = home.join("proj");
+    let transcript = home.join("sessions/s1.jsonl");
+    let subagents = home.join("sessions/s1/subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    let input = format!(r#"{{"session_id":"s1","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#,
+                        transcript.display(), proj.display());
+    let prompt = |text: &str| format!(r#"{{"isSidechain":true,"type":"user","message":{{"role":"user","content":"{text}"}}}}"#);
+    // A subagent of a session from long ago, and one of this turn.
+    let old = subagents.join("agent-old1.jsonl");
+    std::fs::write(&old, [prompt("Old task"), bash("o1", "head data/old.csv")].join("\n") + "\n").unwrap();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(hours_ago).unwrap();
+    let mut sub = vec![prompt("Profile the visits"), bash("a1", "python3 -c 'import pandas'"), bash("a2", "head -3 data/visits.csv")];
+    std::fs::write(subagents.join("agent-abc.jsonl"), sub.join("\n") + "\n").unwrap();
+    std::fs::write(subagents.join("agent-abc.meta.json"), r#"{"agentType":"Explore"}"#).unwrap();
+    let mut lines = vec![typed("Look at the visits"), bash("t1", "head data/a.csv")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    assert_eq!(rec.len(), 3, "{rec:#?}");
+    assert!(rec[0].contains(r#""call":"t1""#) && !rec[0].contains("subagent"), "{}", rec[0]);
+    assert!(rec[1].contains(r#""call":"a1""#) && rec[1].contains(r#""subagent":"abc""#) && rec[1].contains(r#""runs":["python3"]"#), "{}", rec[1]);
+    assert!(rec[2].contains(r#""call":"a2""#) && rec[2].contains(r#""reads":["data/visits.csv"]"#), "{}", rec[2]);
+
+    // The next turn: the subagent went on in the background, and another one started.
+    sub.push(bash("a3", "duckdb -c 'select 1'"));
+    std::fs::write(subagents.join("agent-abc.jsonl"), sub.join("\n") + "\n").unwrap();
+    std::fs::write(subagents.join("agent-def.jsonl"), [prompt("Check the ages"), bash("d1", "cat data/ages.csv")].join("\n") + "\n").unwrap();
+    lines.extend([typed("And the ages?"), bash("t2", "git status")]);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let rec = outside(&home);
+    let calls: Vec<&str> = rec.iter().filter_map(|r| r.split(r#""call":""#).nth(1)?.split('"').next()).collect();
+    assert_eq!(calls, ["t1", "a1", "a2", "a3", "d1"], "{rec:#?}");
+    assert!(rec[4].contains(r#""subagent":"def""#), "{}", rec[4]);
+    let _ = std::fs::remove_dir_all(&home);
+}
