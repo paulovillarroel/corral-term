@@ -2,6 +2,11 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The audit log no longer loses or glues lines when several processes write at once.** Consoles, agents and the end-of-turn hook write to it at the same time. A line went in as two writes, the line and then its end, so another process's line could land in between and leave two or more lines glued into one that no tool could read; and the daily cut of lines older than the log keeps read the whole file and put a new one in its place, dropping a line written meanwhile. Now each line goes in whole, in one write, under a lock it shares with the cut. Before, twelve processes writing at once glued lines on every run, and, on a log of 20,000 lines, the cut lost one; now every line is there, once and whole. The lock adds about 0.01 ms to a request. ([How the log is written](https://corral-term.dev/docs/security.html#audit-writes))
+- **`corral doctor` shows lines of the audit log that couldn't be written.** A full disk or a log that can't be written to never stopped a request, and the lines were lost without a word. Now the audit log's row says, with a ✗, how many were lost, since when and why, and, once lines go in again, keeps saying how many with a `!` for a week; before any line is lost, it checks that the log can be written. The Troubleshooting page says what to do.
+
 ## 0.4.6
 
 Corral's dashboard for Grafana is now a recipe on the Observability page, four files and one `docker run` of yours, in place of `corral observability`: Corral no longer installs, starts or needs Docker. The audit log's copy to OpenTelemetry stays as it was, off until you turn it on.
