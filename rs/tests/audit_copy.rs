@@ -140,7 +140,17 @@ fn the_request_doesnt_wait_and_a_failed_copy_is_noted() {
 /// A collector of OpenTelemetry's, as far as these tests need one: it answers each request
 /// with `status` and `answer`, and hands over each request's headers and body.
 fn collector(status: &'static str, answer: &'static str) -> (String, std::sync::mpsc::Receiver<(String, String)>) {
+    let (url, got, _) = switched_collector(status, answer, true);
+    (url, got)
+}
+
+/// A collector that answers `status` while it is up, and 503 while it isn't: the switch it
+/// returns says which.
+fn switched_collector(status: &'static str, answer: &'static str, up: bool)
+                      -> (String, std::sync::mpsc::Receiver<(String, String)>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::io::{BufRead, BufReader, Read, Write};
+    let switch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(up));
+    let is_up = switch.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -162,11 +172,12 @@ fn collector(status: &'static str, answer: &'static str) -> (String, std::sync::
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
             let mut stream = stream;
+            let (status, answer) = if is_up.load(std::sync::atomic::Ordering::SeqCst) { (status, answer) } else { ("503 Service Unavailable", "") };
             let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
             let _ = tx.send((head, String::from_utf8_lossy(&body).into_owned()));
         }
     });
-    (url, rx)
+    (url, rx, switch)
 }
 
 fn corral_with(home: &Path, args: &[&str], var: (&str, &str)) -> Output {
@@ -313,5 +324,137 @@ fn an_otlp_address_typed_without_quotes_is_kept() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let cfg = read(&home.join(".config/corral/config.json"));
     assert!(cfg.contains(r#""audit_forward": "otlp http://127.0.0.1:9""#), "{cfg}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn doctor_row(home: &Path) -> String {
+    let doctor = String::from_utf8_lossy(&corral(home, &["doctor"]).stdout).to_string();
+    doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}")).to_string()
+}
+
+/// The copies waiting in audit-pending/, as their notes say.
+fn waiting(home: &Path) -> Vec<String> {
+    let mut notes: Vec<String> = std::fs::read_dir(home.join(".local/state/corral/audit-pending")).into_iter().flatten().flatten()
+        .map(|e| read(&e.path())).collect();
+    notes.sort();
+    notes
+}
+
+fn copied_codes(copy: &Path) -> Vec<String> {
+    let mut codes: Vec<String> = read(copy).lines().filter_map(|l| Some(l.split(r#""code":""#).nth(1)?.split('"').next()?.to_string())).collect();
+    codes.sort();
+    codes
+}
+
+/// Copies that didn't get there wait, each noted by its line's SHA-256 and time, and doctor
+/// counts them; once a later copy gets there, the same background process sends them again,
+/// oldest first, made as they were. A copy whose process ended without a word (the machine
+/// shut down while it was sent) waits too.
+#[test]
+fn copies_that_didnt_get_there_go_again_when_one_does() {
+    let home = empty_home("audit-copy-resend");
+    let (up, copy) = (home.join("up"), home.join("copy.jsonl"));
+    let cmd = format!("test -e '{}' && cat >> '{}'", up.display(), copy.display());
+    settings(&home, &cmd, "line");
+    corral(&home, &["eval", "cat(1)"]);
+    corral(&home, &["eval", "cat(2)"]);
+    wait_for("two failed copies", || waiting(&home).iter().filter(|n| n.contains(r#""state":"failed""#)).count() == 2);
+    let notes = waiting(&home);
+    assert!(notes.iter().all(|n| n.contains(r#""sha256":""#) && n.contains(r#""tries":1"#) && !n.contains("cat(")), "a note names its line, without its content: {notes:#?}");
+    // A note on a line older than the log keeps doesn't count, and is let go.
+    let dir = home.join(".local/state/corral/audit-pending");
+    let old = dir.join("1000000000000000000-0000000000000000.json");
+    std::fs::write(&old, format!(r#"{{"sha256":"00","time":"2001-09-09 01:46:40","nanos":"1000000000000000000","command":{},"digest":false,"state":"failed","since":1000000000,"tries":1}}"#, quoted(&cmd))).unwrap();
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✗') && row.contains("2 lines didn't get there: corral audit --resend"), "{row}");
+
+    // One of them as if its process had ended mid-send, more than its minute ago.
+    let first = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| *p != old).min().unwrap();
+    let ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 200;
+    let note = read(&first).replace(r#""state":"failed""#, r#""state":"sending""#);
+    let note = note.split(r#""since":"#).next().unwrap().to_string() + &format!(r#""since":{ago},"tries":0}}"#);
+    std::fs::write(&first, note).unwrap();
+
+    std::fs::write(&up, "").unwrap();
+    corral(&home, &["eval", "cat(3)"]);
+    wait_for("the waiting copies to be sent", || copied_codes(&copy).len() == 3);
+    assert_eq!(copied_codes(&copy), ["cat(1)", "cat(2)", "cat(3)"], "each once");
+    wait_for("their notes to go", || waiting(&home).is_empty());
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✓') && !row.contains("didn't get there"), "{row}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `corral audit --resend` sends the waiting copies now: it says how many got there, and
+/// fails with why the first that didn't, which waits again. A line no longer in the log
+/// isn't sent, and notes for a destination you since changed are let go.
+#[test]
+fn corral_audit_resend_sends_the_waiting_copies_now() {
+    let home = empty_home("audit-copy-resend-now");
+    let (up, copy) = (home.join("up"), home.join("copy.jsonl"));
+    let cmd = format!("test -e '{}' && cat >> '{}'", up.display(), copy.display());
+    settings(&home, "off", "line");
+    let out = corral(&home, &["audit", "--resend"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no copy of the audit log is set"), "{out:?}");
+
+    settings(&home, &cmd, "line");
+    let out = corral(&home, &["audit", "--resend"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("No line waits to be copied to"), "{out:?}");
+    for i in 1..=3 {
+        corral(&home, &["eval", &format!("cat({i})")]);
+    }
+    wait_for("three failed copies", || waiting(&home).iter().filter(|n| n.contains(r#""state":"failed""#)).count() == 3);
+
+    // Still down: none gets there, and they wait again.
+    let out = corral(&home, &["audit", "--resend"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success() && said.contains("0 of 3 lines got to") && said.contains("3 still wait, the first because it ended with status 1"), "{said}");
+    assert_eq!(waiting(&home).len(), 3);
+
+    // The first line gone from the log; the destination back.
+    let log = home.join(".local/state/corral/audit.jsonl");
+    let kept: Vec<String> = read(&log).lines().filter(|l| !l.contains("cat(1)")).map(String::from).collect();
+    std::fs::write(&log, kept.join("\n") + "\n").unwrap();
+    std::fs::write(&up, "").unwrap();
+    let out = corral(&home, &["audit", "--resend"]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success() && said.contains("2 of 2 lines got to") && said.contains("(1 no longer in the log, so not sent)"), "{said}");
+    assert_eq!(copied_codes(&copy), ["cat(2)", "cat(3)"]);
+    assert!(waiting(&home).is_empty());
+
+    // A copy waiting for a destination you then changed is let go.
+    std::fs::remove_file(&up).unwrap();
+    corral(&home, &["eval", "cat(4)"]);
+    wait_for("a failed copy", || waiting(&home).len() == 1);
+    settings(&home, "cat >/dev/null", "line");
+    assert!(!doctor_row(&home).contains("didn't get there"), "{}", doctor_row(&home));
+    let out = corral(&home, &["audit", "--resend"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No line waits"), "{out:?}");
+    assert!(waiting(&home).is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A record the collector didn't take goes again, once it takes one, exactly as it was
+/// first made: its time, its trace, and the line's SHA-256 (corral.sha256, as `corral audit
+/// --digests` lists it), so a backend can tell a copy sent again from another line.
+#[test]
+fn a_record_sent_again_is_the_record_first_made() {
+    let home = empty_home("audit-otlp-resend");
+    let (url, got, up) = switched_collector("200 OK", r#"{"partialSuccess":{}}"#, false);
+    settings(&home, &format!("otlp {url}"), "line");
+    let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    corral_with(&home, &["eval", "cat('first')"], ("TRACEPARENT", traceparent));
+    let (_, first) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    wait_for("the failed copy's note", || waiting(&home).iter().any(|n| n.contains(r#""state":"failed""#)));
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    corral(&home, &["eval", "cat('second')"]);
+    let (_, second) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
+    assert!(second.contains("second"), "{second}");
+    let (_, again) = got.recv_timeout(Duration::from_secs(20)).expect("the first record wasn't sent again");
+    assert_eq!(again, first, "the record sent again is the one first made");
+    let digests = String::from_utf8_lossy(&corral(&home, &["audit", "--digests"]).stdout).to_string();
+    let sha = digests.lines().next().and_then(|l| l.split(r#""sha256":""#).nth(1)).and_then(|r| r.split('"').next()).unwrap().to_string();
+    assert!(again.contains(&format!(r#"{{"key":"corral.sha256","value":{{"stringValue":"{sha}"}}}}"#)), "{again}");
+    wait_for("its note to go", || waiting(&home).is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }

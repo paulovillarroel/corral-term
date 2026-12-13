@@ -387,7 +387,16 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
                             "solo en esta máquina ({kept}); una copia en otro lugar: corral config audit_forward")),
         Some(cmd) => {
             let what = if crate::audit::forward_digest(&cfg) { tr("fingerprints", "huellas") } else { tr("whole lines", "líneas completas") };
-            let (ok, how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
+            let (mut ok, mut how) = crate::audit::forward_report(&env::read_json(&crate::audit::forward_state_file()), &cmd);
+            // Copies that didn't get there are missing from it until they are sent again.
+            match crate::audit::copies_waiting(&cfg) {
+                0 => {}
+                n => {
+                    ok = false;
+                    how += &if n == 1 { tr("; 1 line didn't get there: corral audit --resend", "; 1 línea no llegó: corral audit --resend").to_string() }
+                            else { trf!("; {n} lines didn't get there: corral audit --resend", "; {n} líneas no llegaron: corral audit --resend") };
+                }
+            }
             let to = crate::audit::forward_shown(&cmd);
             (ok, trf!("{kept} here; {what} copied to {to}; {how}", "{kept} aquí; {what} copiadas a {to}; {how}"))
         }
