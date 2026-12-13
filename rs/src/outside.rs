@@ -443,9 +443,10 @@ pub(crate) fn found(call: &Call) -> Found {
             }
             let named = |w: &String| expand(w, vars);
             // What it writes first: `> fit.py` happens before the command runs, and a script
-            // that ran earlier in this call and is written now was changed after it ran.
-            let (written, removed) = changes(&words);
-            let touched: Vec<String> = written.iter().chain(&removed).map(|w| located(dir.as_deref(), &named(w))).collect();
+            // that ran earlier in this call and is written now was changed after it ran. Its
+            // words with the variables put in, so that `cp a.csv "$OUT"` writes the file.
+            let (written, removed) = changes(&words.iter().map(named).collect::<Vec<_>>(), dir.as_deref());
+            let touched: Vec<String> = written.iter().chain(&removed).map(|w| located(dir.as_deref(), w)).collect();
             f.rewritten.extend(touched.iter().filter(|t| f.scripts.contains(t)).cloned());
             if let Some(p) = runs(&words) {
                 for s in script_files(&words) {
@@ -460,8 +461,8 @@ pub(crate) fn found(call: &Call) -> Found {
             if READERS.contains(&base(&words[0])) {
                 f.reads.extend(operands(&words).iter().map(named).filter(|a| is_data(a)));
             }
-            f.writes.extend(written.iter().map(named).filter(|w| is_data(w)));
-            f.removes.extend(removed.iter().map(named).filter(|w| is_data(w)));
+            f.writes.extend(written.into_iter().filter(|w| is_data(w)));
+            f.removes.extend(removed.into_iter().filter(|w| is_data(w)));
             f.touched.extend(touched);
         }
         // Codex's patches, given to its shell.
@@ -610,8 +611,9 @@ fn script_file(words: &[String]) -> Option<(String, Vec<String>)> {
 
 /// The files a simple command writes and those it deletes, as it names them: where its
 /// output goes (`> out.csv`, `>> log.csv`), and what rm, unlink, shred, mv, cp, install,
-/// tee, truncate and `sed -i` change. A copy or move into a folder writes the file there.
-fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
+/// tee, truncate and `sed -i` change. A copy or move into a folder writes the file there;
+/// `dir` is the folder it runs in, when known, to see which folders exist.
+fn changes(words: &[String], dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
     let program = base(&words[0]);
     let (mut written, mut removed, mut args, mut target) = (Vec::new(), Vec::new(), Vec::new(), None);
     let (mut options, mut i) = (true, 1);
@@ -665,7 +667,7 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
         "tee" | "truncate" => written.extend(args),
         "sed" if in_place => written.extend(operands(words)),
         "cp" | "mv" | "install" => {
-            let folder = target.is_some();
+            let named_folder = target.is_some();
             let (to, from) = match target {
                 Some(t) => (t, args),
                 None => match args.split_last() {
@@ -673,9 +675,12 @@ fn changes(words: &[String]) -> (Vec<String>, Vec<String>) {
                     _ => return (written, removed),
                 },
             };
-            // `-t` names a folder, whatever its name; otherwise a data file, or a file named
-            // like the one copied, is where it goes.
-            if !folder && (is_data(&to) || from.len() == 1 && !to.ends_with('/') && Path::new(base(&from[0])).extension() == Path::new(base(&to)).extension()) {
+            // A folder: one `-t` names, one written as a folder (`out/`), one several files go
+            // into, or one that is there when the turn ends. Otherwise a name with an
+            // extension (`mv new.tmp fit.py`) is the file it writes.
+            let exists = || Some(PathBuf::from(located(dir, &to))).filter(|p| p.is_absolute()).is_some_and(|p| p.is_dir());
+            let folder = named_folder || to.ends_with('/') || from.len() > 1 || exists();
+            if !folder && (is_data(&to) || Path::new(base(&to)).extension().is_some()) {
                 written.push(to);
             } else {
                 written.extend(from.iter().map(|f| format!("{}/{}", to.trim_end_matches('/'), base(f))));
@@ -1490,6 +1495,16 @@ mod tests {
         assert_eq!(shell_in("python fit.py; cp revised.py fit.py", Some("/p")).rewritten, ["/p/fit.py"]);
         assert!(shell_in("cp revised.py fit.py && python fit.py", Some("/p")).rewritten.is_empty());
         assert!(shell_in("python fit.py > fit.log", Some("/p")).rewritten.is_empty());
+        // Replaced by a file of another extension, or moved away; copied into a folder that
+        // is there, whatever its name, it isn't.
+        assert_eq!(shell_in("python fit.py; mv replacement.tmp fit.py", Some("/p")).rewritten, ["/p/fit.py"]);
+        assert_eq!(shell_in("python fit.py; mv fit.py old/", Some("/p")).rewritten, ["/p/fit.py"]);
+        let d = std::env::temp_dir().join(format!("corral-outside-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("out.v2")).unwrap();
+        let f = shell_in("python fit.py; cp fit.py out.v2", d.to_str());
+        let into = d.join("out.v2/fit.py").display().to_string();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(f.rewritten.is_empty() && f.touched == [into], "{:?}", f.touched);
     }
 
     #[test]
@@ -1533,6 +1548,9 @@ mod tests {
             ("shred data/a.csv", &["data/a.csv"], &[]),
             ("shred -u data/a.csv", &["data/a.csv"], &["data/a.csv"]),
             ("cp -t backup.csv data/a.csv", &["backup.csv/a.csv"], &[]),
+            ("OUT=results.csv; cp input.csv \"$OUT\"", &["results.csv"], &[]),
+            ("cp data/a.csv backup", &["backup/a.csv"], &[]),
+            ("cp data/a.csv data/b.csv out", &["out/a.csv", "out/b.csv"], &[]),
         ];
         for (cmd, writes, removes) in cases {
             let f = shell(cmd);
