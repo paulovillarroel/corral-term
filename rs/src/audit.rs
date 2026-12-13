@@ -1553,10 +1553,20 @@ fn changes_text(today: bool) -> String {
     out
 }
 
+/// The scripts in `lang` an entry of what agents ran outside Corral names.
+fn outside_scripts<'a>(e: &'a Value, lang: &str) -> Vec<&'a Value> {
+    if e.get("decision").str() != Some("outside") {
+        return Vec::new();
+    }
+    e.get("scripts").arr().iter().filter(|s| crate::outside::script_lang(s) == Some(lang)).collect()
+}
+
 /// The code agents ran among `entries`, in order, as a script in `lang` ("r" or
 /// "python"): each request under a comment with its time, its pane and how it came to run.
 /// Refused requests, and ones that didn't run, are left out; the header says how many,
-/// and how many ran in the other language. `about` names where they come from.
+/// and how many ran in the other language. A script file an agent ran outside Corral, in
+/// a process of its own, is a comment where it ran that names the copy kept of it. `about`
+/// names where they come from.
 fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
     let ran: Vec<&Value> = entries.iter().filter(|e| executed(e)).collect();
     let timed_out = ran.iter().filter(|e| console_of(e) == lang && !in_script(e)).count();
@@ -1594,7 +1604,20 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         out += &format!("# {}\n", trf!("{other} {name} requests aren't here: corral audit --script --lang {flag}",
                                        "{other} peticiones de {name} no están aquí: corral audit --script --lang {flag}"));
     }
-    for e in mine {
+    let outside = entries.iter().map(|e| outside_scripts(e, lang).len()).sum::<usize>();
+    if outside > 0 {
+        out += &format!("# {}\n", trf!("{outside} script files agents ran outside Corral, each in a process of its own, are comments where they ran, with the copy kept of each.",
+                                       "{outside} archivos de script que los agentes corrieron fuera de Corral, cada uno en un proceso propio, son comentarios donde corrieron, con la copia guardada de cada uno."));
+    }
+    for e in entries {
+        let scripts = outside_scripts(e, lang);
+        if !scripts.is_empty() {
+            out += &outside_block(e, &scripts);
+            continue;
+        }
+        if !(in_script(e) && console_of(e) == lang) {
+            continue;
+        }
         let mut how = if was_asked(e) {
             let why: Vec<&str> = e.get("why").arr().iter().filter_map(|w| w.str()).collect();
             if why.is_empty() { tr("approved by you", "aprobada por ti").to_string() }
@@ -1623,6 +1646,31 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         let changes: String = measured_lines(e).iter().map(|l| format!("#   {l}\n")).collect();
         let code = e.get("code").str().unwrap_or("");
         out += &format!("\n# {head}\n{changes}{code}{}", if code.ends_with('\n') { "" } else { "\n" });
+    }
+    out
+}
+
+/// The comment for script files an agent ran outside Corral: when, in which pane, with
+/// what, and where the copy of each is (or why there is none).
+fn outside_block(e: &Value, scripts: &[&Value]) -> String {
+    let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
+    let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+    let with = e.get("runs").arr().first().and_then(Value::str).unwrap_or("").to_string();
+    let mut out = String::new();
+    for s in scripts {
+        let path = s.get("path").str().unwrap_or("");
+        let head = trf!("{time} · {pane} · outside Corral, in a process of its own: {with} {path}",
+                        "{time} · {pane} · fuera de Corral, en un proceso propio: {with} {path}");
+        let copy = match crate::outside::kept_copy(s) {
+            _ if s.get("missing") == &Value::Bool(true) => tr("It wasn't there when the turn ended: no copy kept.", "No estaba cuando terminó el turno: no hay copia.").to_string(),
+            Some(c) => trf!("As it was when the turn ended: {}", "Como estaba al terminar el turno: {}", crate::profile::short(&c)),
+            None => trf!("No copy kept (larger than 1 MB); its SHA-256: {}", "Sin copia (pesa más de 1 MB); su SHA-256: {}", s.get("sha256").str().unwrap_or("")),
+        };
+        out += &format!("\n# {}\n# {}\n", one_line(&head), one_line(&copy));
+        if s.get("edited_after") == &Value::Bool(true) {
+            out += &format!("# {}\n", tr("The agent changed it after it ran: the copy may not be what ran.",
+                                          "El agente lo cambió después de correrlo: la copia puede no ser lo que corrió."));
+        }
     }
     out
 }
@@ -1677,7 +1725,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
         }
         None => trf!("today ({}), in every console", "hoy ({}), en todas las consolas", c.day),
     };
-    let ran = c.entries.iter().any(|e| in_script(e) && console_of(e) == lang);
+    let ran = c.entries.iter().any(|e| in_script(e) && console_of(e) == lang || !outside_scripts(e, &lang).is_empty());
     if !ran {
         let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
         if from_palette {
@@ -1770,18 +1818,29 @@ fn others_line(entries: &[&Value]) -> String {
 }
 
 /// What agents did outside Corral (crate::outside), as their own records of their tool
-/// calls show it: commands that ran R, Python or DuckDB in their shell, and data files they
-/// opened themselves.
+/// calls show it: commands that ran R, Python, DuckDB or a SQL client in their shell, the
+/// scripts among them kept, and data files they opened, wrote or deleted themselves.
 fn outside_lines(entries: &[&Value]) -> String {
     let ran: Vec<&str> = entries.iter().filter(|e| !e.get("runs").arr().is_empty()).filter_map(|e| e.get("code").str()).collect();
-    let mut files: Vec<&str> = Vec::new();
-    for f in entries.iter().flat_map(|e| e.get("reads").arr().iter().filter_map(Value::str)) {
-        if !files.contains(&f) {
-            files.push(f);
+    let listed = |field: &str| {
+        let mut files: Vec<&str> = Vec::new();
+        for f in entries.iter().flat_map(|e| e.get(field).arr().iter().filter_map(Value::str)) {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+        files
+    };
+    let files = listed("reads");
+    let mut changed = listed("writes");
+    for f in listed("removes") {
+        if !changed.contains(&f) {
+            changed.push(f);
         }
     }
+    let kept = entries.iter().flat_map(|e| e.get("scripts").arr()).filter(|s| crate::outside::kept_copy(s).is_some()).count();
     let unread: f64 = entries.iter().filter_map(|e| e.get("unread").num()).sum();
-    if ran.is_empty() && files.is_empty() && unread < 1.0 {
+    if ran.is_empty() && files.is_empty() && changed.is_empty() && unread < 1.0 {
         return String::new();
     }
     let some = |items: &[&str]| {
@@ -1793,12 +1852,20 @@ fn outside_lines(entries: &[&Value]) -> String {
     };
     let mut out = String::new();
     if !ran.is_empty() {
-        out += &trf!("Outside Corral: {} commands of the agents' ran R, Python or DuckDB in their own shell ({})\n",
-                     "Fuera de Corral: {} comandos de los agentes corrieron R, Python o DuckDB en su propia shell ({})\n", ran.len(), some(&ran));
+        out += &trf!("Outside Corral: {} commands of the agents' ran R, Python, DuckDB or a SQL client in their own shell ({})\n",
+                     "Fuera de Corral: {} comandos de los agentes corrieron R, Python, DuckDB o un cliente SQL en su propia shell ({})\n", ran.len(), some(&ran));
+    }
+    if kept > 0 {
+        out += &trf!("Outside Corral: {kept} script files they ran are kept as they were: corral audit --script\n",
+                     "Fuera de Corral: {kept} archivos de script que corrieron se guardaron como estaban: corral audit --script\n");
     }
     if !files.is_empty() {
         out += &trf!("Outside Corral: {} data files the agents opened themselves ({})\n",
                      "Fuera de Corral: {} archivos de datos que los agentes abrieron por su cuenta ({})\n", files.len(), some(&files));
+    }
+    if !changed.is_empty() {
+        out += &trf!("Outside Corral: {} data files the agents wrote or deleted themselves ({})\n",
+                     "Fuera de Corral: {} archivos de datos que los agentes escribieron o borraron por su cuenta ({})\n", changed.len(), some(&changed));
     }
     if unread >= 1.0 {
         out += &trf!("Outside Corral: {} tool calls of the agents' weren't read, too many in one turn\n",
@@ -2219,8 +2286,8 @@ mod tests {
         let read = e(r#"{"decision":"outside","lang":"read","agent_pane":"w1:p2","call":"t3","code":"data/p.csv","reads":["data/p.csv"],"time":"2026-12-09 21:53:00"}"#);
         let d = digest("t", &[&ran, &script, &peek, &read]);
         assert!(d.contains(&p("1 requests, at 21:50: 1 ran without asking", "1 peticiones, a las 21:50: 1 sin preguntar")), "{d}");
-        assert!(d.contains(&p("Outside Corral: 1 commands of the agents' ran R, Python or DuckDB in their own shell (Rscript analysis.R)",
-                              "Fuera de Corral: 1 comandos de los agentes corrieron R, Python o DuckDB en su propia shell (Rscript analysis.R)")), "{d}");
+        assert!(d.contains(&p("Outside Corral: 1 commands of the agents' ran R, Python, DuckDB or a SQL client in their own shell (Rscript analysis.R)",
+                              "Fuera de Corral: 1 comandos de los agentes corrieron R, Python, DuckDB o un cliente SQL en su propia shell (Rscript analysis.R)")), "{d}");
         assert!(d.contains(&p("Outside Corral: 1 data files the agents opened themselves (data/p.csv)",
                               "Fuera de Corral: 1 archivos de datos que los agentes abrieron por su cuenta (data/p.csv)")), "{d}");
         assert!(!d.contains("! ") && !d.contains(&p("didn't run", "no corrieron")), "{d}");

@@ -55,19 +55,24 @@ test("adds nothing when Corral says nothing, fails or answers something else", a
   }
 });
 
-test("passes the turn's shell commands and file reads, a subagent's too, to the turn review once", async () => {
+test("passes the turn's shell commands, file reads and writes, a subagent's too, to the turn review once", async () => {
   const hooks = await CorralStartHook({ directory: "/p", client: { tui: { showToast: async () => {} } } });
   const before = hooks["tool.execute.before"];
   await hooks.event({ event: { type: "session.created", properties: { info: { id: "child", parentID: "t1" } } } });
-  await before({ tool: "bash", sessionID: "t1", callID: "c1" }, { args: { command: "head data/a.csv", description: "peek" } });
-  await before({ tool: "edit", sessionID: "t1", callID: "c2" }, { args: { filePath: "a.R" } });
+  await before({ tool: "bash", sessionID: "t1", callID: "c1" }, { args: { command: "head data/a.csv", description: "peek", workdir: "/p/sub" } });
+  await before({ tool: "edit", sessionID: "t1", callID: "c2" }, { args: { filePath: "a.R", oldString: "x", newString: "y" } });
   await before({ tool: "read", sessionID: "child", callID: "c3" }, { args: { filePath: "/p/data/a.parquet" } });
+  await before({ tool: "write", sessionID: "t1", callID: "c4" }, { args: { filePath: "data/b.csv", content: "id,age\n1,40\n" } });
+  await before({ tool: "glob", sessionID: "t1", callID: "c5" }, { args: { pattern: "*.csv" } });
   writeFileSync(say, "");
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "t1" } } });
   const input = JSON.parse(readFileSync(given, "utf8"));
+  // What a write or an edit puts in the file stays out.
   assert.deepEqual(input.tool_calls, [
-    { id: "c1", tool: "bash", args: { command: "head data/a.csv" } },
+    { id: "c1", tool: "bash", args: { command: "head data/a.csv", workdir: "/p/sub" } },
+    { id: "c2", tool: "edit", args: { filePath: "a.R" } },
     { id: "c3", tool: "read", args: { filePath: "/p/data/a.parquet" } },
+    { id: "c4", tool: "write", args: { filePath: "data/b.csv" } },
   ]);
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "t1" } } });
   assert.deepEqual(JSON.parse(readFileSync(given, "utf8")).tool_calls, []);

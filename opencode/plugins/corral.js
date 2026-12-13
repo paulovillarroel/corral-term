@@ -18,8 +18,8 @@
 // answers; its line for the user shows as a toast. A turn reviewed once isn't again.
 //
 // opencode keeps no transcript a hook can read, as the others do: the plugin passes the
-// turn's shell commands and file reads (its subagents' too) as tool_calls, for Corral to
-// record what the agent ran or opened outside it.
+// turn's shell commands, file reads and file writes (its subagents' too) as tool_calls,
+// for Corral to record what the agent ran, opened, wrote or deleted outside it.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +35,7 @@ const sentBack = new Set();
 // their parent's.
 const children = new Set();
 const parents = new Map();
-// Each session's shell commands and file reads since its last turn ended: up to 500 and
+// Each session's shell commands, file reads and writes since its last turn ended: up to 500 and
 // 256 KB in all, so that what the hook gets (with the user's words, up to 8000
 // characters) stays well under the 1 MB it reads. The rest are counted, in batches named
 // after their first call, so that Corral counts each batch once even when it gets it
@@ -155,15 +155,16 @@ export const CorralStartHook = async ({ client, directory }) => ({
       await client.tui.showToast({ body: { message: out.systemMessage, variant } }).catch(() => {});
     }
   },
-  // The turn's shell commands and file reads, as they start: only the fields Corral reads.
+  // The turn's shell commands, file reads and writes, as they start: only the fields Corral
+  // reads (not what a write puts in the file), and the folder a command runs in.
   "tool.execute.before": async (input, output) => {
     const tool = input?.tool;
-    if (!["bash", "read", "grep"].includes(tool)) return;
+    if (!["bash", "read", "grep", "write", "edit"].includes(tool)) return;
     // A subagent's calls are its root session's turn, however deep it is.
     let id = input?.sessionID ?? "";
     for (let hops = 0; parents.has(id) && hops < 50; hops++) id = parents.get(id);
     const args = {};
-    for (const k of ["command", "filePath", "path", "include"]) {
+    for (const k of ["command", "workdir", "filePath", "path", "include"]) {
       if (typeof output?.args?.[k] === "string") args[k] = output.args[k];
     }
     keep(id, [{ id: String(input?.callID ?? ""), tool, args }]);
