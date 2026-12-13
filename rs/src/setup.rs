@@ -396,7 +396,9 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     match crate::audit::write_report() {
         Some((false, lost)) => report.check(false, audit_name, format!("{lost}; {said}")),
         Some((true, lost)) if copy_ok => report.warn(audit_name, format!("{lost}; {said}")),
-        _ => report.check(copy_ok, audit_name, said),
+        // Lines lost before, and the copy failing now: both, with the copy's ✗.
+        Some((true, lost)) => report.check(false, audit_name, format!("{lost}; {said}")),
+        None => report.check(copy_ok, audit_name, said),
     }
     // Who reviews a script's decisions (corral config review_agent, review_model), and
     // where that sends it.

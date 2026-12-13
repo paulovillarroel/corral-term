@@ -17,14 +17,33 @@ fn empty_home(name: &str) -> PathBuf {
 }
 
 fn corral(home: &Path, args: &[&str]) -> Output {
+    // Your own runtime and temporary folders, where a note that the state folder can't
+    // take goes: the test's own, inside its home.
+    let runtime = home.join("runtime");
+    let _ = std::fs::create_dir_all(&runtime);
     Command::new(env!("CARGO_BIN_EXE_corral"))
         .args(args)
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
         .env("CORRAL_LANG", "en")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("TMPDIR", &runtime)
         .output()
         .unwrap()
+}
+
+fn doctor_row(home: &Path) -> String {
+    let out = String::from_utf8_lossy(&corral(home, &["doctor"]).stdout).to_string();
+    out.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{out}")).to_string()
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Many processes writing at once, while the first of them cuts the lines older than the
@@ -81,10 +100,7 @@ fn lines_written_at_once_stay_whole_and_the_cut_loses_none() {
 fn a_line_that_cant_be_written_shows_in_doctor() {
     let home = empty_home("audit-unwritable");
     let log = home.join(".local/state/corral/audit.jsonl");
-    let doctor_row = || {
-        let out = String::from_utf8_lossy(&corral(&home, &["doctor"]).stdout).to_string();
-        out.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{out}")).to_string()
-    };
+    let doctor_row = || doctor_row(&home);
     assert!(doctor_row().starts_with('✓'), "{}", doctor_row());
 
     // A folder where the log goes: nothing can be appended to it, as with a full disk or
@@ -106,5 +122,63 @@ fn a_line_that_cant_be_written_shows_in_doctor() {
     assert!(std::fs::read_to_string(&log).unwrap().contains("cat(3)"));
     let row = doctor_row();
     assert!(row.starts_with('!') && row.contains("2 lines couldn't be written between") && year(&row, "between") && row.contains("written again since"), "{row}");
+
+    // The copy failing as well: both, with the copy's ✗.
+    std::fs::write(home.join(".config/corral/config.json"), r#"{"update_check":"off","telemetry":"off","audit_forward":"echo refused >&2; exit 3"}"#).unwrap();
+    corral(&home, &["eval", "cat(4)"]);
+    let state = home.join(".local/state/corral/audit-forward.json");
+    wait_for("the copy's failure", || std::fs::read_to_string(&state).unwrap_or_default().contains("\"failed\":"));
+    let row = doctor_row();
+    assert!(row.starts_with('✗') && row.contains("2 lines couldn't be written between") && row.contains("refused"), "{row}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// When the state folder can't take the note either (as with a full disk), it goes to
+/// your own runtime folder, and doctor still shows the lost lines once things are fixed.
+#[test]
+fn the_note_survives_a_state_folder_that_cant_take_it() {
+    let home = empty_home("audit-note-fallback");
+    let state = home.join(".local/state/corral");
+    let (log, note) = (state.join("audit.jsonl"), state.join("audit-write.json"));
+    std::fs::create_dir_all(&log).unwrap();
+    std::fs::create_dir_all(&note).unwrap();
+    corral(&home, &["eval", "cat(1)"]);
+    let fallback = home.join("runtime/corral-audit-write.json");
+    assert!(std::fs::read_to_string(&fallback).unwrap_or_default().contains("\"lost\":1"), "no note in the runtime folder");
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✗') && row.contains("1 line couldn't be written since"), "{row}");
+
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::remove_dir(&note).unwrap();
+    corral(&home, &["eval", "cat(2)"]);
+    assert!(std::fs::read_to_string(&note).unwrap_or_default().contains("ok_again"), "the note moves back to the state folder");
+    assert!(!fallback.exists(), "and leaves the runtime folder");
+    assert!(doctor_row(&home).starts_with('!'), "{}", doctor_row(&home));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// No log yet, and nowhere to make one: doctor says so before the first line is lost.
+#[test]
+fn doctor_sees_a_log_that_cant_be_made() {
+    let home = empty_home("audit-cant-make");
+    let state = home.join(".local/state/corral");
+    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::write(&state, "not a folder").unwrap();
+    let row = doctor_row(&home);
+    assert!(row.starts_with('✗') && row.contains("can't be written") && row.contains("isn't a folder"), "{row}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A lock that can't be taken (its file can't be opened) doesn't lose the line: it goes
+/// in, and only the cut of old lines waits.
+#[test]
+fn without_the_lock_the_line_goes_in_and_the_cut_waits() {
+    let home = empty_home("audit-no-lock");
+    let state = home.join(".local/state/corral");
+    std::fs::create_dir_all(state.join("audit.lock")).unwrap();
+    std::fs::write(state.join("audit.jsonl"), "{\"time\":\"2000-01-01 00:00:00\",\"decision\":\"old\"}\n").unwrap();
+    corral(&home, &["eval", "cat('kept')"]);
+    let text = std::fs::read_to_string(state.join("audit.jsonl")).unwrap();
+    assert!(text.contains("cat('kept')") && text.contains("\"old\""), "{text}");
     let _ = std::fs::remove_dir_all(&home);
 }
