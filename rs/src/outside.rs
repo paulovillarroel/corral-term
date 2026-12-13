@@ -660,11 +660,12 @@ fn recorded_ids(log: &str, pane: &str) -> HashSet<String> {
 
 /// Records in the audit log what `pane`'s agent did outside Corral since its record was last
 /// read (the turn that just ended, turns the user interrupted before it, its subagents),
-/// each call once, and returns the entries.
+/// each call once, and returns the entries. Corral's place in each record moves on only
+/// once every entry went in: a line that couldn't be written is tried again next turn, and
+/// the calls already in the log aren't written twice.
 pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, root: Option<&Path>) -> Vec<Value> {
     let seen = recorded_ids(log, pane);
     let (calls, moved) = turn_calls(input, &env::read_json(&cursor_file()));
-    save_cursors(moved);
     // Calls opencode's plugin couldn't pass (too many in one turn), in batches it names:
     // each counted once, so that the record says it is incomplete.
     let unread: Vec<(String, f64)> = input.get("tool_calls_dropped").arr().iter()
@@ -677,6 +678,7 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         .filter(|(_, f)| !f.is_empty())
         .collect();
     if calls.is_empty() && unread.is_empty() {
+        save_cursors(moved);
         return Vec::new();
     }
     let sensitive = crate::profile::local_only(root);
@@ -706,10 +708,11 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         }
         e
     };
+    let mut all_in = true;
     for (id, n) in &unread {
         let mut e = entry("shell", id, format!("{n} tool calls not read: too many in one turn"));
         e.set("unread", (*n).into());
-        crate::audit::record(e);
+        all_in &= crate::audit::record(e);
     }
     let mut done: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
@@ -735,8 +738,11 @@ pub(crate) fn record_turn(agent: &str, input: &Value, pane: &str, log: &str, roo
         if sensitive {
             e.set("sensitive", true.into());
         }
-        crate::audit::record(e.clone());
+        all_in &= crate::audit::record(e.clone());
         out.push(e);
+    }
+    if all_in {
+        save_cursors(moved);
     }
     out
 }

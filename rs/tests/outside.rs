@@ -197,3 +197,33 @@ fn a_subagent_s_calls_are_recorded() {
     assert!(rec[4].contains(r#""subagent":"def""#), "{}", rec[4]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A call whose line couldn't be written is read again at the next turn, once the log can
+/// be written, and the calls that did go in aren't written twice.
+#[test]
+fn a_call_that_couldn_t_be_written_is_read_again() {
+    let home = empty_home("outside-unwritten");
+    let proj = home.join("proj");
+    let transcript = home.join("transcript.jsonl");
+    let input = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#,
+                        transcript.display(), proj.display());
+    let mut lines = vec![typed("First question"), bash("t1", "head data/a.csv")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    // The log can't be written (a folder where it goes) while the next turn ends.
+    let log = home.join(".local/state/corral/audit.jsonl");
+    let kept = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    lines.extend([typed("Second question"), bash("t2", "Rscript -e 'mean(1)'")]);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, kept).unwrap();
+    lines.extend([typed("Third question"), bash("t3", "cat data/b.csv")]);
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &input);
+    let calls: Vec<String> = outside(&home).iter().filter_map(|r| Some(r.split(r#""call":""#).nth(1)?.split('"').next()?.to_string())).collect();
+    assert_eq!(calls, ["t1", "t2", "t3"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
