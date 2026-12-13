@@ -141,7 +141,12 @@ fn os_type() -> &'static str {
 pub fn request(line: &str, digest: bool, nanos: u128, traceparent: Option<&str>) -> String {
     let entry = json::parse(line).unwrap_or(Value::Null);
     let body = crate::audit::forwarded(line, digest);
-    let ((number, text), attrs) = if digest { ((9, "INFO"), Vec::new()) } else { (severity(&entry), attributes(&entry)) };
+    let ((number, text), mut attrs) = if digest { ((9, "INFO"), Vec::new()) } else { (severity(&entry), attributes(&entry)) };
+    // The line's SHA-256, as `corral audit --digests` lists it: the same for a copy sent
+    // again, so a backend can tell the two apart from two lines. A fingerprint's body has it.
+    if !digest {
+        attrs.push(attribute("corral.sha256", json::obj(vec![("stringValue", crate::sha256::sha256_hex(line.as_bytes()).into())])));
+    }
     let mut record = json::obj(vec![
         ("timeUnixNano", nanos.to_string().into()),
         ("observedTimeUnixNano", nanos.to_string().into()),
@@ -355,6 +360,8 @@ mod tests {
         assert_eq!(get("corral.share"), Some(r#"{"doubleValue":0.5}"#));
         assert_eq!(get("corral.risk"), Some(r#"{"arrayValue":{"values":[{"stringValue":"deletes files"}]}}"#));
         assert_eq!(get("corral.code"), None, "the code is in the body only");
+        let sha = crate::sha256::sha256_hex(LINE.as_bytes());
+        assert_eq!(get("corral.sha256"), Some(format!(r#"{{"stringValue":"{sha}"}}"#).as_str()), "the line's SHA-256, as corral audit --digests lists it");
         assert_eq!(get("corral.time"), None);
         assert_eq!(get("corral.changes"), None, "an object stays in the body");
         let res: Vec<String> = r.get("resourceLogs").arr()[0].get("resource").get("attributes").arr().iter()

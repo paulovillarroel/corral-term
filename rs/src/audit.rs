@@ -149,6 +149,15 @@ pub(crate) fn lock(name: &str) -> Option<std::fs::File> {
     (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX) } == 0).then_some(lock)
 }
 
+/// lock(), without waiting: None when another process holds it, or its file can't be opened.
+fn try_lock(name: &str) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    const LOCK_NB: i32 = 4;
+    let lock = std::fs::File::create(env::state_dir().join(name)).ok()?;
+    // SAFETY: as in lock().
+    (unsafe { crate::eval::flock(lock.as_raw_fd(), crate::eval::LOCK_EX | LOCK_NB) } == 0).then_some(lock)
+}
+
 /// Where record() notes lines it couldn't write, for `corral doctor`.
 pub fn write_state_file() -> PathBuf {
     env::state_dir().join("audit-write.json")
@@ -348,19 +357,40 @@ fn forward(line: &str) {
     let cfg = env::config();
     let Some(cmd) = forward_command(&cfg) else { return };
     let digest = forward_digest(&cfg);
-    let payload = match crate::otlp::target(&cmd) {
-        Some(url) if !crate::otlp::on_this_machine(&url) && keeps_to_the_machine(line) => {
-            note_forward(&cmd, Some(Failed::LocalOnly));
-            return;
-        }
-        Some(_) => crate::otlp::request(line, digest, crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok().as_deref()),
-        None => format!("{}\n", forwarded(line, digest)),
-    };
+    if crate::otlp::target(&cmd).is_some_and(|url| !crate::otlp::on_this_machine(&url)) && keeps_to_the_machine(line) {
+        note_forward(&cmd, Some(Failed::LocalOnly));
+        return;
+    }
+    let (nanos, trace) = (crate::otlp::now_nanos(), std::env::var("TRACEPARENT").ok());
+    let payload = copy_of(&cmd, line, digest, nanos, trace.as_deref());
+    // What the copy is of, for audit-pending/ (waiting_note): which line, made how, for where.
+    let time = json::parse(line).ok().and_then(|e| e.get("time").str().map(String::from)).unwrap_or_default();
+    let note = json::obj(vec![
+        ("sha256", crate::sha256::sha256_hex(line.as_bytes()).into()),
+        ("time", time.into()),
+        ("nanos", nanos.to_string().into()),
+        ("traceparent", trace.map(Value::from).unwrap_or(Value::Null)),
+        ("command", cmd.as_str().into()),
+        ("digest", digest.into()),
+    ]);
     let started = std::env::current_exe().and_then(|me| {
-        env::spawn_detached_with_input(std::process::Command::new(me).arg("_audit-forward").arg(&cmd), payload.as_bytes())
+        let mut c = std::process::Command::new(me);
+        c.arg("_audit-forward").arg(&cmd).arg(note.to_json());
+        env::spawn_detached_with_input(&mut c, payload.as_bytes())
     });
     if let Err(e) = started {
-        note_forward(&cmd, Some(Failed::Start(e.to_string())));
+        let failed = Failed::Start(e.to_string());
+        settle(Some(waiting_note(note)), Some(&failed));
+        note_forward(&cmd, Some(failed));
+    }
+}
+
+/// What a copy to `cmd` gets for `line`: an OpenTelemetry request, or the line (or its
+/// fingerprint) and a newline for a command.
+fn copy_of(cmd: &str, line: &str, digest: bool, nanos: u128, traceparent: Option<&str>) -> String {
+    match crate::otlp::target(cmd) {
+        Some(_) => crate::otlp::request(line, digest, nanos, traceparent),
+        None => format!("{}\n", forwarded(line, digest)),
     }
 }
 
@@ -387,21 +417,34 @@ const FORWARD_SECONDS: u64 = 60;
 /// record the collector answered for and still rejected didn't get there either.
 pub fn forward_now(args: &[String]) -> Result<(), String> {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
     let mut payload = Vec::new();
     std::io::stdin().read_to_end(&mut payload).map_err(|e| e.to_string())?;
     let Some(cmd) = args.first().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) else { return Ok(()) };
-    let otlp = crate::otlp::target(&cmd);
+    // Noted before it is sent, so that a copy whose process ends without a word (the
+    // machine shut down) still waits to be sent again.
+    let waiting = args.get(1).and_then(|n| json::parse(n).ok()).map(waiting_note);
+    let failure = send(&cmd, payload);
+    settle(waiting, failure.as_ref());
+    let got_there = failure.is_none();
+    note_forward(&cmd, failure);
+    // The destination answers again: the copies that didn't get there before go now.
+    if got_there {
+        resend_waiting(false);
+    }
+    Ok(())
+}
+
+/// Send one copy to `cmd`, for at most FORWARD_SECONDS: None when it got there.
+fn send(cmd: &str, payload: Vec<u8>) -> Option<Failed> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let otlp = crate::otlp::target(cmd);
     let mut command = match otlp.as_deref().map(crate::otlp::curl) {
         Some(Ok(curl)) => curl,
-        Some(Err(e)) => {
-            note_forward(&cmd, Some(Failed::Start(e)));
-            return Ok(());
-        }
+        Some(Err(e)) => return Some(Failed::Start(e)),
         None => {
             let mut sh = Command::new("sh");
-            sh.arg("-c").arg(&cmd);
+            sh.arg("-c").arg(cmd);
             sh
         }
     };
@@ -411,10 +454,7 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
         .stdin(Stdio::piped()).stdout(answers).stderr(Stdio::piped()).spawn();
     let mut child = match started {
         Ok(c) => c,
-        Err(e) => {
-            note_forward(&cmd, Some(Failed::Start(e.to_string())));
-            return Ok(());
-        }
+        Err(e) => return Some(Failed::Start(e.to_string())),
     };
     // Written from a thread: a command that doesn't read its input would otherwise block a
     // line longer than the pipe holds (64 KB) before the minute below starts counting.
@@ -446,7 +486,7 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
     // Status 0 counts only when the command took the whole line: one that closed its input
     // early, or left it to something still running, didn't.
     let took_it = || wrote.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false);
-    let failure = match status {
+    match status {
         Some(s) if s.success() && took_it() => {
             // A collector can answer 200 and still reject the record (OTLP's partialSuccess).
             let answer = answer.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
@@ -458,9 +498,217 @@ pub fn forward_now(args: &[String]) -> Result<(), String> {
             None => Failed::Signal,
         }),
         None => Some(Failed::Timeout),
+    }
+}
+
+/// Where each copy waits until it gets there, one small file per line: which line (its
+/// time and SHA-256: its content stays in the log only), how its copy was made (when, in
+/// which trace, whole or as a fingerprint) and for where; whether it is being sent or
+/// failed, and how many times it was tried.
+fn waiting_dir() -> PathBuf {
+    env::state_dir().join("audit-pending")
+}
+
+/// How long a copy may be "sending" before Corral takes it for one whose process ended
+/// without saying: its minute, and some.
+const SENDING_SECONDS: f64 = FORWARD_SECONDS as f64 + 30.0;
+/// How many times a copy is sent again on its own, when a later one gets there; after
+/// that, only `corral audit --resend` tries it.
+const AUTO_TRIES: f64 = 3.0;
+
+fn unix_seconds() -> f64 {
+    (crate::otlp::now_nanos() / 1_000_000_000) as f64
+}
+
+/// A copy's note in audit-pending/, being sent from now, and the file it goes in, named
+/// by when the copy was made, so that the folder's order is the log's.
+fn waiting_note(mut note: Value) -> (PathBuf, Value) {
+    let sha = note.get("sha256").str().unwrap_or("").to_string();
+    let name = format!("{}-{}.json", note.get("nanos").str().unwrap_or("0"), sha.get(..16).unwrap_or(""));
+    note.set("state", "sending".into());
+    note.set("since", unix_seconds().into());
+    let dir = waiting_dir();
+    if std::fs::create_dir_all(&dir).is_ok() {
+        env::make_private(&dir);
+    }
+    let path = dir.join(name);
+    let _ = env::write_private(&path, note.to_json().as_bytes());
+    (path, note)
+}
+
+/// After a copy was sent: its note goes when it got there, or when the sensitive profile
+/// keeps it here; otherwise it says why not.
+fn settle(waiting: Option<(PathBuf, Value)>, failure: Option<&Failed>) {
+    let Some((path, mut note)) = waiting else { return };
+    let Some(failure) = failure.filter(|f| !matches!(f, Failed::LocalOnly)) else {
+        let _ = std::fs::remove_file(&path);
+        return;
     };
-    note_forward(&cmd, failure);
-    Ok(())
+    note.set("state", "failed".into());
+    note.set("tries", (note.get("tries").num().unwrap_or(0.0) + 1.0).into());
+    let (why, status, said) = failure.fields();
+    note.set("why", why.into());
+    note.set("status", status.map(|c| Value::from(c as f64)).unwrap_or(Value::Null));
+    note.set("said", said.into());
+    let _ = env::write_private(&path, note.to_json().as_bytes());
+}
+
+/// The copies waiting for `cmd`, as `digest` makes them, oldest first: those that failed,
+/// and those whose sending went on too long. Notes for another destination or another
+/// content, or older than the log keeps, are let go when `tidy`.
+fn waiting_copies(cmd: &str, digest: bool, tidy: bool) -> Vec<(PathBuf, Value)> {
+    let now = unix_seconds();
+    let oldest = keep_days().map(|d| now - d as f64 * 86_400.0);
+    let mut out: Vec<(PathBuf, Value)> = std::fs::read_dir(waiting_dir()).into_iter().flatten().flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| {
+            let note = env::read_json(&p);
+            let since = note.get("since").num().unwrap_or(0.0);
+            // Its line's age: when the copy was made.
+            let made = note.get("nanos").str().and_then(|n| n.parse::<u128>().ok()).map_or(0.0, |n| (n / 1_000_000_000) as f64);
+            let theirs = note.get("command").str() == Some(cmd) && note.get("digest") == &Value::Bool(digest);
+            if !theirs || oldest.is_some_and(|o| made < o) {
+                if tidy {
+                    let _ = std::fs::remove_file(&p);
+                }
+                return None;
+            }
+            let failed = note.get("state").str() == Some("failed") || now - since > SENDING_SECONDS;
+            failed.then_some((p, note))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// How many copies of lines wait for the destination in effect, for corral doctor.
+pub fn copies_waiting(cfg: &Value) -> usize {
+    forward_command(cfg).map_or(0, |cmd| waiting_copies(&cmd, forward_digest(cfg), false).len())
+}
+
+/// What a resend did: copies that got there, those that still wait (and why the first of
+/// them didn't get there), and those whose line is no longer in the log.
+#[derive(Default)]
+struct Resent {
+    sent: usize,
+    left: usize,
+    gone: usize,
+    why: Option<String>,
+}
+
+/// Send again the copies that wait, oldest first, from their lines in the log, made as they
+/// were; it stops at the first that doesn't get there, which waits again. One process at
+/// a time: on its own, when a copy got there and another process is already at it, it
+/// leaves it to that one; `manual` (corral audit --resend) waits its turn, and also tries
+/// the copies already tried AUTO_TRIES times.
+fn resend_waiting(manual: bool) -> Resent {
+    let mut done = Resent::default();
+    let turn = if manual { lock("audit-resend.lock") } else { try_lock("audit-resend.lock") };
+    if turn.is_none() && !manual {
+        return done;
+    }
+    let cfg = env::config();
+    let Some(cmd) = forward_command(&cfg) else { return done };
+    let digest = forward_digest(&cfg);
+    let waiting: Vec<(PathBuf, Value)> = waiting_copies(&cmd, digest, true).into_iter()
+        .filter(|(_, n)| manual || n.get("tries").num().unwrap_or(0.0) < AUTO_TRIES)
+        .collect();
+    if waiting.is_empty() {
+        return done;
+    }
+    let lines = lines_by_sha(&waiting);
+    let remote = crate::otlp::target(&cmd).is_some_and(|url| !crate::otlp::on_this_machine(&url));
+    let mut queue = waiting.into_iter();
+    for (path, note) in queue.by_ref() {
+        let Some(line) = note.get("sha256").str().and_then(|sha| lines.get(sha)) else {
+            let _ = std::fs::remove_file(&path);
+            done.gone += 1;
+            continue;
+        };
+        // The sensitive profile as it is now, for the project the line comes from.
+        if remote && kept_here(line) {
+            let _ = std::fs::remove_file(&path);
+            note_forward(&cmd, Some(Failed::LocalOnly));
+            continue;
+        }
+        let nanos = note.get("nanos").str().and_then(|n| n.parse::<u128>().ok()).unwrap_or_else(crate::otlp::now_nanos);
+        let payload = copy_of(&cmd, line, digest, nanos, note.get("traceparent").str());
+        let mut sending = note.clone();
+        sending.set("state", "sending".into());
+        sending.set("since", unix_seconds().into());
+        let _ = env::write_private(&path, sending.to_json().as_bytes());
+        let failure = send(&cmd, payload.into_bytes());
+        settle(Some((path, note)), failure.as_ref());
+        match failure {
+            None => {
+                done.sent += 1;
+                note_forward(&cmd, None);
+            }
+            Some(f) => {
+                done.left = 1;
+                done.why = Some(failure_words(&f.as_state()));
+                note_forward(&cmd, Some(f));
+                break;
+            }
+        }
+    }
+    done.left += queue.count();
+    done
+}
+
+/// The lines of the log whose SHA-256 a waiting copy names, by it: only lines with a
+/// waiting copy's time are hashed.
+fn lines_by_sha(waiting: &[(PathBuf, Value)]) -> std::collections::HashMap<String, String> {
+    let shas: std::collections::HashSet<&str> = waiting.iter().filter_map(|(_, n)| n.get("sha256").str()).collect();
+    let times: Vec<String> = waiting.iter().filter_map(|(_, n)| n.get("time").str()).map(|t| format!("\"time\":\"{t}\"")).collect();
+    let text = std::fs::read_to_string(file()).unwrap_or_default();
+    text.lines()
+        .filter(|l| times.iter().any(|t| l.contains(t.as_str())))
+        .filter_map(|l| {
+            let sha = crate::sha256::sha256_hex(l.as_bytes());
+            shas.contains(sha.as_str()).then(|| (sha, l.to_string()))
+        })
+        .collect()
+}
+
+/// Whether the sensitive profile keeps a line here: marked so, or from a project it covers
+/// now (the line's project, as `~/…` under your home folder).
+fn kept_here(line: &str) -> bool {
+    let e = json::parse(line).unwrap_or(Value::Null);
+    let project = e.get("project").str().map(|p| match p.strip_prefix("~/") {
+        Some(rest) => env::home().join(rest),
+        None => PathBuf::from(p),
+    });
+    matches!(e.get("sensitive"), Value::Bool(true)) || crate::profile::local_only(project.as_deref())
+}
+
+/// `corral audit --resend`: send the copies that wait now, and say how it went; an error
+/// when some still wait.
+fn resend_command() -> Result<(), String> {
+    let cfg = env::config();
+    let Some(cmd) = forward_command(&cfg) else {
+        return Err(tr("no copy of the audit log is set: corral config audit_forward", "no hay una copia del registro configurada: corral config audit_forward").into());
+    };
+    let to = forward_shown(&cmd);
+    let r = resend_waiting(true);
+    let gone = if r.gone > 0 {
+        trf!(" ({} no longer in the log, so not sent)", " ({} ya no están en el registro, así que no se envían)", r.gone)
+    } else {
+        String::new()
+    };
+    if r.sent + r.left == 0 {
+        println!("{}{gone}", trf!("No line waits to be copied to {to}.", "Ninguna línea espera copiarse a {to}."));
+        return Ok(());
+    }
+    let said = trf!("{} of {} lines got to {to}{gone}", "{} de {} líneas llegaron a {to}{gone}", r.sent, r.sent + r.left);
+    match r.why {
+        Some(why) => Err(trf!("{said}; {} still wait, the first because {why}", "{said}; {} siguen esperando, la primera porque {why}", r.left)),
+        None => {
+            println!("{said}.");
+            Ok(())
+        }
+    }
 }
 
 /// The first 64 KB of what a command writes to one of its outputs, read from a thread
@@ -495,6 +743,7 @@ fn kept_first<R: std::io::Read + Send + 'static>(out: Option<R>) -> std::sync::m
 
 /// Why a copy didn't get there, as audit-forward.json keeps it: in no language, so corral
 /// doctor says it in yours.
+#[derive(Clone)]
 enum Failed {
     /// The command couldn't start (the system's message).
     Start(String),
@@ -509,6 +758,27 @@ enum Failed {
     Rejected(String),
     /// The sensitive profile kept the record from a collector that isn't on this machine.
     LocalOnly,
+}
+
+impl Failed {
+    /// As notes keep it: why (a word), the status it ended with, and what it said.
+    fn fields(&self) -> (&'static str, Option<i32>, String) {
+        match self.clone() {
+            Failed::Start(e) => ("start", None, e),
+            Failed::Status(c, first) => ("status", Some(c), first),
+            Failed::Input(first) => ("input", None, first),
+            Failed::Signal => ("signal", None, String::new()),
+            Failed::Timeout => ("timeout", None, String::new()),
+            Failed::Rejected(said) => ("rejected", None, said),
+            Failed::LocalOnly => ("local-only", None, String::new()),
+        }
+    }
+
+    /// The same, as audit-forward.json has it, for failure_words.
+    fn as_state(&self) -> Value {
+        let (why, status, said) = self.fields();
+        json::obj(vec![("why", why.into()), ("status", status.map(|c| Value::from(c as f64)).unwrap_or(Value::Null)), ("said", said.into())])
+    }
 }
 
 /// Note in audit-forward.json how a copy to `cmd` went: `failure` None when it got there.
@@ -538,15 +808,7 @@ fn note_forward(cmd: &str, failure: Option<Failed>) {
         return;
     };
     state.set("failed", now.into());
-    let (why, status, said) = match failure {
-        Failed::Start(e) => ("start", None, e),
-        Failed::Status(c, first) => ("status", Some(c), first),
-        Failed::Input(first) => ("input", None, first),
-        Failed::Signal => ("signal", None, String::new()),
-        Failed::Timeout => ("timeout", None, String::new()),
-        Failed::Rejected(said) => ("rejected", None, said),
-        Failed::LocalOnly => ("local-only", None, String::new()),
-    };
+    let (why, status, said) = failure.fields();
     state.set("why", why.into());
     match status {
         Some(c) => state.set("status", (c as f64).into()),
@@ -604,19 +866,20 @@ pub fn forward_report(state: &Value, cmd: &str) -> (bool, String) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests",
-       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend",
+       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend")
 }
 
 /// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted|--checks
 /// [--today]`; `corral _audit --summary`, `--changes`, `--noted` and `--checks` are the
 /// palette's popups. `corral audit --digests` lists each line's time and SHA-256, as a
-/// digest copy gets them (audit_forward_content digest), to compare with that copy.
+/// digest copy gets them (audit_forward_content digest), to compare with that copy;
+/// `corral audit --resend` sends again the copies that didn't get there.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
     let (mut data, mut noted_only, mut checks_only) = (false, false, false);
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
-    let mut digests = false;
+    let (mut digests, mut resend) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -630,6 +893,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--script" => as_script = true,
             "--save" => save = true,
             "--digests" => digests = true,
+            "--resend" => resend = true,
             "--lang" => match it.next().map(String::as_str) {
                 Some(l @ ("r" | "python")) => lang = Some(l.to_string()),
                 _ => return Err(usage().into()),
@@ -643,6 +907,12 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     }
     if (save || lang.is_some()) && !as_script {
         return Err(usage().into());
+    }
+    if resend {
+        if args.len() > 1 {
+            return Err(usage().into());
+        }
+        return resend_command();
     }
     if digests {
         if args.len() > 1 {
