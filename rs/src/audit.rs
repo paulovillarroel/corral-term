@@ -12,6 +12,12 @@
 //! as the balanced profile noted it (files written, rows dropped, what the scripts they
 //! ran did), with those shape changes: what to look at so that nothing is accepted unread.
 //! Entries older than `corral config audit_days` (90 by default) go away.
+//!
+//! Each line names the one before it (`prev`, its SHA-256), so that a line changed,
+//! removed or added after Corral wrote it shows: `corral audit --verify` follows them. The
+//! cut of old lines notes the last one it removed (audit-cut.json), where the first line
+//! left points; and Corral notes the last line it wrote (audit-last.json), since lines
+//! removed from the end leave no line pointing at them.
 
 use crate::env;
 use crate::i18n::tr;
@@ -71,6 +77,9 @@ pub fn prune() {
 
 /// prune(), for a caller that holds audit.lock: the cut reads the whole log and puts a
 /// new one in its place, so a line another process added in between would be lost.
+/// It removes the old lines at the start, and only those: one older after a newer one (a
+/// clock set back) stays, so the lines left still follow one another. The last one it
+/// removed goes in audit-cut.json, as the line the first one left was written after.
 fn prune_held() {
     let Some(cutoff) = cutoff_day() else { return };
     let path = file();
@@ -82,9 +91,74 @@ fn prune_held() {
     if entry_day(&first).is_none_or(|day| day >= cutoff) {
         return;
     }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let kept: String = text.lines().filter(|l| entry_day(l).is_none_or(|day| day >= cutoff)).map(|l| format!("{l}\n")).collect();
-    let _ = env::write_private(&path, kept.as_bytes());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (mut at, mut removed, mut last) = (0, 0u64, &bytes[..0]);
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let text = line.strip_suffix(b"\n").unwrap_or(line);
+        if !entry_day(&String::from_utf8_lossy(text)).is_some_and(|day| day < cutoff) {
+            break;
+        }
+        (at, removed, last) = (at + line.len(), removed + 1, text);
+    }
+    if removed > 0 && env::write_private(&path, &bytes[at..]).is_ok() {
+        let (y, mo, d, h, mi, s) = env::local_now();
+        let cut = json::obj(vec![
+            ("sha256", crate::sha256::sha256_hex(last).into()),
+            ("time", format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}").into()),
+            ("lines", (removed as f64).into()),
+        ]);
+        let _ = env::write_private(&cut_file(), cut.to_json().as_bytes());
+    }
+}
+
+/// What the last cut of old lines removed: the SHA-256 of the last line it removed, which
+/// the first line left names as the one before it, when, and how many lines.
+pub fn cut_file() -> PathBuf {
+    env::state_dir().join("audit-cut.json")
+}
+
+/// The last line Corral wrote to the log, its SHA-256 and time: lines removed from the end
+/// leave no line pointing at them, and this shows they are gone.
+pub fn last_file() -> PathBuf {
+    env::state_dir().join("audit-last.json")
+}
+
+/// The line a log's first line was written after, as its `prev` names it: the last one the
+/// cut removed (`cut`, audit-cut.json), or, with no cut, none: the SHA-256 of nothing.
+fn start_link(cut: &Value) -> String {
+    cut.get("sha256").str().map(String::from).unwrap_or_else(|| crate::sha256::sha256_hex(b""))
+}
+
+/// The link a new line gets (`prev`): the SHA-256 of the log's last line as the file has
+/// it (without its newline); in an empty log, start_link's. Also whether the log ends where
+/// a line does: after one cut short (a full disk), the new line starts a line of its own.
+fn link_to_last(path: &Path) -> (String, bool) {
+    last_line_sha(path).unwrap_or_else(|| (start_link(&env::read_json(&cut_file())), true))
+}
+
+/// The SHA-256 of a file's last line and whether a newline ends it; None for a file that
+/// is empty, missing or can't be read. Read from the end in growing steps, so a long log
+/// costs what a short one does.
+fn last_line_sha(path: &Path) -> Option<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    let mut step = 16 << 10;
+    loop {
+        let from = len.saturating_sub(step);
+        let mut bytes = Vec::new();
+        f.seek(SeekFrom::Start(from)).and_then(|_| f.read_to_end(&mut bytes)).ok()?;
+        let whole = bytes.last() == Some(&b'\n');
+        let body = &bytes[..bytes.len() - usize::from(whole)];
+        match body.iter().rposition(|&b| b == b'\n') {
+            Some(at) => return Some((crate::sha256::sha256_hex(&body[at + 1..]), whole)),
+            None if from == 0 => return Some((crate::sha256::sha256_hex(body), whole)),
+            None => step *= 4,
+        }
+    }
 }
 
 /// The project a line is about, as each line keeps it in `project`: the folder's real
@@ -119,8 +193,7 @@ pub fn record(mut entry: Value) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let line = entry.to_json();
-    {
+    let line = {
         // Without the lock (audit.lock can't be opened), the line still goes in: one
         // write at the end of the file can't undo another's, and the line would otherwise
         // be lost for sure. Only the cut, which replaces the whole file, waits for it.
@@ -128,15 +201,164 @@ pub fn record(mut entry: Value) -> bool {
         if held.is_some() {
             prune_held();
         }
-        let wrote = env::append_private(&path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        // Linked to the line before it, so that one changed, removed or added in between shows.
+        let (prev, whole) = link_to_last(&path);
+        entry.set("prev", prev.into());
+        let line = entry.to_json();
+        let text = if whole { format!("{line}\n") } else { format!("\n{line}\n") };
+        let wrote = env::append_private(&path).and_then(|mut f| f.write_all(text.as_bytes()));
         let ok = wrote.is_ok();
         write_note(wrote.err());
         if !ok {
             return false;
         }
-    }
+        note_last(&line, entry.get("time").str().unwrap_or(""));
+        line
+    };
     forward(&line);
     true
+}
+
+/// Note the line just written as the last one (last_file). In place, without a copy
+/// first, since it goes with every line: one cut short reads as no note, and then the end
+/// of the log isn't checked.
+fn note_last(line: &str, time: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let note = json::obj(vec![("sha256", crate::sha256::sha256_hex(line.as_bytes()).into()), ("time", time.into())]).to_json();
+    let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(last_file())
+        .and_then(|mut f| f.write_all(note.as_bytes()));
+}
+
+/// What `corral audit --verify` finds following the log's links.
+pub struct Links {
+    /// The log's lines.
+    pub lines: usize,
+    /// Those at its start from before Corral linked them, which nothing checks.
+    pub unlinked: usize,
+    /// When the first linked line was written.
+    pub since: Option<String>,
+    /// The cut of old lines the log starts after: when, and how many lines it removed.
+    pub after_cut: Option<(String, u64)>,
+    /// Each place a line doesn't follow the one before it, or the end isn't the last line
+    /// Corral wrote, said in a line.
+    pub breaks: Vec<String>,
+}
+
+/// Follow the links of the log on this machine, under audit.lock so that a line being
+/// written isn't read half. Err when the log can't be read; no log is an empty one.
+pub fn links() -> Result<Links, String> {
+    let _held = lock("audit.lock");
+    let bytes = match std::fs::read(file()) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", file().display())),
+    };
+    Ok(links_in(&bytes, &env::read_json(&cut_file()), &env::read_json(&last_file())))
+}
+
+/// links(), of a log's bytes, its cut's note and the note of the last line written.
+fn links_in(bytes: &[u8], cut: &Value, last: &Value) -> Links {
+    let mut lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+    if lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let shas: Vec<String> = lines.iter().map(|l| crate::sha256::sha256_hex(l)).collect();
+    let mut out = Links { lines: lines.len(), unlinked: 0, since: None, after_cut: None, breaks: Vec::new() };
+    for (i, l) in lines.iter().enumerate() {
+        let entry = std::str::from_utf8(l).ok().and_then(|t| json::parse(t).ok());
+        let time = entry.as_ref().and_then(|e| e.get("time").str().map(String::from));
+        let at = match &time {
+            Some(t) => trf!("line {} ({t})", "línea {} ({t})", i + 1),
+            None => trf!("line {}", "línea {}", i + 1),
+        };
+        let Some(prev) = entry.as_ref().and_then(|e| e.get("prev").str().map(String::from)) else {
+            // Before the first linked line: from a Corral that didn't link them.
+            if out.since.is_none() {
+                out.unlinked += 1;
+            } else if entry.is_some() {
+                out.breaks.push(trf!("{at}: it names no line before it: Corral didn't write it there",
+                                     "{at}: no nombra una línea anterior: Corral no la escribió ahí"));
+            } else {
+                out.breaks.push(trf!("{at}: it isn't a whole line Corral wrote: cut short, or changed",
+                                     "{at}: no es una línea completa escrita por Corral: cortada, o cambiada"));
+            }
+            continue;
+        };
+        if out.since.is_none() {
+            out.since = time.clone().or_else(|| Some(String::new()));
+        }
+        if i > 0 {
+            if prev != shas[i - 1] {
+                out.breaks.push(trf!("{at}: it was written after another line than line {i}: line {i} was changed, or lines between them were removed or added",
+                                     "{at}: se escribió después de otra línea que la {i}: la línea {i} cambió, o se quitaron o agregaron líneas entre ambas"));
+            }
+        } else if prev == start_link(cut) {
+            out.after_cut = cut.get("time").str().map(|t| (t.to_string(), cut.get("lines").num().unwrap_or(0.0) as u64));
+        } else {
+            out.breaks.push(match cut.get("time").str() {
+                Some(t) => trf!("{at}: it was written after a line that isn't the last one the cut of old lines (audit_days) removed, at {t}: lines were removed from the start",
+                                "{at}: se escribió después de una línea que no es la última que quitó el recorte de líneas viejas (audit_days), a las {t}: se quitaron líneas del comienzo"),
+                None => trf!("{at}: it was written after a line that isn't there, and no cut of old lines (audit_days) removed it: lines were removed from the start",
+                             "{at}: se escribió después de una línea que no está, y ningún recorte de líneas viejas (audit_days) la quitó: se quitaron líneas del comienzo"),
+            });
+        }
+    }
+    // The end: the last line Corral wrote, or, when every line was cut, the last one cut.
+    if let Some(sha) = last.get("sha256").str() {
+        let time = last.get("time").str().unwrap_or("?");
+        let end = shas.last().cloned().unwrap_or_else(|| start_link(cut));
+        if end != sha {
+            out.breaks.push(match shas.iter().rposition(|s| s == sha) {
+                Some(j) => trf!("the end: {} lines come after the last one Corral wrote, at {time}: something else added them",
+                                "el final: {} líneas vienen después de la última que escribió Corral, a las {time}: otra cosa las agregó", lines.len() - 1 - j),
+                None => trf!("the end: the last line Corral wrote, at {time}, isn't there: lines were removed from the end, or the log was put back from a copy",
+                             "el final: la última línea que escribió Corral, a las {time}, no está: se quitaron líneas del final, o el registro se reemplazó por una copia"),
+            });
+        }
+    }
+    out
+}
+
+/// `corral audit --verify`: what links() found, and Err when a link breaks.
+fn verify_command() -> Result<(), String> {
+    let l = links()?;
+    let linked = l.lines - l.unlinked;
+    if l.lines == 0 && l.breaks.is_empty() {
+        println!("{}", tr("No audit log yet.", "Todavía no hay registro de auditoría."));
+        return Ok(());
+    }
+    if !l.breaks.is_empty() {
+        let places = match l.breaks.len() {
+            1 => tr("1 place", "1 lugar").to_string(),
+            n => trf!("{n} places", "{n} lugares"),
+        };
+        println!("{}", trf!("✗ The audit log's links break in {places} ({} lines):", "✗ Los enlaces del registro de auditoría se cortan en {places} ({} líneas):", l.lines));
+        for b in &l.breaks {
+            println!("  {b}");
+        }
+        return Err(trf!("the audit log was changed after Corral wrote it", "el registro de auditoría cambió después de que Corral lo escribiera"));
+    }
+    if linked == 0 {
+        println!("{}", trf!("The audit log's {} lines are from a Corral that didn't link them: the next line it writes starts the links.",
+                            "Las {} líneas del registro de auditoría son de un Corral que no las enlazaba: la próxima línea que escriba empieza los enlaces.", l.lines));
+        return Ok(());
+    }
+    let since = l.since.as_deref().filter(|s| !s.is_empty()).map(|s| trf!(" since {s}", " desde {s}")).unwrap_or_default();
+    println!("{}", trf!("✓ The audit log's {linked} lines written{since} each follow the one they were written after: none was changed, removed or added in between, and the last is the last one Corral wrote.",
+                        "✓ Las {linked} líneas del registro de auditoría escritas{since} siguen cada una a la que tenían al escribirse: ninguna cambió, se quitó o se agregó entre ellas, y la última es la última que escribió Corral."));
+    if l.unlinked > 0 {
+        println!("{}", trf!("  The {} lines before them are from a Corral that didn't link them: nothing checks those.",
+                            "  Las {} líneas anteriores son de un Corral que no las enlazaba: nada las comprueba.", l.unlinked));
+    }
+    if let Some((t, n)) = &l.after_cut {
+        println!("{}", trf!("  The first follows the last of the {n} lines the cut of old lines (audit_days) removed, at {t}.",
+                            "  La primera sigue a la última de las {n} líneas que quitó el recorte de líneas viejas (audit_days), a las {t}."));
+    }
+    if forward_command(&env::config()).is_none() {
+        println!("{}", tr("  Links show a line changed by hand or by mistake; a log rewritten whole, links and all, only a copy elsewhere shows: corral config audit_forward",
+                          "  Los enlaces muestran una línea cambiada a mano o por error; un registro reescrito entero, enlaces incluidos, solo lo muestra una copia en otro lugar: corral config audit_forward"));
+    }
+    Ok(())
 }
 
 /// An exclusive lock on a file in Corral's state folder, held until the file it returns
@@ -332,15 +554,23 @@ pub fn forward_digest(cfg: &Value) -> bool {
 }
 
 /// What a copy gets for one line: the line as the log has it, or, as a digest, only its
-/// time and the SHA-256 of the line (its bytes, without the newline). A digest copy holds
+/// time, the SHA-256 of the line (its bytes, without the newline) and the one before it
+/// names (`prev`). A digest copy holds
 /// none of the agents' code, and still shows a line changed or gone: `corral audit
 /// --digests` lists the same for the log on this machine, to compare.
 pub(crate) fn forwarded(line: &str, digest: bool) -> String {
     if !digest {
         return line.to_string();
     }
-    let time = json::parse(line).ok().and_then(|e| e.get("time").str().map(String::from)).unwrap_or_default();
-    json::obj(vec![("time", time.into()), ("sha256", crate::sha256::sha256_hex(line.as_bytes()).into())]).to_json()
+    let entry = json::parse(line).unwrap_or(Value::Null);
+    let time = entry.get("time").str().unwrap_or("").to_string();
+    let mut fields = vec![("time", time.into()), ("sha256", crate::sha256::sha256_hex(line.as_bytes()).into())];
+    // The line before it, so that the copy's lines link as the log's do, and one missing
+    // from the copy shows there too.
+    if let Some(prev) = entry.get("prev").str() {
+        fields.push(("prev", prev.into()));
+    }
+    json::obj(fields).to_json()
 }
 
 /// Hand a new line to the audit_forward command without waiting for it: `corral
@@ -932,20 +1162,21 @@ pub fn forward_report(state: &Value, cmd: &str) -> (bool, String) {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend",
-       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend")
+    tr("usage: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n       corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend | corral audit --verify",
+       "uso: corral audit [--last N] [--json] | corral audit --summary|--changes|--noted|--checks [--today]\n     corral audit --script [--save] [--today] [--lang r|python] | corral audit --digests | corral audit --resend | corral audit --verify")
 }
 
 /// `corral audit [--last N] [--json]`, `corral audit --summary|--changes|--noted|--checks
 /// [--today]`; `corral _audit --summary`, `--changes`, `--noted` and `--checks` are the
 /// palette's popups. `corral audit --digests` lists each line's time and SHA-256, as a
 /// digest copy gets them (audit_forward_content digest), to compare with that copy;
-/// `corral audit --resend` sends again the copies that didn't get there.
+/// `corral audit --resend` sends again the copies that didn't get there; `corral audit
+/// --verify` follows the lines' links (links()).
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     let (mut last, mut raw, mut sum, mut today) = (20usize, false, false, false);
     let (mut data, mut noted_only, mut checks_only) = (false, false, false);
     let (mut as_script, mut save, mut lang) = (false, false, None::<String>);
-    let (mut digests, mut resend) = (false, false);
+    let (mut digests, mut resend, mut verify) = (false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -960,6 +1191,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             "--save" => save = true,
             "--digests" => digests = true,
             "--resend" => resend = true,
+            "--verify" => verify = true,
             "--lang" => match it.next().map(String::as_str) {
                 Some(l @ ("r" | "python")) => lang = Some(l.to_string()),
                 _ => return Err(usage().into()),
@@ -979,6 +1211,12 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
             return Err(usage().into());
         }
         return resend_command();
+    }
+    if verify {
+        if args.len() > 1 {
+            return Err(usage().into());
+        }
+        return verify_command();
     }
     if digests {
         if args.len() > 1 {
@@ -2342,6 +2580,89 @@ mod tests {
         let text = script_text(&[ran, both], "python", "here");
         assert!(text.contains(&p("outside Corral, in a process of its own: python b.py", "fuera de Corral, en un proceso propio: python b.py"))
                 && !text.contains("Rscript b.py"), "{text}");
+    }
+
+    /// A log's links: each line names the SHA-256 of the one before it; the first, the last
+    /// line a cut removed or, with no cut, nothing; and the last is the one Corral noted.
+    #[test]
+    fn links_show_a_line_changed_removed_or_added() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let sha = |l: &str| crate::sha256::sha256_hex(l.as_bytes());
+        let chain = |from: &str, n: usize| {
+            let mut prev = from.to_string();
+            (0..n).map(|i| {
+                let l = format!(r#"{{"decision":"ran","code":"x <- {i}","time":"2026-12-13 10:00:0{i}","prev":"{prev}"}}"#);
+                prev = sha(&l);
+                l
+            }).collect::<Vec<_>>()
+        };
+        let log = |lines: &[String]| lines.iter().map(|l| format!("{l}\n")).collect::<String>().into_bytes();
+        let last = |l: &str| json::parse(&format!(r#"{{"sha256":"{}","time":"t"}}"#, sha(l))).unwrap();
+        let none = Value::Null;
+        let lines = chain(&sha(""), 4);
+        let whole = links_in(&log(&lines), &none, &last(&lines[3]));
+        assert!(whole.breaks.is_empty() && whole.lines == 4 && whole.unlinked == 0, "{:?}", whole.breaks);
+        assert_eq!(whole.since.as_deref(), Some("2026-12-13 10:00:00"));
+
+        // A line changed: the one after it says so, naming it.
+        let mut changed = lines.clone();
+        changed[1] = changed[1].replace("x <- 1", "x <- 9");
+        let l = links_in(&log(&changed), &none, &last(&lines[3]));
+        assert_eq!(l.breaks, [p("line 3 (2026-12-13 10:00:02): it was written after another line than line 2: line 2 was changed, or lines between them were removed or added",
+                                "línea 3 (2026-12-13 10:00:02): se escribió después de otra línea que la 2: la línea 2 cambió, o se quitaron o agregaron líneas entre ambas")]);
+        // One removed in the middle; one removed at the end; one added at the end.
+        let middle = [lines[0].clone(), lines[2].clone(), lines[3].clone()];
+        assert_eq!(links_in(&log(&middle), &none, &last(&lines[3])).breaks.len(), 1);
+        let end = links_in(&log(&lines[..3]), &none, &last(&lines[3]));
+        assert_eq!(end.breaks, [p("the end: the last line Corral wrote, at t, isn't there: lines were removed from the end, or the log was put back from a copy",
+                                  "el final: la última línea que escribió Corral, a las t, no está: se quitaron líneas del final, o el registro se reemplazó por una copia")]);
+        let mut added = lines.clone();
+        added.push(r#"{"decision":"ran","code":"y","time":"2026-12-13 10:00:09"}"#.into());
+        let l = links_in(&log(&added), &none, &last(&lines[3]));
+        assert_eq!(l.breaks.len(), 2, "{:?}", l.breaks);
+        assert!(l.breaks[0].starts_with(&p("line 5 (2026-12-13 10:00:09): it names no line before it", "línea 5 (2026-12-13 10:00:09): no nombra una línea anterior")), "{:?}", l.breaks);
+        assert!(l.breaks[1].starts_with(&p("the end: 1 lines come after", "el final: 1 líneas vienen después")), "{:?}", l.breaks);
+
+        // The start: after a cut, the first line names the last one it removed; lines
+        // removed some other way show, with or without a cut.
+        let cut_lines = chain(&sha("old"), 3);
+        let cut = json::parse(&format!(r#"{{"sha256":"{}","time":"2026-12-12 09:00:00","lines":5}}"#, sha("old"))).unwrap();
+        let l = links_in(&log(&cut_lines), &cut, &last(&cut_lines[2]));
+        assert!(l.breaks.is_empty() && l.after_cut == Some(("2026-12-12 09:00:00".into(), 5)), "{:?}", l.breaks);
+        let l = links_in(&log(&cut_lines[1..]), &cut, &last(&cut_lines[2]));
+        assert!(l.breaks.len() == 1 && l.breaks[0].contains("2026-12-12 09:00:00"), "{:?}", l.breaks);
+        assert!(links_in(&log(&lines[1..]), &none, &last(&lines[3])).breaks[0].contains(&p("no cut of old lines", "ningún recorte")));
+        // Every line cut: the last one Corral wrote is the last one cut.
+        assert!(links_in(b"", &cut, &json::parse(&format!(r#"{{"sha256":"{}"}}"#, sha("old"))).unwrap()).breaks.is_empty());
+
+        // Lines from before the links count apart, and the first linked one names the last of them.
+        let old = r#"{"decision":"ran","code":"z","time":"2026-12-01 10:00:00"}"#.to_string();
+        let mut mixed = vec![old.clone()];
+        mixed.extend(chain(&sha(&old), 2));
+        let l = links_in(&log(&mixed), &none, &last(&mixed[2]));
+        assert!(l.breaks.is_empty() && l.unlinked == 1, "{:?}", l.breaks);
+        // A line cut short (a full disk): it is one, and the next one names it.
+        let mut short = lines[..2].to_vec();
+        short.push(r#"{"decision":"ran","ti"#.into());
+        short.extend(chain(&sha(r#"{"decision":"ran","ti"#), 1));
+        let l = links_in(&log(&short), &none, &last(&short[3]));
+        assert_eq!(l.breaks, [p("line 3: it isn't a whole line Corral wrote: cut short, or changed", "línea 3: no es una línea completa escrita por Corral: cortada, o cambiada")]);
+    }
+
+    /// The last line's SHA-256, read from the end: one longer than the first step, and one
+    /// a write cut short.
+    #[test]
+    fn the_last_line_is_read_from_the_end() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-last-line-{}", std::process::id())));
+        let path = dir.0.join("audit.jsonl");
+        let long = "x".repeat(40 << 10);
+        std::fs::write(&path, format!("first\n{long}\n")).unwrap();
+        assert_eq!(last_line_sha(&path), Some((crate::sha256::sha256_hex(long.as_bytes()), true)));
+        std::fs::write(&path, "first\n{\"cut").unwrap();
+        assert_eq!(last_line_sha(&path), Some((crate::sha256::sha256_hex(b"{\"cut"), false)));
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(last_line_sha(&path), None);
+        assert_eq!(last_line_sha(&dir.0.join("none")), None);
     }
 
     /// The summary counts the requests that fitted a model or ran a test, and names each
