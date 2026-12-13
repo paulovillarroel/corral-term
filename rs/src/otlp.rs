@@ -119,6 +119,22 @@ fn attributes(entry: &Value) -> Vec<Value> {
         .filter_map(|(k, v)| any_value(v).map(|v| attribute(&format!("corral.{k}"), v))).collect()
 }
 
+/// The line with each object of numbers as one field per number, named field.key
+/// (checks_more.held), so a metadata copy's attributes hold all its body holds.
+fn flat(entry: &Value) -> Value {
+    let Value::Obj(fields) = entry else { return entry.clone() };
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        match v {
+            Value::Obj(inner) if inner.iter().all(|(_, n)| matches!(n, Value::Num(_))) => {
+                out.extend(inner.iter().map(|(k2, n)| (format!("{k}.{k2}"), n.clone())));
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    Value::Obj(out)
+}
+
 /// How serious a line is, as OTLP numbers it: a request that was blocked, refused or not
 /// approved is a warning (13); the rest, information (9).
 fn severity(entry: &Value) -> (u8, &'static str) {
@@ -144,8 +160,9 @@ pub fn request(line: &str, content: Content, nanos: u128, traceparent: Option<&s
     let body = crate::audit::forwarded(line, content);
     let ((number, text), attrs) = match content {
         Content::Line => (severity(&entry), attributes(&entry)),
-        // What the body keeps, and nothing else, goes as attributes too.
-        Content::Metadata => (severity(&entry), attributes(&json::parse(&body).unwrap_or(Value::Null))),
+        // What the body keeps, and nothing else, goes as attributes too: an object of
+        // counts (checks_more) as one attribute per count.
+        Content::Metadata => (severity(&entry), attributes(&flat(&json::parse(&body).unwrap_or(Value::Null)))),
         Content::Digest => ((9, "INFO"), Vec::new()),
     };
     let mut record = json::obj(vec![
@@ -396,6 +413,11 @@ mod tests {
         let keys: Vec<&str> = rec.get("attributes").arr().iter().filter_map(|a| a.get("key").str()).collect();
         assert_eq!(keys, ["corral.decision", "corral.lang", "corral.agent_pane", "corral.workspace", "corral.access", "corral.output",
                           "corral.risk", "corral.asked", "corral.printed_chars", "corral.sha256"], "{keys:?}");
+        // Counts in an object go one attribute each.
+        let r = json::parse(&request(r#"{"decision":"ran","checks_more":{"held":3,"failed":1}}"#, Content::Metadata, 1, None)).unwrap();
+        let attrs: Vec<String> = record(&r).get("attributes").arr().iter()
+            .map(|a| format!("{}={}", a.get("key").str().unwrap_or(""), a.get("value").to_json())).collect();
+        assert!(attrs.contains(&r#"corral.checks_more.held={"intValue":"3"}"#.to_string()) && attrs.contains(&r#"corral.checks_more.failed={"intValue":"1"}"#.to_string()), "{attrs:?}");
     }
 
     #[test]

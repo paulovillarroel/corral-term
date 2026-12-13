@@ -164,8 +164,13 @@ pub fn forward_content(cfg: &Value) -> Content {
 
 /// What a metadata copy keeps of a field.
 enum Keep {
-    /// A number, a yes or no, or an id Corral or herdr made, as it is.
+    /// As it is: the line's time, and the project, the folder's path with `~` for home.
     AsIs,
+    /// A number, a yes or no, or an object only of numbers (checks_more).
+    Count,
+    /// An id or a name (a session, a pane, a tool call, a model): letters, digits and
+    /// `.` `_` `-` `:` `@`, up to 128; anything else, such as a path, becomes "other".
+    Name,
     /// A word from this list; any other string becomes "other".
     OneOf(&'static [&'static str]),
     /// Reasons ("deletes files: data.csv"): only each one's kind, in English (risk::kind_of).
@@ -203,33 +208,32 @@ const METADATA: &[(&str, Keep)] = &[
     ("allowed", Keep::Grants),
     ("time", Keep::AsIs),
     ("project", Keep::AsIs),
-    ("workspace", Keep::AsIs),
-    ("agent_pane", Keep::AsIs),
-    ("session", Keep::AsIs),
-    ("session_started", Keep::AsIs),
-    ("request", Keep::AsIs),
-    ("call", Keep::AsIs),
-    ("model", Keep::AsIs),
-    ("asked", Keep::AsIs),
-    ("sensitive", Keep::AsIs),
-    ("shared", Keep::AsIs),
-    ("changed", Keep::AsIs),
-    ("printed_chars", Keep::AsIs),
-    ("returned_chars", Keep::AsIs),
-    ("plots_shared", Keep::AsIs),
-    ("files_more", Keep::AsIs),
-    ("folders_unread", Keep::AsIs),
-    ("checks_more", Keep::AsIs),
-    ("unread", Keep::AsIs),
-    ("concerns", Keep::AsIs),
-    ("cost_usd", Keep::AsIs),
-    ("tokens", Keep::AsIs),
-    ("blocks", Keep::AsIs),
+    ("workspace", Keep::Name),
+    ("agent_pane", Keep::Name),
+    ("session", Keep::Name),
+    ("request", Keep::Name),
+    ("call", Keep::Name),
+    ("model", Keep::Name),
+    ("session_started", Keep::Count),
+    ("asked", Keep::Count),
+    ("sensitive", Keep::Count),
+    ("shared", Keep::Count),
+    ("changed", Keep::Count),
+    ("printed_chars", Keep::Count),
+    ("returned_chars", Keep::Count),
+    ("plots_shared", Keep::Count),
+    ("files_more", Keep::Count),
+    ("folders_unread", Keep::Count),
+    ("checks_more", Keep::Count),
+    ("unread", Keep::Count),
+    ("concerns", Keep::Count),
+    ("cost_usd", Keep::Count),
+    ("tokens", Keep::Count),
+    ("blocks", Keep::Count),
 ];
 
-/// A field as a metadata copy keeps it, or None when nothing of it may go: an AsIs field
-/// keeps a number, a yes or no, null or a string, and an object only of numbers
-/// (checks_more); a list keeps the kinds it can read.
+/// A field as a metadata copy keeps it, or None when nothing of it may go; a list of
+/// reasons or grants keeps the kinds it can read, and leaves out the rest.
 fn kept(value: &Value, keep: &Keep) -> Option<Value> {
     let words = |v: &Value, f: &dyn Fn(&str) -> Option<&'static str>| -> Option<Value> {
         let Value::Arr(items) = v else { return None };
@@ -241,11 +245,19 @@ fn kept(value: &Value, keep: &Keep) -> Option<Value> {
         }
         Some(Value::Arr(out))
     };
+    let name = |s: &str| !s.is_empty() && s.chars().count() <= 128
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'));
     match keep {
-        Keep::AsIs => match value {
+        Keep::AsIs => matches!(value, Value::Str(_) | Value::Null).then(|| value.clone()),
+        Keep::Count => match value {
             Value::Obj(fields) => fields.iter().all(|(_, v)| matches!(v, Value::Num(_))).then(|| value.clone()),
-            Value::Arr(_) => None,
-            _ => Some(value.clone()),
+            Value::Num(_) | Value::Bool(_) | Value::Null => Some(value.clone()),
+            _ => None,
+        },
+        Keep::Name => match value {
+            Value::Str(s) => Some(if name(s) { value.clone() } else { "other".into() }),
+            Value::Num(_) | Value::Null => Some(value.clone()),
+            _ => None,
         },
         Keep::OneOf(list) => value.str().map(|s| if list.contains(&s) { s.into() } else { "other".into() }),
         Keep::Kinds => words(value, &crate::risk::kind_of),
@@ -2035,8 +2047,18 @@ mod tests {
         assert_eq!(m.get("noted").to_json(), r#"["fits a model or runs a statistical test"]"#);
         assert_eq!(m.get("why").to_json(), r#"["reaches the network"]"#, "written in Spanish, copied in English");
         assert_eq!(m.get("granted").to_json(), r#"["network","files"]"#);
-        // A word that isn't one of the field's becomes "other".
+        // A word that isn't one of the field's becomes "other", and so does a name that
+        // isn't one, such as a path.
         assert_eq!(m.get("agent").str(), Some("other"));
+        let review = r#"{"decision":"reviewed","model":"/srv/models/confidential-study.gguf","session":"w1:p3-4242","call":"toolu_01AbC","tokens":"many"}"#;
+        let r = json::parse(&forwarded(review, Content::Metadata)).unwrap();
+        assert_eq!(r.get("model").str(), Some("other"), "{}", r.to_json());
+        assert_eq!((r.get("session").str(), r.get("call").str()), (Some("w1:p3-4242"), Some("toolu_01AbC")));
+        assert!(r.get("tokens").is_null(), "a count that isn't a number goes nowhere");
+        for ok in ["gemini-4-neon-high", "claude-opus-5-5", "qwen2.5:7b"] {
+            let l = format!(r#"{{"model":"{ok}"}}"#);
+            assert_eq!(json::parse(&forwarded(&l, Content::Metadata)).unwrap().get("model").str(), Some(ok));
+        }
         assert_eq!(m.get("sha256").str(), Some(crate::sha256::sha256_hex(line.as_bytes()).as_str()), "the whole line's, as --digests lists");
         for leak in ["rut", "11.111", "token", "s3cret", "x.org", "data.csv", "pacientes", "/home", "Ana", "patient", "dplyr", "nrow", "modelo", "rm -rf", ".R"] {
             assert!(!copy.contains(leak), "{leak} in {copy}");
