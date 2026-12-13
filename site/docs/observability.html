@@ -486,7 +486,7 @@ table(survey$decision)</code></pre>
     <h2 id="limits">Limits</h2>
     <ul>
       <li><strong>HTTP and JSON only.</strong> Corral speaks OTLP over HTTP with its JSON encoding. A backend that takes only gRPC or protobuf, or needs an access token, gets it through a collector, which is the usual setup anyway.</li>
-      <li><strong>No retries.</strong> A copy that fails, because the collector was down, say, isn't sent again: that line is missing there, the log on your disk still has it, and <code>corral doctor</code> shows the failure. <code>corral audit --digests</code> lists every line's fingerprint, to find what is missing.</li>
+      <li><strong>Sent again with the next copy that gets there.</strong> A record the collector didn't take, because it was down, say, waits; once a later one gets there, it goes again, as it was first made, and <code>corral doctor</code> counts what still waits (<a href="security.html#audit-resend">copies sent again</a>). <code>corral audit --resend</code> sends them now. A record can arrive twice when it got there and the answer didn't: <code>corral.sha256</code> tells them apart.</li>
       <li><strong>One record at a time.</strong> Each line goes on its own, as it is written; the collector batches them for your backend.</li>
       <li><strong>Logs, not spans or metrics.</strong> Corral sends log records only. The timing comes from the agent's spans; the counts, from queries over the records, as in the table above.</li>
       <li><strong>No time for the popup.</strong> The record says whether Corral asked you and what you answered, not how long the popup waited (<a href="#trace">the two waits</a>).</li>
@@ -505,10 +505,10 @@ table(survey$decision)</code></pre>
     <tbody>
     <tr><td>Resource</td><td><code>service.name</code> <code>corral</code>, <code>service.version</code>, and <code>os.type</code> (<code>linux</code> or <code>darwin</code>). Nothing that names you or your machine: your collector can add that, if your organization wants it.</td></tr>
     <tr><td>Event</td><td><code>corral.audit</code>, from the scope <code>corral.audit</code>.</td></tr>
-    <tr><td>Time</td><td>When the line was written, in nanoseconds (UTC). The line's own <code>time</code> is your local time.</td></tr>
+    <tr><td>Time</td><td>When the line was written, in nanoseconds (UTC), also in a record sent again. The line's own <code>time</code> is your local time.</td></tr>
     <tr><td>Severity</td><td>Warning for a request that was blocked, refused or not approved; information for the rest.</td></tr>
     <tr><td>Body</td><td>The line, exactly as the log has it, so its SHA-256 is the one <code>corral audit --digests</code> lists: you can check that the copy and your log agree, line by line.</td></tr>
-    <tr><td>Attributes</td><td>Each field of the line as <code>corral.<em>field</em></code> (<code>corral.decision</code>, <code>corral.lang</code>, <code>corral.project</code>, <code>corral.workspace</code>, <code>corral.session</code>, <code>corral.risk</code>, <code>corral.status</code>…), for searching and counting. Not the code, nor fields that are objects, such as the changes in the data: those are in the body.</td></tr>
+    <tr><td>Attributes</td><td>Each field of the line as <code>corral.<em>field</em></code> (<code>corral.decision</code>, <code>corral.lang</code>, <code>corral.project</code>, <code>corral.workspace</code>, <code>corral.session</code>, <code>corral.risk</code>, <code>corral.status</code>…), for searching and counting, and <code>corral.sha256</code>, the line's SHA-256 as <code>corral audit --digests</code> lists it, the same in a record sent again. Not the code, nor fields that are objects, such as the changes in the data: those are in the body.</td></tr>
     <tr><td>Trace</td><td>The trace id, span id and flags of <code>TRACEPARENT</code>, when the request came from a call that had one.</td></tr>
     </tbody>
     </table>
