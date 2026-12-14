@@ -747,6 +747,40 @@ pub(crate) fn hide_secrets(code: &str, sql: bool) -> String {
     out
 }
 
+/// A shell command with its secrets left out: as `hide_secrets` leaves code, and also the
+/// values given unquoted to an option or a variable whose name says it holds one
+/// (`--password <value>`, `--token=<value>`, `DB_PASSWORD=<value> Rscript fit.R`).
+pub(crate) fn hide_shell_secrets(command: &str) -> String {
+    let text = hide_secrets(command, false);
+    let mut out = String::with_capacity(text.len());
+    let mut hide_next = false;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end();
+        let space = &piece[word.len()..];
+        if word.is_empty() {
+            out += piece;
+            continue;
+        }
+        if hide_next {
+            hide_next = false;
+            out += "…";
+            out += space;
+            continue;
+        }
+        match word.split_once('=') {
+            Some((name, value)) if !value.is_empty() && crate::risk::is_secret_name(name.trim_start_matches('-')) => {
+                out += &format!("{name}=…{space}");
+            }
+            None if word.starts_with('-') && crate::risk::is_secret_name(word.trim_start_matches('-')) => {
+                hide_next = true;
+                out += piece;
+            }
+            _ => out += piece,
+        }
+    }
+    out
+}
+
 /// The lines of `code` where a call to `name` is.
 fn lines_of(code: &str, name: &str) -> Vec<usize> {
     let name = name.split([' ', '(']).next().unwrap_or(name).rsplit("::").next().unwrap_or(name);
@@ -1371,6 +1405,18 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell command keeps its secrets out, quoted or not.
+    #[test]
+    fn a_shell_command_s_secrets_are_left_out() {
+        // A value made here: a secret written in the test would read as one to a scanner.
+        let v = "x".repeat(8);
+        assert_eq!(hide_shell_secrets(&format!("Rscript fit.R --password {v} --year 2026")), "Rscript fit.R --password … --year 2026");
+        assert_eq!(hide_shell_secrets(&format!("python3 load.py --api-token={v} -v")), "python3 load.py --api-token=… -v");
+        assert_eq!(hide_shell_secrets(&format!("DB_PASSWORD={v} Rscript fit.R")), "DB_PASSWORD=… Rscript fit.R");
+        assert_eq!(hide_shell_secrets(&format!("Rscript -e 'x <- \"{v}\"  # password'")), "Rscript -e '…'");
+        assert_eq!(hide_shell_secrets("cd /p && Rscript fit.R --year=2026"), "cd /p && Rscript fit.R --year=2026");
+    }
 
     /// What agy 1.5.30's `agy models` printed, and Claude Code 2.1's help for --model: the
     /// models each offers, as the menu lists them.
