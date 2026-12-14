@@ -109,7 +109,12 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
     };
     let dir = plan.dir.as_deref().or(folder);
     let place = crate::risk::Place { folder: dir, since, functions: None };
-    let reasons = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(plan.lang, &code, place)).0;
+    // A script file runs as a whole, as source() runs one: a function it only defines
+    // counts when something calls it. Code given to the command is judged as a request.
+    let reasons = crate::risk::with_scripts_read(|| match &shown {
+        Some(_) => crate::risk::script_reasons(plan.lang, &code, place),
+        None => crate::risk::chunk_reasons(plan.lang, &code, place),
+    }).0;
     let name = plan.file.as_deref().map(|f| shown_name(f, folder.or(dir)));
     let asks = reasons.into_iter()
         .filter(|r| r.asks && !(since.is_none() && r.kind == "files"))
@@ -361,6 +366,14 @@ mod tests {
         let kill = crate::outside::planned("python3 -c 'import os, sys; os.kill(123, 9); sys.exit(0)'", Some(&dir));
         let asks = judge(&kill[0], Some(&dir), None).asks;
         assert!(asks.len() == 1 && asks[0].text.contains("os.kill") && !asks[0].text.contains("sys.exit"), "{:?}", asks.iter().map(|r| &r.text).collect::<Vec<_>>());
+        // A script of helpers asks for what it runs, not for what a function it only
+        // defines would do: the backup function's unlink() counts when the script calls it.
+        std::fs::write(dir.join("scripts/helpers.R"), "respaldar <- function(f) {\n  unlink(f)\n}\nleer <- function() readRDS('r.rds')\nr <- leer()\n").unwrap();
+        std::fs::write(dir.join("scripts/backup.R"), "respaldar <- function(f) {\n  unlink(f)\n}\nrespaldar('old.rds')\n").unwrap();
+        let helpers = crate::outside::planned("Rscript scripts/helpers.R; Rscript scripts/backup.R", Some(&dir));
+        assert!(judge(&helpers[0], Some(&dir), None).asks.is_empty());
+        let backup = judge(&helpers[1], Some(&dir), None).asks;
+        assert!(backup.len() == 1 && backup[0].text.contains("unlink (scripts/backup.R)"), "{:?}", backup.iter().map(|r| &r.text).collect::<Vec<_>>());
         // A script that isn't there: nothing to read, left to the agent's rules.
         let gone = crate::outside::planned("Rscript scripts/none.R", Some(&dir));
         assert!(judge(&gone[0], Some(&dir), None).asks.is_empty());
