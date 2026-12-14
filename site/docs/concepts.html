@@ -286,7 +286,7 @@
     <table>
     <thead><tr><th>Where</th><th>What</th></tr></thead>
     <tbody>
-    <tr><td><code>~/.local/state/corral/sessions/&lt;id&gt;/</code></td><td>One folder for each running session: <code>meta.json</code>, <code>vars.json</code>, its plots' address, its sensitive mark and allowance, and <code>eval/</code> with the requests' code, results and plots, removed after a day. The folder goes when the console ends.</td></tr>
+    <tr><td><code>~/.local/state/corral/sessions/&lt;id&gt;/</code></td><td>One folder for each running session: <code>meta.json</code>, <code>vars.json</code>, <code>functions.json</code> (the code of its functions), its plots' address, its sensitive mark and allowance, and <code>eval/</code> with the requests' code, results and plots, removed after a day. The folder goes when the console ends.</td></tr>
     <tr><td><code>~/.local/state/corral/checkpoints/</code></td><td>The <a href="#checkpoint">checkpoints</a>, one folder for each session.</td></tr>
     <tr><td><code>~/.local/state/corral/audit.jsonl</code></td><td>The <a href="#audit-log">audit log</a>.</td></tr>
     <tr><td><code>~/.local/state/corral/verify/</code></td><td>The <a href="#receipt">receipts</a> (<code>&lt;id&gt;.json</code>) and the output of each run (<code>&lt;id&gt;.log</code>), the <a href="#release">approvals to go out</a> (<code>approved-&lt;id&gt;.json</code>) and the <a href="#review">reviews</a> (<code>review-&lt;id&gt;.json</code>), kept as long as the audit log (<code>audit_days</code>). Each verification's copy of the project (<code>run-&lt;id&gt;/</code>) goes when the run ends.</td></tr>
