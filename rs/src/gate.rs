@@ -58,8 +58,14 @@ fn asked(input: &Value) -> Option<Asked> {
         Value::Arr(words) => words.iter().filter_map(|w| w.str()).map(env::sh_quote).collect::<Vec<_>>().join(" "),
         _ => return None,
     };
-    let cwd = [args.get("workdir").str(), args.get("dir_path").str(), input.get("cwd").str()].into_iter().flatten()
-        .find(|d| !d.is_empty()).map(PathBuf::from);
+    // The tool's own folder (opencode's workdir, Gemini CLI's dir_path), from the session's
+    // when it is relative.
+    let base = input.get("cwd").str().filter(|d| !d.is_empty()).map(PathBuf::from);
+    let cwd = match [args.get("workdir").str(), args.get("dir_path").str()].into_iter().flatten().find(|d| !d.is_empty()) {
+        Some(d) if Path::new(d).is_absolute() => Some(PathBuf::from(d)),
+        Some(d) => base.as_ref().map(|b| b.join(d)),
+        None => base,
+    };
     let purpose = args.get("description").str().and_then(crate::eval::purpose_line);
     let call = input.get("tool_use_id").str().filter(|c| !c.is_empty()).map(String::from);
     Some(Asked { command, cwd, purpose, call })
@@ -84,8 +90,10 @@ struct Judged {
     shown: Option<(String, String)>,
 }
 
-/// What asks in the code `plan` runs. `since`: when the console's session started, to tell
-/// a file that was there before it (None: no session, and overwriting doesn't ask).
+/// What asks in the code `plan` runs, from `folder`, where the agent works (scripts are
+/// named from there, so that two load.R in two folders aren't the same). `since`: when the
+/// console's session started, to tell a file that was there before it (None: no session,
+/// and overwriting doesn't ask).
 fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f64>) -> Judged {
     let (code, shown) = match (&plan.code, &plan.file) {
         (Some(c), _) => (c.clone(), None),
@@ -102,9 +110,12 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
     let dir = plan.dir.as_deref().or(folder);
     let place = crate::risk::Place { folder: dir, since, functions: None };
     let reasons = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(plan.lang, &code, place)).0;
-    let name = plan.file.as_deref().map(|f| shown_name(f, dir));
+    let name = plan.file.as_deref().map(|f| shown_name(f, folder.or(dir)));
     let asks = reasons.into_iter()
-        .filter(|r| r.asks && r.kind != "destroys" && !(since.is_none() && r.kind == "files"))
+        .filter(|r| r.asks && !(since.is_none() && r.kind == "files"))
+        // A fresh process ending or clearing itself (q(), sys.exit(), rm(list = ls())) is
+        // nothing to ask about; stopping another one (os.kill) is.
+        .filter_map(|r| if r.kind == "destroys" { crate::risk::keeping(r, |w| w.starts_with("os.kill")) } else { Some(r) })
         .map(|r| match &name {
             Some(n) => crate::risk::in_script(r, n),
             None => r,
@@ -145,39 +156,64 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The console of one language, as the gate reads it: its session's folder and meta.json,
+/// when it started and what the user allowed in it for the rest of the session.
+struct Console {
+    dir: Option<PathBuf>,
+    meta: Option<Value>,
+    since: Option<f64>,
+    allows: Vec<String>,
+}
+
+fn console_of(lang: &str, ws: Option<&str>) -> Console {
+    let meta = crate::console::session(lang, ws).ok().map(|(_, s)| s);
+    let dir = meta.as_ref().and_then(|s| s.get("dir").str()).map(PathBuf::from);
+    let since = meta.as_ref().and_then(|s| s.get("started").num());
+    let allows = dir.as_deref().map(crate::profile::session_allows).unwrap_or_default();
+    Console { dir, meta, since, allows }
+}
+
 /// The gate's decision on a command that runs R or Python: None lets it run (nothing asks,
-/// or the user said yes), Some is the hook's reply that stops it.
+/// or the user said yes), Some is the hook's reply that stops it. Each piece of code is
+/// judged with its own language's console: its rules, its start and what it allows.
 fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<&str>) -> Option<Value> {
-    let lang = plans[0].lang;
-    // The console's session in that language, else the other's: when it started, and what
-    // the user allowed in it for the rest of the session.
-    let session = crate::console::session(lang, ws).or_else(|_| crate::console::session(if lang == "r" { "python" } else { "r" }, ws))
-        .ok().map(|(_, s)| s);
-    let sdir = session.as_ref().and_then(|s| s.get("dir").str()).map(PathBuf::from);
-    let since = session.as_ref().and_then(|s| s.get("started").num());
     let folder = a.cwd.clone().or_else(|| std::env::current_dir().ok());
-    let rules = match (&sdir, &session) {
-        (Some(d), Some(s)) => crate::profile::session_rules(d, s),
-        _ => crate::profile::script_rules(folder.as_deref().unwrap_or(Path::new(".")), folder.as_deref().unwrap_or(Path::new("."))),
+    let here = folder.as_deref().unwrap_or(Path::new("."));
+    let consoles: Vec<(&str, Console)> = ["r", "python"].into_iter()
+        .filter(|l| plans.iter().any(|p| p.lang == *l)).map(|l| (l, console_of(l, ws))).collect();
+    let console = |lang: &str| consoles.iter().find(|(l, _)| *l == lang).map(|(_, c)| c);
+    let rules_of = |c: Option<&Console>| match c.and_then(|c| c.dir.as_deref().zip(c.meta.as_ref())) {
+        Some((d, m)) => crate::profile::session_rules(d, m),
+        None => crate::profile::script_rules(here, here),
     };
-    if rules.access == "on" {
-        return None;
-    }
-    let mut asking: Vec<crate::risk::Reason> = Vec::new();
+    // What asks, each with the console whose `a` would allow it; what grants let through.
+    let mut asking: Vec<(crate::risk::Reason, Option<PathBuf>)> = Vec::new();
     let mut shown: Vec<(String, String)> = Vec::new();
-    let allows = sdir.as_deref().map(crate::profile::session_allows).unwrap_or_default();
     let mut applied: Vec<String> = Vec::new();
+    let mut access = "on";
     for plan in plans {
-        let j = judge(plan, folder.as_deref(), since);
+        let c = console(plan.lang);
+        let rules = rules_of(c);
+        if rules.access == "on" {
+            continue;
+        }
+        access = rules.access;
+        let j = judge(plan, folder.as_deref(), c.and_then(|c| c.since));
+        let allows = c.map(|c| c.allows.as_slice()).unwrap_or(&[]);
         for r in &j.asks {
-            let (left, used) = crate::risk::still_asks(r, &allows);
-            if let Some(l) = left.filter(|l| !asking.iter().any(|x| x.text == l.text)) {
-                asking.push(l);
+            let (left, used) = crate::risk::still_asks(r, allows);
+            if let Some(l) = left.filter(|l| !asking.iter().any(|(x, _)| x.text == l.text)) {
+                asking.push((l, c.and_then(|c| c.dir.clone())));
             }
-            applied.extend(used.into_iter().filter(|u| !applied.contains(u)).collect::<Vec<_>>());
+            for u in used {
+                if !applied.contains(&u) {
+                    applied.push(u);
+                }
+            }
         }
         shown.extend(j.shown.filter(|s| !shown.contains(s)));
     }
+    let session = consoles.iter().find_map(|(_, c)| c.meta.as_ref().map(|m| m.get("id").clone()));
     let entry = |decision: &str, why: &[String]| {
         let mut e = obj(vec![
             ("decision", decision.into()),
@@ -185,12 +221,12 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
             ("agent", agent.into()),
             ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
             ("workspace", ws.map(Value::from).unwrap_or(Value::Null)),
-            ("access", rules.access.into()),
+            ("access", access.into()),
             ("code", a.command.as_str().into()),
             ("runs", Value::Arr(plans.iter().map(|p| Value::from(p.program.as_str())).collect())),
         ]);
         if let Some(s) = &session {
-            e.set("session", s.get("id").clone());
+            e.set("session", s.clone());
         }
         if let Some(f) = &folder {
             e.set("project", crate::audit::project_of(f).into());
@@ -216,9 +252,10 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         }
         return None;
     }
-    let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
-    // `a` only with a session to keep it in, and when all it asks about can be allowed.
-    let offer: Vec<String> = sdir.as_ref().and_then(|_| asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>())
+    let why: Vec<String> = asking.iter().map(|(r, _)| r.text.clone()).collect();
+    // `a` only when all of it can be allowed, in one console's session.
+    let keep_in = asking[0].1.clone().filter(|d| asking.iter().all(|(_, x)| x.as_ref() == Some(d)));
+    let offer: Vec<String> = keep_in.as_ref().and_then(|_| asking.iter().map(|(r, _)| crate::risk::grants(r)).collect::<Option<Vec<_>>>())
         .map(|g| g.concat()).unwrap_or_default();
     let mut body = a.command.clone();
     for (file, code) in &shown {
@@ -232,7 +269,8 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         }
         Ok(crate::eval::Approval::RunForSession) => {
             let mut e = entry("approved", &why);
-            match sdir.as_deref().map(|d| crate::profile::allow_for_session(d, &offer, since)) {
+            let since = consoles.iter().find(|(_, c)| c.dir == keep_in).and_then(|(_, c)| c.since);
+            match keep_in.as_deref().map(|d| crate::profile::allow_for_session(d, &offer, since)) {
                 Some(Ok(())) => e.set("granted", Value::Arr(offer.iter().map(|w| Value::from(w.as_str())).collect())),
                 _ => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                  tr("This command runs, but I couldn't save the permission: the next one asks again.",
@@ -275,6 +313,8 @@ mod tests {
         assert_eq!(asked(&claude), Some(Asked { command: "Rscript a.R".into(), cwd: Some("/p".into()), purpose: Some("Runs the cohort script".into()), call: None }));
         let gemini = crate::json::parse(r#"{"cwd":"/p","tool_name":"run_shell_command","tool_input":{"command":"python3 a.py","dir_path":"/p/sub"}}"#).unwrap();
         assert_eq!(asked(&gemini).unwrap().cwd, Some("/p/sub".into()));
+        let relative = crate::json::parse(r#"{"cwd":"/p","tool_name":"run_shell_command","tool_input":{"command":"python3 a.py","dir_path":"analysis"}}"#).unwrap();
+        assert_eq!(asked(&relative).unwrap().cwd, Some("/p/analysis".into()));
         let opencode = crate::json::parse(r#"{"tool_name":"bash","tool_input":{"command":"ls","workdir":"/w"}}"#).unwrap();
         assert_eq!(asked(&opencode).unwrap().cwd, Some("/w".into()));
         let codex_words = crate::json::parse(r#"{"cwd":"/p","tool_name":"Bash","tool_input":{"command":["python3","-c","print(1)"]}}"#).unwrap();
@@ -312,6 +352,15 @@ mod tests {
         std::fs::write(dir.join("b.csv"), "x\n").unwrap();
         let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() + 60.0;
         assert!(judge(&plans[1], Some(&dir), Some(later)).asks.iter().any(|r| r.kind == "files"));
+        // Two load.R in two folders are told apart, named from where the agent works.
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a/load.R"), "Sys.getenv('DB_PASSWORD')\n").unwrap();
+        let in_a = crate::outside::planned("cd a && Rscript load.R", Some(&dir));
+        assert!(judge(&in_a[0], Some(&dir), None).asks[0].text.contains("Sys.getenv (a/load.R)"));
+        // Stopping another process asks; ending its own doesn't.
+        let kill = crate::outside::planned("python3 -c 'import os, sys; os.kill(123, 9); sys.exit(0)'", Some(&dir));
+        let asks = judge(&kill[0], Some(&dir), None).asks;
+        assert!(asks.len() == 1 && asks[0].text.contains("os.kill") && !asks[0].text.contains("sys.exit"), "{:?}", asks.iter().map(|r| &r.text).collect::<Vec<_>>());
         // A script that isn't there: nothing to read, left to the agent's rules.
         let gone = crate::outside::planned("Rscript scripts/none.R", Some(&dir));
         assert!(judge(&gone[0], Some(&dir), None).asks.is_empty());

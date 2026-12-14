@@ -646,7 +646,7 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
     // What the command line wrote into a file from a here-document, by its whole path.
     let mut written: Vec<(String, String)> = Vec::new();
     for (part, inner) in split(&text) {
-        let words = env::shell_words(&part);
+        let words = env::shell_words(&spaced_operators(&part));
         // The here-documents this part reads, in order.
         let opened = words.iter().filter(|w| w.starts_with("<<") && !w.starts_with("<<<")).count();
         let mine: Vec<String> = bodies.iter().skip(next_body).take(opened).cloned().collect();
@@ -692,12 +692,22 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
                 continue;
             }
         }
-        // A script written from a here-document: `cat > a.R <<'EOF'`, `tee a.py <<'EOF'`.
+        // A script written from a here-document: `cat > a.R <<'EOF'`, `tee a.py <<'EOF'`;
+        // `>>` (tee -a) adds to what the file had, or what this line wrote into it before.
         if matches!(program, "cat" | "tee") && mine.len() == 1 {
+            let appends = named.iter().any(|x| x.starts_with(">>")) || (program == "tee" && named.iter().any(|x| x == "-a" || x == "--append"));
             let (to, _) = changes(&named, dir.as_deref());
             for f in to {
-                written.retain(|(p, _)| *p != located(dir.as_deref(), &f));
-                written.push((located(dir.as_deref(), &f), mine[0].clone()));
+                let path = located(dir.as_deref(), &f);
+                let before = if appends {
+                    written.iter().rev().find(|(p, _)| *p == path).map(|(_, c)| c.clone())
+                        .or_else(|| std::fs::metadata(&path).ok().filter(|m| m.len() <= 1 << 20).and_then(|_| std::fs::read_to_string(&path).ok()))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                written.retain(|(p, _)| *p != path);
+                written.push((path, before + &mine[0]));
             }
             continue;
         }
@@ -726,6 +736,10 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
             (_, Some(f)) if f.to_ascii_lowercase().ends_with(".py") => "python",
             _ => continue,
         };
+        // A module runs its own code: what it is given on its input is its data.
+        if lang == "python" && runs_module(command) {
+            continue;
+        }
         let inline = inline_code(command, lang);
         let plan = |file: Option<String>, code: Option<String>| Planned { program: ran.clone(), lang, dir: dir.clone(), file, code };
         if let Some(code) = inline {
@@ -769,10 +783,57 @@ fn inline_code(words: &[String], lang: &str) -> Option<String> {
             "-m" if lang == "python" => return None,
             "-W" | "-X" | "-Q" if lang == "python" => i += 1,
             _ if lang == "python" && !w.starts_with('-') => return None,
+            // The script: what follows is its own (`Rscript report.R -e utf-8`).
+            _ if !w.starts_with('-') => break,
             _ => {}
         }
     }
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Whether Python runs a module (`python3 -m pytest`): an option before any script or code.
+fn runs_module(words: &[String]) -> bool {
+    for w in words.iter().skip(1) {
+        match w.as_str() {
+            "-m" => return true,
+            "-c" | "-" => return false,
+            _ if w.starts_with('-') => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A command's text with a space before a redirection written against a word, outside
+/// quotes (`python3<<'PY'`, `cat>a.R`), so that its words split as the shell splits them.
+/// Not after `&` or a number standing alone (`2>&1`, `&>log`), which belong to the operator.
+fn spaced_operators(part: &str) -> String {
+    let mut out = String::with_capacity(part.len() + 4);
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    let (mut prev, mut before): (Option<char>, Option<char>) = (None, None);
+    // A word's character: a digit counts only inside a word (python3), not as a whole fd.
+    let against = |p: Option<char>, b: Option<char>| match p {
+        Some(c) if c.is_ascii_digit() => b.is_some_and(|b| b.is_alphanumeric() || "._-/".contains(b)),
+        Some(c) => c.is_alphanumeric() || ")'\"".contains(c),
+        None => false,
+    };
+    for c in part.chars() {
+        if escaped {
+            escaped = false;
+        } else {
+            match c {
+                '\\' if !single => escaped = true,
+                '\'' if !double => single = !single,
+                '"' if !single => double = !double,
+                '<' | '>' if !single && !double && against(prev, before) => out.push(' '),
+                _ => {}
+            }
+        }
+        out.push(c);
+        before = prev;
+        prev = Some(c);
+    }
+    out
 }
 
 /// The files a simple command writes and those it deletes, as it names them: where its
@@ -1573,6 +1634,21 @@ mod tests {
         assert_eq!(p("python3 load.py <<EOF\n1,2\nEOF")[0].code, None, "the here-document is its data");
         assert!(p("Rscript --version; git status; head -5 data/x.csv").is_empty());
         assert!(p("corral eval 'Sys.getenv(\"X\")'").is_empty(), "Corral's own: judged there");
+        // An operator against the program's name, a module given a here-document as data,
+        // a script's own -e, and a script a here-document adds to.
+        assert_eq!(p("python3<<'PY'\nimport os\nos.remove('x')\nPY")[0].code.as_deref(), Some("import os\nos.remove('x')\n"));
+        assert!(p("python3 -m pytest -q <<'EOF'\nos.remove('x')\nEOF").is_empty());
+        let got = p("Rscript report.R -e utf-8");
+        assert_eq!((got[0].file.as_deref(), got[0].code.as_deref()), (Some("/p/report.R"), None));
+        let dir = std::env::temp_dir().join(format!("corral-planned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report.R"), "pw <- Sys.getenv('DB_PASSWORD')\n").unwrap();
+        let got = planned("cat >> report.R <<'EOF'\ncat('done')\nEOF\nRscript report.R", Some(&dir));
+        assert_eq!(got[0].code.as_deref(), Some("pw <- Sys.getenv('DB_PASSWORD')\ncat('done')\n"));
+        let got = planned("cat>new.R<<'EOF'\nunlink('x')\nEOF\nRscript new.R", Some(&dir));
+        assert_eq!(got[0].code.as_deref(), Some("unlink('x')\n"));
+        assert!(spaced_operators("Rscript a.R 2>&1 >log").contains("2>&1"), "2>&1 stays whole");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn shell(cmd: &str) -> Found {
