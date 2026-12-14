@@ -109,13 +109,13 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
     };
     let dir = plan.dir.as_deref().or(folder);
     let place = crate::risk::Place { folder: dir, since, functions: None };
+    let name = plan.file.as_deref().map(|f| shown_name(f, folder.or(dir)));
     // A script file runs as a whole, as source() runs one: a function it only defines
     // counts when something calls it. Code given to the command is judged as a request.
-    let reasons = crate::risk::with_scripts_read(|| match &shown {
-        Some(_) => crate::risk::script_reasons(plan.lang, &code, place),
-        None => crate::risk::chunk_reasons(plan.lang, &code, place),
+    let reasons = crate::risk::with_scripts_read(|| match (&shown, &name) {
+        (Some(_), Some(n)) => crate::risk::script_reasons(plan.lang, &code, place, n),
+        _ => crate::risk::chunk_reasons(plan.lang, &code, place),
     }).0;
-    let name = plan.file.as_deref().map(|f| shown_name(f, folder.or(dir)));
     let asks = reasons.into_iter()
         .filter(|r| r.asks && !(since.is_none() && r.kind == "files"))
         // A fresh process ending or clearing itself (q(), sys.exit(), rm(list = ls())) is
