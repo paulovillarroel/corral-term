@@ -163,6 +163,19 @@ const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR 
                                         "LOAD", "dbRemoveTable", "dbWriteTable(overwrite = TRUE)", ".to_sql(replace)",
                                         ".write_database(replace)"];
 
+/// A reason with each thing found named with the script it was found in ("Sys.getenv
+/// (scripts/load.R)"), as those of a script run with source() are; one already named with
+/// a script or a function keeps its name.
+pub fn in_script(mut r: Reason, script: &str) -> Reason {
+    for w in &mut r.what {
+        if !(w.ends_with(')') && w.contains(" (")) {
+            *w = format!("{w} ({script})");
+        }
+    }
+    r.text = line(r.words, &r.what);
+    r
+}
+
 /// What the popup's `a` allows for a reason that asks, as the session keeps it: its kind,
 /// when that is allowed as a whole ("files"), or each thing it found, with its kind
 /// ("dynamic: sys.source (functions/canal.R)"). None when it can't be allowed.

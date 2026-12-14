@@ -2146,7 +2146,7 @@ fn is_start_hook(h: &Value) -> bool {
 fn hooks_shape_ok(cfg: &Value) -> bool {
     matches!(cfg, Value::Obj(_))
         && (cfg.get("hooks").is_null() || matches!(cfg.get("hooks"), Value::Obj(_)))
-        && ["SessionStart", "Stop", "AfterAgent"].iter().all(|e| cfg.get("hooks").get(e).is_null() || matches!(cfg.get("hooks").get(e), Value::Arr(_)))
+        && ["SessionStart", "Stop", "AfterAgent", "PreToolUse", "BeforeTool"].iter().all(|e| cfg.get("hooks").get(e).is_null() || matches!(cfg.get("hooks").get(e), Value::Arr(_)))
 }
 
 /// The event at the end of an agent's turn, as each one names it.
@@ -2202,6 +2202,62 @@ fn with_turn_hook(cfg: &Value, agent: &str) -> Value {
     out
 }
 
+/// The event before an agent's tool runs, as each one names it, and the name its shell
+/// tool has there (crate::gate).
+fn gate_event(agent: &str) -> (&'static str, &'static str) {
+    if agent == "Gemini CLI" { ("BeforeTool", "run_shell_command") } else { ("PreToolUse", "Bash") }
+}
+
+/// The command Corral's hook before a shell command runs: `corral _shell-check` for the
+/// agent, quiet when Corral is gone, which then lets every command run.
+fn gate_hook_command(agent: &str) -> String {
+    let word = match agent { "Codex" => "codex", "Gemini CLI" => "gemini", _ => "claude" };
+    format!("{} _shell-check {word} 2>/dev/null || true", env::sh_quote(&bin().join("corral").to_string_lossy()))
+}
+
+/// Whether a hook is Corral's hook before a shell command, from this install or an earlier
+/// one: a `corral` binary as sh_quote gives its path, then ` _shell-check` and the agent.
+fn is_gate_hook(h: &Value) -> bool {
+    let Some(c) = h.get("command").str().map(str::trim) else { return false };
+    let c = c.strip_suffix("2>/dev/null || true").map(str::trim_end).unwrap_or(c);
+    let Some((bin, agent)) = c.rsplit_once(" _shell-check ") else { return false };
+    if !matches!(agent, "claude" | "codex" | "gemini") {
+        return false;
+    }
+    is_start_hook(&json::obj(vec![("command", format!("{bin} context --agent-start").into())]))
+}
+
+/// How long the hook before a shell command may take: the popup's wait (300 s) and the rest.
+const GATE_HOOK_SECONDS: u64 = 330;
+
+/// `cfg` with Corral's hook before `agent`'s shell commands, in a group of its own that
+/// matches only its shell tool; an older one goes, one already as it should be stays.
+fn with_gate_hook(cfg: &Value, agent: &str) -> Value {
+    let (event, matcher) = gate_event(agent);
+    let command = gate_hook_command(agent);
+    let ours = |h: &Value| h.get("command").str() == Some(command.as_str());
+    let clean = without_hooks_in(cfg, event, |h| is_gate_hook(h) && !ours(h));
+    if clean.get("hooks").get(event).arr().iter().flat_map(|g| g.get("hooks").arr().iter()).any(ours) {
+        return clean;
+    }
+    let timeout = if agent == "Gemini CLI" { GATE_HOOK_SECONDS * 1000 } else { GATE_HOOK_SECONDS };
+    let mut hook = vec![("type", "command".into()), ("command", command.as_str().into()), ("timeout", (timeout as f64).into())];
+    if agent == "Gemini CLI" {
+        hook.insert(0, ("name", "corral-shell-check".into()));
+    }
+    let group = json::obj(vec![("matcher", matcher.into()), ("hooks", Value::Arr(vec![json::obj(hook)]))]);
+    let mut out = clean;
+    let mut hooks = match out.get("hooks") {
+        v @ Value::Obj(_) => v.clone(),
+        _ => Value::obj(),
+    };
+    let mut list = hooks.get(event).arr().to_vec();
+    list.push(group);
+    hooks.set(event, Value::Arr(list));
+    out.set("hooks", hooks);
+    out
+}
+
 /// The agents whose files hold Corral's end-of-turn hook, and opencode when Corral's plugin
 /// is linked: where `corral doctor` says the review of a turn runs.
 pub(crate) fn turn_hooked() -> Vec<&'static str> {
@@ -2219,9 +2275,11 @@ pub(crate) fn turn_hooked() -> Vec<&'static str> {
 /// How long an end-of-turn hook may take: a review's one answer (300 s) and the rest.
 const TURN_HOOK_SECONDS: u64 = 360;
 
-/// `cfg` without Corral's hooks: the start hook and the end-of-turn one.
+/// `cfg` without Corral's hooks: the start hook, the end-of-turn one and the one before a
+/// shell command.
 fn without_corral_hooks(cfg: &Value) -> Value {
-    ["Stop", "AfterAgent"].iter().fold(without_start_hook(cfg), |c, e| without_hooks_in(&c, e, is_turn_hook))
+    let c = ["Stop", "AfterAgent"].iter().fold(without_start_hook(cfg), |c, e| without_hooks_in(&c, e, is_turn_hook));
+    ["PreToolUse", "BeforeTool"].iter().fold(c, |c, e| without_hooks_in(&c, e, is_gate_hook))
 }
 
 /// `cfg` with Corral's start hook running `command` in hooks.SessionStart, in a group of
@@ -2368,8 +2426,9 @@ pub(crate) fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Res
 fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     let command = hook_command();
     // What to add by hand where Corral can't: both hooks.
-    let by_hand = |agent: &str| trf!("a SessionStart hook that runs {command}, and a {} hook that runs {}",
-                                     "un hook SessionStart que ejecute {command}, y un hook {} que ejecute {}", turn_event(agent), turn_hook_command(agent));
+    let by_hand = |agent: &str| trf!("a SessionStart hook that runs {command}, a {} hook that runs {}, and a {} hook for {} that runs {}",
+                                     "un hook SessionStart que ejecute {command}, un hook {} que ejecute {}, y un hook {} para {} que ejecute {}",
+                                     turn_event(agent), turn_hook_command(agent), gate_event(agent).0, gate_event(agent).1, gate_hook_command(agent));
     let mut placed: Vec<Value> = Vec::new();
     let mut created: Vec<Value> = before.get("hooks_created").arr().to_vec();
     for (cfg_path, agent) in hook_places() {
@@ -2391,8 +2450,9 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         } else {
             Value::obj()
         };
-        // At its start, and at the end of each turn (crate::turn).
-        let new = with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent);
+        // At its start, at the end of each turn (crate::turn), and before each shell
+        // command, which asks when it runs R or Python code that asks (crate::gate).
+        let new = with_gate_hook(&with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent), agent);
         if new != cfg {
             if exists && !backup(&cfg_path, saved) {
                 step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; add {}", "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; agrega {}", by_hand(agent)), State::Warn);
@@ -2412,11 +2472,11 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         }
         placed.push(Value::from(cfg_path.to_string_lossy().as_ref()));
         let told = if agent == "Codex" {
-            trf!("Codex: told at its start when Corral is open, and each turn reviewed at its end when needed (hooks in {at}; trust them once in Codex with /hooks)",
-                 "Codex: avisado al arrancar cuando Corral está abierto, y cada turno revisado al terminar cuando hace falta (hooks en {at}; confía en ellos una vez en Codex con /hooks)")
+            trf!("Codex: told at its start when Corral is open, each turn reviewed at its end when needed, and asked before R or Python of its own that is high risk (hooks in {at}; trust them once in Codex with /hooks)",
+                 "Codex: avisado al arrancar cuando Corral está abierto, cada turno revisado al terminar cuando hace falta, y se te pregunta antes de su propio R o Python de alto riesgo (hooks en {at}; confía en ellos una vez en Codex con /hooks)")
         } else {
-            trf!("{agent}: told at its start when Corral is open, and each turn reviewed at its end when needed (hooks in {at})",
-                 "{agent}: avisado al arrancar cuando Corral está abierto, y cada turno revisado al terminar cuando hace falta (hooks en {at})")
+            trf!("{agent}: told at its start when Corral is open, each turn reviewed at its end when needed, and asked before R or Python of its own that is high risk (hooks in {at})",
+                 "{agent}: avisado al arrancar cuando Corral está abierto, cada turno revisado al terminar cuando hace falta, y se te pregunta antes de su propio R o Python de alto riesgo (hooks en {at})")
         };
         step(&told, State::Ok);
     }
@@ -2508,8 +2568,8 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
         match removed {
             Ok(()) => step(&trf!("{at}: Corral's hooks", "{at}: los hooks de Corral"), State::Ok),
             // Left there, they run nothing: their commands are quiet when Corral is gone.
-            Err(e) => step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start and corral _turn-review",
-                                 "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start y corral _turn-review"), State::Warn),
+            Err(e) => step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start, corral _turn-review and corral _shell-check",
+                                 "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start, corral _turn-review y corral _shell-check"), State::Warn),
         }
     }
 }
@@ -4552,6 +4612,34 @@ mod tests {
             assert!(!is_turn_hook(&json::obj(vec![("command", not_ours.into())])), "{not_ours}");
         }
         assert!(!hooks_shape_ok(&json::parse(r#"{"hooks":{"Stop":{"command":"x"}}}"#).unwrap()));
+    }
+
+    /// The hook before a shell command goes in each agent's own event, matching only its
+    /// shell tool, once, next to yours; uninstalling takes it out with the others.
+    #[test]
+    fn the_shell_check_goes_before_each_agent_s_shell_tool() {
+        let yours = json::parse(r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"check.sh"}]}]}}"#).unwrap();
+        let claude = with_gate_hook(&yours, "Claude Code");
+        let pre = claude.get("hooks").get("PreToolUse").arr();
+        assert_eq!(pre.len(), 2, "{}", claude.to_json());
+        assert_eq!(pre[0], yours.get("hooks").get("PreToolUse").arr()[0]);
+        assert_eq!(pre[1].get("matcher").str(), Some("Bash"));
+        let ours = &pre[1].get("hooks").arr()[0];
+        assert!(ours.get("command").str().is_some_and(|c| c.ends_with(" _shell-check claude 2>/dev/null || true")) && ours.get("timeout").num() == Some(330.0));
+        assert!(is_gate_hook(ours) && !is_turn_hook(ours));
+        assert_eq!(with_gate_hook(&claude, "Claude Code"), claude, "once");
+        let gemini = with_gate_hook(&Value::obj(), "Gemini CLI");
+        let g = &gemini.get("hooks").get("BeforeTool").arr()[0];
+        assert_eq!(g.get("matcher").str(), Some("run_shell_command"));
+        assert!(g.get("hooks").arr()[0].get("name").str() == Some("corral-shell-check") && g.get("hooks").arr()[0].get("timeout").num() == Some(330_000.0));
+        assert!(with_gate_hook(&Value::obj(), "Codex").get("hooks").get("PreToolUse").arr()[0].get("hooks").arr()[0]
+                .get("command").str().is_some_and(|c| c.contains("_shell-check codex")));
+        let all = with_gate_hook(&with_turn_hook(&with_start_hook(&yours, HOOK, false), "Claude Code"), "Claude Code");
+        assert_eq!(without_corral_hooks(&all), yours);
+        for not_ours in ["check.sh _shell-check claude", "corral _shell-check someone", "corral _turn-review claude"] {
+            assert!(!is_gate_hook(&json::obj(vec![("command", not_ours.into())])), "{not_ours}");
+        }
+        assert!(!hooks_shape_ok(&json::parse(r#"{"hooks":{"PreToolUse":{"command":"x"}}}"#).unwrap()));
     }
 
     #[test]

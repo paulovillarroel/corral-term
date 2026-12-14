@@ -75,7 +75,7 @@ fn in_a_pane() -> bool {
 
 /// Whether Corral's panes are open among `panes` (a workspace's): its script, consoles,
 /// variables or shell, by their labels, with or without a console running.
-fn has_layout(panes: &[Value]) -> bool {
+pub(crate) fn has_layout(panes: &[Value]) -> bool {
     panes.iter().any(|p| p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
 }
 

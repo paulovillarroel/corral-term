@@ -131,7 +131,7 @@ fn parse(args: &[String]) -> Opts {
 }
 
 /// The agent's --why as the popup shows it: one line, at most PURPOSE_CHARS characters.
-fn purpose_line(text: &str) -> Option<String> {
+pub(crate) fn purpose_line(text: &str) -> Option<String> {
     let line = crate::audit::one_line(text);
     let line = line.trim();
     let mut out: String = line.chars().take(PURPOSE_CHARS).collect();
@@ -336,7 +336,7 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     let job = if request.get("render") == &Value::Bool(true) {
         Some("render")
     } else {
-        ["preview", "release", "verify"].into_iter().find(|k| request.get(k).str().is_some())
+        ["preview", "release", "verify", "shell"].into_iter().find(|k| request.get(k).str().is_some())
     };
     let notice = waiting_notice(entrypoint, request.get("lang").str(), job);
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
@@ -488,6 +488,8 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, job: Option<&str>) -> (S
                                           "Te pide aprobar que salgan los resultados de un script verificado. Responde en herdr.").to_string(),
         _ if job == Some("verify") => tr("It wants to rerun a script from scratch, in a copy of the project. Answer in herdr.",
                                          "Quiere volver a correr un script desde cero, en una copia del proyecto. Responde en herdr.").to_string(),
+        _ if job == Some("shell") => tr("It wants to run R or Python in its own shell, outside your consoles. Answer in herdr.",
+                                        "Quiere ejecutar R o Python en su propia terminal, fuera de tus consolas. Responde en herdr.").to_string(),
         _ if job == Some("render") => tr("Quarto's render waits for you before it runs a document's code. Answer in herdr.",
                                             "El render de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
         _ if job == Some("preview") => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
@@ -617,6 +619,30 @@ pub(crate) fn approve_verify(name: &str, code: &str, lang: &str, why: &[String])
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
+}
+
+/// The approval popup for a shell command of the agent's own that runs R or Python code
+/// that asks (crate::gate): `command` as the agent gave it, `code` what the popup shows
+/// (the command, and each script it runs as Corral read it), `offer` what `a` allows for
+/// the rest of the session, `purpose` the agent's own words about it.
+pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String], offer: &[String], purpose: Option<&str>) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("shell", crate::audit::one_line(command).into())]);
+    if let Some(p) = purpose {
+        request.set("purpose", p.into());
+    }
+    if !why.is_empty() {
+        request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
+    let words = crate::profile::allows_words(offer);
+    if !words.is_empty() {
+        request.set("allow", words.into());
+    }
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
 /// The popup for `corral approve` from an agent (crate::approved): it asks the user to

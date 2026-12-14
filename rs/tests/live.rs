@@ -1596,6 +1596,83 @@ fn a_quarto_document_runs_chunk_by_chunk() {
     assert!(r("cat(exists('skipped'))").contains("FALSE"), "F5 ran the chunk with eval: false");
 }
 
+/// An agent's own shell command that runs R or Python code that is high risk waits for
+/// the user, as `corral eval` does (the hook before its shell tool runs `corral
+/// _shell-check`): a script that reads the database password asks, naming the script and
+/// with the agent's own words, and refused, the hook stops the command with why; `a` on
+/// code that reads credentials stops asking about the same for the session. Everyday shell
+/// commands and a script that only analyses go at once, with no popup, and so does every
+/// command from a pane outside herdr.
+#[test]
+#[ignore]
+fn an_agents_own_shell_command_asks_when_its_code_is_risky() {
+    let live = Live::start_full("gate", &[], |proj| {
+        std::fs::create_dir_all(proj.join("scripts")).unwrap();
+        std::fs::write(proj.join("scripts/load.R"), "pw <- nchar(Sys.getenv('DB_PASSWORD'))\ncat('loaded\\n')\n").unwrap();
+        std::fs::write(proj.join("scripts/plot.R"), "x <- c(3, 1, 2)\ncat(sort(x), '\\n')\n").unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let proj = live.dir.join("proj");
+    // What Claude Code's PreToolUse hook gets, and what it answers.
+    let check_from = |pane: Option<&str>, id: &str, command: &str| -> String {
+        let input = format!(r#"{{"session_id":"s","cwd":{:?},"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"{id}","tool_input":{{"command":{:?},"description":"Loads the visits to count them"}}}}"#,
+                            proj.display().to_string(), command);
+        let mut c = live.command("corral");
+        if let Some(p) = pane {
+            c.env("HERDR_PANE_ID", p);
+        }
+        let mut child = c.args(["_shell-check", "claude"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let check = |id: &str, command: &str| check_from(Some(&live.console), id, command);
+    // Lets it run without a popup, or the test fails instead of waiting for one.
+    let unasked = |id: &str, command: &str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| tx.send(check(id, command)).unwrap());
+            rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| {
+                live.answer_popup(&[], "refuse");
+                panic!("this asked, and shouldn't have: {command}")
+            })
+        })
+    };
+    assert_eq!(unasked("t1", "git status; head -3 data/visits.csv"), "");
+    assert_eq!(unasked("t2", "cd scripts/.. && Rscript scripts/plot.R > logs/plot.txt 2>&1"), "");
+    // A script that reads the password: the user is asked, and says no.
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| check("t3", "Rscript scripts/load.R"));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert!(request.contains("Sys.getenv (scripts/load.R)") && request.contains("\"shell\":\"Rscript scripts/load.R\""), "{request}");
+    assert!(request.contains("Loads the visits to count them") && request.contains("DB_PASSWORD"), "the agent's words and the script's code: {request}");
+    assert!(out.contains(r#""permissionDecision":"deny""#) && out.contains("refused"), "{out}");
+    // `a` on code that reads credentials: the same doesn't ask again in the session.
+    let inline = r#"Rscript -e 'cat(nchar(Sys.getenv("DB_PASSWORD")))'"#;
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| check("t4", inline));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out, "", "a yes lets it run");
+    assert!(request.contains(r#""allow":"Sys.getenv""#), "{request}");
+    assert_eq!(unasked("t5", inline), "");
+    // Outside herdr, nothing to say: the agent's own rules decide.
+    assert_eq!(check_from(None, "t6", "Rscript scripts/load.R"), "");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let gate: Vec<&str> = audit.lines().filter(|l| l.contains(r#""lang":"gate""#)).collect();
+    assert!(gate.iter().any(|l| l.contains(r#""decision":"refused""#) && l.contains(r#""call":"t3""#)), "{audit}");
+    assert!(gate.iter().any(|l| l.contains(r#""decision":"approved""#) && l.contains(r#""granted":["secrets: Sys.getenv"]"#)), "{audit}");
+    assert!(gate.iter().any(|l| l.contains(r#""decision":"allowed""#) && l.contains(r#""call":"t5""#)), "{audit}");
+    assert_eq!(gate.len(), 3, "everyday commands aren't logged here: {audit}");
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("3 shell commands of an agent's own with high-risk R or Python"), "{summary}");
+}
+
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
 /// is: deleting a file still asks in the balanced profile, refused it doesn't run.
 #[test]

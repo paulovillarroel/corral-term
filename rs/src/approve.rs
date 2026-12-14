@@ -261,6 +261,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // An agent asking you to approve a verified script's results to go out (crate::approved):
     // the body is what the verification found, not code.
     let release = r.get("release").str().map(|name| crate::term::visible(name, false).0);
+    // A shell command of the agent's own about to run R or Python code (crate::gate).
+    let shell = r.get("shell").str().is_some();
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -374,6 +376,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let title = match (reviewing, lang) {
                 _ if releasing.is_some() => releasing.as_deref().unwrap_or(""),
                 _ if verifying.is_some() => verifying.as_deref().unwrap_or(""),
+                _ if shell => tr("An agent wants to run this in its own shell", "Un agente quiere ejecutar esto en su propia terminal"),
                 _ if previewing.is_some() => previewing.as_deref().unwrap_or(""),
                 _ if changing => tr("An agent wants to change a Corral setting", "Un agente quiere cambiar un ajuste de Corral"),
                 (false, "R") => tr("An agent wants to run this in your R console", "Un agente quiere ejecutar esto en tu consola de R"),
@@ -383,6 +386,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let sub = if release.is_some() {
                 trf!("from {agent} · what Corral found when it reran the script from scratch; the decision is yours",
                      "desde {agent} · lo que Corral encontró al volver a correr el script desde cero; la decisión es tuya")
+            } else if shell {
+                trf!("from {agent} · outside your consoles: Corral read the code it runs, and you won't see its result",
+                     "desde {agent} · fuera de tus consolas: Corral leyó el código que ejecuta, y no verás su resultado")
             } else if verify.is_some() {
                 trf!("from {agent} · in a copy of the project, apart from your consoles: your files don't change",
                      "desde {agent} · en una copia del proyecto, aparte de tus consolas: tus archivos no cambian")
