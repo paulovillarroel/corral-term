@@ -1437,8 +1437,10 @@ const R_CALLS: &[(Kind, &[&str])] = &[
     (Kind::Environment, &["setwd", "Sys.setenv", "Sys.unsetenv", "Sys.setlocale"]),
     (Kind::Database, &["dbExecute", "dbSendStatement", "dbWriteTable", "dbRemoveTable", "dbAppendTable", "dbCreateTable"]),
     (Kind::Exports, &["writeClipboard", "write_clip", "send_email", "smtp_send", "send_message", "gm_send_message", "sendmail"]),
-    (Kind::Dynamic, &["eval", "evalq", "parse", "str2lang", "str2expression", "do.call", "get", "get0", "mget", "match.fun", "source",
-                      "sys.source", "dynGet"]),
+    // parse(), str2lang() and str2expression() only read code into an expression: what runs
+    // one is eval() or source(), found on their own. An agent checks a script's syntax with
+    // invisible(parse("a.R")) (9 of 61 of its own shell commands on a real log).
+    (Kind::Dynamic, &["eval", "evalq", "do.call", "get", "get0", "mget", "match.fun", "source", "sys.source", "dynGet"]),
     (Kind::Destroys, &["rm", "remove", "q", "quit", ".rs.restartR"]),
 ];
 
@@ -2764,6 +2766,9 @@ mod tests {
         assert_eq!(kinds("pak::pak(\"glue\")", "r"), [Kind::Packages]);
         assert_eq!(kinds("setwd(\"/tmp\")", "r"), [Kind::Environment]);
         assert_eq!(kinds("eval(parse(text = s))", "r"), [Kind::Dynamic]);
+        // Reading code isn't running it: a syntax check asks for nothing.
+        assert!(kinds("invisible(parse(\"functions/a.R\")); cat(\"OK\\n\")", "r").is_empty());
+        assert_eq!(kinds("source(exprs = str2expression(s))", "r"), [Kind::Dynamic]);
         assert_eq!(kinds("do.call(\"unlink\", list(f))", "r"), [Kind::Dynamic]);
         assert_eq!(kinds("rm(list = ls())", "r"), [Kind::Destroys]);
         assert_eq!(kinds("q(save = \"no\")", "r"), [Kind::Destroys]);
