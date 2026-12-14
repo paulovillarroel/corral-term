@@ -431,5 +431,27 @@ JSON
     assert!(!brief.contains("json.load"), "the last turn's command isn't in it: {brief}");
     let audit = std::fs::read_to_string(home.join(".local/state/corral/audit.jsonl")).unwrap();
     assert!(audit.lines().any(|l| l.contains(r#""lang":"turn""#) && l.contains(r#""shell":1"#) && l.contains(r#""outcome":"concerns""#)), "{audit}");
+
+    // With the project's console open, a turn whose agent moved to its scratch folder is
+    // still the project's: the concern raised before reaches the reviewer.
+    let session = home.join(".local/state/corral/sessions/w1-p3-1");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("meta.json"), format!(r#"{{"id":"w1-p3-1","pid":{},"pane_id":"w1:p3","started_in":"{}","started":1}}"#,
+                                                     std::process::id(), proj.display())).unwrap();
+    let scratch = home.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let moved = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#, transcript.display(), scratch.display());
+    // A later turn: the earlier review's time is before this one's.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    lines.push(typed("And now?"));
+    lines.push(bash("t3", &format!("Rscript {}", proj.join("fit.R").display())));
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    corral(&home, &["_turn-review", "claude"], &moved);
+    assert_eq!(briefs_n(), 2);
+    let brief = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
+    assert!(brief.contains("# Raised before in this project") && brief.contains("it leaves out those aged 18"), "{brief}");
+    let audit = std::fs::read_to_string(home.join(".local/state/corral/audit.jsonl")).unwrap();
+    let last = audit.lines().rfind(|l| l.contains(r#""lang":"turn""#)).unwrap();
+    assert!(last.contains(r#""project":"~/proj""#), "{last}");
     let _ = std::fs::remove_dir_all(&home);
 }
