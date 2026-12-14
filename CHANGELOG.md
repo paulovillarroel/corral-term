@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.4.10
+
+Big scripts are judged quickly again: 0.4.9 could take half a second on a script of 1 MB with thousands of functions, and up to 15 seconds on one that uses the folder it moves to inside one block. Both now take a few tens of milliseconds, and no decision changes.
 
 - **A big script is judged in one pass again.** 0.4.9 read some scripts in time that grew with the square of their size: a script of 1 MB with thousands of helper functions took half a second, and one that uses the folder it moves to inside one block, 15 seconds. Both now take a few tens of milliseconds, as in 0.4.8; the scripts of a real project took at most 12 ms either way.
 
