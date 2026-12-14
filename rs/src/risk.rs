@@ -379,13 +379,14 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
         && !stays_in(&calls, &read, python, place.folder);
     let place = if moves { Place { folder: None, ..place } } else { place };
     let scripts = scripts_judged(&calls, &read, lang, place, depth);
+    let all_read = scripts.as_ref().is_some_and(|(_, all)| *all);
     let mut out: Vec<Found> = base.into_iter()
-        .filter(|(kind, what)| !(scripts.is_some() && *kind == Kind::Dynamic && RUNS_SCRIPT.contains(&what.as_str())))
+        .filter(|(kind, what)| !(all_read && *kind == Kind::Dynamic && RUNS_SCRIPT.contains(&what.as_str())))
         .map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false })
         .collect();
     out.extend(beyond_names(&calls, &read, python, place).into_iter().map(|(kind, what)| Found { kind, what, asks: true, from_script: false }));
     out.extend(models_and_tests(&calls, python).into_iter().map(|what| Found { kind: Kind::Model, what, asks: false, from_script: false }));
-    out.extend(scripts.unwrap_or_default());
+    out.extend(scripts.map(|(found, _)| found).unwrap_or_default());
     if !python {
         out.extend(documents_judged(&calls, &read, place, depth));
     }
@@ -1573,19 +1574,23 @@ fn made_before(created: Option<f64>, since: Option<f64>) -> bool {
 }
 
 /// The scripts a request runs, read and judged as the request is, each thing found
-/// named with its script ("ggsave (R/plots.R)"). None, so the call keeps asking as code
-/// Corral can't see, when one of them can't be read: its path is built as the code runs,
-/// it is outside the console's folder, missing, too big, or too deep in scripts that run
-/// scripts.
-fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: usize) -> Option<Vec<Found>> {
+/// named with its script ("ggsave (R/plots.R)"), and whether all of them were read. One
+/// that can't be read keeps the call asking as code Corral can't see, and the others are
+/// still judged: its path is built as the code runs (None: no script is known), it is
+/// missing, outside the console's folder and not a script by its name, too big, or too
+/// deep in scripts that run scripts.
+fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: usize) -> Option<(Vec<Found>, bool)> {
     let folder = place.folder?;
     let paths = scripts_run(calls, read, lang == "python")?;
     if paths.is_empty() || depth >= SCRIPT_DEPTH {
         return None;
     }
-    let mut out = Vec::new();
+    let (mut out, mut all) = (Vec::new(), true);
     for p in paths {
-        let text = read_script(folder, &p, lang == "python")?;
+        let Some(text) = read_script(folder, &p, lang == "python") else {
+            all = false;
+            continue;
+        };
         for mut f in script_judged(&text, Some(&p), lang, place, depth + 1) {
             if !f.from_script {
                 f.what = format!("{} ({p})", f.what);
@@ -1594,7 +1599,7 @@ fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: u
             out.push(f);
         }
     }
-    Some(out)
+    Some((out, all))
 }
 
 /// The scripts a request runs, as written: source("R/clean.R"), source(file.path("R",
@@ -1708,6 +1713,16 @@ pub(crate) fn code_files_named(code: &str, lang: &str) -> (Vec<String>, Vec<Stri
 }
 
 /// Whether a string names an R, Python or SQL file.
+/// Whether a file outside the project is read as code: a script by its name (.R, .py,
+/// .sql) whose name doesn't say it holds credentials. An agent writes the scripts it runs
+/// in its own scratch folder (/tmp/claude-…/scratchpad): on a real project, four requests
+/// that ran one asked as code Corral can't see, and the review of the turn couldn't say
+/// what the script computed.
+pub(crate) fn readable_outside(real: &Path) -> bool {
+    let shown = real.display().to_string();
+    is_code_file(&shown) && !crate::review::secret_file(&shown)
+}
+
 fn is_code_file(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty() && s.len() < 500 && !s.contains('\n') && !is_url(s)
@@ -1848,8 +1863,9 @@ pub(crate) fn with_scripts_read<T>(judge: impl FnOnce() -> T) -> (T, Vec<String>
     (out, SCRIPTS_READ.with(|s| s.borrow_mut().take()).unwrap_or_default())
 }
 
-/// A script's text, when it is a file inside `folder` (followed through links), not too
-/// big; for Python a .py or .ipy file.
+/// A script's text, when it is a file inside `folder` (followed through links), or a
+/// script outside it by its name (readable_outside), not too big; for Python a .py or
+/// .ipy file.
 fn read_script(folder: &Path, p: &str, python: bool) -> Option<String> {
     let path = resolve_path(Some(folder), p)?;
     let text = script_text(folder, &path, python);
@@ -1870,7 +1886,7 @@ fn script_text(folder: &Path, path: &Path, python: bool) -> Option<String> {
         return None;
     }
     let real = std::fs::canonicalize(path).ok()?;
-    if !real.starts_with(std::fs::canonicalize(folder).ok()?) {
+    if !real.starts_with(std::fs::canonicalize(folder).ok()?) && !readable_outside(&real) {
         return None;
     }
     let meta = std::fs::metadata(&real).ok()?;
@@ -3911,13 +3927,30 @@ mod tests {
         // The loop from a real session: each script is read.
         let real = "local({\n  for (p in c(\"R/clean.R\", \"R/plots.R\")) {\n    message(\"\\n== \", p)\n    local(source(p, local = TRUE))\n  }\n})\n";
         assert!(judge(real, "r", place).0.is_empty(), "{:?}", judge(real, "r", place));
-        // What can't be read keeps asking as code Corral can't see.
+        // A script outside the project is read by its name, as an agent's scratch folder
+        // keeps the ones it writes; one whose name says it holds credentials, or a file
+        // that isn't a script, isn't.
         let outside = format!("source(\"../outside-{}.R\")", std::process::id());
-        for code in ["source(p)", "source('R/missing.R')", outside.as_str(), "source('R/clean.R', chdir = TRUE)", "source('R/again.R')",
+        assert!(judge(&outside, "r", place).0.is_empty(), "{:?}", judge(&outside, "r", place));
+        let parent = dir.parent().unwrap();
+        std::fs::write(parent.join(format!("tidy-{}.R", std::process::id())), "unlink('out')\n").unwrap();
+        std::fs::write(parent.join(format!("notes-{}.txt", std::process::id())), "x <- 1\n").unwrap();
+        std::fs::write(parent.join(format!("credentials-{}.R", std::process::id())), "x <- 1\n").unwrap();
+        let tidy = format!("source(\"{}\")", parent.join(format!("tidy-{}.R", std::process::id())).display());
+        assert!(judge(&tidy, "r", place).0.iter().any(|a| a.contains("unlink (") && a.contains("tidy-")), "{:?}", judge(&tidy, "r", place));
+        for name in ["notes-{}.txt", "credentials-{}.R"] {
+            let code = format!("source(\"../{}\")", name.replace("{}", &std::process::id().to_string()));
+            assert!(judge(&code, "r", place).0.iter().any(|a| a.contains("source")), "{code}");
+        }
+        // What can't be read keeps asking as code Corral can't see.
+        for code in ["source(p)", "source('R/missing.R')", "source('R/clean.R', chdir = TRUE)", "source('R/again.R')",
                      "p <- 'R/clean.R'\nfor (p in c('R/clean.R')) source(p)"] {
             assert!(judge(code, "r", place).0.iter().any(|a| a.contains("source")), "{code}: {:?}", judge(code, "r", place));
         }
         assert!(!judge("source('R/clean.R')", "r", Place::default()).0.is_empty(), "without a folder nothing is read");
+        // The others in the same request are still judged.
+        let both = judge("source('R/missing.R')\nsource('R/tidy.R')", "r", place).0;
+        assert!(both.iter().any(|a| a.contains("source")) && both.iter().any(|a| a.contains("unlink (R/tidy.R)")), "{both:?}");
         // After setwd() in the same request, a relative script can't be told: it asks.
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub/clean.R"), "unlink('x')\n").unwrap();
