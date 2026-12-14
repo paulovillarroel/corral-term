@@ -116,7 +116,8 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     // Where the agent is now, which its shell commands ran from, and the project the turn
     // belongs to, which is the console's.
     let cwd = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
-    let root = turn_root(crate::profile::console_here().as_ref(), cwd.as_deref());
+    let console = crate::profile::console_here();
+    let root = turn_root(console.as_ref(), cwd.as_deref());
     let now = now_text();
     let mark = mark_file(&pane);
     let (since, last, waiting) = read_mark(&mark, &now);
@@ -147,13 +148,18 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     if local_only || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
         return said;
     }
-    let shells = shell_runs(&shell, &root, read_kept);
-    if !needs_review(&blocks, &root) && shell_reasons(&shells).is_empty() {
+    // Where the console's code runs, which the files its blocks load are found from, as
+    // `corral eval` judges them: the console's working folder now. The agent's shell
+    // commands ran from the agent's.
+    let here = console.as_ref().and_then(|s| crate::profile::live_cwd(s).or_else(|| s.get("cwd").str().filter(|d| !d.is_empty()).map(PathBuf::from)))
+        .unwrap_or_else(|| root.clone());
+    let shells = shell_runs(&shell, cwd.as_deref().unwrap_or(&root), read_kept);
+    if !needs_review(&blocks, &here) && shell_reasons(&shells).is_empty() {
         return said;
     }
     let request = request_of(input);
     let transcript = input.get("transcript_path").str().map(Path::new);
-    let r = review_turn(&blocks, &shells, &root, request.as_deref(), agent, transcript, &log);
+    let r = review_turn(&blocks, &shells, Folders { project: &root, here: &here }, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
 }
 
@@ -701,7 +707,8 @@ or say them in the summary. Answer only with the JSON the schema asks for.";
 
 /// What the reviewer is told of a turn: the request, each block with its lines numbered and
 /// what Corral recorded of it, and what to answer.
-pub(crate) fn brief(request: Option<&str>, blocks: &[Value], shells: &[Shell], root: &Path, restricted: bool, earlier: &Earlier, loaded: &[Loaded]) -> String {
+/// `here`: where the console's code runs, which the scripts its blocks run are read from.
+pub(crate) fn brief(request: Option<&str>, blocks: &[Value], shells: &[Shell], here: &Path, restricted: bool, earlier: &Earlier, loaded: &[Loaded]) -> String {
     let mut b = String::from("# What the user asked\n\n");
     match request {
         Some(r) => b += &format!("{r}\n"),
@@ -737,7 +744,7 @@ Each block's lines are numbered.\n", shown.len());
             b += "Its code is past what the brief holds: you have only what Corral found and recorded of it.\n";
         }
         // What it did to the data and the files is below, as recorded.
-        let found = named_decisions(e, root);
+        let found = named_decisions(e, here);
         if !found.is_empty() {
             b += "Corral found in it:\n";
             for f in &found {
@@ -915,7 +922,17 @@ fn unseen(blocks: &[Value]) -> usize {
 }
 
 /// The review of a turn's blocks, recorded and audited.
-fn review_turn(blocks: &[Value], shells: &[Shell], root: &Path, request: Option<&str>, agent: &str, transcript: Option<&Path>, log: &str) -> Value {
+/// The folders a turn's review uses: the project, which its rules, the concerns raised
+/// before and the audit log come from, and where the console's code runs, which the files
+/// its blocks load are found from. The same unless the console moved.
+#[derive(Clone, Copy)]
+struct Folders<'a> {
+    project: &'a Path,
+    here: &'a Path,
+}
+
+fn review_turn(blocks: &[Value], shells: &[Shell], folders: Folders, request: Option<&str>, agent: &str, transcript: Option<&Path>, log: &str) -> Value {
+    let (root, here) = (folders.project, folders.here);
     let dir = crate::verify::verify_dir();
     let _ = std::fs::create_dir_all(&dir);
     env::make_private(&dir);
@@ -925,8 +942,8 @@ fn review_turn(blocks: &[Value], shells: &[Shell], root: &Path, request: Option<
     let restricted = rules.sensitive || rules.output != "full";
     let started = Instant::now();
     let earlier = Earlier::of(blocks, root, transcript, log, &dir, restricted);
-    let loaded = loaded_files(&shown_blocks(blocks), root);
-    let brief = brief(request, blocks, shells, root, restricted, &earlier, &loaded);
+    let loaded = loaded_files(&shown_blocks(blocks), here);
+    let brief = brief(request, blocks, shells, here, restricted, &earlier, &loaded);
     let reviewer = crate::review::Reviewer::chosen();
     let mut record = obj(vec![
         ("turn_review", 1.0.into()),
@@ -1136,7 +1153,7 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     let transcript = opt("--transcript").map(PathBuf::from);
     let request = opt("--request").or_else(|| transcript.as_deref().and_then(|t| last_user_message(&transcript_turn(t))));
     let shells = shell_runs(&shell, &root, read_kept);
-    let mut r = review_turn(&blocks, &shells, &root, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
+    let mut r = review_turn(&blocks, &shells, Folders { project: &root, here: &root }, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
     r.set("needed", (needs_review(&blocks, &root) || !shell_reasons(&shells).is_empty()).into());
     println!("{}", r.to_json_pretty(2));
     Ok(())
