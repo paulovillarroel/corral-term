@@ -1320,25 +1320,44 @@ fn stays_in(calls: &Calls, read: &Read, python: bool, folder: Option<&Path>) -> 
         .all(|c| {
             let Some(arg) = c.args.iter().find(|a| matches!(a.name.as_deref(), None | Some("dir" | "path"))) else { return false };
             let target = paths_of(calls, read, arg, python).filter(|p| p.len() == 1).map(|mut p| p.remove(0))
-                .or_else(|| assigned_once(calls, read, &calls.text(arg)).map(String::from));
+                .or_else(|| assigned_once(calls, read, &calls.text(arg), arg.start, python).map(String::from));
             target.and_then(|t| resolve_path(Some(&here), &t)).and_then(|t| std::fs::canonicalize(t).ok()).is_some_and(|t| t == here)
         })
 }
 
-/// The string a name is given, when the code gives it one string once and nothing else:
-/// `PROJ <- "/home/ana/project"` (or `=`, in Python too).
-fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str) -> Option<&'r str> {
+/// The string a name is given, when the code gives it one string once, as a statement of
+/// its own at the top (not under an if, a loop or a function), before `before`, and
+/// writes it nowhere else: `PROJ <- "/home/ana/project"` (or `=`, in Python too). A
+/// parameter of that name, a loop variable, `->`, `+=`, `PROJ[1] <-`, a second
+/// assignment or `if (!exists("PROJ")) PROJ <- "."`: None, since the name may then hold
+/// another folder when the code moves.
+fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str, before: usize, python: bool) -> Option<&'r str> {
     let name = name.trim();
     if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.') || read.text.contains("assign(") {
         return None;
     }
     let c = &calls.c;
     let n = name.chars().count();
+    // How many brackets are open at each place.
+    let (mut depth, mut d) = (Vec::with_capacity(c.len()), 0usize);
+    for ch in c {
+        if matches!(ch, ')' | ']' | '}') {
+            d = d.saturating_sub(1);
+        }
+        depth.push(d);
+        if matches!(ch, '(' | '[' | '{') {
+            d += 1;
+        }
+    }
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
     let mut found = None;
     for i in 0..c.len().saturating_sub(n) {
-        if c[i..i + n].iter().copied().ne(name.chars()) || (i > 0 && (c[i - 1].is_alphanumeric() || matches!(c[i - 1], '_' | '.' | '$' | '@')))
-            || c.get(i + n).is_some_and(|&ch| ch.is_alphanumeric() || ch == '_' || ch == '.') {
+        if c[i..i + n].iter().copied().ne(name.chars()) || (i > 0 && (ident(c[i - 1]) || matches!(c[i - 1], '$' | '@')))
+            || c.get(i + n).is_some_and(|&ch| ident(ch)) {
             continue;
+        }
+        if written_otherwise(c, &depth, i, n, python) {
+            return None;
         }
         let mut j = i + n;
         while c.get(j).is_some_and(|&ch| ch == ' ' || ch == '\t') {
@@ -1349,7 +1368,7 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str) -> Option<&'r st
         if op == 0 {
             continue;
         }
-        if found.is_some() || op == 3 {
+        if found.is_some() || op == 3 || i >= before || !starts_statement(c, &depth, i, python) {
             return None;
         }
         let mut k = j + op;
@@ -1365,6 +1384,170 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str) -> Option<&'r st
         found = calls.holes.binary_search(&k).ok().and_then(|x| read.strings.get(x)).map(String::as_str);
     }
     found
+}
+
+/// Whether a name at `i` (`n` long) is a statement of its own at the top: at the margin in
+/// Python; in R outside brackets, first on its line or after `;`, and not the body of an
+/// if, for, while, function, else or repeat on the line before, nor the rest of a line
+/// that ends in an operator.
+fn starts_statement(c: &[char], depth: &[usize], i: usize, python: bool) -> bool {
+    if depth[i] != 0 {
+        return false;
+    }
+    let mut j = i;
+    while j > 0 && matches!(c[j - 1], ' ' | '\t') {
+        j -= 1;
+    }
+    if python {
+        return j == i && (j == 0 || (c[j - 1] == '\n' && !(j >= 2 && c[j - 2] == '\\')));
+    }
+    if j > 0 && c[j - 1] == ';' {
+        return true;
+    }
+    if j > 0 && c[j - 1] != '\n' {
+        return false;
+    }
+    let mut k = j;
+    while k > 0 && c[k - 1].is_whitespace() {
+        k -= 1;
+    }
+    let word_before = |end: usize| {
+        let mut b = end;
+        while b > 0 && (c[b - 1].is_alphanumeric() || c[b - 1] == '_' || c[b - 1] == '.') {
+            b -= 1;
+        }
+        c[b..end].iter().collect::<String>()
+    };
+    match k.checked_sub(1).map(|x| c[x]) {
+        None => true,
+        Some(')') => {
+            // The header of an if, for, while or function continues on the next line.
+            let Some(open) = opener(c, k - 1) else { return false };
+            let mut b = open;
+            while b > 0 && matches!(c[b - 1], ' ' | '\t') {
+                b -= 1;
+            }
+            b == 0 || (c[b - 1] != '\\' && !matches!(word_before(b).as_str(), "if" | "for" | "while" | "function"))
+        }
+        Some(ch) if ch.is_alphanumeric() || ch == '_' || ch == '.' => !matches!(word_before(k).as_str(), "else" | "repeat"),
+        Some('"' | ']' | '}') => true,
+        _ => false,
+    }
+}
+
+/// Where the bracket that `close` closes opens.
+fn opener(c: &[char], close: usize) -> Option<usize> {
+    let mut d = 0usize;
+    for x in (0..=close).rev() {
+        match c[x] {
+            ')' | ']' | '}' => d += 1,
+            '(' | '[' | '{' => {
+                d -= 1;
+                if d == 0 {
+                    return Some(x);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a name at `i` (`n` long) is written in a way other than `name <- "…"`: a
+/// parameter (R's function and \, Python's def and lambda), a loop variable, the target
+/// of `with … as`, `->`, `+=` and the like, or a part of it (`PROJ[1] <-`, `PROJ$x <-`,
+/// `names(PROJ) <-`).
+fn written_otherwise(c: &[char], depth: &[usize], i: usize, n: usize, python: bool) -> bool {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
+    // The words before it on its line, each with what follows it up to the name.
+    let line = c[..i].iter().rposition(|&ch| ch == '\n' || (!python && ch == ';')).map_or(0, |x| x + 1);
+    let mut x = line;
+    while x < i {
+        if !ident(c[x]) {
+            x += 1;
+            continue;
+        }
+        let from = x;
+        while x < i && ident(c[x]) {
+            x += 1;
+        }
+        let (word, tail): (String, String) = (c[from..x].iter().collect(), c[x..i].iter().collect());
+        let lone = match word.as_str() {
+            "for" => tail.chars().all(|ch| ident(ch) || matches!(ch, ',' | ' ' | '\t' | '(')),
+            "as" => python && tail.trim().is_empty(),
+            "lambda" => python && !tail.contains(':'),
+            _ => false,
+        };
+        if lone {
+            return true;
+        }
+    }
+    let mut j = i;
+    while j > 0 && matches!(c[j - 1], ' ' | '\t') {
+        j -= 1;
+    }
+    if j >= 2 && c[j - 2..j] == ['-', '>'] {
+        return true;
+    }
+    let mut k = i + n;
+    if c.get(k).is_some_and(|&ch| matches!(ch, '[' | '$' | '@')) {
+        return true;
+    }
+    while c.get(k).is_some_and(|&ch| ch == ' ' || ch == '\t') {
+        k += 1;
+    }
+    let ops = c[k..].iter().take_while(|&&ch| "+-*/%&|^@<>:".contains(ch)).count();
+    if ops > 0 && c.get(k + ops) == Some(&'=') && c.get(k + ops + 1) != Some(&'=') && !(ops == 1 && c[k] == '<') {
+        return true;
+    }
+    // Inside brackets: a parameter, or the argument of R's names(x) <- value.
+    if depth[i] > 0 {
+        let mut d = 0usize;
+        let open = (0..i).rev().find(|&x| match c[x] {
+            ')' | ']' | '}' => { d += 1; false }
+            '(' | '[' | '{' => if d == 0 { true } else { d -= 1; false },
+            _ => false,
+        });
+        if let Some(open) = open.filter(|&o| c[o] == '(') {
+            let mut b = open;
+            while b > 0 && matches!(c[b - 1], ' ' | '\t') {
+                b -= 1;
+            }
+            let mut w = b;
+            while w > 0 && (c[w - 1].is_alphanumeric() || c[w - 1] == '_' || c[w - 1] == '.') {
+                w -= 1;
+            }
+            let word: String = c[w..b].iter().collect();
+            let mut dw = w;
+            while dw > 0 && matches!(c[dw - 1], ' ' | '\t') {
+                dw -= 1;
+            }
+            let mut dw0 = dw;
+            while dw0 > 0 && c[dw0 - 1].is_alphanumeric() {
+                dw0 -= 1;
+            }
+            let def = python && c[dw0..dw].iter().collect::<String>() == "def";
+            if word == "function" || (b > 0 && c[b - 1] == '\\') || def {
+                return true;
+            }
+            let mut d = 0usize;
+            let close = (open..c.len()).find(|&x| match c[x] {
+                '(' | '[' | '{' => { d += 1; false }
+                ')' | ']' | '}' => { d -= 1; d == 0 }
+                _ => false,
+            });
+            if let Some(close) = close {
+                let mut a = close + 1;
+                while c.get(a).is_some_and(|&ch| ch == ' ' || ch == '\t') {
+                    a += 1;
+                }
+                if c.get(a..a + 2) == Some(&['<', '-']) || (c.get(a) == Some(&'=') && c.get(a + 1) != Some(&'=')) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Whether `p` is a file that was there before the session: made before its start (its
@@ -3753,6 +3936,30 @@ mod tests {
         for code in [format!("PROJ <- \"{here}\"\nPROJ <- \"sub\"\nsetwd(PROJ); source(\"clean.R\")"), format!("setwd(\"{here}\"); setwd(\"sub\"); source(\"clean.R\")"),
                      "setwd(file.path(getwd(), \"sub\")); source(\"clean.R\")".to_string(), "PROJ <- paste0(\"/\", x)\nsetwd(PROJ); source(\"clean.R\")".to_string()] {
             assert!(judge(&code, "r", place).0.iter().any(|a| a.contains("source")), "{code}");
+        }
+        // A name holds the folder only when one statement of its own gives it, before the
+        // move, and nothing else writes it: not a parameter, a loop variable, `+=`, `->`, a
+        // part of it, or an assignment under an if.
+        let kept = format!("library(stats)\nPROJ <- \"{here}\"\nout <- file.path(PROJ, \"out\")\nif (PROJ == \"x\") print(1)\nsetwd(PROJ)\nsource(\"clean.R\")");
+        assert!(judge(&kept, "r", place).0.is_empty(), "{kept}: {:?}", judge(&kept, "r", place));
+        for code in ["PROJ <- \".\"\nrun_analysis <- function(PROJ) {\n  setwd(PROJ)\n  source(\"clean.R\")\n}\nrun_analysis(\"sub\")",
+                     "PROJ <- \".\"\nf <- \\(PROJ) { setwd(PROJ); source(\"clean.R\") }",
+                     "if (!exists(\"PROJ\")) PROJ <- \".\"\nsetwd(PROJ)\nsource(\"clean.R\")",
+                     "if (!exists(\"PROJ\"))\n  PROJ <- \".\"\nsetwd(PROJ)\nsource(\"clean.R\")",
+                     "if (TRUE) {\n  PROJ <- \".\"\n}\nsetwd(PROJ)\nsource(\"clean.R\")",
+                     "setwd(PROJ)\nPROJ <- \".\"\nsource(\"clean.R\")",
+                     "PROJ <- \".\"\n\"sub\" -> PROJ\nsetwd(PROJ)\nsource(\"clean.R\")",
+                     "PROJ <- \".\"\nfor (PROJ in c(\"sub\")) setwd(PROJ)\nsource(\"clean.R\")",
+                     "PROJ <- \".\"\nPROJ[1] <- \"sub\"\nsetwd(PROJ)\nsource(\"clean.R\")",
+                     "PROJ <- \".\"\nnames(PROJ) <- \"sub\"\nsetwd(PROJ)\nsource(\"clean.R\")"] {
+            assert!(judge(code, "r", place).0.iter().any(|a| a.contains("source")), "{code}");
+        }
+        for code in ["import os, runpy\nROOT = \".\"\nROOT += \"/sub\"\nos.chdir(ROOT)\nrunpy.run_path(\"clean.py\")",
+                     "import os, runpy\nROOT = \".\"\nfor ROOT in [\"sub\"]:\n    pass\nos.chdir(ROOT)\nrunpy.run_path(\"clean.py\")",
+                     "import os, runpy\nif x:\n    ROOT = \".\"\nos.chdir(ROOT)\nrunpy.run_path(\"clean.py\")",
+                     "import os, runpy\nROOT = \".\"\nwith open(\"f\") as ROOT:\n    pass\nos.chdir(ROOT)\nrunpy.run_path(\"clean.py\")",
+                     "import os, runpy\nROOT = \".\"\ndef go(ROOT):\n    os.chdir(ROOT)\n    runpy.run_path(\"clean.py\")"] {
+            assert!(judge(code, "python", place).0.iter().any(|a| a.contains("runpy")), "{code}");
         }
         assert!(judge(&format!("import os, runpy\nos.chdir(\"{here}\")\nrunpy.run_path(\"clean.py\")"), "python", place).0.is_empty());
         assert!(judge(&format!("import os, runpy\nROOT = \"{here}\"\nos.chdir(ROOT)\nrunpy.run_path(\"tidy.py\")"), "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
