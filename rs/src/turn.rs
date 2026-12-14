@@ -632,8 +632,8 @@ Each block's lines are numbered.\n", shown.len());
     if !loaded.is_empty() {
         b += "\n# Code the blocks load\n\nThe blocks load these files of the project (with source(), sys.source(), runpy or an import, or by \
 naming them, as a query read from a .sql file). Each is as it is now, its lines numbered: one that changed after the block that loads it \
-ran may not be what ran. On a line that names a secret (a password, a token), its strings are shown as \"…\". What these files load in \
-turn isn't here.\n";
+ran may not be what ran. A string or a comment that names a secret (a password, a token), or a string on a line that names one, \
+is shown as \"…\". What these files load in turn isn't here.\n";
         for l in loaded {
             let Some(code) = &l.code else { continue };
             let lang = match Path::new(&l.name).extension().and_then(|e| e.to_str()) { Some("py") => "python", Some("sql") => "sql", _ => "r" };
@@ -726,7 +726,7 @@ fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
             let secret = crate::review::secret_file(&name);
             let room = !secret && out.iter().filter(|l| l.code.is_some()).count() < MAX_LOADED_FILES && meta.len() as usize <= left;
             let code = room.then(|| std::fs::read(&real).ok()).flatten()
-                .map(|b| crate::review::numbered(&crate::review::hide_secrets(&String::from_utf8_lossy(&b))))
+                .map(|b| crate::review::numbered(&crate::review::hide_secrets(&String::from_utf8_lossy(&b), name.ends_with(".sql"))))
                 .filter(|c| c.len() <= left);
             if let Some(c) = &code {
                 left -= c.len();

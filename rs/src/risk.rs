@@ -957,20 +957,42 @@ fn is_code_file(s: &str) -> bool {
         && Path::new(s).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "r" | "py" | "sql"))
 }
 
-/// The modules Python code (as read_code leaves it) imports by name, each once.
+/// The modules Python code (as read_code leaves it) imports by name, each once: `import a.b`
+/// gives a.b; `from a import b` gives a and a.b, since b can be a module of package a. A
+/// statement continued with `\\` or inside parentheses is read whole.
 fn imported_modules(text: &str) -> Vec<String> {
+    let mut statements: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.replace("\\\n", " ").lines() {
+        if open {
+            if let Some(last) = statements.last_mut() {
+                *last += " ";
+                *last += line;
+            }
+        } else {
+            statements.extend(line.split(';').map(str::to_string));
+        }
+        let last = statements.last().map(String::as_str).unwrap_or("");
+        open = last.matches('(').count() > last.matches(')').count();
+    }
     let mut out: Vec<String> = Vec::new();
-    let mut add = |m: &str| {
-        let m = m.trim_matches(|c: char| c == '(' || c == ')' || c == ',');
-        if !m.is_empty() && !m.starts_with('.') && m.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !out.iter().any(|o| o == m) {
-            out.push(m.to_string());
+    let mut add = |m: String| {
+        if !m.is_empty() && !m.starts_with('.') && m.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !out.contains(&m) {
+            out.push(m);
         }
     };
-    for statement in text.lines().flat_map(|l| l.split(';')) {
+    let names = |list: &str| -> Vec<String> {
+        list.replace(['(', ')'], " ").split(',').filter_map(|part| part.split_whitespace().next().map(str::to_string)).collect()
+    };
+    for statement in &statements {
         let words: Vec<&str> = statement.split_whitespace().collect();
         match words.as_slice() {
-            ["from", module, "import", ..] => add(module),
-            ["import", rest @ ..] => rest.join(" ").split(',').filter_map(|part| part.split_whitespace().next()).for_each(&mut add),
+            ["from", module, "import", ..] => {
+                add(module.to_string());
+                let list = statement.split_once(" import ").map(|(_, l)| l).unwrap_or("");
+                names(list).into_iter().filter(|n| n != "*").for_each(|n| add(format!("{module}.{n}")));
+            }
+            ["import", ..] => names(statement.trim_start().trim_start_matches("import")).into_iter().for_each(&mut add),
             _ => {}
         }
     }
@@ -2496,7 +2518,10 @@ mod tests {
         let py = "import helpers, numpy as np\nfrom utils.clean import tidy\nfrom . import local\nrunpy.run_path(\"steps.py\")\nq = open(f\"{year}.sql\").read()\n";
         let (files, modules) = code_files_named(py, "python");
         assert_eq!(files, ["steps.py"]);
-        assert_eq!(modules, ["helpers", "numpy", "utils.clean"]);
+        assert_eq!(modules, ["helpers", "numpy", "utils.clean", "utils.clean.tidy"]);
+        // Continued with a backslash or in parentheses; a module of a package by its name.
+        let (_, modules) = code_files_named("import helpers, \\\n    cleaning\nfrom utils import (\n    clean,\n    tidy as t,\n)\nfrom pkg import *\n", "python");
+        assert_eq!(modules, ["helpers", "cleaning", "utils", "utils.clean", "utils.tidy", "pkg"]);
         assert_eq!(code_files_named("SELECT * FROM 'a.sql'", "sql"), (Vec::new(), Vec::new()));
     }
 
