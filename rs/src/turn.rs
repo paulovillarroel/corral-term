@@ -418,7 +418,8 @@ pub(crate) struct ShellCode {
     text: Option<String>,
     note: Option<&'static str>,
     /// Whether the code only looks at data (crate::risk::only_looks); code Corral doesn't
-    /// have counts as looking: there is nothing to review.
+    /// have (no copy kept, past 1 MB, or a name that says it holds credentials) counts as
+    /// looking: there is nothing to review.
     looks: bool,
     /// Whether it is a script file, not code given to the command.
     script: bool,
@@ -475,7 +476,7 @@ fn shell_runs(entries: &[Value], root: &Path, read: impl Fn(&Value) -> Option<Ve
             };
             ShellCode { name, lang, text, note, looks, script }
         }).collect();
-        out.push(Shell { command: cut(&crate::review::hide_secrets(command, false), MAX_COMMAND_CHARS), code,
+        out.push(Shell { command: cut(&crate::review::hide_shell_secrets(command), MAX_COMMAND_CHARS), code,
                          earlier_turn: e.get("earlier_turn") == &Value::Bool(true) });
     }
     out
@@ -1042,12 +1043,24 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
     match r.get("outcome").str() {
         Some("concerns") => {
             let found = crate::review::found(problems, doubts);
-            let mut reason = trf!("[corral] Corral reviewed this turn before you answer: a second agent ({who}), with clean context, read the code you ran with corral eval and what Corral recorded of it. It found {found}:",
-                                  "[corral] Corral revisó este turno antes de que respondas: un segundo agente ({who}), con contexto limpio, leyó el código que corriste con corral eval y lo que Corral registró de él. Encontró {found}:");
+            // What the agent ran in its own shell isn't in the user's session: it is fixed and
+            // checked where it ran.
+            let shell = r.get("shell").num().unwrap_or(0.0) > 0.0;
+            let mut reason = if shell {
+                trf!("[corral] Corral reviewed this turn before you answer: a second agent ({who}), with clean context, read the code you ran, with corral eval and in your own shell, and what Corral recorded of it. It found {found}:",
+                     "[corral] Corral revisó este turno antes de que respondas: un segundo agente ({who}), con contexto limpio, leyó el código que corriste, con corral eval y en tu propia terminal, y lo que Corral registró de él. Encontró {found}:")
+            } else {
+                trf!("[corral] Corral reviewed this turn before you answer: a second agent ({who}), with clean context, read the code you ran with corral eval and what Corral recorded of it. It found {found}:",
+                     "[corral] Corral revisó este turno antes de que respondas: un segundo agente ({who}), con contexto limpio, leyó el código que corriste con corral eval y lo que Corral registró de él. Encontró {found}:")
+            };
             for l in concern_lines(r) {
                 reason += &format!("\n{l}");
             }
             reason += "\n";
+            if shell {
+                reason += tr("What a command of your own shell made isn't in the user's session: fix a problem found there in the script and run it again, and check a doubt on what it wrote, not in the session. ",
+                             "Lo que hizo un comando de tu propia terminal no está en la sesión del usuario: corrige un problema encontrado ahí en el script y vuelve a correrlo, y comprueba una duda sobre lo que escribió, no en la sesión. ");
+            }
             reason += if problems > 0 {
                 tr("Fix each problem in the user's session with corral eval, or, when the record misled the reviewer, say why the decision holds; settle each doubt you can with a short check there. Then tell the user, in a few lines, what the review found (each problem and each doubt) and what you did. Corral won't review this turn again.",
                    "Corrige cada problema en la sesión del usuario con corral eval, o, si el registro confundió al revisor, di por qué la decisión se sostiene; resuelve cada duda que puedas con una comprobación corta ahí. Luego cuéntale al usuario, en pocas líneas, lo que encontró la revisión (cada problema y cada duda) y lo que hiciste. Corral no revisará de nuevo este turno.")
@@ -1457,11 +1470,11 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
         let entries = vec![
             line("Rscript scripts/fit.R && Rscript scripts/gone.R", r#","scripts":[{"path":"scripts/fit.R","sha256":"ab"},{"path":"scripts/gone.R","missing":true}]"#),
             line("python3 -c \"import json; print(json.load(open('out.json')).keys())\"", ""),
-            line("Rscript scripts/load.R", r#","scripts":[{"path":"scripts/load.R","sha256":"cd","edited_after":true}]"#),
+            line(&format!("Rscript scripts/load.R --password {}", "x".repeat(8)), r#","scripts":[{"path":"scripts/load.R","sha256":"cd","edited_after":true}]"#),
         ];
         let kept = |s: &Value| match s.get("sha256").str() {
             Some("ab") => Some(b"d <- read.csv('d.csv')\nadults <- subset(d, age > 18)\n".to_vec()),
-            Some("cd") => Some(b"password <- \"hunter2\"\nhead(d)\n".to_vec()),
+            Some("cd") => Some(format!("password <- \"{}\"\nhead(d)\n", "y".repeat(8)).into_bytes()),
             _ => None,
         };
         let shells = shell_runs(&entries, root, kept);
@@ -1472,7 +1485,7 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
         assert!(b.contains("### scripts/fit.R\n\n```r\n") && b.contains("2 | adults <- subset(d, age > 18)"), "{b}");
         assert!(b.contains("### scripts/gone.R\n\nNot shown: not there when the turn ended."), "{b}");
         assert!(b.contains("### code given to python3\n\n```python\n"), "{b}");
-        assert!(b.contains("### scripts/load.R (the agent changed it after it ran: this may not be what ran)") && !b.contains("hunter2"), "{b}");
+        assert!(b.contains("### scripts/load.R (the agent changed it after it ran: this may not be what ran)") && !b.contains(&"y".repeat(8)) && b.contains("Rscript scripts/load.R --password …"), "{b}");
         assert!(b.contains("\"shell 1, scripts/fit.R, lines 3-5\""), "{b}");
         // Past what the brief holds: named, not shown; a turn with no shell has no section.
         let big = |_: &Value| Some(vec![b'x'; MAX_SHELL_BYTES + 1]);
@@ -1483,6 +1496,19 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
         let read = crate::json::parse(r#"{"decision":"outside","lang":"read","code":"d.csv"}"#).unwrap();
         let ls = crate::json::parse(r#"{"decision":"outside","lang":"shell","code":"rm d.csv"}"#).unwrap();
         assert!(ran_code(&entries[0]) && !ran_code(&read) && !ran_code(&ls));
+    }
+
+    /// A concern on what the agent ran in its own shell is fixed and checked where it ran.
+    #[test]
+    fn a_concern_on_the_agent_s_own_shell_is_fixed_where_it_ran() {
+        let r = crate::json::parse(r#"{"outcome":"concerns","problems":1,"doubts":0,"shell":1,"reviewer":{"tool":"claude","model":"m"},
+            "decisions":[{"decision":"subset(age > 18)","lines":"shell 1, fit.R, line 2","verdict":"wrong","why":"it leaves out those aged 18"}]}"#).unwrap();
+        let said = answer_for_agent(&r).get("reason").str().unwrap_or("").to_string();
+        assert!(said.contains(tr("with corral eval and in your own shell", "con corral eval y en tu propia terminal")), "{said}");
+        assert!(said.contains(tr("fix a problem found there in the script and run it again", "corrige un problema encontrado ahí en el script y vuelve a correrlo")), "{said}");
+        let mut plain = r.clone();
+        plain.set("shell", 0.0.into());
+        assert!(!answer_for_agent(&plain).get("reason").str().unwrap_or("").contains(tr("own shell", "propia terminal")));
     }
 
     #[test]
