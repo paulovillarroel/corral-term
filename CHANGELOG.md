@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **A function a script only defines asks when something calls it.** Loading the project's helpers with `source()` counted everything in their file, also inside functions nothing called: on a real project, reading a register asked five times as deleting files, for an `unlink()` inside a backup function of a helpers script, and deleting files asks every time, `a` or not. Now a function the script defines with a name (`respaldar <- function(f) …`, in Python `def respaldar(f):`) counts only when the script itself, the request or another function that runs calls it, passes it by name or names it to `do.call()`, and then as before, with the script's name. A script the agent runs with `Rscript` or `python3` is judged the same way. Of 89 requests on a real audit log judged again, 33 no longer ask, every one for a function never called (an `unlink()` and a `sys.source()` in helpers files), and none asks that didn't. ([Scripts](https://corral-term.dev/docs/profiles.html#scripts))
+
 ## 0.4.8
 
 In a workspace with Corral's panes, and unless agents are `on`, your rules now reach the R and Python an agent runs in its own shell: a script it runs with `Rscript` or `python3`, or code it passes with `-e`, `-c` or a here-document, asks you first when it is high risk, in the same popup, and `a` keeps applying to the console's session. A function already loaded in the console is judged by its code, whatever its name, so a project's helper that reads the credentials asks. The review of a turn reads the code its blocks load and what the agent ran in its own shell: a script that does more than look sends the turn to review, and code passed with `-e` or `-c` is read when the turn is reviewed but doesn't start a review by itself. A review that runs out of time says which model and what to do.
