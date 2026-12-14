@@ -5229,6 +5229,12 @@ printf '%s\n' "$@" > "$d/args"
 if [ "$1" = conversations ]; then case "$4" in *0007) exit 1;; esac; exit 0; fi
 id=0a1b2c3d-0000-4000-8000-00000000000$((n + 1))
 cat > "$d/input"; cp .agents/agents/corral-reviewer.md "$d/agent.md"
+if [ "$4" = gemini-4-neon-xhigh ]; then
+  echo "{{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{{\"model\":\"$4\"}}}}"
+  echo "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\"}}}}"
+  echo 'print timeout after 4m50s with the turn still in progress; the response is partial' >&2
+  exit 0
+fi
 if grep -q "Give your final verdicts now" "$d/input"; then
   if [ "$4" = gemini-4-neon-low ]; then
     echo "{{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{{\"model\":\"$4\"}}}}"
@@ -5273,6 +5279,13 @@ JSON
             && text.contains("agy didn't delete the review's conversation from its history: agy conversations clean -y 0a1b2c3d-0000-4000-8000-000000000007."), "{text}");
     let audit = live.run("corral", &["audit", "--json", "--last", "5"]);
     assert!(audit.contains("\"reviewer\":\"agy\"") && audit.contains("\"tokens\":1334"), "{audit}");
+    // A model that thinks past agy's time limit: no answer, and the report says which model
+    // and what to do, not agy's own words.
+    live.config(r#"{"agents":"balanced","agent_output":"full","update_check":"off","review_agent":"agy","review_model":"gemini-4-neon-xhigh"}"#);
+    let out = live.command("corral").args(["review", "analysis.py"]).env("HERDR_PLUGIN_ID", "test").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("the reviewer (agy, gemini-4-neon-xhigh) didn't finish in the 5 minutes a review waits")
+            && text.contains("Choose a faster one in the settings window's review tab") && !text.contains("SUCCESS"), "{text}");
 
     // An agent changes the reviewer only with the user's yes, and another reviewer drops
     // the model chosen for the one before; the palette's entries set both at once.
