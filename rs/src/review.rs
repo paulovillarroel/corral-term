@@ -681,7 +681,7 @@ fn sourced(read: &[String], root: &Path) -> Vec<(String, String)> {
             return None;
         }
         let text = std::fs::read_to_string(&path).ok()?;
-        Some((shown, hide_secrets(&text)))
+        Some((shown, hide_secrets(&text, false)))
     }).take(5).collect()
 }
 
@@ -691,41 +691,60 @@ pub(crate) fn secret_file(path: &str) -> bool {
     crate::risk::is_secret_path(path) || crate::risk::is_secret_path(name) || crate::risk::is_secret_name(name)
 }
 
-/// Code as a reviewer gets it from a file: on a line that names a secret (a password, a
-/// token: crate::risk::is_secret_name), what its strings say is left out, as "…".
-pub(crate) fn hide_secrets(code: &str) -> String {
-    code.split_inclusive('\n').map(|line| {
-        if !crate::risk::is_secret_name(line) {
-            return line.to_string();
+/// Code as a reviewer gets it from a file: what a string says goes as "…" when the string
+/// names a secret (a password, a token: crate::risk::is_secret_name) or starts on a line
+/// that does, and so does a comment that names one. Strings are read across lines,
+/// Python's triple quotes included, with backslash escapes; comments are `#` and, in SQL,
+/// `--`. A string hidden keeps its line breaks, so the lines keep their numbers.
+pub(crate) fn hide_secrets(code: &str, sql: bool) -> String {
+    let c: Vec<char> = code.chars().collect();
+    let secret_line: Vec<bool> = code.split('\n').map(crate::risk::is_secret_name).collect();
+    let (mut out, mut i, mut line) = (String::new(), 0, 0);
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '#' || (sql && ch == '-' && c.get(i + 1) == Some(&'-')) {
+            let end = c[i..].iter().position(|&x| x == '\n').map_or(c.len(), |p| i + p);
+            let text: String = c[i..end].iter().collect();
+            out += &if crate::risk::is_secret_name(&text) { format!("{} …", if ch == '#' { "#" } else { "--" }) } else { text };
+            i = end;
+            continue;
         }
-        let (mut out, mut quote, mut escaped) = (String::new(), None, false);
-        for c in line.chars() {
-            match quote {
-                None => {
-                    out.push(c);
-                    if matches!(c, '"' | '\'' | '`') {
-                        quote = Some(c);
-                    }
-                }
-                Some(_) if escaped => escaped = false,
-                Some(_) if c == '\\' => escaped = true,
-                Some(q) if c == q => {
-                    out.push('…');
-                    out.push(c);
-                    quote = None;
-                }
-                Some(_) => {}
+        if !matches!(ch, '"' | '\'' | '`') {
+            if ch == '\n' {
+                line += 1;
             }
+            out.push(ch);
+            i += 1;
+            continue;
         }
-        // A string still open at the line's end: the rest of the line is left out.
-        if quote.is_some() {
+        let quote = if c.get(i + 1) == Some(&ch) && c.get(i + 2) == Some(&ch) { 3 } else { 1 };
+        let closes = |j: usize| (0..quote).all(|k| c.get(j + k) == Some(&ch));
+        let (mut j, mut breaks) = (i + quote, 0);
+        while j < c.len() && !closes(j) {
+            if c[j] == '\\' && j + 1 < c.len() {
+                j += 1;
+            }
+            if c[j] == '\n' {
+                breaks += 1;
+            }
+            j += 1;
+        }
+        let body: String = c[(i + quote).min(j)..j].iter().collect();
+        let delimiter: String = std::iter::repeat_n(ch, quote).collect();
+        out += &delimiter;
+        if secret_line.get(line).copied().unwrap_or(false) || crate::risk::is_secret_name(&body) {
             out.push('…');
-            if line.ends_with('\n') {
-                out.push('\n');
-            }
+            out.extend(std::iter::repeat_n('\n', breaks));
+        } else {
+            out += &body;
         }
-        out
-    }).collect()
+        if j < c.len() {
+            out += &delimiter;
+        }
+        line += breaks;
+        i = (j + quote).min(c.len());
+    }
+    out
 }
 
 /// The lines of `code` where a call to `name` is.
@@ -1388,8 +1407,16 @@ mod tests {
 
     #[test]
     fn a_file_shown_to_a_reviewer_keeps_its_secrets() {
-        let code = "con <- dbConnect(user = \"ana\", password = \"hunter2\")\nkey <- 'abc\\'d' # token\nx <- \"keep\"\ntoken <- \"open\n";
-        assert_eq!(hide_secrets(code), "con <- dbConnect(user = \"…\", password = \"…\")\nkey <- '…' # token\nx <- \"keep\"\ntoken <- \"…\n");
+        // A string on a line that names a secret, a comment that names one, escapes kept apart.
+        let code = "con <- dbConnect(user = \"ana\", password = \"hunter2\")\nkey <- 'ab\\'c' # token abc\nx <- \"keep\" # plain\ntoken <- \"open\n";
+        assert_eq!(hide_secrets(code, false), "con <- dbConnect(user = \"…\", password = \"…\")\nkey <- '…' # …\nx <- \"keep\" # plain\ntoken <- \"…\n");
+        // Python's triple quotes, a string across lines that names a secret: hidden whole,
+        // with its line breaks, so the next line keeps its number.
+        let py = "payload = \"\"\"{\"password\": \"hunter2\"}\"\"\"\nq = \"\"\"\nuser: ana\napi_key: abc\n\"\"\"\nn = len(\"rows\")\n";
+        assert_eq!(hide_secrets(py, false), "payload = \"\"\"…\"\"\"\nq = \"\"\"…\n\n\n\"\"\"\nn = len(\"rows\")\n");
+        // SQL: '…' strings and -- comments.
+        let sql = "-- password for the reader: abc\nSELECT * FROM t WHERE name = 'ana' -- the user\nCREATE USER r PASSWORD 'abc';\n";
+        assert_eq!(hide_secrets(sql, true), "-- …\nSELECT * FROM t WHERE name = 'ana' -- the user\nCREATE USER r PASSWORD '…';\n");
         assert!(secret_file("config/credentials.R") && secret_file(".Renviron") && secret_file("R/api_key.R"));
         assert!(!secret_file("functions/read_query.R") && !secret_file("sql/b.sql"));
     }
