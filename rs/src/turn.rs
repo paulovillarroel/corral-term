@@ -358,7 +358,7 @@ fn decisions_in(e: &Value, root: &Path) -> Vec<String> {
 fn named_decisions(e: &Value, root: &Path) -> Vec<String> {
     let lang = e.get("lang").str().unwrap_or("r");
     let code = e.get("code").str().unwrap_or("");
-    let place = crate::risk::Place { folder: Some(root), since: None };
+    let place = crate::risk::Place { folder: Some(root), since: None, functions: None };
     crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, code, place)).0.into_iter()
         .filter(|r| matches!(r.kind, "bias" | "models"))
         .map(|r| r.text).collect()

@@ -504,7 +504,8 @@ fn access_for(dir: &Path) -> &'static str {
 /// (where the scripts it runs are found) after the imports `before` it. No file counts
 /// as there before: a render writes its outputs again each time.
 fn asking(engine: &str, code: &str, before: &str, dir: &Path) -> Vec<String> {
-    let place = crate::risk::Place { folder: Some(dir), since: None };
+    // A render runs in a new R or Python, without the console's functions.
+    let place = crate::risk::Place { folder: Some(dir), since: None, functions: None };
     crate::risk::chunk_reasons(engine, &format!("{before}{code}"), place).into_iter().filter(|r| r.asks).map(|r| r.text).collect()
 }
 

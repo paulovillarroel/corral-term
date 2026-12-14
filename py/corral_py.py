@@ -6,6 +6,7 @@ variables pane, Mirador and agents:
 
   ~/.local/state/corral/sessions/<id>/meta.json   which pane, which Python, where
   .../vars.json                                    the objects in the namespace, after every cell
+  .../functions.json                               the code of your functions, when one changes
   .../plots-url                                    the figures, served with httpgd's HTTP API
   .../eval/<id>.py                                 code sent by `corral eval`
 
@@ -253,6 +254,33 @@ def describe(name: str, x) -> dict:
         preview, size = short_class(x), size_of(x)
     return {"name": name, "kind": kind, "class": short_class(x), "preview": preview,
             "size": size if kind != "plotobj" else None, "hash": fingerprint}
+
+
+def _package_dirs() -> tuple:
+    """Where Python's own modules and installed packages live."""
+    import sysconfig
+    paths = sysconfig.get_paths()
+    dirs = {paths.get(k) for k in ("stdlib", "platstdlib", "purelib", "platlib")}
+    dirs |= {sys.prefix, sys.base_prefix, sys.exec_prefix}
+    return tuple(os.path.realpath(d) + os.sep for d in dirs if d)
+
+
+_PACKAGE_DIRS = None
+
+
+def is_yours(f) -> bool:
+    """A function you wrote: defined in a cell, or in a file that isn't Python's or an
+    installed package's."""
+    global _PACKAGE_DIRS
+    file = getattr(getattr(f, "__code__", None), "co_filename", "") or ""
+    if file.startswith("<ipython-input"):
+        return True
+    if not file or file.startswith("<"):
+        return False
+    if _PACKAGE_DIRS is None:
+        _PACKAGE_DIRS = _package_dirs()
+    real = os.path.realpath(file)
+    return not real.startswith(_PACKAGE_DIRS) and "site-packages" not in real and "dist-packages" not in real
 
 
 def state_of(x):
@@ -954,6 +982,8 @@ class Session:
         self.pages_before = 0
         self.described: dict[str, tuple] = {}  # name -> (object, state_of, description)
         self.vars_written = False
+        self.functions = {}  # name -> (function, its code object, its source)
+        self.functions_written = False
         self.plots_rev = None
         self.plots = PlotServer(self)
         self.checkpoints = Checkpoints(self)
@@ -1042,10 +1072,46 @@ class Session:
         if changed or gone or not self.vars_written:
             write_json_atomic(self.dir / "vars.json", {"updated": time.time(), "vars": out})
             self.vars_written = True
+        try:
+            self.write_functions(ns, hidden)
+        except Exception:
+            pass
         try:  # after the variables pane: this may fork
             self.checkpoints.after(sigs, sorted(seen), modules)
         except Exception:
             pass
+
+    def write_functions(self, ns, hidden) -> None:
+        """The code of your functions in the namespace (defined in a cell, or imported from
+        a file of yours, not a package's), for the balanced profile: a request that uses
+        one is judged by what that function does, as it is here, whatever its name
+        (crate::risk). Each one's source read once, and again only when it changes; the
+        file is rewritten only when one changed."""
+        found, changed = {}, not self.functions_written
+        for name, x in list(ns.items()):
+            if name.startswith("_") or name in HIDDEN or name in hidden or not isinstance(x, types.FunctionType):
+                continue
+            if not is_yours(x):
+                continue
+            hit = self.functions.get(name)
+            if hit is not None and hit[0] is x and hit[1] is x.__code__:
+                found[name] = hit
+                continue
+            try:
+                source = inspect.getsource(x)[:200000]
+            except (OSError, TypeError):
+                source = ""
+            found[name] = (x, x.__code__, source)
+            changed = True
+        if set(found) != set(self.functions):
+            changed = True
+        self.functions = found
+        if changed:
+            write_json_atomic(self.dir / "functions.json", {
+                "updated": time.time(),
+                "functions": [{"name": n, "code": found[n][2]} for n in sorted(found)],
+            })
+            self.functions_written = True
 
     # ---- cells
 
