@@ -1108,6 +1108,11 @@ fn too_slow(reviewer: &Reviewer) -> String {
         None => reviewer.name().to_string(),
     };
     let minutes = ASK_TIMEOUT / 60;
+    // Your own command runs no model of Corral's choosing: what to look at is the command.
+    if matches!(reviewer.tool, Tool::Command(_)) {
+        return trf!("the reviewer (your command, review_agent) didn't finish in the {minutes} minutes a review waits: check that it reads the brief on its input and answers within that time",
+                    "el revisor (tu comando, review_agent) no terminó en los {minutes} minutos que espera una revisión: comprueba que lee el resumen por su entrada y responde en ese tiempo");
+    }
     trf!("the reviewer ({who}) didn't finish in the {minutes} minutes a review waits: that model takes longer than that, so its reviews won't come. Choose a faster one in the settings window's review tab",
          "el revisor ({who}) no terminó en los {minutes} minutos que espera una revisión: ese modelo tarda más, así que sus revisiones no van a llegar. Elige uno más rápido en la pestaña de revisión de la ventana de Ajustes")
 }
@@ -1439,6 +1444,9 @@ mod tests {
         // agy's default model when none was chosen; Claude Code's own when none was.
         assert!(too_slow(&Reviewer { tool: Tool::Agy, model: None }).contains(&format!("(agy, {AGY_MODEL})")));
         assert!(too_slow(&Reviewer { tool: Tool::Claude, model: None }).contains("(claude)"));
+        // Your own command: no model to blame, the command to check.
+        let own = too_slow(&Reviewer { tool: Tool::Command("cat >/dev/null; sleep 301".into()), model: None });
+        assert!(own.contains(tr("your command, review_agent", "tu comando, review_agent")) && !own.contains(tr("model", "modelo")), "{own}");
     }
 
     /// A shell command keeps its secrets out, quoted or not.
