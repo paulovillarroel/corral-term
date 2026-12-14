@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **A big script is judged in one pass again.** 0.4.9 read some scripts in time that grew with the square of their size: a script of 1 MB with thousands of helper functions took half a second, and one that uses the folder it moves to inside one block, 15 seconds. Both now take a few tens of milliseconds, as in 0.4.8; the scripts of a real project took at most 12 ms either way.
+
 ## 0.4.9
 
 Fewer questions that say nothing, from a day of real use: a function a script only defines counts only when something calls it, and the scripts a request runs are still read, so the popup names what they do, after it moves to the folder it already runs in, and when they are outside the project, as in the agent's scratch folder, unless their name says they hold credentials. The review of a turn stays with the console's project wherever the agent moved.
