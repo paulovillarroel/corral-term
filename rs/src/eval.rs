@@ -891,7 +891,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let allows = crate::profile::session_allows(&sdir);
             let mut asking: Vec<crate::risk::Reason> = Vec::new();
             for r in crate::risk::reasons_in(&written, &written_lang, place).iter().filter(|r| r.asks) {
-                asking.extend(crate::risk::still_asks(r, &allows).0);
+                // In the log as found, with what the session's grants let through.
+                if let Some(risk) = o.risk.as_mut().filter(|risk| !risk.contains(&r.text)) {
+                    risk.push(r.text.clone());
+                }
+                let (left, used) = crate::risk::still_asks(r, &allows);
+                asking.extend(left);
+                for g in used {
+                    if !o.allowed.contains(&g) {
+                        o.allowed.push(g);
+                    }
+                }
             }
             asking.retain(|r| !o.why.contains(&r.text));
             if !asking.is_empty() {
@@ -899,9 +909,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let offer: Vec<String> = asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default();
                 o.asked = true;
                 o.why.extend(why.iter().cloned());
-                if let Some(risk) = o.risk.as_mut() {
-                    risk.extend(why.iter().cloned());
-                }
                 decide(&mut o, &edir, &sdir, &format!("{rid}b"), &code, access, output_mode, &why, &offer);
                 if let Err(e) = console::wait_for_prompt(&pane, o.wait_idle, &o.lang, Some(&edir)) {
                     not_run(&o, &code, access, output_mode, "console busy", 2, &e);

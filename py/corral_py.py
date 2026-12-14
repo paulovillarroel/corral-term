@@ -283,6 +283,46 @@ def is_yours(f) -> bool:
     return not real.startswith(_PACKAGE_DIRS) and "site-packages" not in real and "dist-packages" not in real
 
 
+_IMPORTS: dict = {}
+
+
+def module_imports(f) -> str:
+    """The import statements at the top of the file a function of yours comes from, read
+    once per version of the file: what it calls by a name imported there (`from shutil
+    import rmtree`, `import os as o`) is then read as what it is (crate::risk)."""
+    file = getattr(getattr(f, "__code__", None), "co_filename", "") or ""
+    if not file or file.startswith("<"):
+        return ""
+    try:
+        mtime = os.path.getmtime(file)
+    except OSError:
+        return ""
+    hit = _IMPORTS.get(file)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        with open(file, encoding="utf-8") as fh:
+            text = fh.read(4_000_000)
+        tree = ast.parse(text)
+        lines = [ast.get_source_segment(text, n) for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        out = "\n".join(line for line in lines if line)
+    except (OSError, SyntaxError, ValueError):
+        out = ""
+    _IMPORTS[file] = (mtime, out)
+    return out
+
+
+def source_of(f) -> str:
+    """A function's code as the balanced profile reads it: its source, after its file's
+    imports when it comes from one; "" when Python can't say."""
+    try:
+        source = inspect.getsource(f)
+    except (OSError, TypeError):
+        return ""
+    imports = module_imports(f)
+    return ((imports + "\n" + source) if imports else source)[:200000]
+
+
 def helpers_of(roots, taken, most=200):
     """The functions of yours that `roots` call by a global name, defined in their own
     module's namespace and not in the console's (`taken`): each once, as (name, source),
@@ -302,9 +342,8 @@ def helpers_of(roots, taken, most=200):
             if name in seen or not isinstance(x, types.FunctionType) or not is_yours(x):
                 continue
             seen.add(name)
-            try:
-                source = inspect.getsource(x)[:200000]
-            except (OSError, TypeError):
+            source = source_of(x)
+            if not source:
                 continue
             out.append((name, source))
             todo.append(x)
@@ -1125,11 +1164,7 @@ class Session:
             if hit is not None and hit[0] is x and hit[1] is x.__code__:
                 found[name] = hit
                 continue
-            try:
-                source = inspect.getsource(x)[:200000]
-            except (OSError, TypeError):
-                source = ""
-            found[name] = (x, x.__code__, source)
+            found[name] = (x, x.__code__, source_of(x))
             changed = True
         if set(found) != set(self.functions):
             changed = True
