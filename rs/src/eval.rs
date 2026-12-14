@@ -696,6 +696,45 @@ fn remove_old_requests(edir: &Path) {
     }
 }
 
+/// Ask the user before the request runs, and do what they answer: go on when they say
+/// yes (and keep what `a` allows for the session), or record the refusal and exit 3.
+#[allow(clippy::too_many_arguments)]
+fn decide(o: &mut Opts, edir: &Path, sdir: &Path, rid: &str, code: &str, access: &str, output_mode: &str, why: &[String], offer: &[String]) {
+    match approve(edir, rid, code, asked_lang(o), output_mode, why, offer, o.purpose.as_deref()) {
+        Ok(Approval::Run) => {}
+        Ok(Approval::RunForSession) => match crate::profile::allow_for_session(sdir, offer, o.session_started) {
+            // The request runs either way (the user said yes); only a saved grant is recorded.
+            Ok(()) => o.granted.extend(offer.iter().cloned()),
+            Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
+                                  &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
+                                        "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
+        },
+        Ok(Approval::Refused(note)) => {
+            let mut entry = audit_entry(o, code, access, output_mode, "refused");
+            if let Some(n) = &note {
+                entry.set("note", n.as_str().into());
+            }
+            audit::record(entry);
+            match &note {
+                // Their own words: what to change, so the next request takes another way.
+                Some(n) => {
+                    println!("{}", tr("[corral] the user refused this request: nothing ran. They said why; take it into account and don't run this code again:",
+                                      "[corral] el usuario rechazó esta petición: no se ejecutó nada. Dijo por qué; tenlo en cuenta y no vuelvas a ejecutar este código:"));
+                    println!("[corral] \"{n}\"");
+                }
+                None => println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",
+                                          "[corral] el usuario rechazó esta petición: no se ejecutó nada. No la repitas salvo que te lo pida.")),
+            }
+            std::process::exit(3);
+        }
+        Err(e) => {
+            audit::record(audit_entry(o, code, access, output_mode, "not approved"));
+            println!("[corral] {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut o = parse(args);
     let ws = env::current_workspace();
@@ -836,43 +875,39 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if access == "ask" || !why.is_empty() {
         o.asked = true;
         o.why = why.clone();
-        match approve(&edir, &rid, &code, asked_lang(&o), output_mode, &why, &offer, o.purpose.as_deref()) {
-            Ok(Approval::Run) => {}
-            Ok(Approval::RunForSession) => match crate::profile::allow_for_session(&sdir, &offer, o.session_started) {
-                // The request runs either way (the user said yes); only a saved grant is recorded.
-                Ok(()) => o.granted = offer.clone(),
-                Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
-                                      &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
-                                            "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
-            },
-            Ok(Approval::Refused(note)) => {
-                let mut entry = audit_entry(&o, &code, access, output_mode, "refused");
-                if let Some(n) = &note {
-                    entry.set("note", n.as_str().into());
-                }
-                audit::record(entry);
-                match &note {
-                    // Their own words: what to change, so the next request takes another way.
-                    Some(n) => {
-                        println!("{}", tr("[corral] the user refused this request: nothing ran. They said why; take it into account and don't run this code again:",
-                                          "[corral] el usuario rechazó esta petición: no se ejecutó nada. Dijo por qué; tenlo en cuenta y no vuelvas a ejecutar este código:"));
-                        println!("[corral] \"{n}\"");
-                    }
-                    None => println!("{}", tr("[corral] the user refused this request: nothing ran. Don't run it again unless they ask for it.",
-                                              "[corral] el usuario rechazó esta petición: no se ejecutó nada. No la repitas salvo que te lo pida.")),
-                }
-                std::process::exit(3);
-            }
-            Err(e) => {
-                audit::record(audit_entry(&o, &code, access, output_mode, "not approved"));
-                println!("[corral] {e}");
-                std::process::exit(3);
-            }
-        }
+        decide(&mut o, &edir, &sdir, &rid, &code, access, output_mode, &why, &offer);
     }
 
     if let Err(e) = console::wait_for_prompt(&pane, o.wait_idle, &o.lang, Some(&edir)) {
         not_run(&o, &code, access, output_mode, "console busy", 2, &e);
+    }
+    // A cell of the user's that ran while this request waited can have changed the
+    // console's functions (a source() of the project's helpers): the request is judged
+    // again with them as they are now, and what asks now that didn't asks before it runs.
+    if access == "balanced" {
+        let now = crate::risk::session_functions(&sdir);
+        if now != functions {
+            let place = crate::risk::Place { functions: Some(&now), ..place };
+            let allows = crate::profile::session_allows(&sdir);
+            let mut asking: Vec<crate::risk::Reason> = Vec::new();
+            for r in crate::risk::reasons_in(&written, &written_lang, place).iter().filter(|r| r.asks) {
+                asking.extend(crate::risk::still_asks(r, &allows).0);
+            }
+            asking.retain(|r| !o.why.contains(&r.text));
+            if !asking.is_empty() {
+                let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
+                let offer: Vec<String> = asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default();
+                o.asked = true;
+                o.why.extend(why.iter().cloned());
+                if let Some(risk) = o.risk.as_mut() {
+                    risk.extend(why.iter().cloned());
+                }
+                decide(&mut o, &edir, &sdir, &format!("{rid}b"), &code, access, output_mode, &why, &offer);
+                if let Err(e) = console::wait_for_prompt(&pane, o.wait_idle, &o.lang, Some(&edir)) {
+                    not_run(&o, &code, access, output_mode, "console busy", 2, &e);
+                }
+            }
+        }
     }
     let ext = if o.lang == "python" { "py" } else { "R" };
     let body = if code.ends_with('\n') { code.clone() } else { format!("{code}\n") };

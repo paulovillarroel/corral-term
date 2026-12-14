@@ -295,11 +295,24 @@ local({
     gone <- setdiff(ls(fn_code), fns)
     if (length(gone)) rm(list = gone, envir = fn_code)
     if (changed) {
-      write_json_atomic(list(updated = as.numeric(Sys.time()),
-                             functions = lapply(seq_along(fns), function(i) list(name = fns[i], code = code[i]))),
-                        file.path(session_dir, "functions.json"))
+      saved <- write_json_atomic(list(updated = as.numeric(Sys.time()),
+                                      functions = lapply(seq_along(fns), function(i) list(name = fns[i], code = code[i]))),
+                                 file.path(session_dir, "functions.json"))
+      if (!isTRUE(saved)) return(FALSE)
       fn_written <<- TRUE
     }
+    TRUE
+  }
+  # Not saved (a full disk): what was read is forgotten, so that the next snapshot reads
+  # them all and writes the file again, even when nothing else changed.
+  fn_pending <- FALSE
+  save_functions <- function(genv, names, sigs) {
+    ok <- isTRUE(tryCatch(write_functions(genv, names, sigs), error = function(e) FALSE))
+    if (!ok) {
+      rm(list = ls(fn_code), envir = fn_code)
+      fn_written <<- FALSE
+    }
+    fn_pending <<- !ok
   }
 
   snapshot <- function() {
@@ -312,13 +325,16 @@ local({
     if (is.null(address_of)) {
       vars <- lapply(names, function(n) describe(n, get(n, envir = genv)))
       write_json_atomic(list(updated = as.numeric(Sys.time()), vars = vars), file.path(session_dir, "vars.json"))
-      tryCatch(write_functions(genv, names, list()), error = function(e) NULL)
+      save_functions(genv, names, list())
       return(checkpoint(NULL))
     }
     sigs <- lapply(names, function(n) signature_of(get(n, envir = genv)))
     names(sigs) <- names
     # The variables pane first; then the checkpoint, which may fork.
-    if (identical(sigs, last_signature)) return(checkpoint(sigs))
+    if (identical(sigs, last_signature)) {
+      if (fn_pending) save_functions(genv, names, sigs)
+      return(checkpoint(sigs))
+    }
     parts <- character(length(names))
     for (i in seq_along(names)) {
       hit <- described[[names[i]]]
@@ -338,7 +354,7 @@ local({
                       paste(parts, collapse = ","), "]}"), tmp, useBytes = TRUE)
     file.rename(tmp, path)
     last_signature <<- sigs
-    tryCatch(write_functions(genv, names, sigs), error = function(e) NULL)
+    save_functions(genv, names, sigs)
     checkpoint(sigs)
   }
 
