@@ -113,7 +113,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn hook(agent: &str, input: &Value) -> Option<Value> {
     // Corral's consoles are herdr panes, and the audit log names the agent's pane.
     let pane = std::env::var("HERDR_PANE_ID").ok().filter(|p| !p.is_empty())?;
-    let root = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
+    // Where the agent is now, which its shell commands ran from, and the project the turn
+    // belongs to, which is the console's.
+    let cwd = input.get("cwd").str().map(PathBuf::from).or_else(|| std::env::current_dir().ok());
+    let root = turn_root(crate::profile::console_here().as_ref(), cwd.as_deref());
     let now = now_text();
     let mark = mark_file(&pane);
     let (since, last, waiting) = read_mark(&mark, &now);
@@ -130,8 +133,10 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let _ = env::write_private(&mark, format!("{now}\n{}\n{still}", log.lines().last().unwrap_or("")).as_bytes());
     // What the agent did outside Corral this turn goes in the audit log, reviewed or not;
     // in a sensitive project the user hears it now.
-    let outside = crate::outside::record_turn(agent, input, &pane, &log, root.as_deref());
-    let said = if crate::profile::local_only(root.as_deref()) { crate::outside::line_for_user(&outside) } else { None };
+    let outside = crate::outside::record_turn(agent, input, &pane, &log, cwd.as_deref());
+    // Sensitive when the project is, or the folder the agent moved to.
+    let local_only = crate::profile::local_only(root.as_deref()) || crate::profile::local_only(cwd.as_deref());
+    let said = if local_only { crate::outside::line_for_user(&outside) } else { None };
     // The turn the agent continued after a review isn't reviewed again.
     if !on() || input.get("stop_hook_active") == &Value::Bool(true) {
         return said;
@@ -139,7 +144,7 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let Some(root) = root else { return said };
     // What the agent ran in its own shell is part of the turn: what it found may come from it.
     let shell: Vec<Value> = outside.into_iter().filter(ran_code).collect();
-    if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
+    if local_only || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
         return said;
     }
     let shells = shell_runs(&shell, &root, read_kept);
@@ -150,6 +155,17 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let transcript = input.get("transcript_path").str().map(Path::new);
     let r = review_turn(&blocks, &shells, &root, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
+}
+
+/// The project a turn belongs to: the folder this workspace's console started in, as
+/// `corral eval` and the record of what the agent did outside Corral name it, else where
+/// the agent is. An agent moves in its own shell (`cd` into its scratch folder) and its
+/// turn is still the project's: on a real project, a turn whose last command ran from the
+/// scratch folder was reviewed as that folder's, without the concerns raised before in
+/// the project, and the reviewer raised one of them again.
+fn turn_root(console: Option<&Value>, cwd: Option<&Path>) -> Option<PathBuf> {
+    console.and_then(|s| [s.get("started_in").str(), s.get("cwd").str()].into_iter().flatten().find(|d| !d.is_empty()).map(PathBuf::from))
+        .or_else(|| cwd.map(Path::to_path_buf))
 }
 
 /// The time as the audit log writes it.
@@ -1499,6 +1515,18 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
     }
 
     /// A concern on what the agent ran in its own shell is fixed and checked where it ran.
+    /// The turn is the console's project's, wherever the agent moved in its shell.
+    #[test]
+    fn a_turn_belongs_to_the_console_s_project() {
+        let scratch = Path::new("/tmp/scratchpad");
+        let console = obj(vec![("started_in", "/work/oncology".into()), ("cwd", "/work/oncology/sub".into())]);
+        assert_eq!(turn_root(Some(&console), Some(scratch)), Some(PathBuf::from("/work/oncology")));
+        let older = obj(vec![("started_in", "".into()), ("cwd", "/work/oncology".into())]);
+        assert_eq!(turn_root(Some(&older), Some(scratch)), Some(PathBuf::from("/work/oncology")));
+        assert_eq!(turn_root(None, Some(scratch)), Some(scratch.to_path_buf()));
+        assert_eq!(turn_root(Some(&obj(vec![])), None), None);
+    }
+
     #[test]
     fn a_concern_on_the_agent_s_own_shell_is_fixed_where_it_ran() {
         let r = crate::json::parse(r#"{"outcome":"concerns","problems":1,"doubts":0,"shell":1,"reviewer":{"tool":"claude","model":"m"},
