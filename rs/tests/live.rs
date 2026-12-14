@@ -1635,7 +1635,7 @@ fn an_imported_name_still_asks_in_python() {
     assert!(kept.exists(), "a refused delete ran");
     // A function imported from a file of yours, which calls another of that file's: the
     // second is followed too, though only the first is in the console.
-    std::fs::write(live.dir.join("proj/helpers.py"), "import os\n\ndef connect_db():\n    return len(os.environ.get('DB_PASSWORD', ''))\n\ndef refresh():\n    return connect_db()\n").unwrap();
+    std::fs::write(live.dir.join("proj/helpers.py"), "import os\nfrom shutil import rmtree\n\ndef connect_db():\n    return len(os.environ.get('DB_PASSWORD', ''))\n\ndef refresh():\n    return connect_db()\n\ndef wipe(p):\n    rmtree(p)\n").unwrap();
     let out = live.eval(&["--lang", "python", "import sys; sys.path.insert(0, '.'); from helpers import refresh"]);
     assert_eq!(out.0, 0, "importing asks for nothing: {}", out.1);
     let (out, request) = std::thread::scope(|s| {
@@ -1645,6 +1645,16 @@ fn an_imported_name_still_asks_in_python() {
     });
     assert_eq!(out.0, 3, "{}", out.1);
     assert!(request.contains("(connect_db())"), "{request}");
+    // What the file imports is read with the function: rmtree there is shutil's.
+    let out = live.eval(&["--lang", "python", "from helpers import wipe"]);
+    assert_eq!(out.0, 0, "{}", out.1);
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", "wipe('nothing_here')"]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 3, "{}", out.1);
+    assert!(request.contains("shutil.rmtree (wipe())"), "{request}");
 }
 
 /// An installation from before balanced was the default asked for every request, and keeps
