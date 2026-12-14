@@ -2082,6 +2082,7 @@ fn other_kind(e: &Value) -> Option<&'static str> {
         Some("review") => Some("review"),
         Some("setting") => Some("setting"),
         Some("turn") => Some("turn"),
+        Some("gate") => Some("gate"),
         _ => None,
     }
 }
@@ -2090,7 +2091,7 @@ fn other_kind(e: &Value) -> Option<&'static str> {
 fn others_line(entries: &[&Value]) -> String {
     let count = |kind: &str| entries.iter().filter(|e| other_kind(e) == Some(kind)).count();
     let mut parts = Vec::new();
-    for (kind, n) in ["verify", "approve", "review", "turn", "setting"].map(|k| (k, count(k))) {
+    for (kind, n) in ["verify", "approve", "review", "turn", "gate", "setting"].map(|k| (k, count(k))) {
         if n == 0 {
             continue;
         }
@@ -2098,6 +2099,8 @@ fn others_line(entries: &[&Value]) -> String {
             "verify" => trf!("{n} requests to rerun a script from scratch (corral verify)", "{n} pedidos de volver a correr un script desde cero (corral verify)"),
             "approve" => trf!("{n} approvals of results to go out (corral approve)", "{n} aprobaciones de resultados para salir (corral approve)"),
             "review" => trf!("{n} reviews by a second agent (corral review)", "{n} revisiones de un segundo agente (corral review)"),
+            "gate" => trf!("{n} shell commands of an agent's own with high-risk R or Python: you were asked, or had allowed it",
+                           "{n} comandos de la propia terminal de un agente con R o Python de alto riesgo: se te preguntó, o lo habías autorizado"),
             "turn" => {
                 // Concerns an earlier review raised that came up again, still open: a loop
                 // that doesn't settle what it raises.

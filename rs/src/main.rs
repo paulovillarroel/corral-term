@@ -14,6 +14,7 @@ mod duckdb;
 mod editor;
 mod env;
 mod files;
+mod gate;
 mod eval;
 mod herdr;
 mod install;
@@ -217,6 +218,7 @@ fn main() {
         Some("_verify") => verify::popup(rest),
         Some("_review") => review::popup(rest),
         Some("_turn-review") => turn::run(rest),
+        Some("_shell-check") => gate::run(rest),
         Some("_render") => quarto::render_popup(rest),
         Some("mirador") => plots::cmd_mirador(rest),
         Some("ark") => setup::cmd_ark(rest),

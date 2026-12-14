@@ -609,6 +609,172 @@ fn script_file(words: &[String]) -> Option<(String, Vec<String>)> {
     named.or(input.filter(|f| is_script(f) || f.to_ascii_lowercase().ends_with(".sql"))).map(|first| (first, more))
 }
 
+/// Analysis code a command line would run, read before it runs (crate::gate): a script of
+/// R's or Python's it names, or the code it gives the interpreter itself.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Planned {
+    /// The program, as the audit log names it ("Rscript", "uv run python3").
+    pub program: String,
+    /// "r" or "python".
+    pub lang: &'static str,
+    /// The folder it runs in, when known.
+    pub dir: Option<PathBuf>,
+    /// The script it runs, whole when its folder is known: None for code given inline.
+    pub file: Option<String>,
+    /// The code itself: given with -e or -c, on its input in a here-document, or written
+    /// into the script earlier in the same command line (`cat > a.R <<'EOF'`). None for a
+    /// script to read as it is now.
+    pub code: Option<String>,
+}
+
+/// How deep `sh -c '…'` inside `sh -c '…'` is followed by planned().
+const PLANNED_DEPTH: usize = 3;
+
+/// The R and Python code a shell command would run (Planned), from the folder it starts
+/// in: the common forms agents use (`Rscript a.R`, `python3 -c "…"`, `python3 - <<'EOF'`,
+/// `cat > a.R <<'EOF' … EOF; Rscript a.R`, `uv run python a.py`), its `cd` and variables
+/// followed as found() follows them. SQL clients and DuckDB aren't read.
+pub(crate) fn planned(cmd: &str, cwd: Option<&Path>) -> Vec<Planned> {
+    planned_in(cmd, cwd.map(Path::to_path_buf), 0)
+}
+
+fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
+    let (text, bodies) = heredocs(cmd);
+    let mut next_body = 0;
+    let mut out = Vec::new();
+    let mut scopes: std::collections::HashMap<Vec<u32>, Shell> = std::collections::HashMap::new();
+    // What the command line wrote into a file from a here-document, by its whole path.
+    let mut written: Vec<(String, String)> = Vec::new();
+    for (part, inner) in split(&text) {
+        let words = env::shell_words(&part);
+        // The here-documents this part reads, in order.
+        let opened = words.iter().filter(|w| w.starts_with("<<") && !w.starts_with("<<<")).count();
+        let mine: Vec<String> = bodies.iter().skip(next_body).take(opened).cloned().collect();
+        next_body += opened;
+        if !scopes.contains_key(&inner) {
+            let parent = (0..inner.len()).rev().find_map(|k| scopes.get(&inner[..k]).cloned());
+            scopes.insert(inner.clone(), parent.unwrap_or_else(|| (cwd.clone(), Vec::new())));
+        }
+        let Some((dir, vars)) = scopes.get_mut(&inner) else { continue };
+        let w = bare(&words);
+        let Some(first) = w.first() else {
+            for (name, value) in words.iter().filter_map(|a| a.split_once('=').filter(|_| is_assignment(a))) {
+                let value = expand(value, vars);
+                vars.push((name.to_string(), value));
+            }
+            continue;
+        };
+        let program = base(first);
+        match program {
+            "cd" | "pushd" => {
+                *dir = match w.get(1).map(|x| expand(x, vars)) {
+                    None => Some(env::home()),
+                    Some(to) if to == "-" => None,
+                    Some(to) => Some(PathBuf::from(located(dir.as_deref(), &to))).filter(|p| p.is_absolute()),
+                };
+                continue;
+            }
+            "export" => {
+                for (name, value) in w[1..].iter().filter_map(|x| x.split_once('=').filter(|_| is_assignment(x))) {
+                    let value = expand(value, vars);
+                    vars.push((name.to_string(), value));
+                }
+                continue;
+            }
+            "corral" => continue,
+            _ => {}
+        }
+        let named: Vec<String> = w.iter().map(|x| expand(x, vars)).collect();
+        if is_shell(program) {
+            let script = named.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c')).and_then(|i| named.get(i + 1));
+            if let Some(s) = script.filter(|_| depth < PLANNED_DEPTH) {
+                out.extend(planned_in(s, dir.clone(), depth + 1));
+                continue;
+            }
+        }
+        // A script written from a here-document: `cat > a.R <<'EOF'`, `tee a.py <<'EOF'`.
+        if matches!(program, "cat" | "tee") && mine.len() == 1 {
+            let (to, _) = changes(&named, dir.as_deref());
+            for f in to {
+                written.retain(|(p, _)| *p != located(dir.as_deref(), &f));
+                written.push((located(dir.as_deref(), &f), mine[0].clone()));
+            }
+            continue;
+        }
+        let Some(ran) = runs(&named) else { continue };
+        let command = interpreter_words(&named);
+        let Some(head) = command.first() else { continue };
+        let interpreter = base(head);
+        // The script it names, its here-documents aside (`python3 load.py <<EOF` reads data).
+        let mut plain: Vec<String> = Vec::new();
+        let mut skip = false;
+        for x in &named {
+            if std::mem::take(&mut skip) {
+                continue;
+            }
+            if x.starts_with("<<") && !x.starts_with("<<<") {
+                skip = matches!(x.as_str(), "<<" | "<<-");
+                continue;
+            }
+            plain.push(x.clone());
+        }
+        let script = script_files(&plain).into_iter().next().map(|f| located(dir.as_deref(), &f));
+        let lang = match (interpreter, script.as_deref()) {
+            ("Rscript" | "R" | "radian", _) => "r",
+            (p, _) if is_python(p) || matches!(p, "ipython" | "ipython3") => "python",
+            (_, Some(f)) if f.to_ascii_lowercase().ends_with(".r") => "r",
+            (_, Some(f)) if f.to_ascii_lowercase().ends_with(".py") => "python",
+            _ => continue,
+        };
+        let inline = inline_code(command, lang);
+        let plan = |file: Option<String>, code: Option<String>| Planned { program: ran.clone(), lang, dir: dir.clone(), file, code };
+        if let Some(code) = inline {
+            out.push(plan(None, Some(code)));
+        } else if let Some(f) = script {
+            let code = written.iter().rev().find(|(p, _)| *p == f).map(|(_, c)| c.clone());
+            out.push(plan(Some(f), code));
+        } else if let Some(body) = mine.first() {
+            out.push(plan(None, Some(body.clone())));
+        }
+    }
+    out
+}
+
+/// A command's words from its interpreter on: without `uv run` and the like before it.
+fn interpreter_words(words: &[String]) -> &[String] {
+    if RUNNERS.contains(&base(&words[0])) && words.get(1).map(String::as_str) == Some("run") {
+        let mut i = 2;
+        while let Some(o) = words.get(i).filter(|w| w.starts_with('-')) {
+            i += if RUNNER_VALUES.contains(&o.as_str()) { 2 } else { 1 };
+        }
+        return interpreter_words(words.get(i..).filter(|c| !c.is_empty()).unwrap_or(&[]));
+    }
+    words
+}
+
+/// The code an interpreter is given in its own words: each `-e` of R's (`Rscript -e 'a'
+/// -e 'b'`), or Python's `-c`; None when there is none, or Python runs a module (`-m`).
+fn inline_code(words: &[String], lang: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut i = 1;
+    while let Some(w) = words.get(i).map(String::as_str) {
+        i += 1;
+        match w {
+            "-e" | "--expr" if lang == "r" => {
+                parts.extend(words.get(i).cloned());
+                i += 1;
+            }
+            _ if lang == "r" && w.starts_with("--expr=") => parts.push(w["--expr=".len()..].to_string()),
+            "-c" if lang == "python" => return words.get(i).cloned(),
+            "-m" if lang == "python" => return None,
+            "-W" | "-X" | "-Q" if lang == "python" => i += 1,
+            _ if lang == "python" && !w.starts_with('-') => return None,
+            _ => {}
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// The files a simple command writes and those it deletes, as it names them: where its
 /// output goes (`> out.csv`, `>> log.csv`), and what rm, unlink, shred, mv, cp, install,
 /// tee, truncate and `sed -i` change. A copy or move into a folder writes the file there;
@@ -881,7 +1047,13 @@ fn base(word: &str) -> &str {
 /// The text without the bodies of its here-documents (`<<EOF` … `EOF`): a `<<` outside
 /// quotes starts one (`print(1 << 2)` in quoted code doesn't), and `<<<` is a string.
 fn without_heredocs(cmd: &str) -> String {
+    heredocs(cmd).0
+}
+
+/// without_heredocs(), with the bodies it left out, in the order they start.
+fn heredocs(cmd: &str) -> (String, Vec<String>) {
     let mut out: Vec<&str> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
     let (mut single, mut double) = (false, false);
     let mut lines = cmd.lines();
     while let Some(line) = lines.next() {
@@ -934,14 +1106,18 @@ fn without_heredocs(cmd: &str) -> String {
         }
         // The bodies, in order, up to the line that ends each.
         for end in ends {
+            let mut text = String::new();
             for body in lines.by_ref() {
                 if body.trim() == end {
                     break;
                 }
+                text.push_str(body);
+                text.push('\n');
             }
+            bodies.push(text);
         }
     }
-    out.join("\n")
+    (out.join("\n"), bodies)
 }
 
 /// The text split where one command ends and another starts, outside quotes: ; & | new
@@ -1089,7 +1265,10 @@ pub(crate) fn is_data(path: &str) -> bool {
 
 /// The ids of the calls already in the audit log for this pane.
 fn recorded_ids(log: &str, pane: &str) -> HashSet<String> {
-    log.lines().filter(|l| l.contains(r#""decision":"outside""#))
+    // And the commands Corral stopped before they ran (crate::gate): not something the
+    // agent did.
+    let stopped = |l: &str| l.contains(r#""lang":"gate""#) && (l.contains(r#""decision":"refused""#) || l.contains(r#""decision":"not approved""#));
+    log.lines().filter(|l| l.contains(r#""decision":"outside""#) || stopped(l))
         .filter_map(|l| crate::json::parse(l).ok())
         .filter(|e| e.get("agent_pane").str() == Some(pane))
         .filter_map(|e| e.get("call").str().map(String::from))
@@ -1360,6 +1539,41 @@ pub(crate) fn line_for_user(entries: &[Value]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the gate reads before a command runs: the forms agents use, from real logs.
+    #[test]
+    fn the_code_a_command_would_run_is_found_before_it_runs() {
+        let p = |cmd: &str| planned(cmd, Some(Path::new("/p")));
+        // A script, from where the command runs.
+        let got = p("cd sub && Rscript scripts/a.R > logs/a.txt 2>&1; echo \"exit $?\"");
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].lang, got[0].file.as_deref(), got[0].code.as_deref()), ("r", Some("/p/sub/scripts/a.R"), None));
+        assert_eq!(got[0].dir.as_deref(), Some(Path::new("/p/sub")));
+        // Code given inline: each -e of R's, Python's -c.
+        let got = p("Rscript -e 'x <- 1' -e 'print(Sys.getenv(\"DB_PASSWORD\"))'");
+        assert_eq!(got[0].code.as_deref(), Some("x <- 1\nprint(Sys.getenv(\"DB_PASSWORD\"))"));
+        let got = p("cd /q/outputs && python3 -c \"\nimport json\nprint(json.load(open('a.json')))\n\"");
+        assert_eq!((got[0].lang, got[0].dir.as_deref()), ("python", Some(Path::new("/q/outputs"))));
+        assert!(got[0].code.as_deref().unwrap().contains("json.load"), "{got:?}");
+        // A here-document on its input.
+        let got = p("cd /q && python3 - <<'EOF'\nimport os\nprint(os.environ['TOKEN'])\nEOF\necho done");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].code.as_deref(), Some("import os\nprint(os.environ['TOKEN'])\n"));
+        assert_eq!(p("R --vanilla --quiet <<EOF\nunlink('x')\nEOF")[0].code.as_deref(), Some("unlink('x')\n"));
+        // A script written earlier in the same command line: what it will be, not what it is.
+        let got = p("S=/tmp/s && mkdir -p $S && cat > $S/fit.R <<'EOF'\nreadRenviron('.Renviron')\nEOF\nRscript $S/fit.R");
+        assert_eq!((got[0].file.as_deref(), got[0].code.as_deref()), (Some("/tmp/s/fit.R"), Some("readRenviron('.Renviron')\n")));
+        // Through uv run, and inside sh -c.
+        let got = p("uv run --with pandas python -c 'import shutil; shutil.rmtree(\"out\")'");
+        assert_eq!((got[0].program.as_str(), got[0].lang), ("uv run python", "python"));
+        assert!(got[0].code.as_deref().unwrap().contains("rmtree"));
+        assert_eq!(p("bash -lc 'cd sub && Rscript a.R'")[0].file.as_deref(), Some("/p/sub/a.R"));
+        // A module, a script reading data on its input, a version, nothing to read.
+        assert!(p("python3 -m pytest -q").is_empty());
+        assert_eq!(p("python3 load.py <<EOF\n1,2\nEOF")[0].code, None, "the here-document is its data");
+        assert!(p("Rscript --version; git status; head -5 data/x.csv").is_empty());
+        assert!(p("corral eval 'Sys.getenv(\"X\")'").is_empty(), "Corral's own: judged there");
+    }
 
     fn shell(cmd: &str) -> Found {
         found(&Call { id: "x".into(), shell: Some(cmd.into()), ..Call::default() })
@@ -1761,6 +1975,10 @@ mod tests {
             r#"{"decision":"outside","lang":"shell","agent_pane":"w9:p9","call":"t2","code":"head data/p.csv"}"#, "\n",
             r#"{"decision":"ran","lang":"r","agent_pane":"w1:p2","code":"x"}"#, "\n");
         assert_eq!(recorded_ids(log, "w1:p2"), HashSet::from(["t1".to_string()]));
+        // A command the gate stopped didn't run; one the user let through did.
+        let gated = r#"{"decision":"refused","lang":"gate","agent_pane":"w1:p2","call":"g1","code":"Rscript a.R"}
+{"decision":"approved","lang":"gate","agent_pane":"w1:p2","call":"g2","code":"Rscript b.R"}"#;
+        assert_eq!(recorded_ids(gated, "w1:p2"), HashSet::from(["g1".to_string()]));
     }
 
     #[test]

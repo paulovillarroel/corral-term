@@ -20,6 +20,11 @@
 // opencode keeps no transcript a hook can read, as the others do: the plugin passes the
 // turn's shell commands, file reads and file writes (its subagents' too) as tool_calls,
 // for Corral to record what the agent ran, opened, wrote or deleted outside it.
+//
+// Before a shell command runs, it asks `corral _shell-check opencode`, as the others'
+// PreToolUse and BeforeTool hooks do: when the command runs R or Python code that is high
+// risk, the user decides in Corral's popup, and a refusal stops the command with why. If
+// Corral isn't there or doesn't answer, the command runs.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +110,23 @@ function turnReview(input) {
   });
 }
 
+// Corral's word on a shell command before it runs: the reason when it must not, or null.
+// The popup can wait 5 minutes for the user.
+function shellCheck(command, workdir) {
+  return new Promise((resolve) => {
+    const child = execFile(corral, ["_shell-check", "opencode"], { timeout: 330000 }, (err, stdout) => {
+      try {
+        const out = stdout.trim() ? JSON.parse(stdout) : null;
+        resolve(out?.decision === "deny" && typeof out.reason === "string" ? out.reason : null);
+      } catch {
+        resolve(null);
+      }
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify({ tool_name: "bash", tool_input: { command, workdir }, cwd: workdir }));
+  });
+}
+
 export const CorralStartHook = async ({ client, directory }) => ({
   event: async ({ event }) => {
     const id = event?.properties?.sessionID ?? "";
@@ -166,6 +188,11 @@ export const CorralStartHook = async ({ client, directory }) => ({
     const args = {};
     for (const k of ["command", "workdir", "filePath", "path", "include"]) {
       if (typeof output?.args?.[k] === "string") args[k] = output.args[k];
+    }
+    // A command the user refused doesn't run: not one of the turn's.
+    if (tool === "bash" && typeof args.command === "string") {
+      const refused = await shellCheck(args.command, args.workdir ?? directory);
+      if (refused) throw new Error(refused);
     }
     keep(id, [{ id: String(input?.callID ?? ""), tool, args }]);
   },
