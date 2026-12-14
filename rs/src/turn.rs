@@ -778,8 +778,8 @@ Each block's lines are numbered.\n", shown.len());
         }
     }
     if !loaded.is_empty() {
-        b += "\n# Code the blocks load\n\nThe blocks load these files of the project (with source(), sys.source(), runpy or an import, or by \
-naming them, as a query read from a .sql file). Each is as it is now, its lines numbered: one that changed after the block that loads it \
+        b += "\n# Code the blocks load\n\nThe blocks load these files (with source(), sys.source(), runpy or an import, or by \
+naming them, as a query read from a .sql file): the project's by their path in it, a script elsewhere by its full path. Each is as it is now, its lines numbered: one that changed after the block that loads it \
 ran may not be what ran. A string or a comment that names a secret (a password, a token), or a string on a line that names one, \
 is shown as \"…\". What these files load in turn isn't here.\n";
         for l in loaded {
@@ -877,7 +877,12 @@ fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
         for p in files.into_iter().chain(modules) {
             let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { root.join(&p) };
             let Ok(real) = std::fs::canonicalize(&path) else { continue };
-            let Ok(name) = real.strip_prefix(&top).map(|n| n.display().to_string()) else { continue };
+            // In the project by its path there; a script outside it by its full path.
+            let name = match real.strip_prefix(&top) {
+                Ok(n) => n.display().to_string(),
+                Err(_) if crate::risk::readable_outside(&real) => crate::audit::project_of(&real),
+                Err(_) => continue,
+            };
             let Ok(meta) = std::fs::metadata(&real) else { continue };
             if !meta.is_file() || out.iter().any(|l| l.name == name) {
                 continue;
@@ -1454,23 +1459,28 @@ mod tests {
             std::fs::write(root.join(path), text).unwrap();
         }
         std::fs::write(dir.0.join("elsewhere.R"), "y <- 2\n").unwrap();
+        std::fs::write(dir.0.join("secrets.R"), "z <- 3\n").unwrap();
         let block = |time: &str, lang: &str, code: &str| crate::json::parse(&entry(time, "p", lang, code, "")).unwrap();
         let r = block("2000-01-01 10:00:00", "r", &format!("source(\"big.R\")\nsource(\"functions/a.R\")\nsource(\"{}\")\nsource(\"missing.R\")\n\
-q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", dir.0.join("elsewhere.R").display()));
+q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\nsource(\"{}\")\n", dir.0.join("elsewhere.R").display(), dir.0.join("secrets.R").display()));
         let py = block("2999-01-01 10:01:00", "python", "from utils.clean import tidy\nimport pandas as pd\nsource = 'functions/a.R'\n");
         let blocks = [r, py];
         let shown = shown_blocks(&blocks);
         let loaded = loaded_files(&shown, &root);
-        // In the project only, each once, block by block: in each, the scripts it runs, then the files it names.
+        // Each once, block by block: in each, the scripts it runs, then the files it names. A
+        // script outside the project by its full path, as an agent's scratch folder keeps
+        // one; outside it, one whose name says it holds credentials isn't read.
+        let elsewhere = crate::audit::project_of(&std::fs::canonicalize(dir.0.join("elsewhere.R")).unwrap());
         assert_eq!(loaded.iter().map(|l| (l.name.as_str(), l.block)).collect::<Vec<_>>(),
-                   [("big.R", 1), ("functions/a.R", 1), ("config/credentials.R", 1), ("sql/b.sql", 1), ("utils/clean.py", 2)]);
+                   [("big.R", 1), ("functions/a.R", 1), (elsewhere.as_str(), 1), ("config/credentials.R", 1), ("sql/b.sql", 1), ("utils/clean.py", 2)]);
         // A file written after its block ran says so; one before it doesn't.
-        assert!(loaded[1].changed && !loaded[4].changed);
+        assert!(loaded[1].changed && !loaded[5].changed);
         let b = brief(Some("adults"), &blocks, &[], Some(&root), false, &Earlier::default(), &loaded);
         assert!(b.contains("# Code the blocks load") && b.contains("## functions/a.R (loaded in block 1; changed after it ran)\n\n```r\n   1 | f <- function(d)"), "{b}");
         assert!(b.contains("## sql/b.sql (loaded in block 1; changed after it ran)\n\n```sql\n") && b.contains("## utils/clean.py (loaded in block 2)\n\n```python\n"), "{b}");
         assert!(b.contains("Past what the brief holds, not shown: big.R (block 1).") && b.contains("hold credentials: config/credentials.R."), "{b}");
-        assert!(!b.contains("pwd <- 1") && !b.contains("y <- 2"), "{b}");
+        assert!(b.contains(&format!("## {elsewhere} (loaded in block 1")) && b.contains("1 | y <- 2"), "{b}");
+        assert!(!b.contains("pwd <- 1") && !b.contains("z <- 3"), "{b}");
         // No file loaded: the brief is as it was.
         assert!(!brief(Some("adults"), &blocks, &[], Some(&root), false, &Earlier::default(), &[]).contains("# Code the blocks load"));
     }
