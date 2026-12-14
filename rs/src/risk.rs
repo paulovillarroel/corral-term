@@ -404,7 +404,7 @@ thread_local! {
     /// scripts can each define their own `cleanup`), with how deep: each once, however
     /// often it is used, and not again inside itself; again only when reached less deep,
     /// with more of FUNCTION_DEPTH left to follow what it calls.
-    static FUNCTIONS_SEEN: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FUNCTIONS_SEEN: std::cell::RefCell<std::collections::HashMap<String, usize>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// What the console's functions a request uses do: each judged by its code as the console
@@ -430,10 +430,15 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
         return Vec::new();
     }
     let python = lang == "python";
-    let defined = defined_here(&read.text, python);
+    // Each name once, by where the code defines it first: a script of thousands of
+    // functions is read in one pass, not one per name.
+    let defined: std::collections::HashMap<String, usize> = defined_here(&read.text, python).into_iter().collect();
+    let mut seen = std::collections::HashSet::new();
     let mut used: Vec<String> = names_at(&read.text).into_iter()
-        .filter(|(name, _, at)| !defined.iter().any(|(d, from)| d == name && from <= at))
-        .map(|(name, _, _)| name).collect();
+        .filter(|(name, _, at)| !defined.get(name).is_some_and(|from| from <= at))
+        .map(|(name, _, _)| name)
+        .filter(|name| seen.insert(name.clone()))
+        .collect();
     for call in &calls.list {
         let short = call.name.rsplit("::").next().unwrap_or(&call.name);
         if BY_NAME.contains(&short) {
@@ -442,7 +447,7 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
     }
     let mut out = Vec::new();
     for name in used {
-        let from_script = SCRIPT_FUNCTIONS.with(|s| s.borrow().iter().rev().find(|f| f.name == name).map(|f| (f.code.clone(), f.script.clone())));
+        let from_script = SCRIPT_FUNCTIONS.with(|s| s.borrow().get(&name).map(|f| (f.code.clone(), f.script.clone())));
         let (code, script) = match from_script {
             Some((code, script)) => (code, Some(script)),
             None => match fns.iter().find(|(n, _)| *n == name) {
@@ -453,14 +458,14 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
         let binding = format!("{name}\u{0}{code}");
         let first = FUNCTIONS_SEEN.with(|s| {
             let mut s = s.borrow_mut();
-            match s.iter_mut().find(|(n, _)| *n == binding) {
-                Some((_, at)) if *at <= depth => false,
-                Some((_, at)) => {
+            match s.get_mut(&binding) {
+                Some(at) if *at <= depth => false,
+                Some(at) => {
                     *at = depth;
                     true
                 }
                 None => {
-                    s.push((binding.clone(), depth));
+                    s.insert(binding.clone(), depth);
                     true
                 }
             }
@@ -499,15 +504,14 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
 /// the request names it (None: the script run as a whole, as Rscript runs one).
 #[derive(Clone)]
 struct ScriptFunction {
-    name: String,
     code: String,
     script: Option<String>,
 }
 
 thread_local! {
-    /// The functions the scripts of this request defined so far, latest last: one defined
+    /// The functions the scripts of this request defined so far, by name: one defined
     /// again replaces the one before, as when the script runs.
-    static SCRIPT_FUNCTIONS: std::cell::RefCell<Vec<ScriptFunction>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SCRIPT_FUNCTIONS: std::cell::RefCell<std::collections::HashMap<String, ScriptFunction>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// A script judged by what it runs: its top level, and each function it defines only
@@ -523,8 +527,7 @@ fn script_judged(text: &str, script: Option<&str>, lang: &str, place: Place, dep
     SCRIPT_FUNCTIONS.with(|s| {
         let mut s = s.borrow_mut();
         for (name, code) in defined {
-            s.retain(|f| f.name != name);
-            s.push(ScriptFunction { name, code, script: script.map(String::from) });
+            s.insert(name, ScriptFunction { code, script: script.map(String::from) });
         }
     });
     judged(&rest, lang, place, depth)
@@ -543,8 +546,11 @@ fn script_judged(text: &str, script: Option<&str>, lang: &str, place: Place, dep
 /// (`from os import remove`).
 fn definitions(code: &str, python: bool) -> (String, Vec<(String, String)>) {
     let mut spans = if python { python_definitions(code) } else { r_definitions(code) };
-    let twice: Vec<String> = spans.iter().map(|s| &s.0).filter(|n| spans.iter().filter(|s| &s.0 == *n).count() > 1).cloned().collect();
-    spans.retain(|s| !twice.contains(&s.0));
+    let mut times = std::collections::HashMap::<String, usize>::new();
+    for s in &spans {
+        *times.entry(s.0.clone()).or_default() += 1;
+    }
+    spans.retain(|s| times[&s.0] == 1);
     let c: Vec<char> = code.chars().collect();
     let imports: String = if python {
         code.lines().filter(|l| l.starts_with("import ") || l.starts_with("from ")).map(|l| format!("{l}\n")).collect()
@@ -822,9 +828,12 @@ fn python_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
 /// `name <- function(` (or `=`, `<<-`, `\(x)`), in Python `def name(` and `name = lambda`.
 fn defined_here(text: &str, python: bool) -> Vec<(String, usize)> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let c: Vec<char> = text.chars().collect();
     let found = names_at(text);
     for (i, (name, _, at)) in found.iter().enumerate() {
-        let after: String = text.chars().skip(at + name.chars().count()).take(40).collect();
+        let from = (at + name.chars().count()).min(c.len());
+        let after: String = c[from..(from + 40).min(c.len())].iter().collect();
         let after = after.trim_start();
         let defines = if python {
             (i > 0 && found[i - 1].0 == "def" && after.starts_with('('))
@@ -835,7 +844,7 @@ fn defined_here(text: &str, python: bool) -> Vec<(String, usize)> {
                 !after.starts_with("==") && (r.starts_with("function") || r.starts_with("\\("))
             })
         };
-        if defines && !out.iter().any(|(n, _)| n == name) {
+        if defines && seen.insert(name.clone()) {
             out.push((name.clone(), *at));
         }
     }
@@ -1339,17 +1348,7 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str, before: usize, p
     }
     let c = &calls.c;
     let n = name.chars().count();
-    // How many brackets are open at each place.
-    let (mut depth, mut d) = (Vec::with_capacity(c.len()), 0usize);
-    for ch in c {
-        if matches!(ch, ')' | ']' | '}') {
-            d = d.saturating_sub(1);
-        }
-        depth.push(d);
-        if matches!(ch, '(' | '[' | '{') {
-            d += 1;
-        }
-    }
+    let brackets = Brackets::of(c);
     let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
     let mut found = None;
     for i in 0..c.len().saturating_sub(n) {
@@ -1357,7 +1356,7 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str, before: usize, p
             || c.get(i + n).is_some_and(|&ch| ident(ch)) {
             continue;
         }
-        if written_otherwise(c, &depth, i, n, python) {
+        if written_otherwise(c, &brackets, i, n, python) {
             return None;
         }
         let mut j = i + n;
@@ -1369,7 +1368,7 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str, before: usize, p
         if op == 0 {
             continue;
         }
-        if found.is_some() || op == 3 || i >= before || !starts_statement(c, &depth, i, python) {
+        if found.is_some() || op == 3 || i >= before || !starts_statement(c, &brackets, i, python) {
             return None;
         }
         let mut k = j + op;
@@ -1391,8 +1390,8 @@ fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str, before: usize, p
 /// Python; in R outside brackets, first on its line or after `;`, and not the body of an
 /// if, for, while, function, else or repeat on the line before, nor the rest of a line
 /// that ends in an operator.
-fn starts_statement(c: &[char], depth: &[usize], i: usize, python: bool) -> bool {
-    if depth[i] != 0 {
+fn starts_statement(c: &[char], brackets: &Brackets, i: usize, python: bool) -> bool {
+    if brackets.depth[i] != 0 {
         return false;
     }
     let mut j = i;
@@ -1423,7 +1422,7 @@ fn starts_statement(c: &[char], depth: &[usize], i: usize, python: bool) -> bool
         None => true,
         Some(')') => {
             // The header of an if, for, while or function continues on the next line.
-            let Some(open) = opener(c, k - 1) else { return false };
+            let Some(&open) = brackets.opens.get(&(k - 1)) else { return false };
             let mut b = open;
             while b > 0 && matches!(c[b - 1], ' ' | '\t') {
                 b -= 1;
@@ -1436,32 +1435,51 @@ fn starts_statement(c: &[char], depth: &[usize], i: usize, python: bool) -> bool
     }
 }
 
-/// Where the bracket that `close` closes opens.
-fn opener(c: &[char], close: usize) -> Option<usize> {
-    let mut d = 0usize;
-    for x in (0..=close).rev() {
-        match c[x] {
-            ')' | ']' | '}' => d += 1,
-            '(' | '[' | '{' => {
-                d -= 1;
-                if d == 0 {
-                    return Some(x);
+/// The brackets of code, read once: how many are open at each place, the innermost one
+/// open there, and where each one opens and closes. Each use of a name looks up its
+/// bracket here, so a script of 1 MB that uses the name thousands of times inside one
+/// block is read in one pass, not one per use.
+struct Brackets {
+    depth: Vec<usize>,
+    inner: Vec<Option<usize>>,
+    /// By where a bracket opens, where it closes.
+    closes: std::collections::HashMap<usize, usize>,
+    /// By where a bracket closes, where it opens.
+    opens: std::collections::HashMap<usize, usize>,
+}
+
+impl Brackets {
+    fn of(c: &[char]) -> Brackets {
+        let (mut depth, mut inner) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
+        let (mut closes, mut opens, mut stack) = (std::collections::HashMap::new(), std::collections::HashMap::new(), Vec::new());
+        for (i, ch) in c.iter().enumerate() {
+            if matches!(ch, ')' | ']' | '}') {
+                if let Some(o) = stack.pop() {
+                    closes.insert(o, i);
+                    opens.insert(i, o);
                 }
             }
-            _ => {}
+            depth.push(stack.len());
+            inner.push(stack.last().copied());
+            if matches!(ch, '(' | '[' | '{') {
+                stack.push(i);
+            }
         }
+        Brackets { depth, inner, closes, opens }
     }
-    None
 }
 
 /// Whether a name at `i` (`n` long) is written in a way other than `name <- "…"`: a
 /// parameter (R's function and \, Python's def and lambda), a loop variable, the target
 /// of `with … as`, `->`, `+=` and the like, or a part of it (`PROJ[1] <-`, `PROJ$x <-`,
 /// `names(PROJ) <-`).
-fn written_otherwise(c: &[char], depth: &[usize], i: usize, n: usize, python: bool) -> bool {
+fn written_otherwise(c: &[char], brackets: &Brackets, i: usize, n: usize, python: bool) -> bool {
     let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
-    // The words before it on its line, each with what follows it up to the name.
-    let line = c[..i].iter().rposition(|&ch| ch == '\n' || (!python && ch == ';')).map_or(0, |x| x + 1);
+    // The words before it on its line, each with what follows it up to the name: a loop's
+    // or a lambda's header is short, so 200 characters back are enough, and a line of
+    // 1 MB isn't read again for each use.
+    let near = i.saturating_sub(200);
+    let line = c[near..i].iter().rposition(|&ch| ch == '\n' || (!python && ch == ';')).map_or(near, |x| near + x + 1);
     let mut x = line;
     while x < i {
         if !ident(c[x]) {
@@ -1502,49 +1520,35 @@ fn written_otherwise(c: &[char], depth: &[usize], i: usize, n: usize, python: bo
         return true;
     }
     // Inside brackets: a parameter, or the argument of R's names(x) <- value.
-    if depth[i] > 0 {
-        let mut d = 0usize;
-        let open = (0..i).rev().find(|&x| match c[x] {
-            ')' | ']' | '}' => { d += 1; false }
-            '(' | '[' | '{' => if d == 0 { true } else { d -= 1; false },
-            _ => false,
-        });
-        if let Some(open) = open.filter(|&o| c[o] == '(') {
-            let mut b = open;
-            while b > 0 && matches!(c[b - 1], ' ' | '\t') {
-                b -= 1;
+    if let Some(open) = brackets.inner[i].filter(|&o| c[o] == '(') {
+        let mut b = open;
+        while b > 0 && matches!(c[b - 1], ' ' | '\t') {
+            b -= 1;
+        }
+        let mut w = b;
+        while w > 0 && (c[w - 1].is_alphanumeric() || c[w - 1] == '_' || c[w - 1] == '.') {
+            w -= 1;
+        }
+        let word: String = c[w..b].iter().collect();
+        let mut dw = w;
+        while dw > 0 && matches!(c[dw - 1], ' ' | '\t') {
+            dw -= 1;
+        }
+        let mut dw0 = dw;
+        while dw0 > 0 && c[dw0 - 1].is_alphanumeric() {
+            dw0 -= 1;
+        }
+        let def = python && c[dw0..dw].iter().collect::<String>() == "def";
+        if word == "function" || (b > 0 && c[b - 1] == '\\') || def {
+            return true;
+        }
+        if let Some(&close) = brackets.closes.get(&open) {
+            let mut a = close + 1;
+            while c.get(a).is_some_and(|&ch| ch == ' ' || ch == '\t') {
+                a += 1;
             }
-            let mut w = b;
-            while w > 0 && (c[w - 1].is_alphanumeric() || c[w - 1] == '_' || c[w - 1] == '.') {
-                w -= 1;
-            }
-            let word: String = c[w..b].iter().collect();
-            let mut dw = w;
-            while dw > 0 && matches!(c[dw - 1], ' ' | '\t') {
-                dw -= 1;
-            }
-            let mut dw0 = dw;
-            while dw0 > 0 && c[dw0 - 1].is_alphanumeric() {
-                dw0 -= 1;
-            }
-            let def = python && c[dw0..dw].iter().collect::<String>() == "def";
-            if word == "function" || (b > 0 && c[b - 1] == '\\') || def {
+            if c.get(a..a + 2) == Some(&['<', '-']) || (c.get(a) == Some(&'=') && c.get(a + 1) != Some(&'=')) {
                 return true;
-            }
-            let mut d = 0usize;
-            let close = (open..c.len()).find(|&x| match c[x] {
-                '(' | '[' | '{' => { d += 1; false }
-                ')' | ']' | '}' => { d -= 1; d == 0 }
-                _ => false,
-            });
-            if let Some(close) = close {
-                let mut a = close + 1;
-                while c.get(a).is_some_and(|&ch| ch == ' ' || ch == '\t') {
-                    a += 1;
-                }
-                if c.get(a..a + 2) == Some(&['<', '-']) || (c.get(a) == Some(&'=') && c.get(a + 1) != Some(&'=')) {
-                    return true;
-                }
             }
         }
     }
