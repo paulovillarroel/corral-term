@@ -176,6 +176,16 @@ pub fn in_script(mut r: Reason, script: &str) -> Reason {
     r
 }
 
+/// A reason with only the things found that `keep` keeps, or None when none is left.
+pub fn keeping(mut r: Reason, keep: impl Fn(&str) -> bool) -> Option<Reason> {
+    r.what.retain(|w| keep(w));
+    if r.what.is_empty() {
+        return None;
+    }
+    r.text = line(r.words, &r.what);
+    Some(r)
+}
+
 /// What the popup's `a` allows for a reason that asks, as the session keeps it: its kind,
 /// when that is allowed as a whole ("files"), or each thing it found, with its kind
 /// ("dynamic: sys.source (functions/canal.R)"). None when it can't be allowed.
@@ -1453,7 +1463,7 @@ const R_CALLS: &[(Kind, &[&str])] = &[
     // parse(), str2lang() and str2expression() only read code into an expression: what runs
     // one is eval() or source(), found on their own. An agent checks a script's syntax with
     // invisible(parse("a.R")) (9 of 61 of its own shell commands on a real log).
-    (Kind::Dynamic, &["eval", "evalq", "do.call", "get", "get0", "mget", "match.fun", "source", "sys.source", "dynGet"]),
+    (Kind::Dynamic, &["eval", "evalq", "eval.parent", "do.call", "get", "get0", "mget", "match.fun", "source", "sys.source", "dynGet"]),
     (Kind::Destroys, &["rm", "remove", "q", "quit", ".rs.restartR"]),
 ];
 
@@ -2782,6 +2792,7 @@ mod tests {
         // Reading code isn't running it: a syntax check asks for nothing.
         assert!(kinds("invisible(parse(\"functions/a.R\")); cat(\"OK\\n\")", "r").is_empty());
         assert_eq!(kinds("source(exprs = str2expression(s))", "r"), [Kind::Dynamic]);
+        assert_eq!(kinds("eval.parent(parse(\"rules.R\"))", "r"), [Kind::Dynamic]);
         assert_eq!(kinds("do.call(\"unlink\", list(f))", "r"), [Kind::Dynamic]);
         assert_eq!(kinds("rm(list = ls())", "r"), [Kind::Destroys]);
         assert_eq!(kinds("q(save = \"no\")", "r"), [Kind::Destroys]);

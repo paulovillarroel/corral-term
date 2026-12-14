@@ -112,7 +112,7 @@ function turnReview(input) {
 
 // Corral's word on a shell command before it runs: the reason when it must not, or null.
 // The popup can wait 5 minutes for the user.
-function shellCheck(command, workdir) {
+function shellCheck(command, workdir, callID) {
   return new Promise((resolve) => {
     const child = execFile(corral, ["_shell-check", "opencode"], { timeout: 330000 }, (err, stdout) => {
       try {
@@ -123,7 +123,7 @@ function shellCheck(command, workdir) {
       }
     });
     child.stdin?.on("error", () => {});
-    child.stdin?.end(JSON.stringify({ tool_name: "bash", tool_input: { command, workdir }, cwd: workdir }));
+    child.stdin?.end(JSON.stringify({ tool_name: "bash", tool_input: { command, workdir }, tool_use_id: callID, cwd: workdir }));
   });
 }
 
@@ -191,7 +191,7 @@ export const CorralStartHook = async ({ client, directory }) => ({
     }
     // A command the user refused doesn't run: not one of the turn's.
     if (tool === "bash" && typeof args.command === "string") {
-      const refused = await shellCheck(args.command, args.workdir ?? directory);
+      const refused = await shellCheck(args.command, args.workdir ?? directory, String(input?.callID ?? ""));
       if (refused) throw new Error(refused);
     }
     keep(id, [{ id: String(input?.callID ?? ""), tool, args }]);
