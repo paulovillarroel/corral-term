@@ -1059,7 +1059,7 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
                         kept.push(id);
                     }
                 }
-                return Err(trf!("the reviewer didn't answer within {ASK_TIMEOUT} s", "el revisor no respondió en {ASK_TIMEOUT} s"));
+                return Err(too_slow(reviewer));
             }
         }
     };
@@ -1081,6 +1081,8 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
         crate::audit::one_line(&last).chars().take(300).collect::<String>()
     };
     match answer {
+        // agy stops at its own time limit (--print-timeout), with no answer.
+        Err(_) if matches!(reviewer.tool, Tool::Agy) && ran_out_of_time(&said()) => Err(too_slow(reviewer)),
         Err(_) if !status.success() => {
             let said = said();
             Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"))
@@ -1088,6 +1090,26 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
         Err(e) if matches!(reviewer.tool, Tool::Agy) && !said().is_empty() => Err(format!("{e}: {}", said())),
         other => other,
     }
+}
+
+/// Whether what agy said is that it stopped at its time limit: "print timeout after 4m50s
+/// with the turn still in progress; the response is partial".
+fn ran_out_of_time(said: &str) -> bool {
+    said.to_ascii_lowercase().contains("timeout")
+}
+
+/// Why a review that ran out of time has no answer: which reviewer and model, and what to do.
+/// A model that thinks longer than a review waits never answers in time, whatever the
+/// brief's size (gemini-4-neon-xhigh, twice in a row on a real project, with 13 KB and 36 KB).
+fn too_slow(reviewer: &Reviewer) -> String {
+    let model = reviewer.model.clone().or_else(|| matches!(reviewer.tool, Tool::Agy).then(|| AGY_MODEL.to_string()));
+    let who = match model {
+        Some(m) => format!("{}, {m}", reviewer.name()),
+        None => reviewer.name().to_string(),
+    };
+    let minutes = ASK_TIMEOUT / 60;
+    trf!("the reviewer ({who}) didn't finish in the {minutes} minutes a review waits: that model takes longer than that, so its reviews won't come. Choose a faster one in the settings window's review tab",
+         "el revisor ({who}) no terminó en los {minutes} minutos que espera una revisión: ese modelo tarda más, así que sus revisiones no van a llegar. Elige uno más rápido en la pestaña de revisión de la ventana de Ajustes")
 }
 
 // ------------------------------------------------------------- the models a reviewer offers
@@ -1405,6 +1427,19 @@ fn report_for(r: &Value, agent: bool, kept: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A review that ran out of time says so, with the reviewer and its model, and what to do.
+    #[test]
+    fn a_review_out_of_time_says_which_model_and_what_to_do() {
+        assert!(ran_out_of_time("print timeout after 4m50s with the turn still in progress; the response is partial"));
+        assert!(!ran_out_of_time("quota exceeded"));
+        let slow = too_slow(&Reviewer { tool: Tool::Agy, model: Some("gemini-4-neon-xhigh".into()) });
+        assert!(slow.contains("(agy, gemini-4-neon-xhigh)") && slow.contains(&format!("{} ", ASK_TIMEOUT / 60)), "{slow}");
+        assert!(slow.contains(tr("settings window's review tab", "pestaña de revisión de la ventana de Ajustes")) && !slow.contains("SUCCESS"), "{slow}");
+        // agy's default model when none was chosen; Claude Code's own when none was.
+        assert!(too_slow(&Reviewer { tool: Tool::Agy, model: None }).contains(&format!("(agy, {AGY_MODEL})")));
+        assert!(too_slow(&Reviewer { tool: Tool::Claude, model: None }).contains("(claude)"));
+    }
 
     /// A shell command keeps its secrets out, quoted or not.
     #[test]
