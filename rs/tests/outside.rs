@@ -390,3 +390,46 @@ fn scripts_the_agent_ran_are_kept_and_the_data_files_it_changed_named() {
     assert!(script.contains(&format!("# Its copy is no longer kept (audit_days); its SHA-256: {sha_clean}")), "{script}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The turn review reads what the agent ran in its own shell: a script that does more than
+/// look sends the turn to review with no corral eval in it, and the brief has the command
+/// and the script as kept, numbered; code given to the command that only looks doesn't.
+#[test]
+fn the_turn_review_reads_what_the_agent_ran_in_its_own_shell() {
+    let home = empty_home("outside-review");
+    let proj = home.join("proj");
+    let briefs = home.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    std::fs::write(home.join("reviewer.sh"), format!(r#"n=$(ls {b} | wc -l); cat > {b}/brief-$((n + 1)).txt
+cat <<JSON
+{{"decisions":[{{"decision":"subset(age > 18)","lines":"shell 1, fit.R, line 2","verdict":"wrong","why":"it leaves out those aged 18","check":""}}],"summary":"not as it is"}}
+JSON
+"#, b = briefs.display())).unwrap();
+    std::fs::write(home.join(".config/corral/config.json"), format!(r#"{{"update_check":"off","telemetry":"off","review_agent":"sh {}"}}"#,
+                                                                    home.join("reviewer.sh").display())).unwrap();
+    std::fs::write(proj.join("fit.R"), "d <- read.csv('data/patients.csv')\nadults <- subset(d, age > 18)\nmean(adults$hypertension)\n").unwrap();
+    let transcript = home.join("transcript.jsonl");
+    let input = format!(r#"{{"session_id":"s","transcript_path":"{}","cwd":"{}","stop_hook_active":false}}"#, transcript.display(), proj.display());
+    let briefs_n = || std::fs::read_dir(&briefs).unwrap().count();
+
+    // Code given to python3 that only looks at a file: no review.
+    let mut lines = vec![typed("What is in the output?"), bash("t1", "python3 -c \"import json; print(json.load(open('out.json')))\"")];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    assert_eq!(String::from_utf8_lossy(&corral(&home, &["_turn-review", "claude"], &input).stdout).trim(), "");
+    assert_eq!(briefs_n(), 0);
+
+    // A script that filters and computes: reviewed, and the agent hears the concern.
+    lines.push(typed("Share of adults with hypertension?"));
+    lines.push(bash("t2", "Rscript fit.R"));
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    let said = String::from_utf8_lossy(&corral(&home, &["_turn-review", "claude"], &input).stdout).to_string();
+    assert!(said.contains(r#""decision":"block""#) && said.contains("it leaves out those aged 18"), "{said}");
+    assert_eq!(briefs_n(), 1);
+    let brief = std::fs::read_to_string(briefs.join("brief-1.txt")).unwrap();
+    assert!(brief.contains("Share of adults with hypertension?") && brief.contains("The agent ran no code in the user's live session"), "{brief}");
+    assert!(brief.contains("## Shell 1\n\n```sh\nRscript fit.R\n```") && brief.contains("### fit.R\n\n```r\n") && brief.contains("2 | adults <- subset(d, age > 18)"), "{brief}");
+    assert!(!brief.contains("json.load"), "the last turn's command isn't in it: {brief}");
+    let audit = std::fs::read_to_string(home.join(".local/state/corral/audit.jsonl")).unwrap();
+    assert!(audit.lines().any(|l| l.contains(r#""lang":"turn""#) && l.contains(r#""shell":1"#) && l.contains(r#""outcome":"concerns""#)), "{audit}");
+    let _ = std::fs::remove_dir_all(&home);
+}
