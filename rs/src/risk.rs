@@ -1293,7 +1293,7 @@ fn python_attribute_kind(name: &str) -> Option<Kind> {
 
 /// A path written in the code, as the console reads it: from its working folder, or
 /// your home folder for ~/. None for an address or without a folder to start from.
-fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
     let p = p.trim();
     if p.is_empty() || is_url(p) {
         return None;
