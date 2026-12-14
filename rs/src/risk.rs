@@ -70,8 +70,23 @@ pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
 /// What the balanced profile finds in a request run at `place`: one reason per kind of
 /// risk and whether it asks, those that ask first. A request asks when one of them does.
 pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
-    FUNCTIONS_SEEN.with(|s| s.borrow_mut().clear());
+    fresh();
     merged(judged(code, lang, place, 0))
+}
+
+/// What the balanced profile finds in a script file run as a whole (Rscript load.R,
+/// python load.py): judged as a script run with source() is, so a function it only
+/// defines counts when something calls it (script_judged).
+pub(crate) fn script_reasons(lang: &str, code: &str, place: Place) -> Vec<Reason> {
+    fresh();
+    merged(script_judged(code, None, lang, place, 0))
+}
+
+/// Each request, chunk or script judged starts with no function judged and none of a
+/// script's defined.
+fn fresh() {
+    FUNCTIONS_SEEN.with(|s| s.borrow_mut().clear());
+    SCRIPT_FUNCTIONS.with(|s| s.borrow_mut().clear());
 }
 
 /// What the balanced profile finds in one chunk of a document, as Quarto runs it when it
@@ -79,7 +94,7 @@ pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
 /// ojs…) left alone, and one of another engine (bash, Rcpp…) asking as a system
 /// command. For the preview (crate::quarto), where the document runs outside the consoles.
 pub(crate) fn chunk_reasons(engine: &str, code: &str, place: Place) -> Vec<Reason> {
-    FUNCTIONS_SEEN.with(|s| s.borrow_mut().clear());
+    fresh();
     merged(chunk_found(engine, code, place, 0))
 }
 
@@ -396,8 +411,16 @@ thread_local! {
 /// there from where it defines it on, not in the console; one it only mentions
 /// (lapply(x, f)) or names in a string to a call that runs a function by its name
 /// (do.call("f", args), match.fun("f")) counts as used.
+///
+/// A function a script the request runs defines (script_judged) is judged the same way when
+/// it is used, over the console's of the same name, which the script defines again; and
+/// all it does counts, noted or asking, named with the script, as its lines did when the
+/// whole script counted.
 fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: usize) -> Vec<Found> {
-    let Some(fns) = place.functions.filter(|f| !f.is_empty()) else { return Vec::new() };
+    let fns = place.functions.unwrap_or(&[]);
+    if fns.is_empty() && SCRIPT_FUNCTIONS.with(|s| s.borrow().is_empty()) {
+        return Vec::new();
+    }
     if lang == "sql" || depth >= FUNCTION_DEPTH {
         return Vec::new();
     }
@@ -414,7 +437,14 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
     }
     let mut out = Vec::new();
     for name in used {
-        let Some((_, code)) = fns.iter().find(|(n, _)| *n == name) else { continue };
+        let from_script = SCRIPT_FUNCTIONS.with(|s| s.borrow().iter().rev().find(|f| f.name == name).map(|f| (f.code.clone(), f.script.clone())));
+        let (code, script) = match from_script {
+            Some((code, script)) => (code, Some(script)),
+            None => match fns.iter().find(|(n, _)| *n == name) {
+                Some((_, code)) => (code.clone(), None),
+                None => continue,
+            },
+        };
         let first = FUNCTIONS_SEEN.with(|s| {
             let mut s = s.borrow_mut();
             match s.iter_mut().find(|(n, _)| *n == name) {
@@ -432,13 +462,284 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
         if !first {
             continue;
         }
-        for mut f in judged(code, lang, place, depth + 1).into_iter().filter(|f| f.asks) {
-            if !f.from_script {
-                f.what = format!("{} ({name}())", f.what);
-                f.from_script = true;
+        for mut f in judged(&code, lang, place, depth + 1) {
+            match &script {
+                // The script's name, or none for the script run as a whole, which its
+                // caller names (gate).
+                Some(script) => {
+                    if let (false, Some(s)) = (f.from_script, script) {
+                        f.what = format!("{} ({s})", f.what);
+                        f.from_script = true;
+                    }
+                }
+                None if !f.asks => continue,
+                None => {
+                    if !f.from_script {
+                        f.what = format!("{} ({name}())", f.what);
+                        f.from_script = true;
+                    }
+                }
             }
             out.push(f);
         }
+    }
+    out
+}
+
+// ------------------------------------------------------------ a script's own functions
+
+/// A function a script the request runs defines at its top level: its name, its code
+/// (from `function` to the end of its body; in Python the whole `def`) and the script, as
+/// the request names it (None: the script run as a whole, as Rscript runs one).
+#[derive(Clone)]
+struct ScriptFunction {
+    name: String,
+    code: String,
+    script: Option<String>,
+}
+
+thread_local! {
+    /// The functions the scripts of this request defined so far, latest last: one defined
+    /// again replaces the one before, as when the script runs.
+    static SCRIPT_FUNCTIONS: std::cell::RefCell<Vec<ScriptFunction>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A script judged by what it runs: its top level, and each function it defines only
+/// when something calls it, the script itself, the request that runs it or another
+/// function that runs (functions_judged). A script of helpers loads them and runs none:
+/// on a real project, reading a register asked five times as deleting files, for an
+/// unlink() inside a backup function of a script it loaded and never called.
+fn script_judged(text: &str, script: Option<&str>, lang: &str, place: Place, depth: usize) -> Vec<Found> {
+    if lang == "sql" {
+        return judged(text, lang, place, depth);
+    }
+    let (rest, defined) = definitions(text, lang == "python");
+    SCRIPT_FUNCTIONS.with(|s| {
+        let mut s = s.borrow_mut();
+        for (name, code) in defined {
+            s.retain(|f| f.name != name);
+            s.push(ScriptFunction { name, code, script: script.map(String::from) });
+        }
+    });
+    judged(&rest, lang, place, depth)
+}
+
+/// The named functions a script defines at its top level, taken out of it: the script
+/// without them, each replaced by spaces with its lines kept, and each as (name, code).
+/// In R `name <- function(…) body` (or `=`, `<<-`, `\(…)`), its body a `{…}` block or one
+/// expression; in Python `def name(…):` (or `async def`) and the lines indented under it.
+/// A function defined inside a call, a block or a branch's braces, by assign() or in a
+/// class stays in the script and counts as before.
+fn definitions(code: &str, python: bool) -> (String, Vec<(String, String)>) {
+    let spans = if python { python_definitions(code) } else { r_definitions(code) };
+    let c: Vec<char> = code.chars().collect();
+    let mut rest = c.clone();
+    let mut out = Vec::new();
+    for (name, start, body, end) in spans {
+        out.push((name, c[body..end].iter().collect()));
+        for ch in &mut rest[start..end] {
+            if *ch != '\n' {
+                *ch = ' ';
+            }
+        }
+    }
+    (rest.into_iter().collect(), out)
+}
+
+/// Where each char of R code is code (not a string, a comment or a `name` in backticks),
+/// where it is a comment, and how deep in brackets it is.
+fn r_layout(c: &[char]) -> (Vec<bool>, Vec<bool>, Vec<usize>) {
+    let (mut code, mut comment, mut depth) = (vec![false; c.len()], vec![false; c.len()], vec![0usize; c.len()]);
+    let (mut i, mut d) = (0, 0usize);
+    while i < c.len() {
+        depth[i] = d;
+        let ident_before = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '.' || c[i - 1] == '_');
+        match c[i] {
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    depth[i] = d;
+                    comment[i] = true;
+                    i += 1;
+                }
+                continue;
+            }
+            'r' | 'R' if !ident_before && matches!(c.get(i + 1), Some('"' | '\'')) => {
+                // A raw string: r"(…)", r"[…]", r"{…}", with dashes or not.
+                let quote = c[i + 1];
+                let mut j = i + 2;
+                let mut dashes = 0;
+                while c.get(j) == Some(&'-') {
+                    dashes += 1;
+                    j += 1;
+                }
+                let close = match c.get(j) {
+                    Some('(') => ')',
+                    Some('[') => ']',
+                    Some('{') => '}',
+                    _ => {
+                        code[i] = true;
+                        i += 1;
+                        continue;
+                    }
+                };
+                j += 1;
+                while j < c.len() && !(c[j] == close && (1..=dashes).all(|k| c.get(j + k) == Some(&'-')) && c.get(j + dashes + 1) == Some(&quote)) {
+                    j += 1;
+                }
+                let end = (j + dashes + 2).min(c.len());
+                depth[i..end].fill(d);
+                i = end;
+                continue;
+            }
+            q @ ('"' | '\'' | '`') => {
+                depth[i] = d;
+                i += 1;
+                while i < c.len() && c[i] != q {
+                    depth[i] = d;
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+                if i < c.len() {
+                    depth[i] = d;
+                }
+                i += 1;
+                continue;
+            }
+            '(' | '[' | '{' => {
+                code[i] = true;
+                d += 1;
+            }
+            ')' | ']' | '}' => {
+                code[i] = true;
+                d = d.saturating_sub(1);
+                depth[i] = d;
+            }
+            _ => code[i] = true,
+        }
+        i += 1;
+    }
+    (code, comment, depth)
+}
+
+/// R's top-level named functions, as (name, where its definition starts, where its code
+/// starts, where it ends), in chars.
+fn r_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
+    let c: Vec<char> = code.chars().collect();
+    let (is_code, comment, depth) = r_layout(&c);
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '.' || ch == '_';
+    // Past spaces, new lines and comments, from i: where code (or a string) starts again.
+    let skip = |mut i: usize| {
+        while i < c.len() && (comment[i] || (is_code[i] && c[i].is_whitespace())) {
+            i += 1;
+        }
+        i
+    };
+    // The bracket that closes the one at i.
+    let closing = |i: usize| (i + 1..c.len()).find(|&j| is_code[j] && depth[j] == depth[i] && matches!(c[j], ')' | ']' | '}'));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let starts = is_code[i] && depth[i] == 0 && (c[i].is_alphabetic() || c[i] == '.')
+            && (i == 0 || !(ident(c[i - 1]) || matches!(c[i - 1], '$' | '@' | ':' | '`')));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut j = i;
+        while j < c.len() && is_code[j] && ident(c[j]) {
+            j += 1;
+        }
+        let name: String = c[start..j].iter().collect();
+        i = j;
+        while j < c.len() && matches!(c[j], ' ' | '\t') {
+            j += 1;
+        }
+        let rest: String = c[j..c.len().min(j + 3)].iter().collect();
+        let op = if rest.starts_with("<<-") { 3 } else if rest.starts_with("<-") { 2 } else if rest.starts_with('=') && !rest.starts_with("==") { 1 } else { 0 };
+        if op == 0 || name.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        let k = skip(j + op);
+        let word: String = c[k..c.len().min(k + 8)].iter().collect();
+        let args_from = if word == "function" && !c.get(k + 8).is_some_and(|&ch| ident(ch)) {
+            skip(k + 8)
+        } else if c.get(k) == Some(&'\\') {
+            skip(k + 1)
+        } else {
+            continue;
+        };
+        if c.get(args_from) != Some(&'(') {
+            continue;
+        }
+        let Some(args_end) = closing(args_from) else { break };
+        let body = skip(args_end + 1);
+        let end = if c.get(body) == Some(&'{') {
+            match closing(body) {
+                Some(e) => e + 1,
+                None => break,
+            }
+        } else {
+            // One expression: to the end of its line, or further while a line ends in an
+            // operator or a bracket is open.
+            let mut e = body;
+            let mut last = ' ';
+            while e < c.len() {
+                if is_code[e] && depth[e] == 0 && (c[e] == ';' || (c[e] == '\n' && !"+-*/|&,=<>~%(".contains(last))) {
+                    break;
+                }
+                if is_code[e] && !c[e].is_whitespace() {
+                    last = c[e];
+                }
+                e += 1;
+            }
+            e
+        };
+        out.push((name, start, k, end));
+        i = end;
+    }
+    out
+}
+
+/// Python's top-level `def`s (and `async def`s), as r_definitions gives R's: the `def`
+/// line and the lines under it that are indented, blank, comments or inside a
+/// triple-quoted string.
+fn python_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
+    let lines: Vec<&str> = code.split_inclusive('\n').collect();
+    let starts: Vec<usize> = lines.iter().scan(0, |at, l| {
+        let s = *at;
+        *at += l.chars().count();
+        Some(s)
+    }).collect();
+    let total = code.chars().count();
+    let mut out = Vec::new();
+    let mut n = 0;
+    while n < lines.len() {
+        let line = lines[n];
+        let head = line.strip_prefix("async ").map(str::trim_start).unwrap_or(line);
+        let name: String = head.strip_prefix("def ").map(str::trim_start).unwrap_or("").chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect();
+        if name.is_empty() || !head.starts_with("def ") {
+            n += 1;
+            continue;
+        }
+        let mut quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+        let mut last = n;
+        let mut m = n + 1;
+        while m < lines.len() {
+            let l = lines[m];
+            let inside = quotes % 2 == 1;
+            let blank = l.trim().is_empty() || l.trim_start().starts_with('#');
+            if !inside && !blank && !l.starts_with([' ', '\t']) {
+                break;
+            }
+            quotes += l.matches("\"\"\"").count() + l.matches("'''").count();
+            if !blank || inside {
+                last = m;
+            }
+            m += 1;
+        }
+        let end = starts.get(last + 1).copied().unwrap_or(total);
+        out.push((name, starts[n], starts[n], end));
+        n = last + 1;
     }
     out
 }
@@ -966,7 +1267,7 @@ fn scripts_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: u
     let mut out = Vec::new();
     for p in paths {
         let text = read_script(folder, &p, lang == "python")?;
-        for mut f in judged(&text, lang, place, depth + 1) {
+        for mut f in script_judged(&text, Some(&p), lang, place, depth + 1) {
             if !f.from_script {
                 f.what = format!("{} ({p})", f.what);
                 f.from_script = true;
@@ -3152,6 +3453,90 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&away);
+    }
+
+    /// A script's named functions count when something calls them: the script itself, the
+    /// request that runs it, or another function that runs. As on a real project, where
+    /// reading a register asked five times as deleting files, for an unlink() inside a
+    /// backup function of a helpers script the register's script loads.
+    #[test]
+    fn a_scripts_functions_count_when_something_calls_them() {
+        let dir = folder("script-functions");
+        std::fs::create_dir_all(dir.join("R")).unwrap();
+        let cache = "# helpers\ncache_ruta <- function(fp) file.path(\"cache\", fp)\n\
+                     cache_respaldar <- function(fp, destino = \"bak\") {\n  tmp <- tempfile()\n  # a comment with a brace {\n  msg <- \"}\"\n  unlink(tmp)\n}\n\
+                     cache_detectar <- function(modelo)\n  system2(\"ollama\", \"ps\", stdout = TRUE)\n";
+        for (name, text) in [
+            ("R/cache.R", cache),
+            ("R/registro.R", "registro_ruta <- function() \"registro.rds\"\nif (!exists(\"cache_ruta\")) source(\"R/cache.R\")\nregistro_leer <- function(ruta = registro_ruta()) {\n  readRDS(ruta)\n}\nregistro_respaldar <- function() cache_respaldar(registro_ruta())\n"),
+            ("R/calls.R", "limpiar <- function() unlink(\"out\")\nlimpiar()\n"),
+            ("R/byname.R", "borra <- function(p) unlink(p)\nlapply(c(\"a\", \"b\"), borra)\n"),
+            ("R/after.R", "h <- function(x) x\nunlink(\"data\")\n"),
+            ("R/continued.R", "h <- function(x) x |>\n  identity()\nk = \\(x) unlink(x)\n"),
+            ("R/plots.R", "guardar <- function(p) ggsave(\"p.png\", p)\nguardar(p)\n"),
+            ("R/inline.R", "lapply(fs, function(f) unlink(f))\n"),
+            ("R/nested.R", "local({\n  f <- function() unlink(\"x\")\n})\n"),
+            ("R/string.R", "msg <- \"x\"\nfunction(x) unlink(x)\n"),
+            ("tidy.py", "import os, shutil\n\n@cache\ndef clean(p):\n    sql = \"\"\"\nDELETE\n\"\"\"\n# a note\n    os.remove(p)\n\nasync def wipe():\n    shutil.rmtree('out')\n\nx = 1\n"),
+            ("run.py", "import os\ndef clean(p):\n    os.remove(p)\nclean('a.csv')\n"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let place = Place { folder: Some(&dir), since: None, functions: None };
+        // Loading the helpers and reading the register runs nothing that asks.
+        let read = "local({\n  source(\"R/registro.R\")\n  reg <- registro_leer()\n  print(nrow(reg))\n})";
+        assert!(judge(read, "r", place).0.is_empty(), "{:?}", judge(read, "r", place));
+        assert!(judge("source(\"R/cache.R\")", "r", place).0.is_empty());
+        // Calling one that deletes asks, named with its script, also through another.
+        let asks = judge("source(\"R/cache.R\"); cache_respaldar(\"x\")", "r", place).0;
+        assert!(asks.len() == 1 && asks[0].contains("unlink (R/cache.R)"), "{asks:?}");
+        assert!(judge("source(\"R/registro.R\"); registro_respaldar()", "r", place).0.iter().any(|a| a.contains("unlink (R/cache.R)")));
+        assert!(judge("source(\"R/cache.R\"); print(cache_detectar(\"m\"))", "r", place).0.iter().any(|a| a.contains("system2 (R/cache.R)")));
+        // The script calls its own, or passes it by name: it runs.
+        assert!(judge("source(\"R/calls.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/calls.R)")));
+        assert!(judge("source(\"R/byname.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/byname.R)")));
+        // A one-line definition ends with its line; the next line is the script's own.
+        assert!(judge("source(\"R/after.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/after.R)")));
+        assert!(judge("source(\"R/continued.R\")", "r", place).0.is_empty(), "{:?}", judge("source(\"R/continued.R\")", "r", place));
+        // What a function called does is noted as before, with the script's name.
+        let (asks, noted) = judge("source(\"R/plots.R\")", "r", place);
+        assert!(asks.is_empty() && noted.iter().any(|n| n.contains("ggsave (R/plots.R)")), "{asks:?} {noted:?}");
+        // A function given to a call, one inside a block, and a string before an
+        // unnamed one stay in the script.
+        for s in ["R/inline.R", "R/nested.R", "R/string.R"] {
+            assert!(judge(&format!("source(\"{s}\")"), "r", place).0.iter().any(|a| a.contains("unlink")), "{s}");
+        }
+        // Python: a def counts when called; its decorator runs.
+        assert!(judge("%run tidy.py", "python", place).0.is_empty(), "{:?}", judge("%run tidy.py", "python", place));
+        assert!(judge("%run run.py", "python", place).0.iter().any(|a| a.contains("os.remove (run.py)")));
+        assert!(judge("%run tidy.py\nclean('a')", "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
+        // The request itself is judged whole: a function it defines and doesn't call
+        // still counts, as before.
+        assert!(!judge("f <- function() unlink(\"x\")", "r", place).0.is_empty());
+        // A script run as a whole (Rscript) the same way, named by its caller.
+        assert!(script_reasons("r", cache, place).iter().all(|r| !r.asks));
+        assert!(script_reasons("r", "limpiar <- function() unlink(\"out\")\nlimpiar()\n", place).iter().any(|r| r.asks && r.kind == "deletes" && r.what == ["unlink"]));
+    }
+
+    /// Where definitions are found: names, bodies and what stays in the script.
+    #[test]
+    fn a_scripts_definitions_are_taken_out_with_their_lines_kept() {
+        let r = "a <- function(x) {\n  x + 1\n}\nb = function(y) y * 2\nd$e <- function() 1\nprint(a(1))\n";
+        let (rest, defs) = definitions(r, false);
+        let names: Vec<&str> = defs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(defs[0].1, "function(x) {\n  x + 1\n}");
+        assert_eq!(defs[1].1, "function(y) y * 2");
+        assert_eq!(rest.lines().count(), r.lines().count());
+        assert!(rest.contains("d$e <- function() 1") && rest.contains("print(a(1))") && !rest.contains("x + 1"), "{rest}");
+        // Raw strings and backticks don't open brackets.
+        let (_, defs) = definitions("f <- function() r\"(})\"\ng <- function() `{`\n", false);
+        assert_eq!(defs.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect::<Vec<_>>(), [("f", "function() r\"(})\""), ("g", "function() `{`")]);
+        let py = "@dec\ndef f(a,\n      b):\n    return a\n\nprint(f(1, 2))\n";
+        let (rest, defs) = definitions(py, true);
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].1, "def f(a,\n      b):\n    return a\n");
+        assert!(rest.starts_with("@dec\n") && rest.contains("print(f(1, 2))"), "{rest}");
     }
 
     #[test]
