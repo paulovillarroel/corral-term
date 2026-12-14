@@ -369,13 +369,15 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
         return base.into_iter().map(|(kind, what)| Found { asks: asks(kind, &what), kind, what, from_script: false }).collect();
     }
     let python = lang == "python";
-    // After a change of working folder in the same request, a relative path no longer
-    // means what it did where the console was: no script it names is read (it asks), and
-    // no file it names is told from the session's (it is noted).
-    let moves = base.iter().any(|(k, w)| *k == Kind::Environment && matches!(w.as_str(), "setwd" | "os.chdir" | "%cd"));
-    let place = if moves { Place { folder: None, ..place } } else { place };
     let read = read_code(code, python);
     let calls = Calls::new(&read, python);
+    // After a change of working folder in the same request, a relative path no longer
+    // means what it did where the console was: no script it names is read (it asks), and
+    // no file it names is told from the session's (it is noted). Unless each change goes
+    // to the folder it already is in (stays_in).
+    let moves = base.iter().any(|(k, w)| *k == Kind::Environment && matches!(w.as_str(), "setwd" | "os.chdir" | "%cd"))
+        && !stays_in(&calls, &read, python, place.folder);
+    let place = if moves { Place { folder: None, ..place } } else { place };
     let scripts = scripts_judged(&calls, &read, lang, place, depth);
     let mut out: Vec<Found> = base.into_iter()
         .filter(|(kind, what)| !(scripts.is_some() && *kind == Kind::Dynamic && RUNS_SCRIPT.contains(&what.as_str())))
@@ -1300,6 +1302,69 @@ fn resolve_path(folder: Option<&Path>, p: &str) -> Option<PathBuf> {
     }
     let path = Path::new(p);
     if path.is_absolute() { Some(path.to_path_buf()) } else { folder.map(|f| f.join(path)) }
+}
+
+/// Whether every change of working folder in the code (R's setwd(), Python's os.chdir())
+/// goes to `folder`, where the code already runs, so a relative path still means what it
+/// did: a script that starts with `setwd("/home/ana/project")`, or with `PROJ <- "…"` and
+/// `setwd(PROJ)`, run from that folder. On a real project, three scripts of its pipeline
+/// started that way, and each asked as code Corral can't see for the scripts they load.
+/// IPython's %cd, or a folder built as the code runs, counts as a move.
+fn stays_in(calls: &Calls, read: &Read, python: bool, folder: Option<&Path>) -> bool {
+    let Some(here) = folder.and_then(|f| std::fs::canonicalize(f).ok()) else { return false };
+    if python && read.text.lines().any(|l| l.trim_start().starts_with("%cd")) {
+        return false;
+    }
+    calls.list.iter()
+        .filter(|c| if python { matches!(c.name.as_str(), "os.chdir" | "chdir") } else { c.name.rsplit("::").next() == Some("setwd") })
+        .all(|c| {
+            let Some(arg) = c.args.iter().find(|a| matches!(a.name.as_deref(), None | Some("dir" | "path"))) else { return false };
+            let target = paths_of(calls, read, arg, python).filter(|p| p.len() == 1).map(|mut p| p.remove(0))
+                .or_else(|| assigned_once(calls, read, &calls.text(arg)).map(String::from));
+            target.and_then(|t| resolve_path(Some(&here), &t)).and_then(|t| std::fs::canonicalize(t).ok()).is_some_and(|t| t == here)
+        })
+}
+
+/// The string a name is given, when the code gives it one string once and nothing else:
+/// `PROJ <- "/home/ana/project"` (or `=`, in Python too).
+fn assigned_once<'r>(calls: &Calls, read: &'r Read, name: &str) -> Option<&'r str> {
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.') || read.text.contains("assign(") {
+        return None;
+    }
+    let c = &calls.c;
+    let n = name.chars().count();
+    let mut found = None;
+    for i in 0..c.len().saturating_sub(n) {
+        if c[i..i + n].iter().copied().ne(name.chars()) || (i > 0 && (c[i - 1].is_alphanumeric() || matches!(c[i - 1], '_' | '.' | '$' | '@')))
+            || c.get(i + n).is_some_and(|&ch| ch.is_alphanumeric() || ch == '_' || ch == '.') {
+            continue;
+        }
+        let mut j = i + n;
+        while c.get(j).is_some_and(|&ch| ch == ' ' || ch == '\t') {
+            j += 1;
+        }
+        let op = if c.get(j..j + 3) == Some(&['<', '<', '-']) { 3 } else if c.get(j..j + 2) == Some(&['<', '-']) { 2 }
+                 else if c.get(j) == Some(&'=') && c.get(j + 1) != Some(&'=') { 1 } else { 0 };
+        if op == 0 {
+            continue;
+        }
+        if found.is_some() || op == 3 {
+            return None;
+        }
+        let mut k = j + op;
+        while c.get(k).is_some_and(|&ch| ch == ' ' || ch == '\t') {
+            k += 1;
+        }
+        // One string, and the statement ends there.
+        let after = c.get(k + 2..).unwrap_or(&[]).iter().find(|ch| **ch != ' ' && **ch != '\t');
+        let one = c.get(k..k + 2) == Some(&['"', '"']) && after.is_none_or(|ch| matches!(ch, '\n' | ';'));
+        if !one {
+            return None;
+        }
+        found = calls.holes.binary_search(&k).ok().and_then(|x| read.strings.get(x)).map(String::as_str);
+    }
+    found
 }
 
 /// Whether `p` is a file that was there before the session: made before its start (its
@@ -3676,6 +3741,21 @@ mod tests {
         std::fs::write(dir.join("clean.R"), "x <- 1\n").unwrap();
         assert!(judge("setwd(\"sub\"); source(\"clean.R\")", "r", place).0.iter().any(|a| a.contains("source")));
         assert!(judge("source(\"clean.R\")", "r", place).0.is_empty());
+        // A change to the folder it already runs in reads them still: as a pipeline's
+        // scripts start, by its path or a name given it once.
+        let here = dir.display().to_string();
+        for code in [format!("setwd(\"{here}\"); source(\"clean.R\")"), format!("PROJ <- \"{here}\"\nsetwd(PROJ)\nsource(\"clean.R\")"),
+                     format!("setwd(dir = \"{here}/\")\nsource(\"R/clean.R\")"), "setwd(\".\"); source(\"clean.R\")".to_string()] {
+            assert!(judge(&code, "r", place).0.is_empty(), "{code}: {:?}", judge(&code, "r", place));
+        }
+        assert!(judge(&format!("setwd(\"{here}\"); source(\"sub/clean.R\")"), "r", place).0.iter().any(|a| a.contains("unlink (sub/clean.R)")));
+        // Another folder, a name given twice or built, or a second move elsewhere: it asks.
+        for code in [format!("PROJ <- \"{here}\"\nPROJ <- \"sub\"\nsetwd(PROJ); source(\"clean.R\")"), format!("setwd(\"{here}\"); setwd(\"sub\"); source(\"clean.R\")"),
+                     "setwd(file.path(getwd(), \"sub\")); source(\"clean.R\")".to_string(), "PROJ <- paste0(\"/\", x)\nsetwd(PROJ); source(\"clean.R\")".to_string()] {
+            assert!(judge(&code, "r", place).0.iter().any(|a| a.contains("source")), "{code}");
+        }
+        assert!(judge(&format!("import os, runpy\nos.chdir(\"{here}\")\nrunpy.run_path(\"clean.py\")"), "python", place).0.is_empty());
+        assert!(judge(&format!("import os, runpy\nROOT = \"{here}\"\nos.chdir(ROOT)\nrunpy.run_path(\"tidy.py\")"), "python", place).0.iter().any(|a| a.contains("os.remove (tidy.py)")));
         assert!(judge("import os\nos.chdir(\"sub\")\nimport runpy\nrunpy.run_path(\"clean.py\")", "python", place).0.iter().any(|a| a.contains("runpy")));
         // Python: %run and runpy.run_path.
         assert!(judge("%run clean.py", "python", place).0.is_empty());
