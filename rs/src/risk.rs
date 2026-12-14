@@ -9,7 +9,10 @@
 //! writing new files, do.call and get, removing an object, dropping, imputing or
 //! sampling data, fitting a model or running a statistical test, changing the working
 //! folder, creating tables. A script run with
-//! source() (or %run in Python) is read and judged by what it does. Choices that only
+//! source() (or %run in Python) is read and judged by what it does, and so is a function
+//! of the console's that the request uses (one you or an agent defined there, or loaded
+//! from a file), by its code as the console has it, not by its name: of what is inside,
+//! only what asks counts. Choices that only
 //! context can judge (a filter that changes the population, recoding, a threshold
 //! picked after seeing results) are the agent's to propose, by the skill's rules.
 //!
@@ -46,13 +49,15 @@ pub struct Reason {
 }
 
 /// Where a request runs: the console's working folder (where a script run with source()
-/// and a file named in the code are found) and when its session started (a file older
-/// than that was there before the session: changing it asks). Without them, no script
-/// is read and no file counts as there before.
+/// and a file named in the code are found), when its session started (a file older
+/// than that was there before the session: changing it asks), and the console's own
+/// functions, as (name, code) (session_functions). Without them, no script is read, no
+/// file counts as there before, and a function the request calls is only a name.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Place<'a> {
     pub folder: Option<&'a Path>,
     pub since: Option<f64>,
+    pub functions: Option<&'a [(String, String)]>,
 }
 
 /// What the balanced profile finds in a request, without knowing where it runs: the
@@ -65,6 +70,7 @@ pub fn reasons(code: &str, lang: &str) -> Vec<Reason> {
 /// What the balanced profile finds in a request run at `place`: one reason per kind of
 /// risk and whether it asks, those that ask first. A request asks when one of them does.
 pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
+    FUNCTIONS_SEEN.with(|s| s.borrow_mut().clear());
     merged(judged(code, lang, place, 0))
 }
 
@@ -73,6 +79,7 @@ pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
 /// ojs…) left alone, and one of another engine (bash, Rcpp…) asking as a system
 /// command. For the preview (crate::quarto), where the document runs outside the consoles.
 pub(crate) fn chunk_reasons(engine: &str, code: &str, place: Place) -> Vec<Reason> {
+    FUNCTIONS_SEEN.with(|s| s.borrow_mut().clear());
     merged(chunk_found(engine, code, place, 0))
 }
 
@@ -341,7 +348,99 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
     if !python {
         out.extend(documents_judged(&calls, &read, place, depth));
     }
+    out.extend(functions_judged(&read, lang, place, depth));
     out
+}
+
+// ------------------------------------------------------------- the console's functions
+
+/// How deep functions that call the console's other functions are followed.
+const FUNCTION_DEPTH: usize = 6;
+
+thread_local! {
+    /// The console's functions judged for this request so far: each once, however often it
+    /// is used, and not again inside itself.
+    static FUNCTIONS_SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the console's functions a request uses do: each judged by its code as the console
+/// has it (the session's functions.json, which the R and Python consoles write when one
+/// changes), not by its name, so a project's helper that reads the .env and connects to a
+/// database asks as the same code in the request would. Only what asks: the everyday
+/// steps inside a function (writing a new file, fitting a model) aren't noted, for the
+/// request didn't write them. A name the request defines as a function itself is judged
+/// there, not in the console; one it only mentions (lapply(x, f)) counts as used.
+fn functions_judged(read: &Read, lang: &str, place: Place, depth: usize) -> Vec<Found> {
+    let Some(fns) = place.functions.filter(|f| !f.is_empty()) else { return Vec::new() };
+    if lang == "sql" || depth >= FUNCTION_DEPTH {
+        return Vec::new();
+    }
+    let python = lang == "python";
+    let defined = defined_here(&read.text, python);
+    let mut out = Vec::new();
+    for (name, _, _) in names_at(&read.text) {
+        if defined.contains(&name) {
+            continue;
+        }
+        let Some((_, code)) = fns.iter().find(|(n, _)| *n == name) else { continue };
+        let first = FUNCTIONS_SEEN.with(|s| {
+            let mut s = s.borrow_mut();
+            let new = !s.contains(&name);
+            if new {
+                s.push(name.clone());
+            }
+            new
+        });
+        if !first {
+            continue;
+        }
+        for mut f in judged(code, lang, place, depth + 1).into_iter().filter(|f| f.asks) {
+            if !f.from_script {
+                f.what = format!("{} ({name}())", f.what);
+                f.from_script = true;
+            }
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The names a request defines as functions itself: in R `name <- function(` (or `=`,
+/// `<<-`, `\(x)`), in Python `def name(` and `name = lambda`.
+fn defined_here(text: &str, python: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let found = names_at(text);
+    for (i, (name, _, at)) in found.iter().enumerate() {
+        let after: String = text.chars().skip(at + name.chars().count()).take(40).collect();
+        let after = after.trim_start();
+        let defines = if python {
+            (i > 0 && found[i - 1].0 == "def" && after.starts_with('('))
+                || after.strip_prefix('=').is_some_and(|r| !r.starts_with('=') && r.trim_start().starts_with("lambda"))
+        } else {
+            ["<<-", "<-", "="].iter().find_map(|op| after.strip_prefix(op)).is_some_and(|r| {
+                let r = r.trim_start();
+                !after.starts_with("==") && (r.starts_with("function") || r.starts_with("\\("))
+            })
+        };
+        if defines && !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// The console's functions, as (name, code), from its session folder's functions.json:
+/// what Place.functions takes. Up to 4 MB of code in all, the rest left out.
+pub(crate) fn session_functions(session_dir: &Path) -> Vec<(String, String)> {
+    let all = crate::env::read_json(&session_dir.join("functions.json"));
+    let mut total = 0;
+    all.get("functions").arr().iter()
+        .filter_map(|f| Some((f.get("name").str()?.to_string(), f.get("code").str()?.to_string())))
+        .filter(|(n, c)| {
+            total += c.len();
+            !n.is_empty() && !c.is_empty() && total <= 4 << 20
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------- models and tests
@@ -2796,6 +2895,73 @@ mod tests {
         (r.iter().filter(|x| x.asks).map(|x| x.text.clone()).collect(), r.iter().filter(|x| !x.asks).map(|x| x.text.clone()).collect())
     }
 
+    /// A function of the console's that the request uses is judged by its code as the
+    /// console has it, whatever its name: the project's helper that reads the .env and
+    /// connects asks, as on a real audit log, where `conectar_bd_viva()` had been loaded
+    /// before and the request ran with nothing asked. Only what asks counts from inside.
+    #[test]
+    fn a_function_of_the_consoles_is_judged_by_its_code() {
+        // As R's deparse() gives it: no comments, strings kept.
+        let conectar = "function () \n{\n    if (file.exists(here::here(\".env\"))) {\n        dotenv::load_dot_env(here::here(\".env\"))\n    }\n    DBI::dbConnect(RPostgres::Postgres(), host = Sys.getenv(\"DB_HOST\"), password = Sys.getenv(\"DB_PASSWORD\"))\n}";
+        let read_query = "function (file, ...) \n{\n    glue::glue_sql(paste(readLines(file), collapse = \"\\n\"), ...)\n}";
+        let resumen = "function (d) \n{\n    fit <- lm(y ~ x, d)\n    write.csv(coef(fit), \"coef.csv\")\n    fit\n}";
+        let fns: Vec<(String, String)> = [("conectar_bd_viva", conectar), ("read_query", read_query), ("resumen", resumen),
+                                           ("abre", "function () conectar_bd_viva()")]
+            .iter().map(|(n, c)| (n.to_string(), c.to_string())).collect();
+        // The script the request sources defines read_query(), and reads no secret.
+        let dir = folder("console-functions");
+        std::fs::create_dir_all(dir.join("functions")).unwrap();
+        std::fs::write(dir.join("functions/read_query.R"), "read_query <- function(file, ...) glue::glue_sql(readLines(file), ...)\n").unwrap();
+        let place = Place { folder: Some(&dir), functions: Some(&fns), ..Place::default() };
+        let request = "local({\n  source(\"functions/read_query.R\")\n  con <- conectar_bd_viva()\n  on.exit(DBI::dbDisconnect(con))\n  print(DBI::dbGetQuery(con, read_query(\"sql/frescura.sql\", dias = 10)))\n})";
+        let (asks, _) = judge(request, "r", place);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert!(asks[0].contains("Sys.getenv (conectar_bd_viva())") && asks[0].contains(".env (conectar_bd_viva())"), "{asks:?}");
+        // Without the console's functions, only a name: nothing to ask (what happened).
+        assert!(judge(request, "r", Place { folder: Some(&dir), ..Place::default() }).0.is_empty());
+        // Whatever it is called, and through another function of the console's.
+        let renamed: Vec<(String, String)> = vec![("x1".into(), conectar.into())];
+        assert!(!judge("con <- x1()", "r", Place { functions: Some(&renamed), ..Place::default() }).0.is_empty());
+        assert!(judge("con <- abre()", "r", place).0.iter().any(|a| a.contains("conectar_bd_viva())")), "through abre()");
+        // Passed by name, as to lapply: it runs all the same.
+        assert!(!judge("lapply(1:3, function(i) NULL); purrr::map(1, conectar_bd_viva)", "r", place).0.is_empty());
+        // The everyday steps inside one aren't noted: the request didn't write them.
+        let (asks, noted) = judge("m <- resumen(d)", "r", place);
+        assert!(asks.is_empty() && noted.is_empty(), "{asks:?} {noted:?}");
+        // A function the request defines itself is judged there, not in the console.
+        assert!(judge("conectar_bd_viva <- function() 1\nconectar_bd_viva()", "r", place).0.is_empty());
+        assert!(judge("conectar_bd_viva = \\() 1; conectar_bd_viva()", "r", place).0.is_empty());
+        // A column or an element by that name isn't the function.
+        assert!(judge("d$conectar_bd_viva", "r", place).0.is_empty());
+    }
+
+    /// Python's functions too: one defined in a cell or imported from the project, as
+    /// inspect.getsource() gives it.
+    #[test]
+    fn a_function_of_the_python_consoles_is_judged_by_its_code() {
+        let fns: Vec<(String, String)> = vec![
+            ("connect".into(), "def connect():\n    import os\n    return psycopg.connect(password=os.environ[\"DB_PASSWORD\"])\n".into()),
+            ("clean_dir".into(), "def clean_dir(p):\n    import shutil\n    shutil.rmtree(p)\n".into()),
+        ];
+        let place = Place { functions: Some(&fns), ..Place::default() };
+        let (asks, _) = judge("conn = connect()\ndf = pd.read_sql('select 1', conn)", "python", place);
+        assert!(asks.iter().any(|a| a.contains("(connect())")), "{asks:?}");
+        assert!(judge("clean_dir('out')", "python", place).0.iter().any(|a| a.contains("rmtree (clean_dir())")));
+        assert!(judge("def connect():\n    return 1\nconnect()", "python", place).0.is_empty());
+        assert!(judge("connect = lambda: 1\nconnect()", "python", place).0.is_empty());
+        // SQL has none.
+        assert!(judge("SELECT connect()", "sql", place).0.is_empty());
+    }
+
+    /// What the consoles write: functions.json, read up to its limit.
+    #[test]
+    fn the_consoles_functions_are_read_from_its_session_folder() {
+        let dir = folder("functions");
+        std::fs::write(dir.join("functions.json"), r#"{"updated":1,"functions":[{"name":"f","code":"function () Sys.getenv(\"X\")"},{"name":"","code":"x"},{"name":"g"}]}"#).unwrap();
+        assert_eq!(session_functions(&dir), [("f".to_string(), "function () Sys.getenv(\"X\")".to_string())]);
+        assert!(session_functions(&dir.join("none")).is_empty());
+    }
+
     /// A folder for a test, empty, removed when the test ends.
     fn folder(name: &str) -> crate::testdir::Gone {
         crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-risk-{}-{name}", std::process::id())))
@@ -2859,7 +3025,7 @@ mod tests {
         std::fs::write(dir.join("data/raw.csv"), "a\n1\n").unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         // The session started after the file: it was there before.
-        let place = Place { folder: Some(&dir), since: Some(now + 60.0) };
+        let place = Place { folder: Some(&dir), since: Some(now + 60.0), functions: None };
         for (lang, code) in [("r", "write.csv(d, \"data/raw.csv\")"), ("r", "readr::write_csv(d, file = \"data/raw.csv\")"),
                              ("r", "write(1, file = \"data/raw.csv\")"),
                              ("r", "file.rename(\"data/raw.csv\", \"data/old.csv\")"), ("r", "cat(\"x\", file = \"data/raw.csv\")"),
@@ -2884,7 +3050,7 @@ mod tests {
             assert!(judge(code, lang, place).0.is_empty(), "{lang}: {code}");
         }
         // Made during the session (after its start): rewriting it is everyday.
-        let later = Place { folder: Some(&dir), since: Some(now - 60.0) };
+        let later = Place { folder: Some(&dir), since: Some(now - 60.0), functions: None };
         assert!(judge("write.csv(d, \"data/raw.csv\")", "r", later).0.is_empty());
         // Where the system keeps no creation time, any existing file counts as there before.
         assert!(made_before(None, Some(now)) && made_before(Some(now - 1.0), Some(now)) && !made_before(Some(now + 1.0), Some(now)));
@@ -2945,7 +3111,7 @@ mod tests {
             std::fs::write(dir.join(name), text).unwrap();
         }
         std::fs::write(dir.parent().unwrap().join(format!("outside-{}.R", std::process::id())), "x <- 1\n").unwrap();
-        let place = Place { folder: Some(&dir), since: None };
+        let place = Place { folder: Some(&dir), since: None, functions: None };
         // A script that only analyses runs without asking, written any of these ways.
         for code in ["source(\"R/clean.R\")", "source(file.path(\"R\", \"clean.R\"))", "source(here::here(\"R/clean.R\"))",
                      "local(source(\"R/clean.R\", local = TRUE))"] {
@@ -3151,7 +3317,7 @@ mod tests {
         // A request that runs a script: the script is read and judged too.
         let dir = folder("cost");
         std::fs::write(dir.join("analysis.R"), r.repeat(200)).unwrap();
-        let place = Place { folder: Some(&dir), since: None };
+        let place = Place { folder: Some(&dir), since: None, functions: None };
         let start = std::time::Instant::now();
         for _ in 0..20 {
             std::hint::black_box(reasons_in("source(\"analysis.R\")", "r", place));

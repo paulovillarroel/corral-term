@@ -795,7 +795,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // runs, a file it changes) and since its session started (a file older than that was
     // there before).
     let cwd = crate::profile::live_cwd(&session).or_else(|| session.get("cwd").str().map(PathBuf::from));
-    let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started };
+    // The console's own functions, as it has them: a request that uses one is judged by
+    // what it does.
+    let functions = crate::risk::session_functions(&sdir);
+    let place = crate::risk::Place { folder: cwd.as_deref(), since: o.session_started, functions: Some(&functions) };
     if let Some(dir) = cwd.as_deref() {
         o.code_outside = crate::risk::scripts_outside(&written, &written_lang, dir);
         // The code given with --file, when it is what runs (code given in the arguments

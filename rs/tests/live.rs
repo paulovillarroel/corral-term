@@ -737,6 +737,27 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(audit.lines().any(|l| l.contains("CORRAL_TEST_TOKEN") && l.contains(r#""granted":["secrets: Sys.getenv"]"#)), "{audit}");
     assert!(audit.lines().any(|l| l.contains("OTHER_API_KEY") && l.contains(r#""allowed":["secrets: Sys.getenv"]"#) && !l.contains("\"asked\"")),
             "{audit}");
+    // A function of the console's, loaded there before (typed, as you would): a request that
+    // uses it is judged by its code as the console has it, whatever its name, and asks for
+    // what it does; `a` stops asking about it.
+    live.run("herdr", &["pane", "send-text", &live.console, r#"leer_clave <- function() nchar(Sys.getenv("DB_PASSWORD"))"#]);
+    live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
+    let functions = || std::fs::read_dir(live.dir.join("state/corral/sessions")).unwrap().flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("functions.json")).ok()).collect::<String>();
+    let written = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        functions().contains("leer_clave")
+    });
+    assert!(written, "the console didn't write its function: {}", functions());
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["cat('largo', leer_clave(), '\\n')"]));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains("reads credentials or secret files: Sys.getenv (leer_clave())"), "{request}");
+    let (code, text) = unasked("cat('otra vez', leer_clave(), '\\n')");
+    assert_eq!(code, 0, "{text}");
     // Settings that can't be read (cut short by a full disk, say) fail closed: even
     // everyday code asks, as it did before balanced was the default.
     std::fs::write(live.dir.join("config/corral/config.json"), r#"{"agents":"bal"#).unwrap();
@@ -1581,6 +1602,24 @@ fn an_imported_name_still_asks_in_python() {
     });
     assert_eq!(out.0, 3, "{}", out.1);
     assert!(request.contains("deletes files") && request.contains("os.remove"), "{request}");
+    assert!(kept.exists(), "a refused delete ran");
+    // A function of the console's: defining it asks for what it would do, and so does a
+    // later request that only calls it, judged by its code as the console has it.
+    let define = "import os\ndef tidy(p):\n    os.remove(p)\n";
+    let (out, _) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", define]));
+        let request = live.answer_popup(&[], "run");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 0, "{}", out.1);
+    let call = format!("tidy({:?})", kept.display().to_string());
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", &call]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 3, "{}", out.1);
+    assert!(request.contains("deletes files: os.remove (tidy())"), "{request}");
     assert!(kept.exists(), "a refused delete ran");
 }
 

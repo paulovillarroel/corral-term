@@ -496,7 +496,7 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     let started = Instant::now();
 
     let code = std::fs::read_to_string(script).unwrap_or_default();
-    let place = crate::risk::Place { folder: Some(root), since: None };
+    let place = crate::risk::Place { folder: Some(root), since: None, functions: None };
     let (reasons, read) = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, &code, place));
     let brief = brief(&code, lang, receipt, &reasons, &sourced(&read, root), restricted);
     let mut record = obj(vec![

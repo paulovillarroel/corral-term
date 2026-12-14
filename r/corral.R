@@ -270,6 +270,38 @@ local({
          if (is.atomic(x) && length(x) == 1L) format(x) else "")
   }
 
+  # The code of the functions you defined (the global environment's), for the balanced
+  # profile: a request that uses one is judged by what that function does, as it is here,
+  # whatever its name (crate::risk). Each one deparsed once, and again only when its
+  # signature changes; the file is rewritten only when one changed.
+  fn_code <- new.env(hash = TRUE, parent = emptyenv())
+  fn_written <- FALSE
+  write_functions <- function(genv, names, sigs) {
+    is_fn <- vapply(names, function(n) { f <- get(n, envir = genv); is.function(f) && !is.primitive(f) }, logical(1))
+    fns <- names[is_fn]
+    changed <- !fn_written || !setequal(fns, ls(fn_code))
+    code <- character(length(fns))
+    for (i in seq_along(fns)) {
+      hit <- fn_code[[fns[i]]]
+      sig <- sigs[[fns[i]]]
+      if (is.null(hit) || is.null(sig) || !identical(hit$sig, sig)) {
+        text <- tryCatch(paste(deparse(get(fns[i], envir = genv)), collapse = "\n"), error = function(e) "")
+        hit <- list(sig = sig, code = substr(text, 1L, 200000L))
+        assign(fns[i], hit, envir = fn_code)
+        changed <- TRUE
+      }
+      code[i] <- hit$code
+    }
+    gone <- setdiff(ls(fn_code), fns)
+    if (length(gone)) rm(list = gone, envir = fn_code)
+    if (changed) {
+      write_json_atomic(list(updated = as.numeric(Sys.time()),
+                             functions = lapply(seq_along(fns), function(i) list(name = fns[i], code = code[i]))),
+                        file.path(session_dir, "functions.json"))
+      fn_written <<- TRUE
+    }
+  }
+
   snapshot <- function() {
     if (!identical(getwd(), last_cwd)) {
       last_cwd <<- getwd()
@@ -280,6 +312,7 @@ local({
     if (is.null(address_of)) {
       vars <- lapply(names, function(n) describe(n, get(n, envir = genv)))
       write_json_atomic(list(updated = as.numeric(Sys.time()), vars = vars), file.path(session_dir, "vars.json"))
+      tryCatch(write_functions(genv, names, list()), error = function(e) NULL)
       return(checkpoint(NULL))
     }
     sigs <- lapply(names, function(n) signature_of(get(n, envir = genv)))
@@ -305,6 +338,7 @@ local({
                       paste(parts, collapse = ","), "]}"), tmp, useBytes = TRUE)
     file.rename(tmp, path)
     last_signature <<- sigs
+    tryCatch(write_functions(genv, names, sigs), error = function(e) NULL)
     checkpoint(sigs)
   }
 

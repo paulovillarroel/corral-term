@@ -212,7 +212,8 @@ fn agent_may_verify(script: &Path, root: &Path, lang: &str) -> (String, Vec<Stri
     let rules = crate::profile::script_rules(script, root);
     let access = if rules.sensitive && rules.access != "off" { "ask" } else { rules.access };
     let code = std::fs::read_to_string(script).unwrap_or_default();
-    let place = crate::risk::Place { folder: Some(root), since: None };
+    // The script runs from scratch, without the console's functions.
+    let place = crate::risk::Place { folder: Some(root), since: None, functions: None };
     let contained = crate::contain::available().is_ok();
     let why: Vec<String> = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, &code, place)).0
         .into_iter().filter(|r| r.asks && !(contained && r.kind == "files") && !in_the_copy(r, root)).map(|r| r.text).collect();
@@ -1327,7 +1328,7 @@ mod tests {
     /// path, `..`, the network or a deletion Corral can't place still asks.
     #[test]
     fn what_stays_in_the_copy_doesnt_ask() {
-        let place = crate::risk::Place { folder: None, since: None };
+        let place = crate::risk::Place::default();
         let asks = |code: &str, lang: &str| -> Vec<String> {
             crate::risk::chunk_reasons(lang, code, place).into_iter().filter(|r| r.asks && !in_the_copy(r, Path::new("/nowhere"))).map(|r| r.kind.to_string()).collect()
         };
@@ -1337,7 +1338,7 @@ mod tests {
         std::fs::write(d.join("elsewhere/t2.csv"), "2").unwrap();
         std::os::unix::fs::symlink(d.join("elsewhere"), d.join("linked")).unwrap();
         std::os::unix::fs::symlink(d.join("t1.csv"), d.join("raw.csv")).unwrap();
-        let place = crate::risk::Place { folder: Some(&d), since: None };
+        let place = crate::risk::Place { folder: Some(&d), ..crate::risk::Place::default() };
         let asks_here = |code: &str| -> Vec<String> {
             crate::risk::chunk_reasons("r", code, place).into_iter().filter(|r| r.asks && !in_the_copy(r, &d)).map(|r| r.kind.to_string()).collect()
         };
