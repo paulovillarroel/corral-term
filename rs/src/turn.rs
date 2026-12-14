@@ -65,6 +65,12 @@ const EARLIER_REVIEWS_READ: usize = 200;
 const MAX_LOADED_FILES: usize = 12;
 const MAX_LOADED_BYTES: usize = 60_000;
 const MAX_LOADED_LISTED: usize = 30;
+/// What a brief holds of the R and Python the agent ran in its own shell this turn: its
+/// latest MAX_SHELL_COMMANDS commands, each cut to MAX_COMMAND_CHARS, and the code they ran
+/// (scripts and code given to the command) up to MAX_SHELL_BYTES.
+const MAX_SHELL_COMMANDS: usize = 20;
+const MAX_COMMAND_CHARS: usize = 2_000;
+const MAX_SHELL_BYTES: usize = 60_000;
 /// How many blocks still running a pane's mark keeps for a later turn, and for how long.
 const MAX_WAITING: usize = 20;
 const WAITING_MINUTES: i64 = 24 * 60;
@@ -131,12 +137,18 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
         return said;
     }
     let Some(root) = root else { return said };
-    if !needs_review(&blocks, &root) || crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
+    // What the agent ran in its own shell is part of the turn: what it found may come from it.
+    let shell: Vec<Value> = outside.into_iter().filter(ran_code).collect();
+    if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
+        return said;
+    }
+    let shells = shell_runs(&shell, &root, read_kept);
+    if !needs_review(&blocks, &root) && shell_reasons(&shells).is_empty() {
         return said;
     }
     let request = request_of(input);
     let transcript = input.get("transcript_path").str().map(Path::new);
-    let r = review_turn(&blocks, &root, request.as_deref(), agent, transcript, &log);
+    let r = review_turn(&blocks, &shells, &root, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
 }
 
@@ -381,6 +393,104 @@ fn needs_review(blocks: &[Value], root: &Path) -> bool {
     !review_reasons(blocks, root).is_empty()
 }
 
+/// A command the agent ran in its own shell this turn that ran R, Python, DuckDB or a SQL
+/// client, as the end of the turn recorded it (crate::outside::record_turn).
+fn ran_code(e: &Value) -> bool {
+    e.get("decision").str() == Some("outside") && e.get("lang").str() == Some("shell") && !e.get("runs").arr().is_empty()
+}
+
+/// A command of the agent's own shell, as the brief shows it.
+pub(crate) struct Shell {
+    /// The command, its secrets hidden, cut to MAX_COMMAND_CHARS.
+    command: String,
+    /// The R or Python code it ran: each script it ran, then code given to it with -e or
+    /// -c or on its input.
+    code: Vec<ShellCode>,
+    earlier_turn: bool,
+}
+
+pub(crate) struct ShellCode {
+    /// The script's path (from the project, or ~/…), or what the code was given to.
+    name: String,
+    lang: &'static str,
+    /// Its lines, numbered and secrets hidden: a script as Corral kept it when the turn
+    /// ended. None when there is none to show (`note` says why).
+    text: Option<String>,
+    note: Option<&'static str>,
+    /// Whether the code only looks at data (crate::risk::only_looks); code Corral doesn't
+    /// have counts as looking: there is nothing to review.
+    looks: bool,
+    /// Whether it is a script file, not code given to the command.
+    script: bool,
+}
+
+/// A kept script's text, from its entry in an `outside` line.
+fn read_kept(script: &Value) -> Option<Vec<u8>> {
+    crate::outside::kept_copy(script).and_then(|p| std::fs::read(p).ok())
+}
+
+/// The commands of the agent's own shell `entries` record (the latest MAX_SHELL_COMMANDS),
+/// with the R and Python code each ran: its scripts, as `read` gives their copies, and the
+/// code given to it (crate::outside::planned), up to MAX_SHELL_BYTES in all.
+fn shell_runs(entries: &[Value], root: &Path, read: impl Fn(&Value) -> Option<Vec<u8>>) -> Vec<Shell> {
+    let mut left = MAX_SHELL_BYTES;
+    let mut out = Vec::new();
+    for e in entries.iter().skip(entries.len().saturating_sub(MAX_SHELL_COMMANDS)) {
+        let command = e.get("code").str().unwrap_or("");
+        // Each piece of code: its name, language, text, a note on it and whether it is a script.
+        type Piece = (String, &'static str, Option<String>, Option<&'static str>, bool);
+        let mut code: Vec<Piece> = Vec::new();
+        for s in e.get("scripts").arr() {
+            let Some(lang) = crate::outside::script_lang(s) else { continue };
+            let name = s.get("path").str().unwrap_or("").to_string();
+            if crate::review::secret_file(&name) {
+                code.push((name, lang, None, Some("not shown, since its name says it holds credentials"), true));
+                continue;
+            }
+            let body = (s.get("missing") != &Value::Bool(true)).then(|| read(s)).flatten();
+            let note = match &body {
+                None if s.get("missing") == &Value::Bool(true) => Some("not there when the turn ended"),
+                None => Some("Corral has no copy of it"),
+                Some(_) if s.get("edited_after") == &Value::Bool(true) => Some("the agent changed it after it ran: this may not be what ran"),
+                Some(_) => None,
+            };
+            code.push((name, lang, body.map(|b| String::from_utf8_lossy(&b).into_owned()), note, true));
+        }
+        for p in crate::outside::planned(command, Some(root)) {
+            // A script it names is above, as kept; this is code given to the command itself.
+            if let (None, Some(c)) = (&p.file, p.code) {
+                code.push((format!("code given to {}", p.program), p.lang, Some(c), None, false));
+            }
+        }
+        let code = code.into_iter().map(|(name, lang, raw, note, script)| {
+            let looks = raw.as_deref().is_none_or(|c| crate::risk::only_looks(lang, c));
+            let shown = raw.map(|c| crate::review::numbered(&crate::review::hide_secrets(&c, false)));
+            let (text, note) = match shown {
+                Some(t) if t.len() <= left => {
+                    left -= t.len();
+                    (Some(t), note)
+                }
+                Some(_) => (None, Some("past what the brief holds")),
+                None => (None, note),
+            };
+            ShellCode { name, lang, text, note, looks, script }
+        }).collect();
+        out.push(Shell { command: cut(&crate::review::hide_secrets(command, false), MAX_COMMAND_CHARS), code,
+                         earlier_turn: e.get("earlier_turn") == &Value::Bool(true) });
+    }
+    out
+}
+
+/// Why the turn needs a review for what the agent ran in its own shell: a script of R or
+/// Python that does more than look. Code given to the command (-e, -c, a here-document) is
+/// in the brief of a turn reviewed, but doesn't start a review by itself: on a real log,
+/// 51 of the 54 such commands that did more than look were the agent looking at a file
+/// with a loop that prints, which would have sent 22 of 30 turns to review.
+fn shell_reasons(shells: &[Shell]) -> Vec<String> {
+    shells.iter().enumerate().filter(|(_, s)| s.code.iter().any(|c| c.script && !c.looks))
+        .map(|(i, _)| format!("shell {}: a script that does more than look", i + 1)).collect()
+}
+
 /// The user's request this turn answers, in their words: given by the hook (Gemini CLI's
 /// prompt, opencode's plugin), else the last message of theirs in the agent's transcript.
 fn request_of(input: &Value) -> Option<String> {
@@ -558,8 +668,8 @@ fn typed_command(t: &str) -> Option<String> {
 
 /// The reviewer's role for a turn, the same every time.
 const SYSTEM: &str = "You review the decisions an agent made in a data analysis, in the code it ran in the user's live \
-session to answer the user's request, before it tells the user what it found. You did not write it and you never saw \
-the agent's conversation: you have only the user's request and what Corral recorded about each block of code. You \
+session or in its own shell to answer the user's request, before it tells the user what it found. You did not write it and you never saw \
+the agent's conversation: you have only the user's request and what Corral recorded about the code it ran. You \
 can't run code. Judge each decision for what the code computes: whether it suits the data and the request. Looking at \
 data (names, counts, a few rows, a summary) is not a decision. The verdicts: wrong, when the decision changes a result \
 or how it reads, and the evidence shows it; doubtful, when it may, and what you have can't settle it; holds, when it \
@@ -574,7 +684,7 @@ or say them in the summary. Answer only with the JSON the schema asks for.";
 
 /// What the reviewer is told of a turn: the request, each block with its lines numbered and
 /// what Corral recorded of it, and what to answer.
-pub(crate) fn brief(request: Option<&str>, blocks: &[Value], root: &Path, restricted: bool, earlier: &Earlier, loaded: &[Loaded]) -> String {
+pub(crate) fn brief(request: Option<&str>, blocks: &[Value], shells: &[Shell], root: &Path, restricted: bool, earlier: &Earlier, loaded: &[Loaded]) -> String {
     let mut b = String::from("# What the user asked\n\n");
     match request {
         Some(r) => b += &format!("{r}\n"),
@@ -589,8 +699,12 @@ this turn's code makes (a filter, a threshold, a period, a reading): a choice th
     }
     let shown = shown_blocks(blocks);
     let fits = code_fits(&shown);
-    b += &format!("\n# What the agent ran\n\nThe agent ran these {} block(s) of code in the user's live session (corral eval), in this order. \
+    if blocks.is_empty() {
+        b += "\n# What the agent ran\n\nThe agent ran no code in the user's live session (corral eval) this turn: what it ran in its own shell is below.\n";
+    } else {
+        b += &format!("\n# What the agent ran\n\nThe agent ran these {} block(s) of code in the user's live session (corral eval), in this order. \
 Each block's lines are numbered.\n", shown.len());
+    }
     if blocks.len() > shown.len() {
         b += &format!("It ran {} earlier block(s) in this turn that aren't shown.\n", blocks.len() - shown.len());
     }
@@ -649,6 +763,24 @@ is shown as \"…\". What these files load in turn isn't here.\n";
             b += &format!("\nNot shown, since their names say they hold credentials: {}.\n", secret.join(", "));
         }
     }
+    if !shells.is_empty() {
+        b += "\n# What the agent ran in its own shell\n\nThe agent also ran these commands in its own shell, outside the user's session, \
+in this order. Corral didn't see what they printed or whether they worked, and what they made isn't in the session. Under each one is the R \
+or Python code it ran, its lines numbered: a script as it was when the turn ended, and code given to the command. A string or a comment \
+that names a secret (a password, a token), or a string on a line that names one, is shown as \"…\".\n";
+        for (i, s) in shells.iter().enumerate() {
+            b += &format!("\n## Shell {}\n\n```sh\n{}\n```\n", i + 1, s.command);
+            if s.earlier_turn {
+                b += "It ran in an earlier turn that Corral hadn't read yet: the request above may be a later one.\n";
+            }
+            for c in &s.code {
+                match &c.text {
+                    Some(t) => b += &format!("\n### {}{}\n\n```{}\n{t}```\n", c.name, c.note.map(|n| format!(" ({n})")).unwrap_or_default(), c.lang),
+                    None => b += &format!("\n### {}\n\nNot shown: {}.\n", c.name, c.note.unwrap_or("Corral doesn't have it")),
+                }
+            }
+        }
+    }
     if !earlier.concerns.is_empty() {
         b += "\n# Raised before in this project\n\nReviews of earlier turns in this project, in the last day, raised these concerns \
 (oldest first, at the time of their review):\n";
@@ -671,7 +803,7 @@ open keeps its verdict.\n";
     b += &format!("\n# What to do\n\nFor each decision the agent's results rest on (a filter, a recode, a join, a denominator, a threshold, \
 imputation, a sample, a model or a test), give:\n\
 - decision: what it is, in a few words\n\
-- lines: where, as \"block 2, lines 3-5\"\n\
+- lines: where, as \"block 2, lines 3-5\", or in a command of its own shell as \"shell 1, scripts/fit.R, lines 3-5\"\n\
 - verdict: holds, doubtful, wrong or cannot_tell\n\
 - why: one to three sentences, in {reply}, naming the evidence\n\
 Leave check empty: Corral can't run checks on a turn.\n");
@@ -766,7 +898,7 @@ fn unseen(blocks: &[Value]) -> usize {
 }
 
 /// The review of a turn's blocks, recorded and audited.
-fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str, transcript: Option<&Path>, log: &str) -> Value {
+fn review_turn(blocks: &[Value], shells: &[Shell], root: &Path, request: Option<&str>, agent: &str, transcript: Option<&Path>, log: &str) -> Value {
     let dir = crate::verify::verify_dir();
     let _ = std::fs::create_dir_all(&dir);
     env::make_private(&dir);
@@ -777,7 +909,7 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
     let started = Instant::now();
     let earlier = Earlier::of(blocks, root, transcript, log, &dir, restricted);
     let loaded = loaded_files(&shown_blocks(blocks), root);
-    let brief = brief(request, blocks, root, restricted, &earlier, &loaded);
+    let brief = brief(request, blocks, shells, root, restricted, &earlier, &loaded);
     let reviewer = crate::review::Reviewer::chosen();
     let mut record = obj(vec![
         ("turn_review", 1.0.into()),
@@ -788,7 +920,8 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
         ("blocks", Value::Arr(blocks.iter().map(|e| e.get("time").clone()).collect())),
         ("unseen", (unseen(blocks) as f64).into()),
-        ("reviewed_for", Value::Arr(review_reasons(blocks, root).into_iter().map(Value::from).collect())),
+        ("shell", (shells.len() as f64).into()),
+        ("reviewed_for", Value::Arr(review_reasons(blocks, root).into_iter().chain(shell_reasons(shells)).map(Value::from).collect())),
         ("restricted", restricted.into()),
         ("earlier", obj(vec![("words", (earlier.words.len() as f64).into()), ("concerns", (earlier.concerns.len() as f64).into()),
                              ("checks", (earlier.checks.len() as f64).into())])),
@@ -860,6 +993,9 @@ fn review_turn(blocks: &[Value], root: &Path, request: Option<&str>, agent: &str
         ("blocks", (blocks.len() as f64).into()),
         ("asked_by", "end of turn".into()),
     ]);
+    if !shells.is_empty() {
+        line.set("shell", (shells.len() as f64).into());
+    }
     for k in ["repeats", "settled"] {
         if !record.get(k).is_null() {
             line.set(k, record.get(k).clone());
@@ -959,16 +1095,20 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let file = args.get(at + 1).ok_or(usage())?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    let blocks: Vec<Value> = text.lines().filter_map(|l| crate::json::parse(l).ok()).collect();
+    // The blocks, and what the agent ran in its own shell (`outside` lines).
+    let (shell, blocks): (Vec<Value>, Vec<Value>) = text.lines().filter_map(|l| crate::json::parse(l).ok())
+        .partition(|e| e.get("decision").str() == Some("outside"));
+    let shell: Vec<Value> = shell.into_iter().filter(ran_code).collect();
     let root = opt("--root").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) {
+    if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
         return Err(tr("this project or session is sensitive: Corral makes no connections for it", "este proyecto o sesión es sensible: Corral no hace conexiones para él").into());
     }
     // The request given, else the transcript's last message of the user's, as the hook takes it.
     let transcript = opt("--transcript").map(PathBuf::from);
     let request = opt("--request").or_else(|| transcript.as_deref().and_then(|t| last_user_message(&transcript_turn(t))));
-    let mut r = review_turn(&blocks, &root, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
-    r.set("needed", needs_review(&blocks, &root).into());
+    let shells = shell_runs(&shell, &root, read_kept);
+    let mut r = review_turn(&blocks, &shells, &root, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
+    r.set("needed", (needs_review(&blocks, &root) || !shell_reasons(&shells).is_empty()).into());
     println!("{}", r.to_json_pretty(2));
     Ok(())
 }
@@ -1059,7 +1199,7 @@ mod tests {
         let (_, still) = sort_out(Vec::new(), many, now, ended, alive);
         assert_eq!(still.len(), MAX_WAITING);
         assert_eq!(still[0].get("code").str(), Some("n5 <- 1"));
-        let earlier = brief(None, &ready, Path::new("/nonexistent-project"), false, &Earlier::default(), &[]);
+        let earlier = brief(None, &ready, &[], Path::new("/nonexistent-project"), false, &Earlier::default(), &[]);
         assert!(earlier.matches("started in an earlier turn").count() == 1, "{earlier}");
     }
 
@@ -1217,13 +1357,13 @@ mod tests {
         // The brief has the user's earlier words, what was raised and the checks, and asks
         // for raised_before; a brief with nothing from before is the one it was.
         let earlier = Earlier { words: vec!["keep the 30% cutoff".into()], concerns, checks };
-        let b = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &earlier, &[]);
+        let b = brief(Some("now the recall"), std::slice::from_ref(&block), &[], root, false, &earlier, &[]);
         let (asked, words, ran_at, raised, todo) = (b.find("# What the user asked").unwrap(), b.find("# What the user said before").unwrap(),
             b.find("# What the agent ran").unwrap(), b.find("# Raised before in this project").unwrap(), b.find("# What to do").unwrap());
         assert!(asked < words && words < ran_at && ran_at < raised && raised < todo, "{b}");
         assert!(b.contains("- keep the 30% cutoff\n") && b.contains("- 09:00 wrong: fn = 0 for M. Norte") && b.contains("sin_mn subtracts the 138 FN"), "{b}");
         assert!(b.contains("a check whose label records the user's decision") && b.contains("Set raised_before to true"), "{b}");
-        let plain = brief(Some("now the recall"), std::slice::from_ref(&block), root, false, &Earlier::default(), &[]);
+        let plain = brief(Some("now the recall"), std::slice::from_ref(&block), &[], root, false, &Earlier::default(), &[]);
         assert!(!plain.contains("said before") && !plain.contains("Raised before") && !plain.contains("raised_before"), "{plain}");
         assert!(plain.ends_with("can be told to the user as it is.\n"), "{plain}");
     }
@@ -1269,13 +1409,13 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
                    [("big.R", 1), ("functions/a.R", 1), ("config/credentials.R", 1), ("sql/b.sql", 1), ("utils/clean.py", 2)]);
         // A file written after its block ran says so; one before it doesn't.
         assert!(loaded[1].changed && !loaded[4].changed);
-        let b = brief(Some("adults"), &blocks, &root, false, &Earlier::default(), &loaded);
+        let b = brief(Some("adults"), &blocks, &[], &root, false, &Earlier::default(), &loaded);
         assert!(b.contains("# Code the blocks load") && b.contains("## functions/a.R (loaded in block 1; changed after it ran)\n\n```r\n   1 | f <- function(d)"), "{b}");
         assert!(b.contains("## sql/b.sql (loaded in block 1; changed after it ran)\n\n```sql\n") && b.contains("## utils/clean.py (loaded in block 2)\n\n```python\n"), "{b}");
         assert!(b.contains("Past what the brief holds, not shown: big.R (block 1).") && b.contains("hold credentials: config/credentials.R."), "{b}");
         assert!(!b.contains("pwd <- 1") && !b.contains("y <- 2"), "{b}");
         // No file loaded: the brief is as it was.
-        assert!(!brief(Some("adults"), &blocks, &root, false, &Earlier::default(), &[]).contains("# Code the blocks load"));
+        assert!(!brief(Some("adults"), &blocks, &[], &root, false, &Earlier::default(), &[]).contains("# Code the blocks load"));
     }
 
     #[test]
@@ -1283,17 +1423,17 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
         let root = Path::new("/nonexistent-project");
         let e = crate::json::parse(&entry("2026-12-10 10:05:00", "p", "r", "d <- na.omit(d)\nmean(d$x)",
             r#","changes":[{"name":"d","before":[100,3],"after":[90,3]}],"warnings":["NAs introduced by coercion"]"#)).unwrap();
-        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), root, false, &Earlier::default(), &[]);
+        let b = brief(Some("Mean income of adults"), std::slice::from_ref(&e), &[], root, false, &Earlier::default(), &[]);
         assert!(b.contains("Mean income of adults") && b.contains("## Block 1 (R, 10:05:00)") && b.contains("1 | d <- na.omit(d)"), "{b}");
         assert!(b.contains("na.omit") && b.contains("100 → 90"), "{b}");
         assert!(b.contains("NAs introduced by coercion"), "{b}");
-        let restricted = brief(None, std::slice::from_ref(&e), root, true, &Earlier::default(), &[]);
+        let restricted = brief(None, std::slice::from_ref(&e), &[], root, true, &Earlier::default(), &[]);
         assert!(!restricted.contains("NAs introduced") && restricted.contains("Corral doesn't have the user's words"), "{restricted}");
         // A long block early in the turn leaves out its own code, not the later blocks'.
         let long = crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", &"x <- 1\n".repeat(MAX_CODE_BYTES / 7 + 1), "")).unwrap();
         let later = crate::json::parse(&entry("2026-12-10 10:06:00", "p", "r", "adults <- subset(d, age > 18)", "")).unwrap();
         let blocks = [long, later.clone(), later];
-        let b = brief(None, &blocks, root, false, &Earlier::default(), &[]);
+        let b = brief(None, &blocks, &[], root, false, &Earlier::default(), &[]);
         assert!(b.matches("subset(d, age > 18)").count() == 2 && b.matches("past what the brief holds").count() == 1, "{b}");
         assert_eq!(unseen(&blocks), 1);
         // Past the lines a brief shows of one block, it counts too.
@@ -1301,11 +1441,50 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\n", d
         assert_eq!(unseen(std::slice::from_ref(&many)), 1);
         assert_eq!(unseen(&[crate::json::parse(&entry("2026-12-10 10:08:00", "p", "r", &"x\n".repeat(2000), "")).unwrap()]), 0);
         let timed_out = crate::json::parse(&entry("2026-12-10 10:07:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout""#)).unwrap();
-        assert!(brief(None, &[timed_out], root, false, &Earlier::default(), &[]).contains("still running when corral eval stopped waiting"));
+        assert!(brief(None, &[timed_out], &[], root, false, &Earlier::default(), &[]).contains("still running when corral eval stopped waiting"));
     }
 
     /// A concern goes back to the agent as a block, with each one and what to do; no
     /// concerns, or no review, is a line for the user.
+    /// What the agent ran in its own shell is in the brief: each command, the scripts it ran
+    /// as kept and the code given to it, numbered, secrets hidden; a turn whose shell code
+    /// does more than look is reviewed for it, and one that only looks isn't.
+    #[test]
+    fn the_brief_has_what_the_agent_ran_in_its_own_shell() {
+        let root = Path::new("/p");
+        let line = |code: &str, extra: &str| crate::json::parse(&format!(r#"{{"decision":"outside","lang":"shell","runs":["Rscript"],"code":{}{extra}}}"#,
+                                                                       Value::from(code).to_json())).unwrap();
+        let entries = vec![
+            line("Rscript scripts/fit.R && Rscript scripts/gone.R", r#","scripts":[{"path":"scripts/fit.R","sha256":"ab"},{"path":"scripts/gone.R","missing":true}]"#),
+            line("python3 -c \"import json; print(json.load(open('out.json')).keys())\"", ""),
+            line("Rscript scripts/load.R", r#","scripts":[{"path":"scripts/load.R","sha256":"cd","edited_after":true}]"#),
+        ];
+        let kept = |s: &Value| match s.get("sha256").str() {
+            Some("ab") => Some(b"d <- read.csv('d.csv')\nadults <- subset(d, age > 18)\n".to_vec()),
+            Some("cd") => Some(b"password <- \"hunter2\"\nhead(d)\n".to_vec()),
+            _ => None,
+        };
+        let shells = shell_runs(&entries, root, kept);
+        assert_eq!(shell_reasons(&shells), ["shell 1: a script that does more than look"], "code given to python3 and a script that only looks don't");
+        let b = brief(Some("Share of adults?"), &[], &shells, root, false, &Earlier::default(), &[]);
+        assert!(b.contains("The agent ran no code in the user's live session (corral eval) this turn"), "{b}");
+        assert!(b.contains("# What the agent ran in its own shell") && b.contains("## Shell 1\n\n```sh\nRscript scripts/fit.R && Rscript scripts/gone.R\n```"), "{b}");
+        assert!(b.contains("### scripts/fit.R\n\n```r\n") && b.contains("2 | adults <- subset(d, age > 18)"), "{b}");
+        assert!(b.contains("### scripts/gone.R\n\nNot shown: not there when the turn ended."), "{b}");
+        assert!(b.contains("### code given to python3\n\n```python\n"), "{b}");
+        assert!(b.contains("### scripts/load.R (the agent changed it after it ran: this may not be what ran)") && !b.contains("hunter2"), "{b}");
+        assert!(b.contains("\"shell 1, scripts/fit.R, lines 3-5\""), "{b}");
+        // Past what the brief holds: named, not shown; a turn with no shell has no section.
+        let big = |_: &Value| Some(vec![b'x'; MAX_SHELL_BYTES + 1]);
+        let b = brief(None, &[], &shell_runs(&entries[..1], root, big), root, false, &Earlier::default(), &[]);
+        assert!(b.contains("### scripts/fit.R\n\nNot shown: past what the brief holds."), "{b}");
+        assert!(!brief(None, &[], &[], root, false, &Earlier::default(), &[]).contains("its own shell\n"));
+        // Only commands that ran code count: not a read, a write, nor a shell line with no engine.
+        let read = crate::json::parse(r#"{"decision":"outside","lang":"read","code":"d.csv"}"#).unwrap();
+        let ls = crate::json::parse(r#"{"decision":"outside","lang":"shell","code":"rm d.csv"}"#).unwrap();
+        assert!(ran_code(&entries[0]) && !ran_code(&read) && !ran_code(&ls));
+    }
+
     #[test]
     fn the_agent_hears_the_concerns() {
         let r = crate::json::parse(r#"{"outcome":"concerns","problems":1,"doubts":1,"reviewer":{"tool":"claude","model":"opus"},
