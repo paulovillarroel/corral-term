@@ -875,7 +875,8 @@ fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
             [format!("{p}.py"), format!("{p}/__init__.py")]
         });
         for p in files.into_iter().chain(modules) {
-            let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { root.join(&p) };
+            // As the classifier finds it: from the project, by its full path, or from home (~/).
+            let Some(path) = crate::risk::resolve_path(Some(root), &p) else { continue };
             let Ok(real) = std::fs::canonicalize(&path) else { continue };
             // In the project by its path there; a script outside it by its full path.
             let name = match real.strip_prefix(&top) {
@@ -1481,6 +1482,15 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\nsour
         assert!(b.contains("Past what the brief holds, not shown: big.R (block 1).") && b.contains("hold credentials: config/credentials.R."), "{b}");
         assert!(b.contains(&format!("## {elsewhere} (loaded in block 1")) && b.contains("1 | y <- 2"), "{b}");
         assert!(!b.contains("pwd <- 1") && !b.contains("z <- 3"), "{b}");
+        // A script named from home (~/) is found there.
+        std::fs::write(dir.0.join("from-home.R"), "w <- 4\n").unwrap();
+        let home = env::home();
+        let ups = "../".repeat(home.components().count().saturating_sub(1));
+        let real = std::fs::canonicalize(dir.0.join("from-home.R")).unwrap();
+        let tilde = format!("~/{ups}{}", real.display().to_string().trim_start_matches('/'));
+        let homed = [block("2000-01-01 10:02:00", "r", &format!("source(\"{tilde}\")\n"))];
+        let loaded = loaded_files(&shown_blocks(&homed), &root);
+        assert!(loaded.len() == 1 && loaded[0].code.as_deref().is_some_and(|c| c.contains("w <- 4")), "{tilde}");
         // No file loaded: the brief is as it was.
         assert!(!brief(Some("adults"), &blocks, &[], Some(&root), false, &Earlier::default(), &[]).contains("# Code the blocks load"));
     }
