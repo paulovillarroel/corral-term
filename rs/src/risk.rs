@@ -75,11 +75,12 @@ pub fn reasons_in(code: &str, lang: &str, place: Place) -> Vec<Reason> {
 }
 
 /// What the balanced profile finds in a script file run as a whole (Rscript load.R,
-/// python load.py): judged as a script run with source() is, so a function it only
-/// defines counts when something calls it (script_judged).
-pub(crate) fn script_reasons(lang: &str, code: &str, place: Place) -> Vec<Reason> {
+/// python load.py), named `script`: judged as a script run with source() is, so a
+/// function it only defines counts when something calls it (script_judged), and is named
+/// with this script even when a script it loads is the one that calls it.
+pub(crate) fn script_reasons(lang: &str, code: &str, place: Place, script: &str) -> Vec<Reason> {
     fresh();
-    merged(script_judged(code, None, lang, place, 0))
+    merged(script_judged(code, Some(script), lang, place, 0))
 }
 
 /// Each request, chunk or script judged starts with no function judged and none of a
@@ -396,9 +397,10 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
 const FUNCTION_DEPTH: usize = 6;
 
 thread_local! {
-    /// The console's functions judged for this request so far, with how deep: each once,
-    /// however often it is used, and not again inside itself; again only when reached
-    /// less deep, with more of FUNCTION_DEPTH left to follow what it calls.
+    /// The functions judged for this request so far, each by its name and code (two
+    /// scripts can each define their own `cleanup`), with how deep: each once, however
+    /// often it is used, and not again inside itself; again only when reached less deep,
+    /// with more of FUNCTION_DEPTH left to follow what it calls.
     static FUNCTIONS_SEEN: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -445,16 +447,17 @@ fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth:
                 None => continue,
             },
         };
+        let binding = format!("{name}\u{0}{code}");
         let first = FUNCTIONS_SEEN.with(|s| {
             let mut s = s.borrow_mut();
-            match s.iter_mut().find(|(n, _)| *n == name) {
+            match s.iter_mut().find(|(n, _)| *n == binding) {
                 Some((_, at)) if *at <= depth => false,
                 Some((_, at)) => {
                     *at = depth;
                     true
                 }
                 None => {
-                    s.push((name.clone(), depth));
+                    s.push((binding.clone(), depth));
                     true
                 }
             }
@@ -530,13 +533,25 @@ fn script_judged(text: &str, script: Option<&str>, lang: &str, place: Place, dep
 /// expression; in Python `def name(…):` (or `async def`) and the lines indented under it.
 /// A function defined inside a call, a block or a branch's braces, by assign() or in a
 /// class stays in the script and counts as before.
+///
+/// A name the script defines more than once stays, every definition of it: which one a
+/// call meets depends on where it is, so all of them count, as before. A Python def is
+/// judged with the script's imports before it, which its names come from
+/// (`from os import remove`).
 fn definitions(code: &str, python: bool) -> (String, Vec<(String, String)>) {
-    let spans = if python { python_definitions(code) } else { r_definitions(code) };
+    let mut spans = if python { python_definitions(code) } else { r_definitions(code) };
+    let twice: Vec<String> = spans.iter().map(|s| &s.0).filter(|n| spans.iter().filter(|s| &s.0 == *n).count() > 1).cloned().collect();
+    spans.retain(|s| !twice.contains(&s.0));
     let c: Vec<char> = code.chars().collect();
+    let imports: String = if python {
+        code.lines().filter(|l| l.starts_with("import ") || l.starts_with("from ")).map(|l| format!("{l}\n")).collect()
+    } else {
+        String::new()
+    };
     let mut rest = c.clone();
     let mut out = Vec::new();
     for (name, start, body, end) in spans {
-        out.push((name, c[body..end].iter().collect()));
+        out.push((name, format!("{imports}{}", c[body..end].iter().collect::<String>())));
         for ch in &mut rest[start..end] {
             if *ch != '\n' {
                 *ch = ' ';
@@ -687,8 +702,9 @@ fn r_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
                 if is_code[e] && depth[e] == 0 && (c[e] == ';' || (c[e] == '\n' && !"+-*/|&,=<>~%(".contains(last))) {
                     break;
                 }
-                if is_code[e] && !c[e].is_whitespace() {
-                    last = c[e];
+                // A string or a `name` is an operand, whatever it holds.
+                if !comment[e] && !(is_code[e] && c[e].is_whitespace()) {
+                    last = if is_code[e] { c[e] } else { 'x' };
                 }
                 e += 1;
             }
@@ -698,6 +714,55 @@ fn r_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
         i = end;
     }
     out
+}
+
+/// Where a line of Python leaves its reader: inside a triple-quoted string (which), and
+/// how many brackets are open.
+#[derive(Clone, Copy, Default)]
+struct PyState {
+    triple: Option<char>,
+    brackets: usize,
+}
+
+/// A line of Python read from `state`: strings, triple-quoted or not, and comments, so a
+/// `"""` in a comment or a one-line string opens nothing.
+fn python_line(line: &str, mut state: PyState) -> PyState {
+    let c: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if let Some(q) = state.triple {
+            if c[i] == '\\' {
+                i += 2;
+                continue;
+            }
+            if c[i..].starts_with(&[q, q, q]) {
+                state.triple = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        match c[i] {
+            '#' => break,
+            q @ ('"' | '\'') if c[i..].starts_with(&[q, q, q]) => {
+                state.triple = Some(q);
+                i += 3;
+                continue;
+            }
+            q @ ('"' | '\'') => {
+                i += 1;
+                while i < c.len() && c[i] != q {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+            }
+            '(' | '[' | '{' => state.brackets += 1,
+            ')' | ']' | '}' => state.brackets = state.brackets.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    state
 }
 
 /// Python's top-level `def`s (and `async def`s), as r_definitions gives R's: the `def`
@@ -721,17 +786,23 @@ fn python_definitions(code: &str) -> Vec<(String, usize, usize, usize)> {
             n += 1;
             continue;
         }
-        let mut quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+        // The header to the colon that ends it, through a signature over several lines.
+        let mut state = python_line(line, PyState::default());
         let mut last = n;
         let mut m = n + 1;
+        while state.brackets > 0 && m < lines.len() {
+            state = python_line(lines[m], state);
+            last = m;
+            m += 1;
+        }
         while m < lines.len() {
             let l = lines[m];
-            let inside = quotes % 2 == 1;
+            let inside = state.triple.is_some();
             let blank = l.trim().is_empty() || l.trim_start().starts_with('#');
             if !inside && !blank && !l.starts_with([' ', '\t']) {
                 break;
             }
-            quotes += l.matches("\"\"\"").count() + l.matches("'''").count();
+            state = python_line(l, state);
             if !blank || inside {
                 last = m;
             }
@@ -3479,6 +3550,14 @@ mod tests {
             ("R/string.R", "msg <- \"x\"\nfunction(x) unlink(x)\n"),
             ("tidy.py", "import os, shutil\n\n@cache\ndef clean(p):\n    sql = \"\"\"\nDELETE\n\"\"\"\n# a note\n    os.remove(p)\n\nasync def wipe():\n    shutil.rmtree('out')\n\nx = 1\n"),
             ("run.py", "import os\ndef clean(p):\n    os.remove(p)\nclean('a.csv')\n"),
+            ("R/steps.R", "cleanup(\"tmp\")\n"),
+            ("R/clean_a.R", "cleanup <- function() message(\"ok\")\ncleanup()\n"),
+            ("R/clean_b.R", "cleanup <- function() unlink(\"out\")\ncleanup()\n"),
+            ("R/twice.R", "f <- function() unlink(\"out\")\nf()\nf <- function() 1\n"),
+            ("R/csv.R", "is_csv <- function(ext) ext == \"csv\"\nunlink(\"tmp\")\n"),
+            ("imports.py", "from os import remove\ndef clean(p):\n    remove(p)\nclean('a')\n"),
+            ("margin.py", "import os\ndef clean(a,\n          b\n):\n    os.remove(a)\n\nx = 1\n"),
+            ("comment.py", "import os\ndef note():\n    # use \"\"\" for docs\n    return 1\n\nos.remove('a.csv')\n"),
         ] {
             std::fs::write(dir.join(name), text).unwrap();
         }
@@ -3514,8 +3593,24 @@ mod tests {
         // still counts, as before.
         assert!(!judge("f <- function() unlink(\"x\")", "r", place).0.is_empty());
         // A script run as a whole (Rscript) the same way, named by its caller.
-        assert!(script_reasons("r", cache, place).iter().all(|r| !r.asks));
-        assert!(script_reasons("r", "limpiar <- function() unlink(\"out\")\nlimpiar()\n", place).iter().any(|r| r.asks && r.kind == "deletes" && r.what == ["unlink"]));
+        assert!(script_reasons("r", cache, place, "R/cache.R").iter().all(|r| !r.asks));
+        assert!(script_reasons("r", "limpiar <- function() unlink(\"out\")\nlimpiar()\n", place, "run.R").iter().any(|r| r.asks && r.kind == "deletes" && r.what == ["unlink (run.R)"]));
+        // A function the script run as a whole defines, called by a script it loads, is
+        // named with the script that defines it.
+        let asks: Vec<String> = script_reasons("r", "cleanup <- function(p) unlink(p)\nsource(\"R/steps.R\")\n", place, "main.R")
+            .into_iter().filter(|r| r.asks).flat_map(|r| r.what).collect();
+        assert_eq!(asks, ["unlink (main.R)"]);
+        // Two scripts with a function of the same name: each is judged by its own.
+        assert!(judge("source(\"R/clean_a.R\"); source(\"R/clean_b.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/clean_b.R)")));
+        // A name defined twice in a script: every definition counts, wherever the call is.
+        assert!(judge("source(\"R/twice.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/twice.R)")));
+        // A one-line definition ending in a string doesn't take the next line.
+        assert!(judge("source(\"R/csv.R\")", "r", place).0.iter().any(|a| a.contains("unlink (R/csv.R)")));
+        // Python: names imported by the script reach its functions; a signature closed at
+        // the margin and a comment with triple quotes end where Python ends them.
+        assert!(judge("%run imports.py", "python", place).0.iter().any(|a| a.contains("os.remove (imports.py)")), "{:?}", judge("%run imports.py", "python", place));
+        assert!(judge("%run margin.py", "python", place).0.is_empty(), "{:?}", judge("%run margin.py", "python", place));
+        assert!(judge("%run comment.py", "python", place).0.iter().any(|a| a.contains("os.remove (comment.py)")), "{:?}", judge("%run comment.py", "python", place));
     }
 
     /// Where definitions are found: names, bodies and what stays in the script.
