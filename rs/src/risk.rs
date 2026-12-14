@@ -348,7 +348,7 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
     if !python {
         out.extend(documents_judged(&calls, &read, place, depth));
     }
-    out.extend(functions_judged(&read, lang, place, depth));
+    out.extend(functions_judged(&calls, &read, lang, place, depth));
     out
 }
 
@@ -358,9 +358,10 @@ fn judged(code: &str, lang: &str, place: Place, depth: usize) -> Vec<Found> {
 const FUNCTION_DEPTH: usize = 6;
 
 thread_local! {
-    /// The console's functions judged for this request so far: each once, however often it
-    /// is used, and not again inside itself.
-    static FUNCTIONS_SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The console's functions judged for this request so far, with how deep: each once,
+    /// however often it is used, and not again inside itself; again only when reached
+    /// less deep, with more of FUNCTION_DEPTH left to follow what it calls.
+    static FUNCTIONS_SEEN: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What the console's functions a request uses do: each judged by its code as the console
@@ -369,27 +370,41 @@ thread_local! {
 /// database asks as the same code in the request would. Only what asks: the everyday
 /// steps inside a function (writing a new file, fitting a model) aren't noted, for the
 /// request didn't write them. A name the request defines as a function itself is judged
-/// there, not in the console; one it only mentions (lapply(x, f)) counts as used.
-fn functions_judged(read: &Read, lang: &str, place: Place, depth: usize) -> Vec<Found> {
+/// there from where it defines it on, not in the console; one it only mentions
+/// (lapply(x, f)) or names in a string to a call that runs a function by its name
+/// (do.call("f", args), match.fun("f")) counts as used.
+fn functions_judged(calls: &Calls, read: &Read, lang: &str, place: Place, depth: usize) -> Vec<Found> {
     let Some(fns) = place.functions.filter(|f| !f.is_empty()) else { return Vec::new() };
     if lang == "sql" || depth >= FUNCTION_DEPTH {
         return Vec::new();
     }
     let python = lang == "python";
     let defined = defined_here(&read.text, python);
-    let mut out = Vec::new();
-    for (name, _, _) in names_at(&read.text) {
-        if defined.contains(&name) {
-            continue;
+    let mut used: Vec<String> = names_at(&read.text).into_iter()
+        .filter(|(name, _, at)| !defined.iter().any(|(d, from)| d == name && from <= at))
+        .map(|(name, _, _)| name).collect();
+    for call in &calls.list {
+        let short = call.name.rsplit("::").next().unwrap_or(&call.name);
+        if BY_NAME.contains(&short) {
+            used.extend(call.args.iter().filter_map(|a| calls.literal(read, a)).map(String::from));
         }
+    }
+    let mut out = Vec::new();
+    for name in used {
         let Some((_, code)) = fns.iter().find(|(n, _)| *n == name) else { continue };
         let first = FUNCTIONS_SEEN.with(|s| {
             let mut s = s.borrow_mut();
-            let new = !s.contains(&name);
-            if new {
-                s.push(name.clone());
+            match s.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, at)) if *at <= depth => false,
+                Some((_, at)) => {
+                    *at = depth;
+                    true
+                }
+                None => {
+                    s.push((name.clone(), depth));
+                    true
+                }
             }
-            new
         });
         if !first {
             continue;
@@ -405,9 +420,9 @@ fn functions_judged(read: &Read, lang: &str, place: Place, depth: usize) -> Vec<
     out
 }
 
-/// The names a request defines as functions itself: in R `name <- function(` (or `=`,
-/// `<<-`, `\(x)`), in Python `def name(` and `name = lambda`.
-fn defined_here(text: &str, python: bool) -> Vec<String> {
+/// The names a request defines as functions itself, each with where it first does: in R
+/// `name <- function(` (or `=`, `<<-`, `\(x)`), in Python `def name(` and `name = lambda`.
+fn defined_here(text: &str, python: bool) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     let found = names_at(text);
     for (i, (name, _, at)) in found.iter().enumerate() {
@@ -422,8 +437,8 @@ fn defined_here(text: &str, python: bool) -> Vec<String> {
                 !after.starts_with("==") && (r.starts_with("function") || r.starts_with("\\("))
             })
         };
-        if defines && !out.contains(name) {
-            out.push(name.clone());
+        if defines && !out.iter().any(|(n, _)| n == name) {
+            out.push((name.clone(), *at));
         }
     }
     out
@@ -2933,6 +2948,19 @@ mod tests {
         assert!(judge("conectar_bd_viva = \\() 1; conectar_bd_viva()", "r", place).0.is_empty());
         // A column or an element by that name isn't the function.
         assert!(judge("d$conectar_bd_viva", "r", place).0.is_empty());
+        // Named in a string to a call that runs a function by its name.
+        assert!(!judge("con <- do.call(\"conectar_bd_viva\", list())", "r", place).0.is_empty());
+        assert!(!judge("f <- match.fun(\"conectar_bd_viva\"); con <- f()", "r", place).0.is_empty());
+        // Defined in the request after it used the console's: the call before still counts.
+        assert!(!judge("con <- conectar_bd_viva()\nconectar_bd_viva <- function() con", "r", place).0.is_empty());
+        // A function reached deep first is followed again when the request calls it itself.
+        let mut chain: Vec<(String, String)> = (1..5).map(|i| (format!("a{i}"), format!("function () a{}()", i + 1))).collect();
+        chain.push(("a5".into(), "function () bridge()".into()));
+        chain.push(("bridge".into(), "function () read_secret()".into()));
+        chain.push(("read_secret".into(), "function () Sys.getenv(\"DB_PASSWORD\")".into()));
+        let deep = Place { functions: Some(&chain), ..Place::default() };
+        assert!(judge("a1()", "r", deep).0.is_empty(), "past FUNCTION_DEPTH from a1");
+        assert!(!judge("a1(); bridge()", "r", deep).0.is_empty());
     }
 
     /// Python's functions too: one defined in a cell or imported from the project, as

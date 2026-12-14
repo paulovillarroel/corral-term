@@ -283,6 +283,34 @@ def is_yours(f) -> bool:
     return not real.startswith(_PACKAGE_DIRS) and "site-packages" not in real and "dist-packages" not in real
 
 
+def helpers_of(roots, taken, most=200):
+    """The functions of yours that `roots` call by a global name, defined in their own
+    module's namespace and not in the console's (`taken`): each once, as (name, source),
+    followed through what they call in turn, up to `most` of them."""
+    out, seen = [], set(taken)
+    todo = list(roots)
+    while todo and len(out) < most:
+        f = todo.pop(0)
+        g = getattr(f, "__globals__", None) or {}
+        codes, names = [f.__code__], []
+        while codes:
+            c = codes.pop()
+            names.extend(c.co_names)
+            codes.extend(k for k in c.co_consts if isinstance(k, types.CodeType))
+        for name in names:
+            x = g.get(name)
+            if name in seen or not isinstance(x, types.FunctionType) or not is_yours(x):
+                continue
+            seen.add(name)
+            try:
+                source = inspect.getsource(x)[:200000]
+            except (OSError, TypeError):
+                continue
+            out.append((name, source))
+            todo.append(x)
+    return out
+
+
 def state_of(x):
     """What describe() shows that can change while the object stays the same one."""
     try:
@@ -1105,13 +1133,19 @@ class Session:
             changed = True
         if set(found) != set(self.functions):
             changed = True
-        self.functions = found
         if changed:
-            write_json_atomic(self.dir / "functions.json", {
-                "updated": time.time(),
-                "functions": [{"name": n, "code": found[n][2]} for n in sorted(found)],
-            })
+            # What a function in the namespace calls from its own file's (`from helpers
+            # import refresh`, whose refresh() calls connect_db() there): followed too,
+            # under the name it calls it by, unless the namespace has one of its own.
+            listed = [{"name": n, "code": found[n][2]} for n in sorted(found)]
+            names = set(found)
+            for name, code in helpers_of([found[n][0] for n in sorted(found)], names):
+                listed.append({"name": name, "code": code})
+            # The cache only once the file is written: one that couldn't be (a full disk)
+            # is tried again at the next snapshot.
+            write_json_atomic(self.dir / "functions.json", {"updated": time.time(), "functions": listed})
             self.functions_written = True
+        self.functions = found
 
     # ---- cells
 

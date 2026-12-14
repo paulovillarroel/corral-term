@@ -758,6 +758,18 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(request.contains("reads credentials or secret files: Sys.getenv (leer_clave())"), "{request}");
     let (code, text) = unasked("cat('otra vez', leer_clave(), '\\n')");
     assert_eq!(code, 0, "{text}");
+    // A function you load while a request waits for the console (a long cell of yours):
+    // the request, judged before it existed, is judged again with it before it runs.
+    live.run("herdr", &["pane", "send-text", &live.console, r#"{ Sys.sleep(3); otra_clave <- function() nchar(Sys.getenv("DB_PASSWORD")) }"#]);
+    live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["cat('tarde', otra_clave(), '\\n')"]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 3, "it ran without asking: {text}");
+    assert!(request.contains("Sys.getenv (otra_clave())"), "{request}");
     // Settings that can't be read (cut short by a full disk, say) fail closed: even
     // everyday code asks, as it did before balanced was the default.
     std::fs::write(live.dir.join("config/corral/config.json"), r#"{"agents":"bal"#).unwrap();
@@ -1621,6 +1633,18 @@ fn an_imported_name_still_asks_in_python() {
     assert_eq!(out.0, 3, "{}", out.1);
     assert!(request.contains("deletes files: os.remove (tidy())"), "{request}");
     assert!(kept.exists(), "a refused delete ran");
+    // A function imported from a file of yours, which calls another of that file's: the
+    // second is followed too, though only the first is in the console.
+    std::fs::write(live.dir.join("proj/helpers.py"), "import os\n\ndef connect_db():\n    return len(os.environ.get('DB_PASSWORD', ''))\n\ndef refresh():\n    return connect_db()\n").unwrap();
+    let out = live.eval(&["--lang", "python", "import sys; sys.path.insert(0, '.'); from helpers import refresh"]);
+    assert_eq!(out.0, 0, "importing asks for nothing: {}", out.1);
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", "refresh()"]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 3, "{}", out.1);
+    assert!(request.contains("(connect_db())"), "{request}");
 }
 
 /// An installation from before balanced was the default asked for every request, and keeps
