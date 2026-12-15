@@ -1510,7 +1510,9 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
             _ => return None,
         })
     }).collect();
-    if let Some(n) = e.get("files_more").num() {
+    let more = e.get("files_more").num().unwrap_or(0.0) + e.get("outside_more").num().unwrap_or(0.0);
+    if more > 0.0 {
+        let n = more;
         out.push(trf!("and {} more files", "y {} archivos más", n as u64));
     }
     if let Some(from) = code_from_outside(e) {
@@ -2246,12 +2248,9 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
                      "{changed} cambiaron la forma de los datos (filas, columnas, nuevos o eliminados): corral audit --changes\n");
     }
-    // The files past the ones listed (files_more) count with the project's, unless the
-    // request only wrote outside it.
     let count = |elsewhere: bool| entries.iter().filter(|e| executed(e)).filter_map(|e| {
-        let files = e.get("files").arr();
-        let n = files.iter().filter(|f| is_elsewhere(f) == elsewhere).count();
-        let more = if elsewhere == files.iter().all(is_elsewhere) { e.get("files_more").num().unwrap_or(0.0) as usize } else { 0 };
+        let n = e.get("files").arr().iter().filter(|f| is_elsewhere(f) == elsewhere).count();
+        let more = e.get(if elsewhere { "outside_more" } else { "files_more" }).num().unwrap_or(0.0) as usize;
         (n > 0).then_some(n + more)
     }).fold((0, 0), |(requests, all), n| (requests + 1, all + n));
     let (wrote, n) = count(false);
@@ -2463,10 +2462,12 @@ mod tests {
         let out = entry(vec![file(&shared)]);
         assert_eq!(file_lines(&out), [p("~/shared/fig.png: changed, 2 KB", "~/shared/fig.png: cambió, 2 KB")]);
         assert!(fact_lines(&out).iter().any(|l| l.starts_with(&p("2 folder(s) outside the project", "2 carpeta(s) de fuera del proyecto"))));
-        let both = entry(vec![file("out/t.csv"), file(&shared)]);
+        let mut both = entry(vec![file("out/t.csv"), file(&shared)]);
+        both.set("outside_more", 3.0.into());
+        assert!(file_lines(&both).contains(&p("and 3 more files", "y 3 archivos más")), "{:?}", file_lines(&both));
         let d = digest("t", &[&out, &both]);
         assert!(d.contains(&p("1 wrote, changed or removed files in the project (1 files)", "1 escribieron, cambiaron o borraron archivos del proyecto (1 archivos)")), "{d}");
-        assert!(d.contains(&p("2 wrote, changed or removed files outside the project (2 files)", "2 escribieron, cambiaron o borraron archivos de fuera del proyecto (2 archivos)")), "{d}");
+        assert!(d.contains(&p("2 wrote, changed or removed files outside the project (5 files)", "2 escribieron, cambiaron o borraron archivos de fuera del proyecto (5 archivos)")), "{d}");
         assert!(d.contains(&p("! 1 wrote the project's files", "! 1 escribieron archivos del proyecto")) && d.contains("out/t.csv"), "{d}");
     }
 

@@ -6,7 +6,7 @@
 //!
 //! Where to look comes from the session, not from a setting: the paths its variables hold
 //! (vars.json's `path`) and the ones the request's own code writes out. A folder is looked
-//! at with the folders in it, unless it holds another of these places or the project (the
+//! at with the folders in it, unless it holds another of these folders or the project (the
 //! team's shared folder, above each project's): then only its own files, since what it
 //! holds is looked at on its own, or is somebody else's.
 //!
@@ -18,8 +18,9 @@
 //!
 //! The listing is made by several threads at once, since there each file is a question to
 //! Windows: 551 files took 1.2 s one by one and 95 ms with 16 threads. One that takes
-//! longer than BUDGET stops there, the places left are counted (`outside_unread`), and the
-//! session doesn't look at them again for a while (crate::files::remember_slow).
+//! longer than BUDGET stops there, without waiting for a drive that doesn't answer: the
+//! places left are counted (`outside_unread`), and the session doesn't look at them again
+//! for a while (crate::files::remember_slow).
 //!
 //! What it doesn't see: a folder that the session didn't name before the request (the one
 //! that first loads the project's paths and writes there at once), and a path kept only
@@ -30,6 +31,7 @@ use crate::json::Value;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// The longest one listing of every place may take, before and after a request that can
@@ -79,7 +81,7 @@ pub(crate) fn before(sdir: &Path, started: Option<f64>, code: &str, lang: &str, 
     named.extend(vars.get("vars").arr().iter()
         .filter_map(|v| crate::risk::resolve_path(None, v.get("path").str()?))
         .map(|path| Place { path, deep: true }));
-    let places = choose(named, root);
+    let places = choose(named, root, &files::slow_now(sdir, started));
     if places.is_empty() {
         return None;
     }
@@ -102,8 +104,9 @@ pub(crate) fn is_scratch(path: &str) -> bool {
 }
 
 /// The places to look at: outside the project, each once where it really is (through
-/// links), and not R's temporary folder, Corral's own or a file of credentials.
-fn choose(named: Vec<Place>, root: &Path) -> Vec<Place> {
+/// links), and not R's temporary folder, Corral's own or a file of credentials. `waiting`:
+/// the ones the session found too slow a while ago, which aren't looked up here either.
+fn choose(named: Vec<Place>, root: &Path, waiting: &[String]) -> Vec<Place> {
     let mine = crate::env::state_dir();
     let mut named: Vec<Place> = named.into_iter()
         .filter(|p| p.path.components().count() > 1 && !p.path.starts_with(&mine) && !crate::risk::is_secret_path(&p.path.to_string_lossy()))
@@ -111,26 +114,35 @@ fn choose(named: Vec<Place>, root: &Path) -> Vec<Place> {
         .collect();
     named.dedup();
     named.truncate(MAX_PLACES);
-    let end = Instant::now() + BUDGET;
-    let real = in_parallel(&named, end, |p| real_path(&p.path));
+    let slow = waiting.to_vec();
+    let looked = in_parallel(named, Instant::now() + BUDGET, move |p| {
+        (!slow.contains(&shown(&p.path))).then(|| (real_path(&p.path), p.path.is_dir()))
+    });
     let root = real_path(root);
-    let mut found: Vec<(Place, PathBuf)> = Vec::new();
-    for (place, real) in named.into_iter().zip(real) {
-        // Not known in time where it is: as named.
-        let real = real.unwrap_or_else(|| place.path.clone());
+    // Each with where it is, and whether it is a folder there now.
+    let mut found: Vec<(Place, PathBuf, bool)> = Vec::new();
+    for (place, looked) in looked {
+        // Not known in time: as named.
+        let (real, folder) = looked.flatten().unwrap_or_else(|| (place.path.clone(), false));
         if real.starts_with(&root) {
             continue;
         }
-        match found.iter_mut().find(|(_, r)| *r == real) {
-            Some((same, _)) => same.deep |= place.deep,
-            None => found.push((place, real)),
+        match found.iter_mut().find(|(_, r, _)| *r == real) {
+            Some((same, ..)) => same.deep |= place.deep,
+            None => found.push((place, real, folder)),
         }
     }
-    let all: Vec<PathBuf> = found.iter().map(|(_, r)| r.clone()).chain([root]).collect();
-    found.into_iter().map(|(mut place, real)| {
-        place.deep &= !all.iter().any(|other| *other != real && other.starts_with(&real));
-        place
-    }).collect()
+    let folders: Vec<PathBuf> = found.iter().filter(|(.., folder)| *folder).map(|(_, r, _)| r.clone()).chain([root]).collect();
+    for (place, real, _) in &mut found {
+        place.deep &= !folders.iter().any(|other| other != real && other.starts_with(&*real));
+    }
+    // One in a folder that is looked at whole is seen there: not twice, by two names.
+    let whole: Vec<PathBuf> = found.iter().filter(|(p, _, folder)| p.deep && *folder).map(|(_, r, _)| r.clone()).collect();
+    found.into_iter().filter(|(_, real, _)| !whole.iter().any(|w| real != w && real.starts_with(w))).map(|(place, ..)| place).collect()
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().to_string()
 }
 
 /// Where a path really is, through links; one that isn't there yet, from the folder above
@@ -144,29 +156,39 @@ fn real_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// `f` of each item, by THREADS threads; None for the ones not begun by `end`.
-fn in_parallel<T: Sync, R: Send>(items: &[T], end: Instant, f: impl Fn(&T) -> R + Sync) -> Vec<Option<R>> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut done = Vec::new();
-        while Instant::now() < end {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(i) else { break };
-            done.push((i, f(item)));
-        }
-        done
-    };
+/// `f` of each item, by THREADS threads of their own; None for the ones not done by `end`.
+/// It never waits past it: a folder on a network drive that stopped answering can hold a
+/// call for minutes, and that thread is left behind, with what it needs, to end on its own
+/// or with the process.
+fn in_parallel<T, R, F>(items: Vec<T>, end: Instant, f: F) -> Vec<(T, Option<R>)>
+where
+    T: Clone + Send + Sync + 'static,
+    R: Send + 'static,
+    F: Fn(&T) -> R + Send + Sync + 'static,
+{
     let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
-    let mut keep = |done: Vec<(usize, R)>| done.into_iter().for_each(|(i, r)| out[i] = Some(r));
-    std::thread::scope(|s| {
-        // This thread works too: one that can't be started leaves the rest to do.
-        let others: Vec<_> = (1..THREADS.min(items.len())).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok()).collect();
-        keep(work());
-        for t in others {
-            keep(t.join().unwrap_or_default());
-        }
-    });
-    out
+    let work = Arc::new((items.clone(), f, AtomicUsize::new(0)));
+    let (done, results) = std::sync::mpsc::channel();
+    for _ in 0..THREADS.min(items.len()) {
+        let (work, done) = (work.clone(), done.clone());
+        // One that can't be started leaves its items to the others.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let (items, f, next) = &*work;
+            while Instant::now() < end {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                if done.send((i, f(item))).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    // Only the threads hold it now: the wait ends when the last one does.
+    drop(done);
+    while let Ok((i, r)) = results.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        out[i] = Some(r);
+    }
+    items.into_iter().zip(out).collect()
 }
 
 /// A file's size and time, as crate::files lists them.
@@ -176,9 +198,12 @@ fn facts(meta: &std::fs::Metadata) -> (u64, u128) {
 
 /// The files and folders in a folder, not following links. Not hidden ones, which hold
 /// settings and caches that change on their own, nor the lock files Office leaves.
-fn read_folder(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+fn read_folder(dir: &Path, end: Instant) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let (mut inside, mut folders) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(dir)? {
+        if Instant::now() >= end {
+            return Err(ErrorKind::TimedOut.into());
+        }
         let entry = entry?;
         let name = entry.file_name();
         let shown = name.to_string_lossy();
@@ -188,6 +213,8 @@ fn read_folder(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         match entry.file_type() {
             Ok(k) if k.is_dir() && !files::SKIP.iter().any(|s| name == *s) => folders.push(entry.path()),
             Ok(k) if k.is_file() => inside.push(entry.path()),
+            // Not known what it is: the folder isn't read whole, unless it just went away.
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             _ => {}
         }
     }
@@ -199,33 +226,32 @@ fn read_folder(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 /// folder that can't be read. A place that isn't there (yet) has no files.
 fn list(sdir: &Path, started: Option<f64>, places: &[Place], budget: Duration) -> Listing {
     let end = Instant::now() + budget;
-    let shown = |p: &Path| p.to_string_lossy().to_string();
     let waiting = files::slow_now(sdir, started);
     let mut out = Listing::default();
     let mut late = vec![false; places.len()];
     // Each with the place it is in, by its number.
     let mut folders: Vec<(usize, PathBuf)> = Vec::new();
     let mut found: Vec<(usize, PathBuf)> = Vec::new();
-    let looked: Vec<(usize, &Place)> = places.iter().enumerate().filter(|(_, p)| !waiting.contains(&shown(&p.path))).collect();
+    let looked: Vec<(usize, PathBuf)> = places.iter().enumerate().map(|(i, p)| (i, p.path.clone())).filter(|(_, p)| !waiting.contains(&shown(p))).collect();
     out.unread.extend(places.iter().map(|p| shown(&p.path)).filter(|p| waiting.contains(p)));
     let gone = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
-    for ((i, place), meta) in looked.iter().zip(in_parallel(&looked, end, |(_, p)| std::fs::metadata(&p.path))) {
+    for ((i, path), meta) in in_parallel(looked.clone(), end, |(_, p)| std::fs::metadata(p)) {
         match meta {
-            None => late[*i] = true,
-            Some(Ok(m)) if m.is_dir() => folders.push((*i, place.path.clone())),
+            None => late[i] = true,
+            Some(Ok(m)) if m.is_dir() => folders.push((i, path)),
             Some(Ok(m)) if m.is_file() => {
-                out.files.insert(shown(&place.path), facts(&m));
+                out.files.insert(shown(&path), facts(&m));
             }
-            Some(Err(e)) if !gone(&e) => out.unread.push(shown(&place.path)),
+            Some(Err(e)) if !gone(&e) => out.unread.push(shown(&path)),
             Some(_) => {}
         }
     }
     while !folders.is_empty() {
-        let read = in_parallel(&folders, end, |(_, d)| read_folder(d));
         let mut next = Vec::new();
-        for ((i, dir), read) in folders.into_iter().zip(read) {
+        for ((i, dir), read) in in_parallel(folders, end, move |(_, d)| read_folder(d, end)) {
             match read {
                 None => late[i] = true,
+                Some(Err(e)) if e.kind() == ErrorKind::TimedOut => late[i] = true,
                 Some(Ok((inside, under))) => {
                     found.extend(inside.into_iter().map(|f| (i, f)));
                     if places[i].deep {
@@ -238,23 +264,22 @@ fn list(sdir: &Path, started: Option<f64>, places: &[Place], budget: Duration) -
         }
         folders = next;
     }
-    let metas = in_parallel(&found, end, |(_, f)| std::fs::metadata(f));
-    for ((i, file), meta) in found.iter().zip(metas) {
+    for ((i, file), meta) in in_parallel(found, end, |(_, f)| std::fs::metadata(f)) {
         match meta {
-            None => late[*i] = true,
+            None => late[i] = true,
             Some(Ok(m)) => {
-                out.files.insert(shown(file), facts(&m));
+                out.files.insert(shown(&file), facts(&m));
             }
-            Some(Err(e)) if !gone(&e) => out.unread.push(shown(file)),
+            Some(Err(e)) if !gone(&e) => out.unread.push(shown(&file)),
             Some(Err(_)) => {}
         }
     }
-    for (i, place) in looked {
+    for (i, path) in looked {
         if late[i] {
-            out.unread.push(shown(&place.path));
-            files::remember_slow(sdir, started, &place.path);
+            out.unread.push(shown(&path));
+            files::remember_slow(sdir, started, &path);
         } else {
-            files::forget_slow(sdir, started, &place.path);
+            files::forget_slow(sdir, started, &path);
         }
     }
     out
@@ -363,10 +388,43 @@ mod tests {
     #[test]
     fn work_in_parallel_is_whole_or_says_what_is_missing() {
         let items: Vec<usize> = (0..500).collect();
-        let done = in_parallel(&items, Instant::now() + Duration::from_secs(20), |i| i * 2);
-        assert!(done.iter().enumerate().all(|(i, d)| *d == Some(i * 2)));
-        assert!(in_parallel(&items, Instant::now(), |i| *i).iter().all(Option::is_none));
-        assert!(in_parallel(&[] as &[usize], Instant::now(), |i| *i).is_empty());
+        let done = in_parallel(items.clone(), Instant::now() + Duration::from_secs(20), |i| i * 2);
+        assert!(done.len() == 500 && done.iter().enumerate().all(|(i, d)| *d == (i, Some(i * 2))));
+        assert!(in_parallel(items, Instant::now(), |i| *i).iter().all(|(_, d)| d.is_none()));
+        assert!(in_parallel(Vec::<usize>::new(), Instant::now(), |i| *i).is_empty());
+    }
+
+    /// A call that a disk holds (a network drive that stopped answering) isn't waited for:
+    /// the rest is done, and that one is missing.
+    #[test]
+    fn a_call_that_hangs_is_left_behind() {
+        let start = Instant::now();
+        let done = in_parallel(vec![0, 1, 2, 3], start + Duration::from_millis(300), |i| {
+            if *i == 2 {
+                std::thread::sleep(Duration::from_secs(20));
+            }
+            *i
+        });
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        assert_eq!(done, [(0, Some(0)), (1, Some(1)), (2, None), (3, Some(3))]);
+    }
+
+    /// A file the code names in a folder the session names doesn't keep Corral from the
+    /// folders in it, and is listed once, through a link too.
+    #[test]
+    fn a_file_named_in_a_named_folder_is_seen_there() {
+        let (base, project, shared, session) = folders("within");
+        std::os::unix::fs::symlink(&shared, base.join("link")).unwrap();
+        std::fs::create_dir_all(shared.join("maps")).unwrap();
+        vars(&session, &[&shared, &shared.join("a.png")]);
+        let code = format!("ggsave('{}', p)", base.join("link/b.png").display());
+        let b = before(&session, None, &code, "r", &project).unwrap();
+        assert_eq!(b.places, [Place { path: shared.clone(), deep: true }]);
+        for f in ["a.png", "b.png", "maps/c.png"] {
+            std::fs::write(shared.join(f), "1").unwrap();
+        }
+        let got: Vec<String> = found(&changed(&b, &session, None)).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(got, ["a.png", "b.png", "maps/c.png"].map(|f| shared.join(f).display().to_string()));
     }
 
     /// A request that only reads doesn't pay for the listing.

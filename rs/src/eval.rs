@@ -954,6 +954,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    // The same in the other modes, only to know whether it writes.
+    if access != "balanced" && !writes {
+        let now = crate::risk::session_functions(&sdir);
+        if now != functions {
+            let place = crate::risk::Place { functions: Some(&now), ..place };
+            writes = crate::elsewhere::may_write(&crate::risk::reasons_in(&written, &written_lang, place));
+        }
+    }
     let ext = if o.lang == "python" { "py" } else { "R" };
     let body = if code.ends_with('\n') { code.clone() } else { format!("{code}\n") };
     // Not written, it can't run: recorded like any request that didn't (with a grant saved
@@ -1264,7 +1272,8 @@ fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Resul
 
 /// file_facts, with what changed outside the project (crate::elsewhere): in the same
 /// `files`, after the project's and each by its whole path, which is how the log tells them
-/// apart; `outside_unread`, how many of those places or folders couldn't be read in time.
+/// apart; `outside_more`, how many more than the ones listed; `outside_unread`, how many of
+/// those places or folders couldn't be read in time.
 fn with_elsewhere(mut facts: Vec<(&'static str, Value)>, found: crate::elsewhere::Changed) -> Vec<(&'static str, Value)> {
     if !found.items.is_empty() {
         match facts.iter_mut().find(|(k, _)| *k == "files") {
@@ -1273,9 +1282,7 @@ fn with_elsewhere(mut facts: Vec<(&'static str, Value)>, found: crate::elsewhere
         }
     }
     if found.more > 0 {
-        let inside = facts.iter().find(|(k, _)| *k == "files_more").and_then(|(_, v)| v.num()).unwrap_or(0.0);
-        facts.retain(|(k, _)| *k != "files_more");
-        facts.push(("files_more", (inside + found.more as f64).into()));
+        facts.push(("outside_more", (found.more as f64).into()));
     }
     if found.unread > 0 {
         facts.push(("outside_unread", (found.unread as f64).into()));
@@ -1570,15 +1577,15 @@ by coercion", "", "{long}"],
         assert_eq!(facts["checks_more"].get("failed").num(), Some(0.0));
     }
 
-    /// What changed outside the project goes after its own files, and is counted with them
-    /// past the ones listed.
+    /// What changed outside the project goes after its own files; past the ones listed, each
+    /// has its own count.
     #[test]
     fn files_outside_the_project_join_its_own() {
         let found = |items: Vec<&str>, more, unread| crate::elsewhere::Changed { items: items.into_iter().map(Value::from).collect(), more, unread };
         let inside = || vec![("folder", Value::from("/p")), ("files", Value::Arr(vec!["a.csv".into()])), ("files_more", 2.0.into())];
         let got: std::collections::BTreeMap<&str, Value> = super::with_elsewhere(inside(), found(vec!["/s/b.csv"], 3, 1)).into_iter().collect();
         assert_eq!(got["files"], Value::Arr(vec!["a.csv".into(), "/s/b.csv".into()]));
-        assert_eq!((got["files_more"].num(), got["outside_unread"].num()), (Some(5.0), Some(1.0)));
+        assert_eq!((got["files_more"].num(), got["outside_more"].num(), got["outside_unread"].num()), (Some(2.0), Some(3.0), Some(1.0)));
         assert_eq!(super::with_elsewhere(inside(), found(vec![], 0, 0)), inside());
         assert_eq!(super::with_elsewhere(Vec::new(), found(vec!["/s/b.csv"], 0, 0)), [("files", Value::Arr(vec!["/s/b.csv".into()]))]);
     }
