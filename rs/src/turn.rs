@@ -61,10 +61,13 @@ const EARLIER_WHY_CHARS: usize = 400;
 const MAX_EARLIER_CHECKS: usize = 30;
 const EARLIER_REVIEWS_READ: usize = 200;
 /// What a brief holds of the project's code files the blocks load: as many as fit in
-/// MAX_LOADED_BYTES, at most MAX_LOADED_FILES; the names of MAX_LOADED_LISTED in all.
+/// MAX_LOADED_BYTES, at most MAX_LOADED_FILES, without the functions the blocks don't use
+/// (crate::risk::unused_functions); the names of MAX_LOADED_LISTED in all. A file past
+/// MAX_LOADED_READ isn't read.
 const MAX_LOADED_FILES: usize = 12;
 const MAX_LOADED_BYTES: usize = 60_000;
 const MAX_LOADED_LISTED: usize = 30;
+const MAX_LOADED_READ: u64 = 1 << 20;
 /// What a brief holds of the R and Python the agent ran in its own shell this turn: its
 /// latest MAX_SHELL_COMMANDS commands, each cut to MAX_COMMAND_CHARS, and the code they ran
 /// (scripts and code given to the command) up to MAX_SHELL_BYTES.
@@ -781,7 +784,8 @@ Each block's lines are numbered.\n", shown.len());
         b += "\n# Code the blocks load\n\nThe blocks load these files (with source(), sys.source(), runpy or an import, or by \
 naming them, as a query read from a .sql file): the project's by their path in it, a script elsewhere by its full path. Each is as it is now, its lines numbered: one that changed after the block that loads it \
 ran may not be what ran. A string or a comment that names a secret (a password, a token), or a string on a line that names one, \
-is shown as \"…\". What these files load in turn isn't here.\n";
+is shown as \"…\". A function that nothing the blocks run \
+names isn't shown: a line in its place says which lines and its name. What these files load in turn isn't here.\n";
         for l in loaded {
             let Some(code) = &l.code else { continue };
             let lang = match Path::new(&l.name).extension().and_then(|e| e.to_str()) { Some("py") => "python", Some("sql") => "sql", _ => "r" };
@@ -863,11 +867,15 @@ pub(crate) struct Loaded {
 }
 
 /// The project's code files the shown blocks load, each once, block by block: those inside
-/// `root` (followed through links), with what fits of their text.
+/// `root` (followed through links), with what fits of their text. Without the functions
+/// nothing in the blocks reaches: a project's helpers are long files a turn uses a little
+/// of, and on a real project they were 52 of the 71 KB of a brief, for 7 functions of 30
+/// (16 KB without the rest).
 fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
     let Ok(top) = std::fs::canonicalize(root) else { return Vec::new() };
-    let (mut out, mut left): (Vec<Loaded>, usize) = (Vec::new(), MAX_LOADED_BYTES);
-    for (i, e) in shown.iter().enumerate() {
+    let mut out: Vec<Loaded> = Vec::new();
+    let mut texts: Vec<Option<String>> = Vec::new();
+    'blocks: for (i, e) in shown.iter().enumerate() {
         let (files, modules) = crate::risk::code_files_named(e.get("code").str().unwrap_or(""), e.get("lang").str().unwrap_or("r"));
         // A module is a .py file, or a folder with __init__.py, from the project's top.
         let modules = modules.into_iter().flat_map(|m| {
@@ -889,21 +897,35 @@ fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
                 continue;
             }
             if out.len() >= MAX_LOADED_LISTED {
-                return out;
+                break 'blocks;
             }
             let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|d| {
                 let (y, mo, dd, h, mi, s) = env::local_at(d.as_secs() as i64);
                 e.get("time").str().is_some_and(|ran| format!("{y:04}-{mo:02}-{dd:02} {h:02}:{mi:02}:{s:02}").as_str() > ran)
             });
             let secret = crate::review::secret_file(&name);
-            let room = !secret && out.iter().filter(|l| l.code.is_some()).count() < MAX_LOADED_FILES && meta.len() as usize <= left;
-            let code = room.then(|| std::fs::read(&real).ok()).flatten()
-                .map(|b| crate::review::numbered(&crate::review::hide_secrets(&String::from_utf8_lossy(&b), name.ends_with(".sql"))))
-                .filter(|c| c.len() <= left);
-            if let Some(c) = &code {
-                left -= c.len();
-            }
-            out.push(Loaded { name, block: i + 1, code, secret, changed });
+            texts.push((!secret && meta.len() <= MAX_LOADED_READ).then(|| std::fs::read(&real).ok()).flatten().map(|b| String::from_utf8_lossy(&b).into_owned()));
+            out.push(Loaded { name, block: i + 1, code: None, secret, changed });
+        }
+    }
+    // Which functions the blocks reach depends on every file: one can call another's.
+    let is = |l: &Loaded, ext: &str| l.name.to_ascii_lowercase().ends_with(ext);
+    let blocks: Vec<(&str, bool)> = shown.iter().map(|e| (e.get("code").str().unwrap_or(""), e.get("lang").str() == Some("python"))).collect();
+    let files: Vec<(&str, bool)> = out.iter().zip(&texts)
+        .map(|(l, t)| (t.as_deref().filter(|_| !is(l, ".sql")).unwrap_or(""), is(l, ".py"))).collect();
+    let unused = crate::risk::unused_functions(&blocks, &files);
+    let (mut left, mut held) = (MAX_LOADED_BYTES, 0);
+    for ((l, text), unused) in out.iter_mut().zip(&texts).zip(&unused) {
+        let Some(text) = text.as_ref().filter(|_| held < MAX_LOADED_FILES) else { continue };
+        let kept: usize = text.lines().enumerate().filter(|(i, _)| !unused.iter().any(|u| (u.first..=u.last).contains(&(i + 1)))).map(|(_, t)| t.len() + 1).sum();
+        if kept > left {
+            continue;
+        }
+        let code = crate::review::numbered_without(&crate::review::hide_secrets(text, is(l, ".sql")), unused).0;
+        if code.len() <= left {
+            left -= code.len();
+            held += 1;
+            l.code = Some(code);
         }
     }
     out
@@ -1491,6 +1513,16 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\nsour
         let homed = [block("2000-01-01 10:02:00", "r", &format!("source(\"{tilde}\")\n"))];
         let loaded = loaded_files(&shown_blocks(&homed), &root);
         assert!(loaded.len() == 1 && loaded[0].code.as_deref().is_some_and(|c| c.contains("w <- 4")), "{tilde}");
+        // A long file of helpers goes without the functions the blocks don't use, told by
+        // name, the rest with its own line numbers; and fits where the whole file wouldn't.
+        let unused: String = (0..900).map(|i| format!("old_{i} <- function(d) {{\n  a <- {i}\n  b <- a + 1\n  c <- b + 1\n  c\n}}\n")).collect();
+        assert!(unused.len() > MAX_LOADED_BYTES - 10_000);
+        std::fs::write(root.join("helpers.R"), format!("{unused}adults <- function(d) {{\n  key <- 1\n  subset(d, age >= AGE)\n}}\nAGE <- 18\n")).unwrap();
+        let helped = [block("2000-01-01 10:03:00", "r", "source(\"helpers.R\")\na <- adults(d)\n")];
+        let loaded = loaded_files(&shown_blocks(&helped), &root);
+        let b = brief(Some("adults"), &helped, &[], Some(&root), false, &Earlier::default(), &loaded);
+        assert!(b.contains("     … lines 1-5400 not shown, not used here: old_0(), old_1(), ") && b.contains("5403 |   subset(d, age >= AGE)") && b.contains("5405 | AGE <- 18"), "{b}");
+        assert!(!b.contains("a <- 1\n"), "{b}");
         // No file loaded: the brief is as it was.
         assert!(!brief(Some("adults"), &blocks, &[], Some(&root), false, &Earlier::default(), &[]).contains("# Code the blocks load"));
     }

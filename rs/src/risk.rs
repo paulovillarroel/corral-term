@@ -649,6 +649,134 @@ fn definition_spans(code: &str, python: bool) -> Vec<(String, usize, usize, usiz
     spans
 }
 
+/// Functions of a file that nothing a turn runs names: the lines they take, counted from
+/// 1, and their names.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Unused {
+    pub first: usize,
+    pub last: usize,
+    pub names: Vec<String>,
+}
+
+/// R's generics called without being named: a method for one counts as used.
+const CALLED_UNNAMED: &[&str] = &["print", "format", "toString", "Ops", "Math", "Summary"];
+/// The fewest lines of unused functions worth leaving out.
+const UNUSED_LINES: usize = 5;
+
+/// In each of `files` (its text, and whether it is Python), the functions it defines that
+/// `blocks` don't reach: not named in their code or strings, in what a file does outside
+/// its functions, nor in a function reached that way. Read by name, so it errs on the side
+/// of reached: a word in a string counts, and so does an S3 method of a generic that is
+/// named; a name built as the code runs is the one it misses, and the caller names what it
+/// leaves out. The comment right above a function goes with it. Not a function that shares
+/// a line with other code, a decorated one, one whose signature calls something in Python
+/// (`data=load()` runs as the file loads), or a few lines alone (UNUSED_LINES); what a
+/// function that stays calls stays too.
+pub(crate) fn unused_functions(blocks: &[(&str, bool)], files: &[(&str, bool)]) -> Vec<Vec<Unused>> {
+    struct Function {
+        file: usize,
+        name: String,
+        code: String,
+        /// Its lines, from 0, when they are its own.
+        lines: Option<(usize, usize)>,
+        used: bool,
+    }
+    let mut functions: Vec<Function> = Vec::new();
+    // Each name to reach a function by: its own, and for `summary.fit`, `summary`.
+    let mut by_name: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    let mut todo: Vec<String> = CALLED_UNNAMED.iter().map(|g| g.to_string()).collect();
+    for (code, python) in blocks {
+        todo.extend(words_of(code, *python));
+    }
+    for (file, (text, python)) in files.iter().enumerate() {
+        let c: Vec<char> = text.chars().collect();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let starts: Vec<usize> = lines.iter().scan(0, |at, l| {
+            let s = *at;
+            *at += l.chars().count() + 1;
+            Some(s)
+        }).collect();
+        let line_of = |at: usize| starts.partition_point(|s| *s <= at) - 1;
+        let comment = |n: usize| lines[n].trim_start().starts_with('#');
+        let mut rest = c.clone();
+        for (name, start, _, end) in definition_spans(text, *python) {
+            for ch in &mut rest[start..end] {
+                if *ch != '\n' {
+                    *ch = ' ';
+                }
+            }
+            let (mut from, last) = (line_of(start), line_of(end.saturating_sub(1).max(start)));
+            let before: String = c[starts[from]..start].iter().collect();
+            let after: String = c[end.min(c.len())..].iter().take_while(|ch| **ch != '\n').collect();
+            // The line above that starts at the margin, past a decorator's own lines, blank
+            // ones and comments.
+            let decorated = *python && lines[..from].iter().rev()
+                .find(|l| !l.trim().is_empty() && !l.starts_with([' ', '\t', '#', ')', ']', '}'])).is_some_and(|l| l.starts_with('@'));
+            // The signature, to the line where its parentheses close.
+            let mut open = PyState::default();
+            let ends = (from..=last).find(|n| {
+                open = python_line(lines[*n], open);
+                open.brackets == 0
+            }).unwrap_or(last);
+            let calls = *python && lines[from..=ends].join("\n").matches('(').count() > 1;
+            let own = before.trim().is_empty() && (end > 0 && c.get(end - 1) == Some(&'\n') || after.trim().is_empty() || after.trim_start().starts_with('#'));
+            // The comment above, unless it opens the file: that one is about all of it.
+            let above = (0..from).rev().take_while(|n| comment(*n)).last();
+            if let Some(n) = above.filter(|n| *n > 0) {
+                from = n;
+            }
+            let at = functions.len();
+            by_name.entry(name.clone()).or_default().push(at);
+            if !python {
+                for (dot, _) in name.match_indices('.').filter(|(dot, _)| *dot > 0) {
+                    by_name.entry(name[..dot].to_string()).or_default().push(at);
+                }
+            }
+            let code: String = c[start..end].iter().collect();
+            let stays = !own || decorated || calls;
+            if stays {
+                todo.extend(words_of(&code, *python));
+            }
+            functions.push(Function { file, name, code, lines: (!stays).then_some((from, last)), used: stays });
+        }
+        todo.extend(words_of(&rest.iter().collect::<String>(), *python));
+    }
+    while let Some(word) = todo.pop() {
+        for at in by_name.remove(&word).unwrap_or_default() {
+            if !functions[at].used {
+                functions[at].used = true;
+                todo.extend(words_of(&functions[at].code, files[functions[at].file].1));
+            }
+        }
+    }
+    files.iter().enumerate().map(|(file, (text, _))| {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut out: Vec<Unused> = Vec::new();
+        for f in functions.iter().filter(|f| f.file == file && !f.used) {
+            let Some((from, last)) = f.lines else { continue };
+            match out.last_mut() {
+                // With only blank lines between them, two go as one.
+                Some(u) if lines[u.last..from].iter().all(|l| l.trim().is_empty()) => {
+                    u.last = last + 1;
+                    u.names.push(f.name.clone());
+                }
+                _ => out.push(Unused { first: from + 1, last: last + 1, names: vec![f.name.clone()] }),
+            }
+        }
+        out.retain(|u| u.last - u.first + 1 >= UNUSED_LINES);
+        out
+    }).collect()
+}
+
+/// The words of code that can name a function: those outside comments, strings included;
+/// in Python, each part of a dotted name (`helpers.load`).
+fn words_of(code: &str, python: bool) -> Vec<String> {
+    let read = read_code(code, python);
+    std::iter::once(&read.text).chain(&read.strings)
+        .flat_map(|t| t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || (ch == '.' && !python))))
+        .filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
 /// Where each char of R code is code (not a string, a comment or a `name` in backticks),
 /// where it is a comment, and how deep in brackets it is.
 fn r_layout(c: &[char]) -> (Vec<bool>, Vec<bool>, Vec<usize>) {
@@ -3736,6 +3864,54 @@ mod tests {
         std::fs::write(dir.join("functions.json"), r#"{"updated":1,"functions":[{"name":"f","code":"function () Sys.getenv(\"X\")"},{"name":"","code":"x"},{"name":"g"}]}"#).unwrap();
         assert_eq!(session_functions(&dir), [("f".to_string(), "function () Sys.getenv(\"X\")".to_string())]);
         assert!(session_functions(&dir.join("none")).is_empty());
+    }
+
+    /// The functions of a loaded file nothing the blocks run names, by their lines.
+    #[test]
+    fn the_functions_a_turn_doesnt_use_are_told_by_name() {
+        let long = |name: &str, body: &str| format!("{name} <- function(d) {{\n  a <- 1\n  b <- 2\n  {body}\n  d\n}}\n");
+        let helpers = [
+            "# Helpers of the project\nLIMIT <- start_value()\n".to_string(),      // 1-2
+            long("start_value", "a"),                                                // 3-8, used by line 2
+            "\n# Reads the visits.\n# @param d where\n".to_string(),                // 9-11
+            long("read_visits", "clean(d)"),                                         // 12-17, used by the block
+            long("clean", "plots_by_name[['draw_map']](d)"),                          // 18-23, used by read_visits
+            long("draw_map", "a"),                                                   // 24-29, named in clean's string
+            "\n# Old: calls read_visits() too.\n".to_string(),                       // 30-31
+            long("old_report", "older_report(d)"),                                   // 32-37
+            "\n".to_string(),                                                        // 38
+            long("older_report", "a"),                                               // 39-44, only old_report's
+            long("print.visits", "a"),                                               // 45-50, called unnamed
+            long("summary.visits", "a"),                                             // 51-56, the block's summary()
+            long("plot.visits", "a"),                                                // 57-62, no plot() anywhere
+            "MAX <- 3\ntiny <- function(x) x\n".to_string(),                         // 63-64, too short to leave out
+        ].concat();
+        let gone = |blocks: &[(&str, bool)], files: &[(&str, bool)]| -> Vec<Vec<(usize, usize, String)>> {
+            unused_functions(blocks, files).into_iter().map(|f| f.into_iter().map(|u| (u.first, u.last, u.names.join(" "))).collect()).collect()
+        };
+        let block = "source('helpers.R')\nv <- read_visits(d) # not old_report()\nsummary(v)\n";
+        assert_eq!(gone(&[(block, false)], &[(&helpers, false)]),
+                   [vec![(31, 44, "old_report older_report".to_string()), (57, 62, "plot.visits".to_string())]]);
+        // Another block that names one, also as text a call takes, brings it and what it calls.
+        assert_eq!(gone(&[(block, false), ("do.call('old_report', list(d)); plot(v)", false)], &[(&helpers, false)]), [vec![]]);
+        // One file's function used by another's that is used.
+        let other = long("monthly", "older_report(d)");
+        assert_eq!(gone(&[(block, false), ("monthly(d)", false)], &[(&helpers, false), (&other, false)]),
+                   [vec![(31, 37, "old_report".to_string()), (57, 62, "plot.visits".to_string())], vec![]]);
+        // Python: a module's function by its dotted name; a decorated one stays, for what
+        // decorates it can call it.
+        let body = "    a = 1\n    b = 2\n    c = 3\n    return a\n";
+        let module = format!("import functools\n\ndef load(p):\n{body}\n\n@functools.cache\ndef cached(p):\n{body}\n\ndef unused(p):\n{body}\nif ready:\n    load('x')\n");
+        assert_eq!(gone(&[("import helpers\nhelpers.load('x')", true)], &[(&module, true)]), [vec![(18, 22, "unused".to_string())]]);
+        // A decorator over several lines, a comment under it; and what a decorated function
+        // calls stays with it.
+        let module = format!("@task(\n    retries=3,\n)\n# Monthly.\ndef run(p):\n    tidy(p)\n{body}\n\ndef tidy(p):\n{body}\n\ndef unused(p):\n{body}\n");
+        assert_eq!(gone(&[("import helpers", true)], &[(&module, true)]), [vec![(20, 24, "unused".to_string())]]);
+        // A default runs as the file loads, whoever calls the function.
+        let module = format!("def prepare():\n{body}\n\ndef report(\n    data=prepare(),\n):\n{body}\n\ndef unused(p, n=3):\n{body}\n");
+        assert_eq!(gone(&[("import helpers", true)], &[(&module, true)]), [vec![(17, 21, "unused".to_string())]]);
+        // SQL, or a file that wasn't read, has none.
+        assert_eq!(gone(&[(block, false)], &[("", false)]), [vec![]]);
     }
 
     /// A folder for a test, empty, removed when the test ends.
