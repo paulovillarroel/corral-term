@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **What you allow in a script holds for the functions it leaves in the console.** The popup's `a` on `Sys.getenv (functions/common.R)` stopped asking when a request loaded that file again, but the next request, which called the file's `connect_db()` already in the console, named the same thing by the function (`Sys.getenv (connect_db())`) and asked again: on a real project, the same credentials twice in two minutes. Now what you allow in a script also holds for each function the console loaded from it, while its code is what the file defines. A function defined again in the console, or whose file changed since it was loaded, asks, and so does what can't be allowed (deleting files, packages). The audit log's `allowed` names the grant as you gave it. A console that was open before the update asks as before until it starts again.
+
 ## 0.4.10
 
 Big scripts are judged quickly again: 0.4.9 could take half a second on a script of 1 MB with thousands of functions, and up to 15 seconds on one that uses the folder it moves to inside one block. Both now take a few tens of milliseconds, and no decision changes.
