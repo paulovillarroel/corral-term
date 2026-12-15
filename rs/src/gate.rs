@@ -206,7 +206,7 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         let j = judge(plan, folder.as_deref(), c.and_then(|c| c.since));
         let allows = c.map(|c| c.allows.as_slice()).unwrap_or(&[]);
         for r in &j.asks {
-            let (left, used) = crate::risk::still_asks(r, allows);
+            let (left, used) = crate::risk::still_asks(r, allows, &[]);
             if let Some(l) = left.filter(|l| !asking.iter().any(|(x, _)| x.text == l.text)) {
                 asking.push((l, c.and_then(|c| c.dir.clone())));
             }

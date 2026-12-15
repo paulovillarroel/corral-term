@@ -273,30 +273,46 @@ local({
   # The code of the functions you defined (the global environment's), for the balanced
   # profile: a request that uses one is judged by what that function does, as it is here,
   # whatever its name (crate::risk). Each one deparsed once, and again only when its
-  # signature changes; the file is rewritten only when one changed.
+  # signature changes; the file is rewritten only when one changed. One loaded from a file
+  # with source() also goes as the file has it (`source`), which tells whether it is still
+  # the one a script you allowed defines (crate::risk::grants_in_functions).
   fn_code <- new.env(hash = TRUE, parent = emptyenv())
   fn_written <- FALSE
+  # R keeps the text of what source() loads unless keep.source is off: "" then, and for a
+  # function typed in the console.
+  text_in_file <- function(f) {
+    ref <- attr(f, "srcref")
+    file <- attr(ref, "srcfile")
+    if (!inherits(ref, "srcref") || !inherits(file, "srcfilecopy") || !isTRUE(file$isFile)) return("")
+    paste(as.character(ref), collapse = "\n")
+  }
   write_functions <- function(genv, names, sigs) {
     is_fn <- vapply(names, function(n) { f <- get(n, envir = genv); is.function(f) && !is.primitive(f) }, logical(1))
     fns <- names[is_fn]
     changed <- !fn_written || !setequal(fns, ls(fn_code))
     code <- character(length(fns))
+    in_file <- character(length(fns))
     for (i in seq_along(fns)) {
       hit <- fn_code[[fns[i]]]
       sig <- sigs[[fns[i]]]
       if (is.null(hit) || is.null(sig) || !identical(hit$sig, sig)) {
-        text <- tryCatch(paste(deparse(get(fns[i], envir = genv)), collapse = "\n"), error = function(e) "")
-        hit <- list(sig = sig, code = substr(text, 1L, 200000L))
+        f <- get(fns[i], envir = genv)
+        text <- tryCatch(paste(deparse(f), collapse = "\n"), error = function(e) "")
+        from <- tryCatch(text_in_file(f), error = function(e) "")
+        hit <- list(sig = sig, code = substr(text, 1L, 200000L), source = if (nchar(from) <= 200000L) from else "")
         assign(fns[i], hit, envir = fn_code)
         changed <- TRUE
       }
       code[i] <- hit$code
+      in_file[i] <- hit$source
     }
     gone <- setdiff(ls(fn_code), fns)
     if (length(gone)) rm(list = gone, envir = fn_code)
     if (changed) {
       saved <- write_json_atomic(list(updated = as.numeric(Sys.time()),
-                                      functions = lapply(seq_along(fns), function(i) list(name = fns[i], code = code[i]))),
+                                      functions = lapply(seq_along(fns), function(i) {
+                                        c(list(name = fns[i], code = code[i]), if (nzchar(in_file[i])) list(source = in_file[i]))
+                                      })),
                                  file.path(session_dir, "functions.json"))
       if (!isTRUE(saved)) return(FALSE)
       fn_written <<- TRUE

@@ -232,19 +232,91 @@ pub fn grant_words(g: &str) -> Option<String> {
 
 /// What of a reason still asks, given what the session allows (`allows`, as grants):
 /// None when all of it is allowed, or the reason with only what isn't, so the popup says
-/// what is new. And the grants that applied, for the audit log.
-pub fn still_asks(r: &Reason, allows: &[String]) -> (Option<Reason>, Vec<String>) {
-    let allowed = |g: &str| allows.iter().any(|a| a == g);
-    if allowable(r.kind).is_some() && allowed(r.kind) {
+/// what is new. And the grants that applied, as they were given, for the audit log.
+/// `loaded`: those that also hold for a function the console loaded from the script they
+/// name (grants_in_functions).
+pub fn still_asks(r: &Reason, allows: &[String], loaded: &[(String, String)]) -> (Option<Reason>, Vec<String>) {
+    let given = |g: &str| allows.iter().find(|a| *a == g).or_else(|| loaded.iter().find(|(f, _)| f == g).map(|(_, a)| a));
+    if allowable(r.kind).is_some() && given(r.kind).is_some() {
         return (None, vec![r.kind.to_string()]);
     }
-    let (done, left): (Vec<&String>, Vec<&String>) = r.what.iter().partition(|w| allowable_by_item(r.kind, w) && allowed(&grant(r.kind, w)));
-    let applied = done.iter().map(|w| grant(r.kind, w)).collect();
+    let (mut applied, mut left): (Vec<String>, Vec<&String>) = (Vec::new(), Vec::new());
+    for w in &r.what {
+        match given(&grant(r.kind, w)).filter(|_| allowable_by_item(r.kind, w)) {
+            Some(g) if !applied.contains(g) => applied.push(g.clone()),
+            Some(_) => {}
+            None => left.push(w),
+        }
+    }
     if left.is_empty() {
         return (None, applied);
     }
     let what: Vec<String> = left.into_iter().cloned().collect();
     (Some(Reason { text: line(r.words, &what), what, ..r.clone() }), applied)
+}
+
+/// What the session allows for a script (`a` on "Sys.getenv (functions/common.R)"), for
+/// the functions the console loaded from it too: each as a request that calls the function
+/// names it ("secrets: Sys.getenv (connect_db())"), with the grant it comes from. The same
+/// call from the same script stopped asking when the request loads the script, and asked
+/// again when the next one called the function already there: on a real project, the same
+/// credentials twice in two minutes.
+///
+/// Only a function that is still what the script defines, compared as text with the script
+/// as it is now: one you or the agent defined again in the console, or whose script changed
+/// after it was loaded, asks. And only where the console can tell the text of a function
+/// loaded from a file: R keeps it unless keep.source is off.
+pub(crate) fn grants_in_functions(allows: &[String], session_dir: &Path, lang: &str, folder: Option<&Path>) -> Vec<(String, String)> {
+    let python = lang == "python";
+    let Some(folder) = folder.filter(|_| lang != "sql") else { return Vec::new() };
+    // Each grant that names a script, as (what it allows, the script, the grant).
+    let named: Vec<(&str, &str, &String)> = allows.iter().filter_map(|g| {
+        let (what, script) = g.strip_suffix(')')?.rsplit_once(" (")?;
+        (!script.ends_with("()")).then_some((what, script, g))
+    }).collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let console = crate::env::read_json(&session_dir.join("functions.json"));
+    // R's console gives the code it judges as R prints it, and `source`, as the file has it.
+    let field = if python { "code" } else { "source" };
+    let loaded: std::collections::HashMap<&str, &str> = console.get("functions").arr().iter()
+        .filter_map(|f| Some((f.get("name").str()?, f.get(field).str().filter(|s| !s.is_empty())?))).collect();
+    if loaded.is_empty() {
+        return Vec::new();
+    }
+    let mut scripts: Vec<&str> = Vec::new();
+    for (_, script, _) in &named {
+        if !scripts.contains(script) {
+            scripts.push(script);
+        }
+    }
+    let mut out = Vec::new();
+    for script in scripts {
+        let Some(text) = resolve_path(Some(folder), script).and_then(|p| script_text(folder, &p, python)) else { continue };
+        let c: Vec<char> = text.chars().collect();
+        for (name, _, body, end) in definition_spans(&text, python) {
+            let here: String = c[body..end].iter().collect();
+            if !loaded.get(name.as_str()).is_some_and(|there| same_function(there, &here, python)) {
+                continue;
+            }
+            out.extend(named.iter().filter(|(_, s, _)| *s == script).map(|(what, _, g)| (format!("{what} ({name}())"), (*g).clone())));
+        }
+    }
+    out
+}
+
+/// Whether the console's function (`there`) is the one its script defines (`here`): the
+/// same text, but for comments in R, and for the imports and decorators Python's console
+/// puts before it.
+fn same_function(there: &str, here: &str, python: bool) -> bool {
+    let (there, here) = (there.replace('\r', ""), here.replace('\r', ""));
+    if python {
+        let here = here.trim_end();
+        return there.trim_end().strip_suffix(here).is_some_and(|before| before.is_empty() || before.ends_with('\n'));
+    }
+    let (a, b) = (read_code(&there, false), read_code(&here, false));
+    a.text.trim_end() == b.text.trim_end() && a.strings == b.strings
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -545,12 +617,7 @@ fn script_judged(text: &str, script: Option<&str>, lang: &str, place: Place, dep
 /// judged with the script's imports before it, which its names come from
 /// (`from os import remove`).
 fn definitions(code: &str, python: bool) -> (String, Vec<(String, String)>) {
-    let mut spans = if python { python_definitions(code) } else { r_definitions(code) };
-    let mut times = std::collections::HashMap::<String, usize>::new();
-    for s in &spans {
-        *times.entry(s.0.clone()).or_default() += 1;
-    }
-    spans.retain(|s| times[&s.0] == 1);
+    let spans = definition_spans(code, python);
     let c: Vec<char> = code.chars().collect();
     let imports: String = if python {
         code.lines().filter(|l| l.starts_with("import ") || l.starts_with("from ")).map(|l| format!("{l}\n")).collect()
@@ -568,6 +635,18 @@ fn definitions(code: &str, python: bool) -> (String, Vec<(String, String)>) {
         }
     }
     (rest.into_iter().collect(), out)
+}
+
+/// The functions a script defines once at its top level, each as (name, where its
+/// definition starts, where its code starts, where it ends), in chars.
+fn definition_spans(code: &str, python: bool) -> Vec<(String, usize, usize, usize)> {
+    let mut spans = if python { python_definitions(code) } else { r_definitions(code) };
+    let mut times = std::collections::HashMap::<String, usize>::new();
+    for s in &spans {
+        *times.entry(s.0.clone()).or_default() += 1;
+    }
+    spans.retain(|s| times[&s.0] == 1);
+    spans
 }
 
 /// Where each char of R code is code (not a string, a comment or a `name` in backticks),
@@ -4266,20 +4345,103 @@ mod tests {
         let r = Reason { kind: "secrets", words: "reads credentials or secret files", text: String::new(), asks: true,
                          what: vec!["Sys.getenv (functions/common.R)".into(), ".env (functions/common.R)".into()] };
         let both = vec!["secrets: Sys.getenv (functions/common.R)".to_string(), "secrets: .env (functions/common.R)".to_string()];
-        assert_eq!(still_asks(&r, &both), (None, both.clone()));
+        assert_eq!(still_asks(&r, &both, &[]), (None, both.clone()));
         // One of them allowed: the other asks, and the popup names only it.
-        let (left, applied) = still_asks(&r, &both[..1]);
+        let (left, applied) = still_asks(&r, &both[..1], &[]);
         let left = left.expect("a new thing found should ask");
         assert_eq!(left.text, "reads credentials or secret files: .env (functions/common.R)");
         assert_eq!(left.what, [".env (functions/common.R)"]);
         assert_eq!(applied, &both[..1]);
         // Another kind's grant, or another script's, allows nothing here.
         let other = vec!["dynamic: Sys.getenv (functions/common.R)".to_string(), "secrets: Sys.getenv".to_string()];
-        assert_eq!(still_asks(&r, &other).0.map(|r| r.what.len()), Some(2));
+        assert_eq!(still_asks(&r, &other, &[]).0.map(|r| r.what.len()), Some(2));
         // A kind that can't be allowed asks whatever the session holds.
         let del = Reason { kind: "deletes", words: "deletes files", text: "deletes files: unlink".into(), asks: true, what: vec!["unlink".into()] };
-        assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()]).0, Some(del.clone()));
+        assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()], &[]).0, Some(del.clone()));
         let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()] };
-        assert_eq!(still_asks(&over, &["files".to_string()]), (None, vec!["files".to_string()]));
+        assert_eq!(still_asks(&over, &["files".to_string()], &[]), (None, vec!["files".to_string()]));
+    }
+
+    /// `a` on what a script does holds for the functions the console loaded from it, while
+    /// they are what the script defines: on a real project, the popup asked twice in two
+    /// minutes for the same credentials, once loading the helpers and once calling one.
+    #[test]
+    fn what_a_script_was_allowed_holds_for_the_functions_loaded_from_it() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-risk-{}-loaded", std::process::id())));
+        let session = dir.join("session");
+        std::fs::create_dir_all(dir.join("functions")).unwrap();
+        std::fs::create_dir_all(&session).unwrap();
+        // The names of two credentials, put together here: one written whole next to code
+        // reads as a secret to a scanner.
+        let [key, other] = ["DB", "OTHER"].map(|who| format!("{who}_{}", "PASSWORD"));
+        let (key, other) = (key.as_str(), other.as_str());
+        let body = |var: &str| format!("function() {{ # the live database\n  load_dot_env(here::here(\".env\"))\n  connect(Sys.getenv('{var}'))\n}}");
+        let script = |var: &str| format!("# Helpers\r\nconnect_db <- {}\r\nother <- \\(x) x + 1 # one\r\n", body(var).replace('\n', "\r\n"));
+        std::fs::write(dir.join("functions/common.R"), script(key)).unwrap();
+        let printed = |var: &str| format!("function () \n{{\n    load_dot_env(here::here(\".env\"))\n    connect(Sys.getenv(\"{var}\"))\n}}");
+        let console = |listed: &[(&str, String, &str)]| {
+            let fns = listed.iter().map(|(n, code, source)| crate::json::obj(vec![("name", (*n).into()), ("code", code.as_str().into()), ("source", (*source).into())])).collect();
+            std::fs::write(session.join("functions.json"), crate::json::obj(vec![("functions", crate::json::Value::Arr(fns))]).to_json()).unwrap();
+        };
+        let allows = ["secrets: Sys.getenv (functions/common.R)".to_string(), "secrets: .env (functions/common.R)".to_string()];
+        // What still asks in `code`, and the grants that applied.
+        let left = |code: &str, lang: &str, allows: &[String]| {
+            let fns = session_functions(&session);
+            let place = Place { folder: Some(&*dir), since: None, functions: Some(&fns) };
+            let loaded = grants_in_functions(allows, &session, lang, Some(&*dir));
+            let (mut asks, mut applied) = (Vec::new(), Vec::new());
+            for r in reasons_in(code, lang, place).iter().filter(|r| r.asks) {
+                let (l, used) = still_asks(r, allows, &loaded);
+                asks.extend(l.map(|r| format!("{}: {}", r.kind, r.what.join(", "))));
+                applied.extend(used);
+            }
+            (asks, applied)
+        };
+        let asks_both = vec!["secrets: Sys.getenv (connect_db()), .env (connect_db())".to_string()];
+
+        // As loaded: the same things stop asking, and the log gets the grants as given.
+        console(&[("connect_db", printed(key), &body(key)), ("other", "function (x) \nx + 1".into(), "\\(x) x + 1")]);
+        let (asks, applied) = left("d <- query(connect_db())", "r", &allows);
+        assert!(asks.is_empty(), "{asks:?}");
+        assert_eq!(applied, allows);
+        // Through another function of the console's that calls it, too.
+        console(&[("connect_db", printed(key), &body(key)), ("read_all", "function () \nquery(connect_db())".into(), "")]);
+        assert!(left("d <- read_all()", "r", &allows).0.is_empty());
+        // One of the two allowed: the other asks. Nothing allowed for the script, all does.
+        console(&[("connect_db", printed(key), &body(key))]);
+        assert_eq!(left("connect_db()", "r", &allows[..1]).0, ["secrets: .env (connect_db())"]);
+        assert_eq!(left("connect_db()", "r", &[]).0, asks_both);
+        assert_eq!(left("connect_db()", "r", &["secrets: Sys.getenv (connect())".to_string()]).0, asks_both);
+
+        // Defined again in the console, by hand or from another file: it asks.
+        console(&[("connect_db", printed(other), "")]);
+        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        console(&[("connect_db", printed(other), &body(other))]);
+        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        // The script changed after it was loaded, or is gone: it asks.
+        console(&[("connect_db", printed(key), &body(key))]);
+        std::fs::write(dir.join("functions/common.R"), script(other)).unwrap();
+        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        std::fs::remove_file(dir.join("functions/common.R")).unwrap();
+        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+
+        // What can't be allowed asks, whatever the script was allowed.
+        std::fs::write(dir.join("clean.R"), "wipe <- function(p) unlink(p)\n").unwrap();
+        console(&[("wipe", "function (p) \nunlink(p)".into(), "function(p) unlink(p)")]);
+        assert_eq!(left("wipe('out')", "r", &["deletes: unlink (clean.R)".to_string()]).0, ["deletes: unlink (wipe())"]);
+
+        // Python: the console gives each function's own text, after its file's imports.
+        let def = format!("def connect_db():\n    return connect(os.environ['{key}'])\n");
+        std::fs::write(dir.join("helpers.py"), format!("import os\n\n{def}\n\ndef other():\n    return 1\n")).unwrap();
+        let code = |def: &str| format!("import os\n{def}");
+        console(&[("connect_db", code(&def), "")]);
+        let (asks, _) = left("connect_db()", "python", &[]);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        let what = reasons_in("%run helpers.py\nconnect_db()", "python", Place { folder: Some(&*dir), ..Place::default() }).iter().filter(|r| r.asks)
+            .map(grants).collect::<Option<Vec<_>>>().unwrap().concat();
+        assert!(what.iter().all(|g| g.ends_with(" (helpers.py)")), "{what:?}");
+        assert!(left("connect_db()", "python", &what).0.is_empty());
+        console(&[("connect_db", code(&def.replace(key, other)), "")]);
+        assert_eq!(left("connect_db()", "python", &what).0.len(), 1);
     }
 }
