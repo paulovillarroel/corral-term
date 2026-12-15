@@ -810,14 +810,29 @@ pub(crate) fn numbered(code: &str) -> String {
 
 /// As numbered, and whether it cut the script.
 pub(crate) fn numbered_cut(code: &str) -> (String, bool) {
+    numbered_without(code, &[])
+}
+
+/// As numbered_cut, with the functions in `unused` left out: a line in their place says
+/// which lines and whose, and the others keep their numbers.
+pub(crate) fn numbered_without(code: &str, unused: &[crate::risk::Unused]) -> (String, bool) {
     let mut out = String::new();
     let total = code.lines().count();
+    let mut shown = 0;
     for (i, line) in code.lines().enumerate() {
-        if i >= SCRIPT_LINES || out.len() >= SCRIPT_BYTES {
+        if let Some(u) = unused.iter().find(|u| (u.first..=u.last).contains(&(i + 1))) {
+            if u.first == i + 1 {
+                let names = u.names.iter().map(|n| format!("{n}()")).collect::<Vec<_>>().join(", ");
+                out += &format!("     … lines {}-{} not shown, not used here: {names}\n", u.first, u.last);
+            }
+            continue;
+        }
+        if shown >= SCRIPT_LINES || out.len() >= SCRIPT_BYTES {
             out += &format!("… (cut here: the script has {total} lines)\n");
             return (out, true);
         }
         out += &format!("{:>4} | {line}\n", i + 1);
+        shown += 1;
     }
     (out, false)
 }
