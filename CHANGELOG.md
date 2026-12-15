@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.4.11
+
+Fewer repeated questions: when the approval popup names exactly what an agent's request asks about, your yes now holds for the same thing until the session ends. And when Claude Code ends a turn only to wait for scripts or subagents it left running, the review of that turn waits for them too.
 
 - **Your yes holds for the same thing for the rest of the session.** The popup's `Enter` ran one request, and only `a` stopped the same from asking again: in a week of real work, 101 questions, none refused, and two in three about something already approved in that session. Now, when the popup names exactly what it asks about (a call in its script, such as `Sys.getenv (functions/common.R)`, a credentials file, an address), `Enter` allows it until the session ends, the popup says so, and `1` runs it this once only: those 101 questions would have been 49. When the name covers more (overwriting files, any environment variable, `UPDATE` on any table), `Enter` is still for this once and `a` allows the rest, and deleting files, installing packages and SQL that deletes ask every time, as before.
 - **The review of a turn waits for the scripts the agent left running.** Claude Code ends its turn to wait for a script in the background, and Corral reviewed it there: on a real project, the agent then read the results in the turn it continued, which isn't reviewed again, so the three blocks that made the answer's figures never were. Now that turn is held while its scripts and subagents end, and it is reviewed whole when the agent answers. A server that never ends delays a review by one turn at most.
