@@ -12,6 +12,7 @@ mod contain;
 mod context;
 mod duckdb;
 mod editor;
+mod elsewhere;
 mod env;
 mod files;
 mod gate;

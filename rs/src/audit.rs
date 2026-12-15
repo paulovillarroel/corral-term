@@ -1489,11 +1489,19 @@ pub(crate) fn size_text(n: u64) -> String {
     }
 }
 
-/// One line for each of the project's files an entry's request wrote, changed or removed
-/// ("files": what Corral listed before and after it), such as "results/t1.csv: new, 12 KB".
+/// Whether a file of an entry's `files` is outside its project: those are kept by their
+/// whole path (crate::elsewhere), the project's by their path in it.
+fn is_elsewhere(f: &Value) -> bool {
+    f.get("path").str().is_some_and(|p| p.starts_with('/'))
+}
+
+/// One line for each file an entry's request wrote, changed or removed ("files": what
+/// Corral listed before and after it), such as "results/t1.csv: new, 12 KB"; one outside
+/// the project by its whole path, "~/shared/t1.csv: new, 12 KB".
 pub(crate) fn file_lines(e: &Value) -> Vec<String> {
     let mut out: Vec<String> = e.get("files").arr().iter().filter_map(|f| {
         let path = one_line(f.get("path").str()?);
+        let path = if is_elsewhere(f) { crate::profile::short(Path::new(&path)) } else { path };
         let size = f.get("size").num().map(|s| size_text(s as u64)).unwrap_or_default();
         Some(match f.get("change").str()? {
             "new" => trf!("{path}: new, {size}", "{path}: nuevo, {size}"),
@@ -1516,7 +1524,7 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
 /// when it wrote or changed the project's files with them.
 fn code_from_outside(e: &Value) -> Option<String> {
     let scripts: Vec<String> = e.get("code_outside").arr().iter().filter_map(Value::str).map(one_line).collect();
-    let wrote = e.get("files").arr().iter().any(|f| matches!(f.get("change").str(), Some("new" | "changed")));
+    let wrote = e.get("files").arr().iter().any(|f| !is_elsewhere(f) && matches!(f.get("change").str(), Some("new" | "changed")));
     (wrote && !scripts.is_empty()).then(|| scripts.join(", "))
 }
 
@@ -1638,6 +1646,10 @@ fn fact_lines(e: &Value) -> Vec<String> {
         }
         Some(_) => out.push(tr("the project's files couldn't be read", "no se pudieron leer los archivos del proyecto").into()),
         None => {}
+    }
+    if let Some(n) = e.get("outside_unread").num().map(|n| n as u64) {
+        out.push(trf!("{n} folder(s) outside the project couldn't be read in time: what changed there isn't known",
+                      "{n} carpeta(s) de fuera del proyecto no se alcanzaron a leer: no se sabe qué cambió ahí"));
     }
     out
 }
@@ -2234,16 +2246,28 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{changed} changed the shape of data (rows, columns, new or removed): corral audit --changes\n",
                      "{changed} cambiaron la forma de los datos (filas, columnas, nuevos o eliminados): corral audit --changes\n");
     }
-    let wrote: Vec<&&Value> = entries.iter().filter(|e| executed(e) && !e.get("files").arr().is_empty()).collect();
-    if !wrote.is_empty() {
-        let n: f64 = wrote.iter().map(|e| e.get("files").arr().len() as f64 + e.get("files_more").num().unwrap_or(0.0)).sum();
-        out += &trf!("{} wrote, changed or removed files in the project ({} files): corral audit --changes\n",
-                     "{} escribieron, cambiaron o borraron archivos del proyecto ({} archivos): corral audit --changes\n", wrote.len(), n as u64);
+    // The files past the ones listed (files_more) count with the project's, unless the
+    // request only wrote outside it.
+    let count = |elsewhere: bool| entries.iter().filter(|e| executed(e)).filter_map(|e| {
+        let files = e.get("files").arr();
+        let n = files.iter().filter(|f| is_elsewhere(f) == elsewhere).count();
+        let more = if elsewhere == files.iter().all(is_elsewhere) { e.get("files_more").num().unwrap_or(0.0) as usize } else { 0 };
+        (n > 0).then_some(n + more)
+    }).fold((0, 0), |(requests, all), n| (requests + 1, all + n));
+    let (wrote, n) = count(false);
+    if wrote > 0 {
+        out += &trf!("{wrote} wrote, changed or removed files in the project ({n} files): corral audit --changes\n",
+                     "{wrote} escribieron, cambiaron o borraron archivos del proyecto ({n} archivos): corral audit --changes\n");
+    }
+    let (wrote, n) = count(true);
+    if wrote > 0 {
+        out += &trf!("{wrote} wrote, changed or removed files outside the project ({n} files): corral audit --changes\n",
+                     "{wrote} escribieron, cambiaron o borraron archivos de fuera del proyecto ({n} archivos): corral audit --changes\n");
     }
     let foreign: Vec<&&Value> = entries.iter().filter(|e| executed(e) && code_from_outside(e).is_some()).collect();
     if !foreign.is_empty() {
         let first = foreign[0];
-        let file = first.get("files").arr().iter().find(|f| matches!(f.get("change").str(), Some("new" | "changed")))
+        let file = first.get("files").arr().iter().find(|f| !is_elsewhere(f) && matches!(f.get("change").str(), Some("new" | "changed")))
             .and_then(|f| f.get("path").str()).map(one_line).unwrap_or_default();
         let from = code_from_outside(first).unwrap_or_default();
         out += &trf!("! {} wrote the project's files with code that runs a script from outside it, such as {file} with {from}: the project's scripts may not make them again; corral audit --changes\n",
@@ -2424,6 +2448,26 @@ mod tests {
         assert_eq!(project_of(&home.join("no such folder/survey")), "~/no such folder/survey");
         let other = Path::new("/no-such-root").join(home.strip_prefix("/").unwrap_or(&home));
         assert_eq!(project_of(&other), other.display().to_string());
+    }
+
+    /// A file outside the project shows by its whole path, is counted apart from the
+    /// project's, and isn't one of the files a script from outside made in it; the places
+    /// that couldn't be read in time are said.
+    #[test]
+    fn files_outside_the_project_are_told_from_its_own() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let shared = env::home().join("shared/fig.png").display().to_string();
+        let file = |path: &str| crate::json::obj(vec![("path", path.into()), ("change", "changed".into()), ("size", 2048.0.into())]);
+        let entry = |files: Vec<Value>| crate::json::obj(vec![("decision", "ran".into()), ("lang", "r".into()), ("code", "x".into()), ("status", "ok".into()),
+            ("time", "2026-12-01 10:00:00".into()), ("code_outside", Value::Arr(vec!["/tmp/a.R".into()])), ("files", Value::Arr(files)), ("outside_unread", 2.0.into())]);
+        let out = entry(vec![file(&shared)]);
+        assert_eq!(file_lines(&out), [p("~/shared/fig.png: changed, 2 KB", "~/shared/fig.png: cambió, 2 KB")]);
+        assert!(fact_lines(&out).iter().any(|l| l.starts_with(&p("2 folder(s) outside the project", "2 carpeta(s) de fuera del proyecto"))));
+        let both = entry(vec![file("out/t.csv"), file(&shared)]);
+        let d = digest("t", &[&out, &both]);
+        assert!(d.contains(&p("1 wrote, changed or removed files in the project (1 files)", "1 escribieron, cambiaron o borraron archivos del proyecto (1 archivos)")), "{d}");
+        assert!(d.contains(&p("2 wrote, changed or removed files outside the project (2 files)", "2 escribieron, cambiaron o borraron archivos de fuera del proyecto (2 archivos)")), "{d}");
+        assert!(d.contains(&p("! 1 wrote the project's files", "! 1 escribieron archivos del proyecto")) && d.contains("out/t.csv"), "{d}");
     }
 
     /// What the balanced profile noted without asking shows under its request in the

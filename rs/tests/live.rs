@@ -4863,6 +4863,53 @@ fn a_result_written_by_code_from_outside_the_project_is_marked() {
     assert!(changes.matches("runs a script from outside the project").count() == 2, "{changes}");
 }
 
+/// A team's results go to a shared folder the project only names: what a request writes
+/// there is in its line of the log, by its whole path and with its SHA-256, in R and in
+/// Python, from a path longer than the variables pane shows. The agent hears it; a request
+/// that doesn't write there names nothing, and what the project's own files did stays apart.
+#[test]
+#[ignore]
+fn the_audit_keeps_what_a_request_writes_in_a_shared_folder() {
+    let live = Live::start("shared");
+    live.link_plugin();
+    let shared = live.dir.join("OneDrive - A Company With Quite a Long Name/Everything the Analysis Team Shares");
+    let figures = shared.join("survey/outputs/figures");
+    std::fs::create_dir_all(&figures).unwrap();
+    std::fs::create_dir_all(shared.join("another-project")).unwrap();
+    std::fs::write(figures.join("old.csv"), "x").unwrap();
+    let paths = format!("PATH_SHARED <- '{}'\nPATH_FIGURES <- file.path(PATH_SHARED, 'survey', 'outputs', 'figures')", shared.display());
+    let (code, text) = live.eval(&[&paths]);
+    assert!(code == 0 && !text.contains("[corral] file"), "{text}");
+    let write = "d <- data.frame(a = 1:3)\nwrite.csv(d, file.path(PATH_FIGURES, 'old.csv'), row.names = FALSE)\ndir.create(file.path(PATH_FIGURES, 'by_region'))\nwrite.csv(d, file.path(PATH_FIGURES, 'by_region', 'n.csv'), row.names = FALSE)\nwrite.csv(d, 'here.csv', row.names = FALSE)";
+    let (code, text) = live.eval(&[write]);
+    assert_eq!(code, 0, "{text}");
+    let shown = figures.display();
+    assert!(text.contains("[corral] file: here.csv: new, 10 B") && text.contains(&format!("[corral] file: {shown}/old.csv: changed, 10 B"))
+            && text.contains(&format!("[corral] file: {shown}/by_region/n.csv: new, 10 B")), "{text}");
+    let (code, text) = live.eval(&["nrow(read.csv(file.path(PATH_FIGURES, 'old.csv')))"]);
+    assert!(code == 0 && !text.contains("[corral] file"), "{text}");
+
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("1 wrote, changed or removed files in the project (1 files)")
+            && summary.contains("1 wrote, changed or removed files outside the project (2 files)"), "{summary}");
+
+    let py = format!("from pathlib import Path\nOUT = Path('{}')", figures.display());
+    assert_eq!(live.eval(&["--lang", "python", &py]).0, 0);
+    let (code, text) = live.eval(&["--lang", "python", "n = (OUT / 'py.txt').write_text('abc')\n(OUT / 'old.csv').unlink()"]);
+    assert!(code == 0 && text.contains(&format!("{shown}/py.txt: new, 3 B")) && text.contains(&format!("{shown}/old.csv: removed")), "{text}");
+
+    let log = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    let sha = "8635b1e781ed92d224c17f29bc14eef3850cb551b869bcfbd067217887cc54d7";
+    assert!(lines[1].contains(&format!(r#""path":"{shown}/old.csv","change":"changed","size":10,"sha256":"{sha}""#)), "{}", lines[1]);
+    assert!(!lines[2].contains(r#""files""#) && !log.contains("outside_unread"), "{log}");
+    // sha256("abc")
+    assert!(lines[4].contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "{}", lines[4]);
+    // The whole path is Corral's to use: an agent's list of variables keeps the preview.
+    let vars = live.run("corral", &["vars", "--json"]);
+    assert!(vars.contains("\"OUT\"") && !vars.contains(r#""path""#), "{vars}");
+}
+
 /// What the session and the project's folder measured about each request, in the audit
 /// log: the files it wrote, with their SHA-256; its warnings; random numbers drawn before
 /// a seed was set and after; and the packages in use, with their versions. In R and in

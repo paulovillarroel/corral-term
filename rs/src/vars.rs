@@ -1087,6 +1087,10 @@ fn print_json(lang: Option<&str>) -> Result<(), String> {
     }
     let restricted = rules.sensitive || matches!(rules.output, "structure" | "review");
     let mut vars = data.get("vars").clone();
+    // Whole paths are for Corral (crate::elsewhere); an agent gets the preview.
+    if let Value::Arr(items) = &mut vars {
+        items.iter_mut().for_each(|v| v.remove("path"));
+    }
     if restricted {
         if let Value::Arr(items) = &mut vars {
             for v in items.iter_mut() {

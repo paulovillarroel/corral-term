@@ -883,6 +883,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if access == "on" {
         o.noted = judged.iter().map(|r| r.text.clone()).collect();
     }
+    // Whether it can write, for the places outside the project (crate::elsewhere). With `ask`
+    // you read each request yourself and its code isn't judged: here it is, only for this.
+    let mut writes = crate::elsewhere::may_write(&judged)
+        || access == "ask" && crate::elsewhere::may_write(&crate::risk::reasons_in(&written, &written_lang, place));
     o.models = judged.iter().filter(|r| r.kind == "models").flat_map(|r| r.what.iter().cloned()).collect();
     let found = if access == "balanced" { judged } else { Vec::new() };
     let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
@@ -922,7 +926,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let allows = crate::profile::session_allows(&sdir);
             let loaded = crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref());
             let mut asking: Vec<crate::risk::Reason> = Vec::new();
-            for r in crate::risk::reasons_in(&written, &written_lang, place).iter().filter(|r| r.asks) {
+            let judged = crate::risk::reasons_in(&written, &written_lang, place);
+            writes |= crate::elsewhere::may_write(&judged);
+            for r in judged.iter().filter(|r| r.asks) {
                 // In the log as found, with what the session's grants let through.
                 if let Some(risk) = o.risk.as_mut().filter(|risk| !risk.contains(&r.text)) {
                     risk.push(r.text.clone());
@@ -965,6 +971,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The project's files as the request finds them, to tell what it wrote (crate::files):
     // listed before the deadline is set, so the time it takes isn't taken from the request's.
     let listed = cwd.as_deref().map(|c| (c.to_path_buf(), crate::files::list_in_session(&sdir, o.session_started, c, crate::files::BUDGET)));
+    // And the places outside it that the session or the code names, when it can write.
+    let elsewhere = cwd.as_deref().filter(|_| writes).and_then(|c| crate::elsewhere::before(&sdir, o.session_started, &written, &written_lang, c));
     // If the console only gets to it after the agent gave up, it must not run.
     std::fs::write(edir.join(format!("{rid}.deadline")), format!("{}", now() + o.timeout)).map_err(|e| e.to_string())?;
     let before = plots_json(&sid, "state");
@@ -1054,7 +1062,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let sql = sql_results(&result);
     // The project's files as the request left them, listed and hashed now: a review popup
     // can wait minutes for the user, and what they save meanwhile isn't the request's.
-    let files = if result.get("status").str() == Some("expired") { Vec::new() } else { file_facts(&sdir, o.session_started, listed.as_ref()) };
+    let files = if result.get("status").str() == Some("expired") { Vec::new() } else {
+        let inside = file_facts(&sdir, o.session_started, listed.as_ref());
+        match &elsewhere {
+            Some(b) => with_elsewhere(inside, crate::elsewhere::changed(b, &sdir, o.session_started)),
+            None => inside,
+        }
+    };
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
         // R gives its warnings after the request, outside its output; Python shows them in
@@ -1246,6 +1260,27 @@ fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Resul
         Err(why) => out.push(("files_unmeasured", why.into())),
     }
     out
+}
+
+/// file_facts, with what changed outside the project (crate::elsewhere): in the same
+/// `files`, after the project's and each by its whole path, which is how the log tells them
+/// apart; `outside_unread`, how many of those places or folders couldn't be read in time.
+fn with_elsewhere(mut facts: Vec<(&'static str, Value)>, found: crate::elsewhere::Changed) -> Vec<(&'static str, Value)> {
+    if !found.items.is_empty() {
+        match facts.iter_mut().find(|(k, _)| *k == "files") {
+            Some((_, Value::Arr(items))) => items.extend(found.items),
+            _ => facts.push(("files", Value::Arr(found.items))),
+        }
+    }
+    if found.more > 0 {
+        let inside = facts.iter().find(|(k, _)| *k == "files_more").and_then(|(_, v)| v.num()).unwrap_or(0.0);
+        facts.retain(|(k, _)| *k != "files_more");
+        facts.push(("files_more", (inside + found.more as f64).into()));
+    }
+    if found.unread > 0 {
+        facts.push(("outside_unread", (found.unread as f64).into()));
+    }
+    facts
 }
 
 /// What the session measured while the request ran, checked again here since the file
@@ -1533,6 +1568,19 @@ by coercion", "", "{long}"],
         let facts: std::collections::BTreeMap<&str, Value> = runtime_facts(&more).into_iter().collect();
         assert_eq!(facts["checks_more"].get("held").num(), Some(150.0));
         assert_eq!(facts["checks_more"].get("failed").num(), Some(0.0));
+    }
+
+    /// What changed outside the project goes after its own files, and is counted with them
+    /// past the ones listed.
+    #[test]
+    fn files_outside_the_project_join_its_own() {
+        let found = |items: Vec<&str>, more, unread| crate::elsewhere::Changed { items: items.into_iter().map(Value::from).collect(), more, unread };
+        let inside = || vec![("folder", Value::from("/p")), ("files", Value::Arr(vec!["a.csv".into()])), ("files_more", 2.0.into())];
+        let got: std::collections::BTreeMap<&str, Value> = super::with_elsewhere(inside(), found(vec!["/s/b.csv"], 3, 1)).into_iter().collect();
+        assert_eq!(got["files"], Value::Arr(vec!["a.csv".into(), "/s/b.csv".into()]));
+        assert_eq!((got["files_more"].num(), got["outside_unread"].num()), (Some(5.0), Some(1.0)));
+        assert_eq!(super::with_elsewhere(inside(), found(vec![], 0, 0)), inside());
+        assert_eq!(super::with_elsewhere(Vec::new(), found(vec!["/s/b.csv"], 0, 0)), [("files", Value::Arr(vec!["/s/b.csv".into()]))]);
     }
 
     /// A project's folder and a session's folder for a test, empty.

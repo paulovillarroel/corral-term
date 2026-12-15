@@ -487,7 +487,8 @@ fn safe_name(v: &Value) -> Option<&str> {
 /// What in a block makes the turn worth a review, by Corral's own record: the decisions its
 /// classifier names (dropping, inventing or sampling data; a model or a test), a table that
 /// was there with other rows or columns after it, or that isn't a table after it (d[, 1]
-/// keeps one column as a vector), or the project's files it wrote.
+/// keeps one column as a vector), or the files it wrote, in the project or in a shared
+/// folder outside it, not in one for scratch work.
 fn decisions_in(e: &Value, here: Option<&Path>) -> Vec<String> {
     let mut out = named_decisions(e, here);
     let size = |c: &Value, k: &str, i: usize| c.get(k).arr().get(i).and_then(Value::num);
@@ -507,7 +508,7 @@ fn decisions_in(e: &Value, here: Option<&Path>) -> Vec<String> {
     }
     out.extend(e.get("files").arr().iter()
         .filter(|f| matches!(f.get("change").str(), Some("new" | "changed")))
-        .filter_map(|f| f.get("path").str().map(|p| format!("wrote {p}"))));
+        .filter_map(|f| f.get("path").str().filter(|p| !crate::elsewhere::is_scratch(p)).map(|p| format!("wrote {p}"))));
     out
 }
 
@@ -1485,6 +1486,9 @@ mod tests {
         // Rows dropped by what looks like looking show in the shapes; files written, too.
         assert!(needs_review(&[e("d <- head(d, 100)", r#","changes":[{"name":"d","before":[1000,3],"after":[100,3]}]"#)], Some(root)));
         assert!(needs_review(&[e("print(d)", r#","files":[{"path":"out/t.csv","change":"new","size":10}]"#)], Some(root)));
+        // In a shared folder outside the project too, not in one for scratch work.
+        assert!(needs_review(&[e("print(d)", r#","files":[{"path":"/mnt/shared/t.csv","change":"new","size":10}]"#)], Some(root)));
+        assert!(!needs_review(&[e("print(d)", r#","files":[{"path":"/tmp/claude-1/scratchpad/t.csv","change":"new","size":10}]"#)], Some(root)));
         // Columns dropped by an index that looks like looking show there too.
         let dropped = e("d <- d[, 1:3]", r#","changes":[{"name":"d","before":[1000,7],"after":[1000,3]}]"#);
         assert!(crate::risk::only_looks("r", "d <- d[, 1:3]") && needs_review(std::slice::from_ref(&dropped), Some(root)));

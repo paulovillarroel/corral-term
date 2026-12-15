@@ -215,7 +215,7 @@ fn remember_slow_at(dir: &Path, started: Option<f64>, root: &Path, at: f64) {
 
 /// A folder that listed in time: its next slow walk waits SLOW_FOR again. Written only
 /// when there was a record of it, so a folder never found slow costs no write.
-fn forget_slow(dir: &Path, started: Option<f64>, root: &Path) {
+pub(crate) fn forget_slow(dir: &Path, started: Option<f64>, root: &Path) {
     let path = root.to_string_lossy();
     let mut slow = slow_since(dir, started);
     if slow.iter().any(|s| s.path == path) {
@@ -246,6 +246,11 @@ fn slow_wait(times: u32) -> f64 {
 /// wait (slow_wait) isn't over at `now`.
 fn slow_folders(dir: &Path, started: Option<f64>, now: f64) -> Vec<String> {
     slow_since(dir, started).into_iter().filter(|s| now - s.at < slow_wait(s.times)).map(|s| s.path).collect()
+}
+
+/// The folders the session isn't listing for now (slow_folders).
+pub(crate) fn slow_now(dir: &Path, started: Option<f64>) -> Vec<String> {
+    slow_folders(dir, started, now())
 }
 
 /// Each folder the session found too slow to list, with when (seconds since 1970) and how
@@ -280,9 +285,19 @@ pub(crate) fn changes(root: &Path, before: &Listing, after: &Listing) -> (Vec<Va
     changes_up_to(root, before, after, MAX_LISTED, HASH_MAX, HASH_TOTAL)
 }
 
+/// changes(), with the hashes made until `end`: a file not read whole by then has none
+/// (crate::elsewhere, where a disk can be slow to read).
+pub(crate) fn changes_until(root: &Path, before: &Listing, after: &Listing, end: Instant) -> (Vec<Value>, usize) {
+    changes_with(root, before, after, MAX_LISTED, (HASH_MAX, HASH_TOTAL), Some(end))
+}
+
 /// changes(), with its limits given: how many files listed, the largest one hashed and
 /// how much in all. crate::verify hashes every file a run wrote, whatever its size.
 pub(crate) fn changes_up_to(root: &Path, before: &Listing, after: &Listing, listed: usize, hash_max: u64, hash_total: u64) -> (Vec<Value>, usize) {
+    changes_with(root, before, after, listed, (hash_max, hash_total), None)
+}
+
+fn changes_with(root: &Path, before: &Listing, after: &Listing, listed: usize, (hash_max, hash_total): (u64, u64), end: Option<Instant>) -> (Vec<Value>, usize) {
     // Under a folder that couldn't be read in either listing, a file missing from one of
     // them may still be there: nothing there is new or removed.
     let unread = |path: &str| before.unread.iter().chain(&after.unread).any(|u| Path::new(path).starts_with(u));
@@ -303,7 +318,7 @@ pub(crate) fn changes_up_to(root: &Path, before: &Listing, after: &Listing, list
         if let Some(&(size, _)) = after.files.get(path) {
             item.set("size", (size as f64).into());
             if size <= hash_max && hashed.saturating_add(size) <= hash_total {
-                if let Some(h) = sha256_file(&root.join(path)) {
+                if let Some(h) = sha256_until(&root.join(path), end) {
                     hashed += size;
                     item.set("sha256", h.into());
                 }
@@ -316,10 +331,18 @@ pub(crate) fn changes_up_to(root: &Path, before: &Listing, after: &Listing, list
 
 /// A file's SHA-256 in hex, read in pieces; None if it can't be read whole.
 pub(crate) fn sha256_file(path: &Path) -> Option<String> {
+    sha256_until(path, None)
+}
+
+/// sha256_file; None too when it isn't done by `end`.
+fn sha256_until(path: &Path, end: Option<Instant>) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = crate::sha256::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
+        if end.is_some_and(|e| Instant::now() >= e) {
+            return None;
+        }
         match f.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => h.update(&buf[..n]),
