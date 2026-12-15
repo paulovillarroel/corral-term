@@ -885,8 +885,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
     // What the session allows stops asking; what is new still does, and the popup names only it.
     let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
+    let loaded = if risky.is_empty() { Vec::new() } else { crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref()) };
     for r in &risky {
-        let (left, used) = crate::risk::still_asks(r, &allows);
+        let (left, used) = crate::risk::still_asks(r, &allows, &loaded);
         asking.extend(left);
         applied.extend(used);
     }
@@ -915,13 +916,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if now != functions {
             let place = crate::risk::Place { functions: Some(&now), ..place };
             let allows = crate::profile::session_allows(&sdir);
+            let loaded = crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref());
             let mut asking: Vec<crate::risk::Reason> = Vec::new();
             for r in crate::risk::reasons_in(&written, &written_lang, place).iter().filter(|r| r.asks) {
                 // In the log as found, with what the session's grants let through.
                 if let Some(risk) = o.risk.as_mut().filter(|risk| !risk.contains(&r.text)) {
                     risk.push(r.text.clone());
                 }
-                let (left, used) = crate::risk::still_asks(r, &allows);
+                let (left, used) = crate::risk::still_asks(r, &allows, &loaded);
                 asking.extend(left);
                 for g in used {
                     if !o.allowed.contains(&g) {

@@ -758,6 +758,35 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert!(request.contains("reads credentials or secret files: Sys.getenv (leer_clave())"), "{request}");
     let (code, text) = unasked("cat('otra vez', leer_clave(), '\\n')");
     assert_eq!(code, 0, "{text}");
+    // `a` on what a script of helpers does holds for the function it leaves in the console,
+    // and no longer once the console has another by that name.
+    std::fs::write(proj.join("helpers.R"), "connect_db <- function() { # the live database\n  nchar(Sys.getenv('DB_PASSWORD')) |> sum()\n}\n").unwrap();
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["source('helpers.R'); cat('cargada', connect_db(), '\\n')"]));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 0, "{text}");
+    assert!(request.contains("Sys.getenv (helpers.R)"), "{request}");
+    let (code, text) = unasked("cat('directa', connect_db(), '\\n')");
+    assert_eq!(code, 0, "{text}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.lines().any(|l| l.contains("'directa'") && l.contains(r#""allowed":["secrets: Sys.getenv (helpers.R)"]"#) && !l.contains("\"asked\"")),
+            "{audit}");
+    live.run("herdr", &["pane", "send-text", &live.console, r#"connect_db <- function() nchar(Sys.getenv("OTHER_PASSWORD"))"#]);
+    live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
+    let written = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        functions().contains("OTHER_PASSWORD")
+    });
+    assert!(written, "the console didn't write its function: {}", functions());
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["cat('otra', connect_db(), '\\n')"]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 3, "it ran without asking: {text}");
+    assert!(request.contains("Sys.getenv (connect_db())"), "{request}");
     // A function you load while a request waits for the console (a long cell of yours):
     // the request, judged before it existed, is judged again with it before it runs.
     live.run("herdr", &["pane", "send-text", &live.console, r#"{ Sys.sleep(3); otra_clave <- function() nchar(Sys.getenv("DB_PASSWORD")) }"#]);
@@ -1722,6 +1751,24 @@ fn an_imported_name_still_asks_in_python() {
     });
     assert_eq!(out.0, 3, "{}", out.1);
     assert!(request.contains("(connect_db())"), "{request}");
+    // `a` on what a script does holds for the function it leaves in the console.
+    std::fs::write(live.dir.join("proj/access.py"), "import os\n\ndef open_db():\n    # the live database\n    return len(os.environ.get('DB_PASSWORD', ''))\n\nready = True\n").unwrap();
+    let (out, request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&["--lang", "python", "%run access.py\nprint('loaded', open_db())"]));
+        let request = live.answer_popup(&[], "run-session");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(out.0, 0, "{}", out.1);
+    assert!(request.contains("(access.py)"), "{request}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = std::thread::scope(|s| {
+        s.spawn(|| tx.send(live.eval(&["--lang", "python", "print('direct', open_db())"])).unwrap());
+        rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("a function of an allowed script asked again")
+        })
+    });
+    assert_eq!(out.0, 0, "{}", out.1);
     // What the file imports is read with the function: rmtree there is shutil's.
     let out = live.eval(&["--lang", "python", "from helpers import wipe"]);
     assert_eq!(out.0, 0, "{}", out.1);
