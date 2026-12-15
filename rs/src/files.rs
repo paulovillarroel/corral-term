@@ -336,11 +336,15 @@ pub(crate) fn sha256_file(path: &Path) -> Option<String> {
 
 /// sha256_file; None too when it isn't done by `end`.
 fn sha256_until(path: &Path, end: Option<Instant>) -> Option<String> {
+    let late = || end.is_some_and(|e| Instant::now() >= e);
+    if late() {
+        return None;
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = crate::sha256::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        if end.is_some_and(|e| Instant::now() >= e) {
+        if late() {
             return None;
         }
         match f.read(&mut buf) {

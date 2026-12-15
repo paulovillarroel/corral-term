@@ -1928,10 +1928,9 @@ pub(crate) fn whole_paths(code: &str, lang: &str) -> Vec<(PathBuf, bool)> {
     strings.iter().map(|s| s.trim()).filter(|s| s.len() > 2 && s.len() < 1000 && !s.contains('\n'))
         .filter(|s| s.starts_with("~/") || s.starts_with('/') && !s.starts_with("//"))
         .filter_map(|s| match s.find(['%', '{', '*']) {
-            Some(at) => Some((resolve_path(None, &s[..s[..at].rfind('/')?])?, false)),
+            Some(at) => Some((resolve_path(None, &s[..=s[..at].rfind('/')?])?, false)),
             None => Some((resolve_path(None, s)?, true)),
-        })
-        .map(|(p, deep)| (lexical(&p), deep)).collect()
+        }).collect()
 }
 
 /// The code files a block of R or Python names, as written, for the caller to find in its
@@ -3534,9 +3533,11 @@ mod tests {
         let named = |code: &str, lang: &str| whole_paths(code, lang).into_iter().map(|(p, deep)| (p.display().to_string(), deep)).collect::<Vec<_>>();
         let home = crate::env::home();
         assert_eq!(named("write.csv(d, \"/mnt/c/t.csv\")\nread.csv('data/a.csv') # '/old.csv'\nx <- 'https://a.b/c'\ny <- '//x'", "r"), [("/mnt/c/t.csv".to_string(), true)]);
-        assert_eq!(named("ggsave(sprintf('/s/fits/p_%d.png', i)); saveRDS(m, '~/shared/../m.rds')", "r"),
-                   [("/s/fits".to_string(), false), (home.join("m.rds").display().to_string(), true)]);
-        assert_eq!(named("df.to_csv(f'/s/{year}/t.csv')", "python"), [("/s".to_string(), false)]);
+        assert_eq!(named("ggsave(sprintf('/s/fits/p_%d.png', i)); saveRDS(m, '~/m.rds'); ggsave(sprintf('~/fit_%d.png', i))", "r"),
+                   [("/s/fits/".to_string(), false), (home.join("m.rds").display().to_string(), true), (home.join("").display().to_string(), false)]);
+        assert_eq!(named("df.to_csv(f'/s/{year}/t.csv')", "python"), [("/s/".to_string(), false)]);
+        // As written: what .. means depends on where a link before it goes.
+        assert_eq!(named("x <- '/data/current/../t.csv'", "r"), [("/data/current/../t.csv".to_string(), true)]);
         assert_eq!(named("COPY t TO '/s/t.parquet' -- '/no'", "sql"), [("/s/t.parquet".to_string(), true)]);
     }
 
