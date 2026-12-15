@@ -216,8 +216,15 @@ local({
     hash <- if (kind == "plotobj" && has("rlang")) {
       tryCatch(rlang::hash(x), error = function(e) NULL)
     }
-    list(name = name, kind = kind, class = class(x)[1],
-         preview = substr(trimws(paste(preview, collapse = " ")), 1, 80), size = size, hash = hash)
+    out <- list(name = name, kind = kind, class = class(x)[1],
+                preview = substr(trimws(paste(preview, collapse = " ")), 1, 80), size = size, hash = hash)
+    # A path, whole (the preview is cut at 80): where Corral looks for the files an agent's
+    # request writes outside the project (crate::elsewhere).
+    if (kind == "value" && is.character(x) && length(x) == 1L) {
+      out$path <- tryCatch(if (grepl("^(/|~/)", x) && nchar(x) < 1000L && !may_be_secret(name, x)) as.character(x)[[1L]],
+                           error = function(e) NULL)
+    }
+    out
   }
 
   # SQL needs duckdb and DBI. Looked up, not loaded (loading duckdb takes a while), and

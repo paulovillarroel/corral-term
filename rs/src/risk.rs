@@ -1919,6 +1919,21 @@ pub(crate) fn scripts_outside(code: &str, lang: &str, folder: &Path) -> Vec<Stri
     out
 }
 
+/// The whole paths a request's code writes out ("/mnt/c/shared/out.csv", "~/shared"), for
+/// crate::elsewhere to look there; with each, whether the folders in it count too. One that
+/// the code completes as it runs (sprintf("/tmp/fit_%d.png", i), an f-string) is the
+/// folder it is in, alone.
+pub(crate) fn whole_paths(code: &str, lang: &str) -> Vec<(PathBuf, bool)> {
+    let strings = if lang == "sql" { read_sql(code).1 } else { read_code(code, lang == "python").strings };
+    strings.iter().map(|s| s.trim()).filter(|s| s.len() > 2 && s.len() < 1000 && !s.contains('\n'))
+        .filter(|s| s.starts_with("~/") || s.starts_with('/') && !s.starts_with("//"))
+        .filter_map(|s| match s.find(['%', '{', '*']) {
+            Some(at) => Some((resolve_path(None, &s[..s[..at].rfind('/')?])?, false)),
+            None => Some((resolve_path(None, s)?, true)),
+        })
+        .map(|(p, deep)| (lexical(&p), deep)).collect()
+}
+
 /// The code files a block of R or Python names, as written, for the caller to find in its
 /// folder: the scripts it runs (source(), sys.source(), runpy, %run) and its strings that
 /// name an R, Python or SQL file (a query read from a .sql file); and the modules a block of
@@ -3511,6 +3526,19 @@ fn sql_only_looks(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole paths a request writes out, in each language; one it completes as it runs is
+    /// the folder it is in. Not a relative path, an address or a comment.
+    #[test]
+    fn the_whole_paths_in_a_request_are_named() {
+        let named = |code: &str, lang: &str| whole_paths(code, lang).into_iter().map(|(p, deep)| (p.display().to_string(), deep)).collect::<Vec<_>>();
+        let home = crate::env::home();
+        assert_eq!(named("write.csv(d, \"/mnt/c/t.csv\")\nread.csv('data/a.csv') # '/old.csv'\nx <- 'https://a.b/c'\ny <- '//x'", "r"), [("/mnt/c/t.csv".to_string(), true)]);
+        assert_eq!(named("ggsave(sprintf('/s/fits/p_%d.png', i)); saveRDS(m, '~/shared/../m.rds')", "r"),
+                   [("/s/fits".to_string(), false), (home.join("m.rds").display().to_string(), true)]);
+        assert_eq!(named("df.to_csv(f'/s/{year}/t.csv')", "python"), [("/s".to_string(), false)]);
+        assert_eq!(named("COPY t TO '/s/t.parquet' -- '/no'", "sql"), [("/s/t.parquet".to_string(), true)]);
+    }
 
     #[test]
     fn the_code_files_a_block_loads_are_named() {

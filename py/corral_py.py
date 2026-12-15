@@ -252,8 +252,15 @@ def describe(name: str, x) -> dict:
         preview = f"{short_class(x)} [{len(x)}]"
     else:
         preview, size = short_class(x), size_of(x)
-    return {"name": name, "kind": kind, "class": short_class(x), "preview": preview,
-            "size": size if kind != "plotobj" else None, "hash": fingerprint}
+    out = {"name": name, "kind": kind, "class": short_class(x), "preview": preview,
+           "size": size if kind != "plotobj" else None, "hash": fingerprint}
+    # A path, whole (the preview is cut at 80): where Corral looks for the files an agent's
+    # request writes outside the project (crate::elsewhere).
+    if isinstance(x, (str, Path)):
+        path = str(x)
+        if path.startswith(("/", "~/")) and len(path) < 1000 and not may_be_secret(name, path):
+            out["path"] = path
+    return out
 
 
 def _package_dirs() -> tuple:
