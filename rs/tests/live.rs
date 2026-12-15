@@ -4739,6 +4739,55 @@ fn a_refusal_tells_the_agent_why() {
     assert!(audit.contains(r#""purpose":"Removes the old export before the new one""#), "{audit}");
 }
 
+/// A yes holds for the rest of the session when the popup names exactly what it allows,
+/// with 1 for this once only; when the name covers more, Enter is for this once and `a`
+/// for the session. The popup says which, and the keys do what it says.
+#[test]
+#[ignore]
+fn a_yes_holds_for_the_session_when_its_name_is_exact() {
+    let live = Live::start("yesholds");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    // The popup itself, in a pane where its keys can be pressed.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    let press = |n: usize, keeps: bool, says: &[&str], key: &str| {
+        let (request, decision) = (live.dir.join(format!("request-{n}.json")), live.dir.join(format!("request-{n}.decision")));
+        std::fs::write(&request, format!(r#"{{"code":"step_{n}()","lang":"r","output":"full","why":["reads credentials or secret files: Sys.getenv"],
+                                             "allow":"Sys.getenv (a.R)","yes_keeps":{keeps},"decision":"{}"}}"#, decision.display())).unwrap();
+        live.run("herdr", &["pane", "run", &pane, &format!("clear; CORRAL_REQUEST={} corral _approve", request.display())]);
+        let code = format!("step_{n}()");
+        live.wait_screen(&pane, &[&[code.as_str()], says].concat());
+        std::thread::sleep(Duration::from_millis(700)); // past the popup's guard against stray keys
+        live.run("herdr", &["pane", if key == "enter" { "send-keys" } else { "send-text" }, &pane, key]);
+        wait_for(Duration::from_secs(10), "the popup's answer", || decision.exists());
+        std::fs::read_to_string(&decision).unwrap()
+    };
+    assert_eq!(press(1, true, &["don't ask again", "1 o"], "enter"), "run-session");
+    assert_eq!(press(2, true, &["don't ask again"], "1"), "run");
+    assert_eq!(press(3, false, &["Enter run it", "a "], "enter"), "run");
+    assert_eq!(press(4, false, &["Enter run it"], "a"), "run-session");
+
+    // What the popup is given: exact for a script's call, not for one typed in the request.
+    let proj = live.dir.join("proj");
+    std::fs::write(proj.join("keys.R"), "k <- nchar(Sys.getenv('DB_PASSWORD'))\n").unwrap();
+    let ask = |code: &str, word: &str| {
+        let ((status, text), request) = std::thread::scope(|s| {
+            let asking = s.spawn(|| live.eval(&[code]));
+            let request = live.answer_popup(&[], word);
+            (asking.join().unwrap(), request)
+        });
+        assert_eq!(status, 0, "{text}");
+        request
+    };
+    let exact = ask("source('keys.R')", "run-session");
+    assert!(exact.contains(r#""allow":"Sys.getenv (keys.R)""#) && exact.contains(r#""yes_keeps":true"#), "{exact}");
+    let (status, text) = live.eval(&["source('keys.R'); cat('again', k, '\\n')"]);
+    assert!(status == 0 && text.contains("again"), "{text}");
+    let wide = ask("cat(nchar(Sys.getenv('DB_PASSWORD')))", "run");
+    assert!(wide.contains(r#""allow":"Sys.getenv""#) && wide.contains(r#""yes_keeps":false"#), "{wide}");
+}
+
 /// What an agent's requests changed in the data, request by request: the rows a filter
 /// dropped and a column added in R, a table filtered and one removed in Python. A request
 /// that changed no data isn't listed, and the script carries the same lines as comments.
