@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The audit log keeps the files a request writes outside the project.** A team's figures and tables often go to a shared folder that the project only names, and Corral listed the project's folder alone: on a real log, 14 requests saved results in such a folder and none of their lines named a file. Now, when a request's code can write, Corral also lists before and after it the places outside the project that the session's variables or the request's own code name, and what changed is in the request's `files` by its whole path, with its size and SHA-256. The agent hears it, `corral audit --changes` lists it and `--summary` counts it apart, and a turn that saves results there is reviewed as one that saves them in the project. On a shared folder on a Windows drive with 554 files it adds about 75 ms before such a request and 70 ms after; a request that only reads pays nothing.
+
 ## 0.4.11
 
 Fewer repeated questions: when the approval popup names exactly what an agent's request asks about, your yes now holds for the same thing until the session ends. And when Claude Code ends a turn only to wait for scripts or subagents it left running, the review of that turn waits for them too.
