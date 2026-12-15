@@ -1074,7 +1074,7 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
                         kept.push(id);
                     }
                 }
-                return Err(too_slow(reviewer));
+                return Err(too_slow(reviewer, &crate::verify::verify_dir()));
             }
         }
     };
@@ -1097,7 +1097,7 @@ pub(crate) fn ask_with(reviewer: &Reviewer, system: &str, schema: &str, brief: &
     };
     match answer {
         // agy stops at its own time limit (--print-timeout), with no answer.
-        Err(_) if matches!(reviewer.tool, Tool::Agy) && ran_out_of_time(&said()) => Err(too_slow(reviewer)),
+        Err(_) if matches!(reviewer.tool, Tool::Agy) && ran_out_of_time(&said()) => Err(too_slow(reviewer, &crate::verify::verify_dir())),
         Err(_) if !status.success() => {
             let said = said();
             Err(trf!("the reviewer ended with an error ({status}): {said}", "el revisor terminó con un error ({status}): {said}"))
@@ -1115,9 +1115,13 @@ fn ran_out_of_time(said: &str) -> bool {
 
 /// Why a review that ran out of time has no answer: which reviewer and model, and what to do.
 /// A model that thinks longer than a review waits never answers in time, whatever the
-/// brief's size (gemini-4-neon-xhigh, twice in a row on a real project, with 13 KB and 36 KB).
-fn too_slow(reviewer: &Reviewer) -> String {
+/// brief's size (gemini-4-neon-xhigh, twice in a row on a real project, with 13 KB and 36
+/// KB), and another is the one to choose. One that has answered others in time ran long on
+/// this one (gemini-4-neon-high, once in 57, with 70 KB; with 75 KB it took 131 seconds):
+/// nothing to change. `dir`: where the reviews are kept.
+fn too_slow(reviewer: &Reviewer, dir: &Path) -> String {
     let model = reviewer.model.clone().or_else(|| matches!(reviewer.tool, Tool::Agy).then(|| AGY_MODEL.to_string()));
+    let (finished, of) = finished_lately(dir, reviewer.name(), model.as_deref());
     let who = match model {
         Some(m) => format!("{}, {m}", reviewer.name()),
         None => reviewer.name().to_string(),
@@ -1128,9 +1132,46 @@ fn too_slow(reviewer: &Reviewer) -> String {
         return trf!("the reviewer (your command, review_agent) didn't finish in the {minutes} minutes a review waits: check that it reads the brief on its input and answers within that time",
                     "el revisor (tu comando, review_agent) no terminó en los {minutes} minutos que espera una revisión: comprueba que lee el resumen por su entrada y responde en ese tiempo");
     }
-    trf!("the reviewer ({who}) didn't finish in the {minutes} minutes a review waits: that model takes longer than that, so its reviews won't come. Choose a faster one in the settings window's review tab",
-         "el revisor ({who}) no terminó en los {minutes} minutos que espera una revisión: ese modelo tarda más, así que sus revisiones no van a llegar. Elige uno más rápido en la pestaña de revisión de la ventana de Ajustes")
+    if finished > 0 {
+        return trf!("the reviewer ({who}) didn't finish this one in the {minutes} minutes a review waits. It finished {finished} of its last {of}, so the next ones should come; if this keeps happening, choose a faster model in the settings window's review tab",
+                    "el revisor ({who}) no terminó esta en los {minutes} minutos que espera una revisión. Terminó {finished} de sus últimas {of}, así que las próximas deberían llegar; si se repite, elige un modelo más rápido en la pestaña de revisión de la ventana de Ajustes");
+    }
+    trf!("the reviewer ({who}) didn't finish in the {minutes} minutes a review waits, and Corral has none it finished: that model may take longer than that every time. Choose a faster one in the settings window's review tab",
+         "el revisor ({who}) no terminó en los {minutes} minutos que espera una revisión, y Corral no tiene ninguna que haya terminado: puede que ese modelo siempre tarde más. Elige uno más rápido en la pestaña de revisión de la ventana de Ajustes")
 }
+
+/// How many of a reviewer's latest reviews kept in `dir` it finished, and of how many: up
+/// to LATELY of them, scripts' and turns', by the same tool and, when it is known, the same
+/// model: Claude Code answers with the whole name (claude-opus-5-5) of one you chose as
+/// `opus`. It reads them all if it must, which is nothing next to the minutes just waited.
+fn finished_lately(dir: &Path, tool: &str, model: Option<&str>) -> (usize, usize) {
+    // review-<id>.json and turn-<id>.json: the id sorts by time.
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let id = name.strip_prefix("turn-").or_else(|| name.strip_prefix("review-"))?.strip_suffix(".json")?;
+            Some((id.to_string(), e.path()))
+        }).collect();
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let (mut finished, mut of) = (0, 0);
+    let same = |m: &str, kept: &str| m == kept || tool == "claude" && kept.split('-').any(|part| part == m);
+    for (_, path) in files {
+        let r = crate::env::read_json(&path);
+        let by = r.get("reviewer");
+        if by.get("tool").str() != Some(tool) || model.is_some_and(|m| !by.get("model").str().is_some_and(|kept| same(m, kept))) {
+            continue;
+        }
+        of += 1;
+        finished += usize::from(matches!(r.get("outcome").str(), Some("concerns" | "no concerns")));
+        if of == LATELY {
+            break;
+        }
+    }
+    (finished, of)
+}
+
+/// The latest reviews finished_lately counts.
+const LATELY: usize = 20;
 
 // ------------------------------------------------------------- the models a reviewer offers
 
@@ -1453,15 +1494,53 @@ mod tests {
     fn a_review_out_of_time_says_which_model_and_what_to_do() {
         assert!(ran_out_of_time("print timeout after 4m50s with the turn still in progress; the response is partial"));
         assert!(!ran_out_of_time("quota exceeded"));
-        let slow = too_slow(&Reviewer { tool: Tool::Agy, model: Some("gemini-4-neon-xhigh".into()) });
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-slow-{}", std::process::id())));
+        let none = dir.join("none");
+        let slow = too_slow(&Reviewer { tool: Tool::Agy, model: Some("gemini-4-neon-xhigh".into()) }, &none);
         assert!(slow.contains("(agy, gemini-4-neon-xhigh)") && slow.contains(&format!("{} ", ASK_TIMEOUT / 60)), "{slow}");
         assert!(slow.contains(tr("settings window's review tab", "pestaña de revisión de la ventana de Ajustes")) && !slow.contains("SUCCESS"), "{slow}");
         // agy's default model when none was chosen; Claude Code's own when none was.
-        assert!(too_slow(&Reviewer { tool: Tool::Agy, model: None }).contains(&format!("(agy, {AGY_MODEL})")));
-        assert!(too_slow(&Reviewer { tool: Tool::Claude, model: None }).contains("(claude)"));
+        assert!(too_slow(&Reviewer { tool: Tool::Agy, model: None }, &none).contains(&format!("(agy, {AGY_MODEL})")));
+        assert!(too_slow(&Reviewer { tool: Tool::Claude, model: None }, &none).contains("(claude)"));
         // Your own command: no model to blame, the command to check.
-        let own = too_slow(&Reviewer { tool: Tool::Command("cat >/dev/null; sleep 301".into()), model: None });
+        let own = too_slow(&Reviewer { tool: Tool::Command("cat >/dev/null; sleep 301".into()), model: None }, &none);
         assert!(own.contains(tr("your command, review_agent", "tu comando, review_agent")) && !own.contains(tr("model", "modelo")), "{own}");
+    }
+
+    /// A reviewer that has finished others in time isn't told to be changed for one that ran
+    /// long: on a real project, the notice said its reviews would never come, after it finished 53 of 55.
+    #[test]
+    fn a_review_out_of_time_counts_those_its_model_finished() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-lately-{}", std::process::id())));
+        let write = |name: &str, tool: &str, model: &str, outcome: &str| {
+            std::fs::write(dir.join(name), format!(r#"{{"outcome":"{outcome}","reviewer":{{"tool":"{tool}","model":"{model}"}}}}"#)).unwrap();
+        };
+        let high = Reviewer { tool: Tool::Agy, model: None };
+        // Only others' reviews, and one of its own it didn't finish: none it finished.
+        write("turn-20261201-100000-a.json", "agy", "gemini-4-neon-xhigh", "concerns");
+        write("turn-20261201-100100-a.json", "claude", AGY_MODEL, "concerns");
+        write("turn-20261201-100200-a.json", "agy", AGY_MODEL, "couldn't review");
+        std::fs::write(dir.join("receipt-20261201-100300-a.json"), "{}").unwrap();
+        assert_eq!(finished_lately(&dir, "agy", Some(AGY_MODEL)), (0, 1));
+        assert!(too_slow(&high, &dir).contains(tr("none it finished", "ninguna que haya terminado")));
+        // A turn's and a script's it finished: the next ones should come.
+        write("turn-20261202-100000-a.json", "agy", AGY_MODEL, "no concerns");
+        write("review-20261203-100000-a.json", "agy", AGY_MODEL, "concerns");
+        assert_eq!(finished_lately(&dir, "agy", Some(AGY_MODEL)), (2, 3));
+        let once = too_slow(&high, &dir);
+        assert!(once.contains(tr("finished 2 of its last 3", "Terminó 2 de sus últimas 3")) && once.contains(&format!("(agy, {AGY_MODEL})")), "{once}");
+        // No model known (Claude Code's own): the tool's count.
+        assert_eq!(finished_lately(&dir, "claude", None), (1, 1));
+        // Claude Code's model by the short name you chose it with.
+        write("turn-20261203-100100-a.json", "claude", "claude-opus-5-5", "concerns");
+        assert_eq!(finished_lately(&dir, "claude", Some("opus")), (1, 1));
+        assert_eq!(finished_lately(&dir, "claude", Some("sonnet")), (0, 0));
+        assert_eq!(finished_lately(&dir, "agy", Some("high")), (0, 0));
+        // The latest LATELY of them.
+        for i in 0..LATELY {
+            write(&format!("turn-20261204-1000{i:02}-a.json"), "agy", AGY_MODEL, "couldn't review");
+        }
+        assert_eq!(finished_lately(&dir, "agy", Some(AGY_MODEL)), (0, LATELY));
     }
 
     /// A shell command keeps its secrets out, quoted or not.
