@@ -5785,6 +5785,36 @@ JSON
     assert!(brief.contains("w = 4 * 4") && brief.contains("started in an earlier turn"), "{brief}");
     assert_eq!(hook(input(false)), "", "reviewed once");
     assert_eq!(reviews(), 2);
+
+    // The agent ends its turn only to wait for two scripts of its own: nothing is reviewed
+    // until both ended and it answers, and then all of it is, once. A server it leaves
+    // running delays a review by one turn.
+    let waiting = |ids: &[&str]| {
+        let tasks: Vec<String> = ids.iter().map(|i| format!(r#"{{"id":"{i}","type":"shell","status":"running","description":"","command":"python3 {i}.py"}}"#)).collect();
+        input(false).replacen('{', &format!(r#"{{"background_tasks":[{}],"#, tasks.join(",")), 1)
+    };
+    next_turn();
+    assert_eq!(eval_py("60", "first = [n for n in range(9) if n > 4]"), Some(0));
+    assert_eq!(hook(waiting(&["a", "b"])), "");
+    next_turn();
+    assert_eq!(hook(waiting(&["b"])), "");
+    next_turn();
+    assert_eq!(eval_py("60", "second = sum(first) / len(first)"), Some(0));
+    assert_eq!(reviews(), 2);
+    assert!(hook(waiting(&[])).contains(r#""decision":"block""#));
+    assert_eq!(reviews(), 3);
+    let brief = std::fs::read_to_string(briefs.join("brief-3.txt")).unwrap();
+    assert!(brief.contains("## Block 1 (") && brief.contains("first = [n for n") && brief.contains("second = sum(first)") && !brief.contains("started in an earlier turn"), "{brief}");
+    assert_eq!(hook(waiting(&[])), "", "reviewed once");
+    next_turn();
+    assert_eq!(eval_py("60", "third = max(first) - min(first)"), Some(0));
+    assert_eq!(hook(waiting(&["server"])), "");
+    assert_eq!(reviews(), 3);
+    assert!(hook(waiting(&["server"])).contains(r#""decision":"block""#));
+    next_turn();
+    assert_eq!(eval_py("60", "fourth = third * 2 + sum(first)"), Some(0));
+    assert!(hook(waiting(&["server"])).contains(r#""decision":"block""#), "let go already");
+    assert_eq!(reviews(), 5);
     next_turn();
     assert_eq!(eval_py("1", "import os, time\ntime.sleep(2)\nos.chdir('clinic')\nz = 3 * 3"), Some(2));
     std::thread::sleep(Duration::from_secs(3));
@@ -5806,5 +5836,5 @@ JSON
         }
     }
     assert_eq!(hook(input(false)), "");
-    assert_eq!(reviews(), 2);
+    assert_eq!(reviews(), 5);
 }

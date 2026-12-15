@@ -400,6 +400,11 @@ fn argv_command(words: &Value) -> Option<String> {
     }
 }
 
+/// Whether a shell command runs R, Python, DuckDB or a SQL client.
+pub(crate) fn runs_code(cmd: &str, cwd: Option<&Path>) -> bool {
+    !found(&Call { shell: Some(cmd.into()), cwd: cwd.map(|d| d.display().to_string()), ..Call::default() }).runs.is_empty()
+}
+
 /// What a call did outside Corral.
 pub(crate) fn found(call: &Call) -> Found {
     let mut f = Found::default();
