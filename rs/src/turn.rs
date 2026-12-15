@@ -123,7 +123,11 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let root = turn_root(console.as_ref(), cwd.as_deref());
     let now = now_text();
     let mark = mark_file(&pane);
-    let (since, last, waiting) = read_mark(&mark, &now);
+    let (since, last, mut waiting) = read_mark(&mark, &now);
+    // What the agent still has running in the background, and the turn held for it, if one is.
+    let running = in_background(input, cwd.as_deref());
+    let mut held = Held::take(&mut waiting, &now);
+    held.let_go.retain(|t| running.contains(t));
     let log = log_tail();
     // A block still running isn't reviewed yet: where its code takes the session isn't
     // known. It waits in the mark, and the first turn to end after it did reviews it.
@@ -134,7 +138,10 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
         env::make_private(dir);
     }
     let still: String = still.iter().map(|e| e.to_json() + "\n").collect();
-    let _ = env::write_private(&mark, format!("{now}\n{}\n{still}", log.lines().last().unwrap_or("")).as_bytes());
+    let write_mark = |held: &Held| {
+        let _ = env::write_private(&mark, format!("{now}\n{}\n{still}{}", log.lines().last().unwrap_or(""), held.line()).as_bytes());
+    };
+    write_mark(&held);
     // What the agent did outside Corral this turn goes in the audit log, reviewed or not;
     // in a sensitive project the user hears it now.
     let outside = crate::outside::record_turn(agent, input, &pane, &log, cwd.as_deref());
@@ -148,6 +155,10 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let Some(root) = root else { return said };
     // What the agent ran in its own shell is part of the turn: what it found may come from it.
     let shell: Vec<Value> = outside.into_iter().filter(ran_code).collect();
+    let request = request_of(input);
+    let (blocks, shell) = held.with(blocks, shell, request.as_deref());
+    // It leaves the mark before anything else can stop the hook: a turn is reviewed once.
+    write_mark(&held);
     if local_only || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
         return said;
     }
@@ -160,10 +171,113 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     if !needs_review(&blocks, here.as_deref()) && shell_reasons(&shells).is_empty() {
         return said;
     }
-    let request = request_of(input);
+    // The agent only stopped to wait for work of its own in the background, which wakes it:
+    // what it tells the user comes then, and the turn is reviewed with it.
+    if held.waits(&running) {
+        write_mark(&Held { request, blocks, shell, ..held });
+        return said;
+    }
+    write_mark(&held);
     let transcript = input.get("transcript_path").str().map(Path::new);
     let r = review_turn(&blocks, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
+}
+
+/// The work of the agent's own still running in the background as its turn ends, by its
+/// ids: a command that runs R, Python, DuckDB or a SQL client (or corral eval), or a
+/// subagent. Claude Code says it (`background_tasks`), and wakes the agent when one ends;
+/// other agents don't have it.
+fn in_background(input: &Value, cwd: Option<&Path>) -> Vec<String> {
+    input.get("background_tasks").arr().iter()
+        .filter(|t| match t.get("type").str() {
+            Some("shell") => t.get("command").str().is_some_and(|c| c.contains("corral eval") || crate::outside::runs_code(c, cwd)),
+            Some("subagent" | "workflow") => true,
+            _ => false,
+        })
+        .filter_map(|t| t.get("id").str().map(String::from)).collect()
+}
+
+/// A turn that ended only to wait for work in the background, kept in the pane's mark until
+/// the agent goes on: on a real project, a turn was reviewed as its scripts ran, the agent
+/// read their results in the turn it continued, which isn't reviewed again, and the blocks
+/// that made the answer's figures were never reviewed.
+#[derive(Default)]
+struct Held {
+    /// What the user asked, to tell whether the turn that goes on is still about it.
+    request: Option<String>,
+    /// What ran in the background when it was held.
+    tasks: Vec<String>,
+    /// What isn't waited for any more: a review went ahead while it ran.
+    let_go: Vec<String>,
+    /// The turn's blocks and the agent's own commands, as the audit log has them.
+    blocks: Vec<Value>,
+    shell: Vec<Value>,
+}
+
+impl Held {
+    /// The held turn among what a mark keeps waiting, taken out of it, without what is a
+    /// day old.
+    fn take(waiting: &mut Vec<Value>, now: &str) -> Held {
+        let Some(at) = waiting.iter().position(|e| !e.get("held").is_null()) else { return Held::default() };
+        let line = waiting.remove(at);
+        let h = line.get("held");
+        let ids = |k: &str| h.get(k).arr().iter().filter_map(|t| t.str().map(String::from)).collect();
+        let day_ago = minutes_before(now, WAITING_MINUTES);
+        let recent = |k: &str| h.get(k).arr().iter().filter(|e| e.get("time").str().is_some_and(|t| t > day_ago.as_str())).cloned().collect();
+        Held {
+            request: h.get("request").str().map(String::from),
+            tasks: ids("tasks"),
+            let_go: ids("let_go"),
+            blocks: recent("blocks"),
+            shell: recent("shell"),
+        }
+    }
+
+    /// Its line in the mark; nothing when there is nothing to keep.
+    fn line(&self) -> String {
+        if self.let_go.is_empty() && self.blocks.is_empty() && self.shell.is_empty() {
+            return String::new();
+        }
+        let ids = |v: &[String]| Value::Arr(v.iter().map(|t| t.as_str().into()).collect());
+        let held = obj(vec![
+            ("request", self.request.as_deref().map(Value::from).unwrap_or(Value::Null)),
+            ("tasks", ids(&self.tasks)),
+            ("let_go", ids(&self.let_go)),
+            ("blocks", Value::Arr(self.blocks.clone())),
+            ("shell", Value::Arr(self.shell.clone())),
+        ]);
+        obj(vec![("held", held)]).to_json() + "\n"
+    }
+
+    /// Whether the turn waits for what runs now: for as long as something in it changes, one
+    /// script after another. When a turn ends with the same still running, it is let go and
+    /// the review goes ahead, so a server that never ends delays one by a turn at most.
+    fn waits(&mut self, running: &[String]) -> bool {
+        let awaited: Vec<String> = running.iter().filter(|t| !self.let_go.contains(t)).cloned().collect();
+        let changed = awaited.iter().any(|t| !self.tasks.contains(t)) || self.tasks.iter().any(|t| !awaited.contains(t));
+        if !awaited.is_empty() && changed {
+            self.tasks = awaited;
+            return true;
+        }
+        self.let_go.extend(awaited);
+        self.tasks.clear();
+        false
+    }
+
+    /// The turn that ends now with the held one before it, which leaves the mark; marked as
+    /// an earlier turn's when the user has asked something else since.
+    fn with(&mut self, blocks: Vec<Value>, shell: Vec<Value>, request: Option<&str>) -> (Vec<Value>, Vec<Value>) {
+        let same = self.request.as_deref() == request;
+        let join = |held: &mut Vec<Value>, now: Vec<Value>| {
+            let mut all = std::mem::take(held);
+            if !same {
+                all.iter_mut().for_each(|e| e.set("earlier_turn", true.into()));
+            }
+            all.extend(now);
+            all
+        };
+        (join(&mut self.blocks, blocks), join(&mut self.shell, shell))
+    }
 }
 
 /// The project a turn belongs to: the folder this workspace's console started in, as
@@ -777,7 +891,7 @@ Each block's lines are numbered.\n", shown.len());
             _ => {}
         }
         if e.get("earlier_turn") == &Value::Bool(true) {
-            b += "It started in an earlier turn and was still running when that turn ended: the request above may be a later one.\n";
+            b += "It started in an earlier turn, which wasn't reviewed while something in it was still running: the request above may be a later one.\n";
         }
     }
     if !loaded.is_empty() {
@@ -809,7 +923,7 @@ that names a secret (a password, a token), or a string on a line that names one,
         for (i, s) in shells.iter().enumerate() {
             b += &format!("\n## Shell {}\n\n```sh\n{}\n```\n", i + 1, s.command);
             if s.earlier_turn {
-                b += "It ran in an earlier turn that Corral hadn't read yet: the request above may be a later one.\n";
+                b += "It ran in an earlier turn that Corral hadn't reviewed yet: the request above may be a later one.\n";
             }
             for c in &s.code {
                 match &c.text {
@@ -1286,6 +1400,60 @@ mod tests {
         assert_eq!(still[0].get("code").str(), Some("n5 <- 1"));
         let earlier = brief(None, &ready, &[], Some(Path::new("/nonexistent-project")), false, &Earlier::default(), &[]);
         assert!(earlier.matches("started in an earlier turn").count() == 1, "{earlier}");
+    }
+
+    /// A turn that ended to wait for scripts is held while they end, one after another, and
+    /// reviewed whole; one that never ends is let go at the next turn that finds it the same.
+    #[test]
+    fn a_turn_waits_for_what_the_agent_left_in_the_background() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut h = Held::default();
+        assert!(!h.waits(&[]));
+        assert!(h.waits(&ids(&["a", "b"])));
+        assert!(h.waits(&ids(&["b"])));
+        assert!(!h.waits(&[]) && h.let_go.is_empty());
+        // A server: waited for once, then let go, also when a script runs beside it.
+        assert!(h.waits(&ids(&["server"])));
+        assert!(!h.waits(&ids(&["server"])) && h.let_go == ["server"]);
+        assert!(!h.waits(&ids(&["server"])));
+        assert!(h.waits(&ids(&["server", "c"])));
+        assert!(!h.waits(&ids(&["server"])));
+
+        // What counts: code and subagents, not a build, nor a monitor.
+        let input = crate::json::parse(r#"{"background_tasks":[
+            {"id":"1","type":"shell","status":"running","command":"Rscript scripts/a.R > a.log 2>&1"},
+            {"id":"2","type":"shell","status":"running","command":"npm run build"},
+            {"id":"3","type":"subagent","status":"running","description":"look"},
+            {"id":"4","type":"monitor","status":"running","command":"tail -f a.log"},
+            {"id":"5","type":"shell","status":"running","command":"corral eval -f a.R"},
+            {"id":"6","type":"shell","status":"running","command":"cd x && uv run python a.py"}]}"#).unwrap();
+        assert_eq!(in_background(&input, Some(Path::new("/p"))), ["1", "3", "5", "6"]);
+        assert!(in_background(&crate::json::parse("{}").unwrap(), None).is_empty());
+    }
+
+    /// The held turn goes through the mark and comes back once, first, as an earlier turn's
+    /// only when the user has asked something else.
+    #[test]
+    fn a_held_turn_comes_back_with_the_one_that_goes_on() {
+        let b = |time: &str, code: &str| crate::json::parse(&entry(time, "p", "r", code, "")).unwrap();
+        let now = "2026-12-11 10:00:00";
+        let held = || Held { request: Some("metrics".into()), tasks: vec!["a".into()], let_go: vec!["s".into()],
+                             blocks: vec![b("2026-12-10 09:00:00", "old <- 1"), b("2026-12-11 09:00:00", "x <- 1")], shell: vec![] };
+        let back = || {
+            let mut waiting = vec![b(now, "running <- 1"), crate::json::parse(held().line().trim()).unwrap()];
+            let h = Held::take(&mut waiting, now);
+            assert_eq!(waiting.len(), 1);
+            h
+        };
+        let code = |v: &[Value]| v.iter().map(|e| e.get("code").str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        let mut h = back();
+        assert!(h.tasks == ["a"] && h.let_go == ["s"]);
+        let (blocks, _) = h.with(vec![b(now, "y <- 2")], Vec::new(), Some("metrics"));
+        assert_eq!(code(&blocks), ["x <- 1", "y <- 2"]);
+        assert!(blocks.iter().all(|e| e.get("earlier_turn").is_null()) && h.blocks.is_empty());
+        let (blocks, _) = back().with(vec![b(now, "y <- 2")], Vec::new(), Some("another thing"));
+        assert!(blocks[0].get("earlier_turn") == &Value::Bool(true) && blocks[1].get("earlier_turn").is_null());
+        assert_eq!(Held::default().line(), "");
     }
 
     /// A block still running when corral eval stopped waiting hasn't ended until its result
