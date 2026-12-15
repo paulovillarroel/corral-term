@@ -59,7 +59,7 @@ struct Opts {
     code_outside: Vec<String>,
     /// Kinds of risk it didn't ask about, because the user allowed them for the session.
     allowed: Vec<String>,
-    /// Kinds the user allowed for the rest of the session on this request (the popup's `a`).
+    /// What the user allowed for the rest of the session on this request.
     granted: Vec<String>,
     /// Whether the approval popup asked the user about it, and why (the reasons it showed
     /// in the balanced profile).
@@ -552,7 +552,8 @@ fn split_answer(answer: &str) -> (&str, Option<String>) {
     (word.trim(), (!note.is_empty()).then_some(note))
 }
 
-/// The approval popup's answer as an Approval: `a` only counts when it was offered.
+/// The approval popup's answer as an Approval: one for the session only counts when it
+/// was offered.
 fn approval_from(answer: &str, offered: bool) -> Approval {
     match split_answer(answer) {
         ("run", _) => Approval::Run,
@@ -561,8 +562,9 @@ fn approval_from(answer: &str, offered: bool) -> Approval {
     }
 }
 
-/// Ask before the code runs. `offer`: what the popup's `a` would allow for the rest of
-/// the session, as grants (crate::risk::grants; empty: no `a`); `purpose`: what the agent
+/// Ask before the code runs. `offer`: what the popup can allow for the rest of the
+/// session, as grants (crate::risk::grants; empty: nothing), with a plain yes when they
+/// are named exactly (crate::risk::yes_keeps), else with its `a`; `purpose`: what the agent
 /// says it does.
 fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[String],
            purpose: Option<&str>) -> Result<Approval, String> {
@@ -576,6 +578,7 @@ fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, wh
     let words = crate::profile::allows_words(offer);
     if !words.is_empty() {
         request.set("allow", words.into());
+        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
     }
     ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
@@ -623,7 +626,7 @@ pub(crate) fn approve_verify(name: &str, code: &str, lang: &str, why: &[String])
 
 /// The approval popup for a shell command of the agent's own that runs R or Python code
 /// that asks (crate::gate): `command` as the agent gave it, `code` what the popup shows
-/// (the command, and each script it runs as Corral read it), `offer` what `a` allows for
+/// (the command, and each script it runs as Corral read it), `offer` what it can allow for
 /// the rest of the session, `purpose` the agent's own words about it.
 pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String], offer: &[String], purpose: Option<&str>) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
@@ -641,6 +644,7 @@ pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String
     let words = crate::profile::allows_words(offer);
     if !words.is_empty() {
         request.set("allow", words.into());
+        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
     }
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
@@ -723,7 +727,7 @@ fn remove_old_requests(edir: &Path) {
 }
 
 /// Ask the user before the request runs, and do what they answer: go on when they say
-/// yes (and keep what `a` allows for the session), or record the refusal and exit 3.
+/// yes (and keep what it allows for the session), or record the refusal and exit 3.
 #[allow(clippy::too_many_arguments)]
 fn decide(o: &mut Opts, edir: &Path, sdir: &Path, rid: &str, code: &str, access: &str, output_mode: &str, why: &[String], offer: &[String]) {
     match approve(edir, rid, code, asked_lang(o), output_mode, why, offer, o.purpose.as_deref()) {

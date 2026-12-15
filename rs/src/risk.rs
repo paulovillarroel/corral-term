@@ -219,6 +219,22 @@ fn grant(kind: &str, what: &str) -> String {
     format!("{kind}: {what}")
 }
 
+/// Whether a plain yes on the popup also keeps these grants for the session: when each
+/// names exactly what it allows, the call in its script or function ("Sys.getenv
+/// (functions/common.R)"), a credentials file, an address or a command given whole. A name that says only how
+/// ("Sys.getenv", "source" typed in the request, "UPDATE", overwriting files) would allow
+/// any variable, script, table or file, more than a quick yes means: those take `a`.
+pub fn yes_keeps(grants: &[String]) -> bool {
+    !grants.is_empty() && grants.iter().all(|g| match g.split_once(": ") {
+        Some(("secrets" | "dynamic" | "system" | "network" | "exports", what)) if what.ends_with(')') && what.contains(" (") => true,
+        Some(("secrets", what)) => is_secret_path(what),
+        Some(("network", what)) => is_url(what),
+        // A command given whole: cat(x, file = "|gzip > a.gz").
+        Some(("system", what)) => what.contains("(\"|"),
+        _ => false,
+    })
+}
+
 /// What a grant allows, in words: "overwriting files", or the thing found ("sys.source
 /// (functions/canal.R)"). None for one that can't be given (a file edited by hand, or
 /// left by an older Corral), which then allows nothing.
@@ -4514,6 +4530,25 @@ mod tests {
             assert_eq!(grant_words(g), None, "{g}");
         }
         assert_eq!(grant_words("dynamic: sys.source (functions/canal.R)").as_deref(), Some("sys.source (functions/canal.R)"));
+    }
+
+    /// A plain yes keeps what is named exactly, and only when all of it is.
+    #[test]
+    fn a_yes_keeps_only_what_its_name_says_exactly() {
+        let keeps = |g: &[&str]| yes_keeps(&g.iter().map(|g| g.to_string()).collect::<Vec<_>>());
+        for g in ["secrets: Sys.getenv (functions/common.R)", "secrets: Sys.getenv (connect_db())", "secrets: .env", "secrets: ~/.aws/credentials",
+                  "dynamic: sys.source (functions/canal.R)", "system: system2 (cache.R)", "network: https://example.org/a.csv",
+                  "exports: clipr::write_clip (report.R)"] {
+            assert!(keeps(&[g]), "{g}");
+        }
+        for g in ["files", "secrets: Sys.getenv", "secrets: os.environ", "dynamic: source", "dynamic: eval", "system: system2", "network: download.file",
+                  "exports: clipr::write_clip", "database: UPDATE", "database: UPDATE (etl.R)", "deletes: unlink (a.R)"] {
+            assert!(!keeps(&[g]), "{g}");
+        }
+        let piped: Vec<String> = reasons("write.csv(d, \"|gzip > d.csv.gz\")", "r").iter().filter(|r| r.asks).filter_map(grants).flatten().collect();
+        assert!(yes_keeps(&piped), "{piped:?}");
+        assert!(!keeps(&[]) && !keeps(&["secrets: .env", "dynamic: source"]));
+        assert!(keeps(&["secrets: .env (functions/common.R)", "dynamic: source (run.R)"]));
     }
 
     #[test]
