@@ -116,7 +116,7 @@
 
     <h3>Waiting and taking turns</h3>
     <p>If the console is busy, <code>corral eval</code> waits up to 20 seconds (<code>--wait-idle</code>). If you have a half-typed line, it runs nothing and says so. Several agents can use the same console: their requests run one at a time, and one waits for its turn up to <code>--wait-idle</code> plus <code>--timeout</code> (320 seconds by default) before it gives up with code 2.</p>
-    <p><code>--timeout</code> (300 seconds by default) is how long it waits for the result. After that, it exits with code 2 and the code may still be running. A request the console only reaches after its agent gave up doesn't run at all.</p>
+    <p><code>--timeout</code> (300 seconds by default) is how long it waits for the result. After that, it exits with code 2 and the code may still be running; the audit log gets <a href="security.html#audit-end">how it ended</a>. A request the console only reaches after its agent gave up doesn't run at all.</p>
 
     <h3 id="context">What the agent knows before it runs anything</h3>
     <pre><code><span class="p">$ </span>corral context --json</code></pre>
