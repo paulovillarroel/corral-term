@@ -224,6 +224,16 @@ pub(crate) fn script_rules(script: &Path, root: &Path) -> Rules {
     combine(&env::config(), &[root.to_path_buf(), script], false)
 }
 
+/// The stricter of two sets of rules, for what runs under both: a job (crate::jobs) goes by
+/// its folder's and by its consoles'.
+pub(crate) fn stricter(a: Rules, b: Rules) -> Rules {
+    let sensitive = a.sensitive || b.sensitive;
+    let access = if access_rank(b.access) < access_rank(a.access) { b.access } else { a.access };
+    let (access, output) = crate::eval::policy(access, Some(stricter_output(a.output, b.output)), sensitive);
+    let project = if profile_rank(b.profile) < profile_rank(a.profile) { b.project.or(a.project) } else { a.project.or(b.project) };
+    Rules { access, output, sensitive, profile: name_of(access, output, sensitive), project }
+}
+
 /// The folder `corral profile --project` means: the one given, else the folder the
 /// console in view started in, else the current one.
 /// The folder the console in view started in, as its session wrote it. None without a console.
@@ -599,6 +609,18 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two sets of rules make the stricter of each: who may run, what comes back, and the
+    /// sensitive mark, which always asks.
+    #[test]
+    fn the_stricter_of_two_rules_holds() {
+        let rules = |access: &'static str, output: &'static str, sensitive: bool| Rules { access, output, sensitive, profile: name_of(access, output, sensitive), project: None };
+        let of = |a: Rules, b: Rules| { let r = stricter(a, b); (r.access, r.output, r.sensitive) };
+        assert_eq!(of(rules("on", "structure", false), rules("balanced", "full", false)), ("balanced", "structure", false));
+        assert_eq!(of(rules("off", "full", false), rules("on", "full", false)), ("off", "full", false));
+        assert_eq!(of(rules("on", "full", false), rules("ask", "structure", true)), ("ask", "structure", true));
+        assert_eq!(of(rules("ask", "structure", true), rules("on", "full", false)), ("ask", "structure", true));
+    }
 
     /// A grant is for the session that made it: a new session in a folder of the same name
     /// (the same pane, a reused process id) asks again.

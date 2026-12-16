@@ -1,11 +1,13 @@
-# verify.R: how `corral verify` runs an R script (rs/src/verify.rs).
+# verify.R: how `corral verify` (rs/src/verify.rs) and `corral run` (rs/src/jobs.rs) run an
+# R script.
 #
 #   R_PROFILE_USER=verify.R VERIFY_RESULT=<result.json> [VERIFY_PROFILE=<.Rprofile>] Rscript <script>
 #
 # The profile R reads as it starts, so the script runs as `Rscript script.R` runs it, in a
-# fresh R that Corral started in a copy of the project: its commandArgs() name it, and
-# sys.nframe() is 0 at its top level, as a script that calls main() only then needs. The
-# project's own .Rprofile (VERIFY_PROFILE, renv's activation), never ~/.Rprofile, runs first.
+# fresh R that Corral started (for corral verify, in a copy of the project): its
+# commandArgs() name it, and sys.nframe() is 0 at its top level, as a script that calls
+# main() only then needs. VERIFY_PROFILE runs first: for corral verify the project's own
+# .Rprofile (renv's activation), never ~/.Rprofile; for corral run the one R would read.
 # The environment variables are taken out before the script runs.
 # Meanwhile it records what corral eval records about an agent's request (r/corral.R):
 #   - each stopifnot() the script calls and whether it held, with the same wrapper as
@@ -16,7 +18,9 @@
 #     script;
 #   - the packages loaded, with their versions, and R's;
 #   - the shape of the objects the script leaves: each one's class, a data frame's rows,
-#     columns and their types, an array's dimensions, a list's length; no values.
+#     columns and their types, an array's dimensions, a list's length; no values;
+#   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral
+#     looks for what it wrote outside the project.
 # With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
 # runs after the script ended without an error, on its own, in an R forked for it
 # (parallel's mcparallel), so what one changes (a data.table in place, an environment) no
@@ -28,7 +32,8 @@ invisible(local({
   result <- Sys.getenv("VERIFY_RESULT")
   profile <- Sys.getenv("VERIFY_PROFILE")
   checks_dir <- Sys.getenv("VERIFY_CHECKS")
-  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "R_PROFILE_USER"))
+  want_paths <- nzchar(Sys.getenv("VERIFY_PATHS"))
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
   # As R reads a profile: in the global environment, an error in it said and R going on.
@@ -124,6 +129,16 @@ invisible(local({
     }
     arr(vapply(utils::head(names, 50L), function(n) tryCatch(one(n), error = function(e) sprintf("{\"name\":%s}", str(n))), ""))
   }
+  # The whole paths the script's variables hold, each a single string, as corral.R gives
+  # them for a session's (vars.json).
+  paths <- function() {
+    env <- globalenv()
+    found <- unlist(lapply(sort(ls(env)), function(n) {
+      x <- tryCatch(get(n, envir = env), error = function(e) NULL)
+      if (is.character(x) && length(x) == 1L && !is.na(x) && nchar(x) < 1000L && grepl("^(/|~/)", x)) as.character(x)[[1L]]
+    }))
+    utils::head(unique(as.character(found)), 200L)
+  }
   # A reviewer's checks, after the script: each on its own, none changing the others' objects.
   reviewed <- NULL
   run_checks <- function() {
@@ -171,6 +186,10 @@ invisible(local({
                                 arr(str(c(paste(R.version$major, R.version$minor, sep = "."), v)))))
     objects <- tryCatch(shapes(), error = function(e) NULL)
     if (!is.null(objects)) fields <- c(fields, sprintf("\"objects\":%s", objects))
+    if (want_paths) {
+      named <- tryCatch(paths(), error = function(e) character())
+      if (length(named)) fields <- c(fields, sprintf("\"paths\":%s", arr(str(named))))
+    }
     if (!is.null(reviewed)) fields <- c(fields, sprintf("\"review_checks\":%s", reviewed))
     tmp <- paste0(result, ".tmp")
     writeLines(paste0("{", paste(fields, collapse = ","), "}"), tmp, useBytes = TRUE)

@@ -280,6 +280,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     let release = r.get("release").str().map(|name| crate::term::visible(name, false).0);
     // A shell command of the agent's own about to run R or Python code (crate::gate).
     let shell = r.get("shell").str().is_some();
+    // A script or code an agent wants run apart from your consoles (crate::jobs): its
+    // name, empty for code.
+    let job = r.get("job").str().map(|name| crate::term::visible(name, false).0);
     let lang = match r.get("lang").str() {
         Some("python") => "Python",
         Some("sql") => "SQL",
@@ -393,7 +396,13 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                                                               "Un agente quiere verificar {name}: Corral lo vuelve a correr desde cero"));
             let releasing = release.as_deref().map(|name| trf!("An agent asks you to approve {name} to go out",
                                                                 "Un agente te pide aprobar {name} para que salga"));
+            let apart = job.as_deref().map(|name| if name.is_empty() {
+                trf!("An agent wants to run this in a {lang} of its own", "Un agente quiere ejecutar esto en un {lang} propio")
+            } else {
+                trf!("An agent wants to run {name} in a {lang} of its own", "Un agente quiere ejecutar {name} en un {lang} propio")
+            });
             let title = match (reviewing, lang) {
+                _ if apart.is_some() => apart.as_deref().unwrap_or(""),
                 _ if releasing.is_some() => releasing.as_deref().unwrap_or(""),
                 _ if verifying.is_some() => verifying.as_deref().unwrap_or(""),
                 _ if shell => tr("An agent wants to run this in its own shell", "Un agente quiere ejecutar esto en su propia terminal"),
@@ -406,6 +415,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let sub = if release.is_some() {
                 trf!("from {agent} · what Corral found when it reran the script from scratch; the decision is yours",
                      "desde {agent} · lo que Corral encontró al volver a correr el script desde cero; la decisión es tuya")
+            } else if job.is_some() {
+                trf!("from {agent} · apart from your consoles; corral jobs stop ends it · {output}",
+                     "desde {agent} · aparte de tus consolas; corral jobs stop lo detiene · {output}")
             } else if shell {
                 trf!("from {agent} · outside your consoles: Corral read the code it runs, and you won't see its result",
                      "desde {agent} · fuera de tus consolas: Corral leyó el código que ejecuta, y no verás su resultado")

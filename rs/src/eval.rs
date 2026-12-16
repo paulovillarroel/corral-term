@@ -149,7 +149,7 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn clip_output(text: &str, limit: usize, full: &Path) -> String {
+pub(crate) fn clip_output(text: &str, limit: usize, full: &Path) -> String {
     let n = text.chars().count();
     if n <= limit {
         return text.to_string();
@@ -336,7 +336,7 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     let job = if request.get("render") == &Value::Bool(true) {
         Some("render")
     } else {
-        ["preview", "release", "verify", "shell"].into_iter().find(|k| request.get(k).str().is_some())
+        ["preview", "release", "verify", "shell", "job"].into_iter().find(|k| request.get(k).str().is_some())
     };
     let notice = waiting_notice(entrypoint, request.get("lang").str(), job);
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
@@ -490,6 +490,8 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, job: Option<&str>) -> (S
                                          "Quiere volver a correr un script desde cero, en una copia del proyecto. Responde en herdr.").to_string(),
         _ if job == Some("shell") => tr("It wants to run R or Python in its own shell, outside your consoles. Answer in herdr.",
                                         "Quiere ejecutar R o Python en su propia terminal, fuera de tus consolas. Responde en herdr.").to_string(),
+        _ if job == Some("job") => tr("It wants to run R or Python apart from your consoles. Answer in herdr.",
+                                      "Quiere ejecutar R o Python aparte de tus consolas. Responde en herdr.").to_string(),
         _ if job == Some("render") => tr("Quarto's render waits for you before it runs a document's code. Answer in herdr.",
                                             "El render de Quarto te espera antes de ejecutar el código de un documento. Responde en herdr.").to_string(),
         _ if job == Some("preview") => tr("Quarto's preview waits for you before it runs a document's code. Answer in herdr.",
@@ -649,6 +651,30 @@ pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
+/// The approval popup for a job (crate::jobs): an agent wants `name`, a script or code of its
+/// own, run apart from your consoles. `code` is what the popup shows, `output` what comes
+/// back to the agent, `offer` what it can allow for the rest of the console's session.
+pub(crate) fn approve_job(name: &str, code: &str, lang: &str, output: &str, why: &[String], offer: &[String], purpose: Option<&str>) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output.into()), ("job", name.into())]);
+    if let Some(p) = purpose {
+        request.set("purpose", p.into());
+    }
+    if !why.is_empty() {
+        request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    }
+    let words = crate::profile::allows_words(offer);
+    if !words.is_empty() {
+        request.set("allow", words.into());
+        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
+    }
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
+}
+
 /// The popup for `corral approve` from an agent (crate::approved): it asks the user to
 /// approve a verified script's results to go out; `summary` is what its verification found.
 pub(crate) fn approve_release(name: &str, summary: &str, lang: &str) -> Result<Approval, String> {
@@ -663,7 +689,7 @@ pub(crate) fn approve_release(name: &str, summary: &str, lang: &str) -> Result<A
 
 /// Review mode: show the user the result before the agent gets it; true to share it.
 /// No answer (or no way to ask) keeps it: the agent gets only the structure.
-fn review(edir: &Path, rid: &str, text: &str, lang: &str, plots: usize) -> bool {
+pub(crate) fn review(edir: &Path, rid: &str, text: &str, lang: &str, plots: usize) -> bool {
     let request = obj(vec![("text", text.into()), ("lang", lang.into()), ("plots", (plots as f64).into())]);
     ask_user(edir, rid, "review", request).unwrap_or(false)
 }
@@ -1262,7 +1288,8 @@ impl Run<'_> {
             // A folder outside the project can be any other project's too.
             let outside = files.arr().iter().any(|f| f.get("path").str().is_some_and(|p| p.starts_with('/')));
             let root = self.listed.as_ref().map(|(d, _)| d.as_path()).filter(|_| !outside);
-            let mut others = alongside(self.sdir, root, self.since);
+            let mut others = alongside(self.sdir.parent().unwrap_or(self.sdir), Some(self.sdir), root, self.since);
+            others.extend(crate::jobs::alongside(None, root, self.since));
             if !self.alone {
                 others.extend(request_before(self.edir, self.rid));
             }
@@ -1274,15 +1301,16 @@ impl Run<'_> {
     }
 }
 
-/// The requests of other consoles that were running at some moment since `since`, by their
-/// ids: what changed in the files meanwhile can be theirs. Only the consoles in `root`'s
-/// project, or in a folder that holds it or that it holds; without `root`, every one.
-fn alongside(sdir: &Path, root: Option<&Path>, since: SystemTime) -> Vec<String> {
+/// The requests of the consoles in `sessions`, but the one in `mine`, that were running at
+/// some moment since `since`, by their ids: what changed in the files meanwhile can be
+/// theirs. Only the consoles in `root`'s project, or in a folder that holds it or that it
+/// holds; without `root`, every one.
+pub(crate) fn alongside(sessions: &Path, mine: Option<&Path>, root: Option<&Path>, since: SystemTime) -> Vec<String> {
     // Files' times come from a clock up to 10 ms behind.
     let since = since - Duration::from_millis(10);
     let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
     let mut out = Vec::new();
-    for other in std::fs::read_dir(sdir.parent().unwrap_or(sdir)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != sdir) {
+    for other in std::fs::read_dir(sessions).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| Some(p.as_path()) != mine) {
         let meta = env::read_json(&other.join("meta.json"));
         let near = |k: &str| meta.get(k).str().map(Path::new).is_some_and(|d| root.is_none_or(|r| d.starts_with(r) || r.starts_with(d)));
         if !near("cwd") && !near("started_in") {
@@ -1415,7 +1443,7 @@ fn see_it_end(o: &mut Opts, code: &str, access: &str, output_mode: &'static str,
 
 /// The line of a request's end, from the line the request has: whose it is and under which
 /// rules, not its code again.
-fn end_line(whole: &Value) -> Value {
+pub(crate) fn end_line(whole: &Value) -> Value {
     let mut e = obj(vec![("decision", "ended".into())]);
     for k in ["lang", "console", "agent_pane", "workspace", "access", "output", "session", "session_started", "project", "sensitive", "request"] {
         if !whole.get(k).is_null() {
@@ -1432,7 +1460,7 @@ fn end_line(whole: &Value) -> Value {
 /// summary would depend on its remembering each one. Only names, shapes and sizes, never
 /// values, so restricted output gets it too.
 /// `restricted`: the agent doesn't get the result's values, so not the checks' messages either.
-fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value, restricted: bool) -> Vec<String> {
+pub(crate) fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value, restricted: bool) -> Vec<String> {
     let mut out: Vec<String> = noted.iter()
         .map(|n| trf!("[corral] noted for the user's review: {n}", "[corral] anotado para la revisión del usuario: {n}"))
         .collect();
@@ -1456,10 +1484,15 @@ fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Value, restric
 /// or in one of the session's (`sdir`, started at `started`) in the last files::SLOW_FOR. `listed`: the folder and
 /// its listing before the request; it is listed again here.
 fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>) -> Vec<(&'static str, Value)> {
+    file_facts_in(sdir, started, listed, crate::files::BUDGET)
+}
+
+/// file_facts, with how long listing the folder again may take.
+pub(crate) fn file_facts_in(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Result<crate::files::Listing, String>)>, budget: Duration) -> Vec<(&'static str, Value)> {
     let Some((root, before)) = listed else { return Vec::new() };
     let mut out = Vec::new();
     let measured = before.as_ref().map_err(String::clone).and_then(|b| {
-        crate::files::list_in_session(sdir, started, root, crate::files::BUDGET).map(|a| (crate::files::changes(root, b, &a), crate::files::unread(b, &a)))
+        crate::files::list_in_session(sdir, started, root, budget).map(|a| (crate::files::changes(root, b, &a), crate::files::unread(b, &a)))
     });
     match measured {
         Ok(((items, more), unread)) => {
@@ -1484,7 +1517,7 @@ fn file_facts(sdir: &Path, started: Option<f64>, listed: Option<&(PathBuf, Resul
 /// `files`, after the project's and each by its whole path, which is how the log tells them
 /// apart; `outside_more`, how many more than the ones listed; `outside_unread`, how many of
 /// those places or folders couldn't be read in time.
-fn with_elsewhere(mut facts: Vec<(&'static str, Value)>, found: crate::elsewhere::Changed) -> Vec<(&'static str, Value)> {
+pub(crate) fn with_elsewhere(mut facts: Vec<(&'static str, Value)>, found: crate::elsewhere::Changed) -> Vec<(&'static str, Value)> {
     if !found.items.is_empty() {
         match facts.iter_mut().find(|(k, _)| *k == "files") {
             Some((_, Value::Arr(items))) => items.extend(found.items),
@@ -1690,8 +1723,8 @@ fn sql_audit(results: &[SqlResult]) -> Value {
         file("python", "during.json", at(35));
         file("python", "never.deadline", at(20));
         let mine = base.0.join("mine");
-        assert_eq!(alongside(&mine, Some(Path::new("/p")), at(60)), ["during", "running"]);
-        assert_eq!(alongside(&mine, None, at(60)), ["during", "far", "running"]);
+        assert_eq!(alongside(&base.0, Some(&mine), Some(Path::new("/p")), at(60)), ["during", "running"]);
+        assert_eq!(alongside(&base.0, Some(&mine), None, at(60)), ["during", "far", "running"]);
         assert_eq!(request_before(&base.0.join("python/eval"), "never").as_deref(), Some("during"));
         assert_eq!(request_before(&mine.join("eval"), "mine"), None);
     }

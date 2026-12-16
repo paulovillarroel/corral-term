@@ -1940,6 +1940,205 @@ fn a_request_left_behind_has_its_end_in_the_log() {
     assert!(l.len() >= 8 && l[7].contains(r#""decision":"ended""#) && l[7].contains(r#""status":"console ended""#), "{l:?}");
 }
 
+/// `corral run ARGS` from an agent in `pane`: exit code, output and messages.
+fn job(live: &Live, pane: &str, args: &[&str]) -> (i32, String, String) {
+    let out = live.command("corral").env("HERDR_PANE_ID", pane).arg("run").args(args).stdin(Stdio::null()).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn audit_lines(live: &Live) -> Vec<String> {
+    std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// `corral run` runs a script as Rscript and python do, with its arguments and its exit
+/// code, apart from the console, which answers meanwhile and keeps none of its objects. The
+/// log has what it wrote in the project and outside it: in a folder the console names, and
+/// in one only the script's own variables name.
+#[test]
+#[ignore]
+fn a_job_runs_apart_and_its_files_are_in_the_log() {
+    let live = Live::start_full("job", &[], |proj| std::fs::create_dir_all(proj.join("scripts")).unwrap());
+    live.link_plugin();
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    // Not under the system's temporary folder, whose files are scratch work.
+    let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("live-shared-{}", std::process::id()));
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let shared = Gone(shared);
+    for d in ["known", "own", "py"] {
+        std::fs::create_dir_all(shared.0.join(d)).unwrap();
+    }
+    // "ow" plus the "n" the script adds: a folder the code doesn't write out whole.
+    let at = |d: &str| shared.0.canonicalize().unwrap().join(d).display().to_string();
+    std::fs::write(proj.join("scripts/maps.R"), format!(
+        "args <- commandArgs(trailingOnly = TRUE)\nshared <- paste0('{}', 'n')\ncat('year', args, sys.nframe(), exists('x'), '\\n')\nstopifnot('one year' = length(args) == 1)\n\
+         {}\nwriteLines('a', 'map.txt')\nwriteLines('b', file.path(shared, 'own.txt'))\nwriteLines('c', file.path('{}', 'known.txt'))\nwarning('careful')\nquit(status = 4)\n",
+        at("ow"), live.hold("maps"), at("known"))).unwrap();
+    std::fs::write(proj.join("scripts/fit.py"), format!(
+        "import sys\nfrom pathlib import Path\nshared = Path('{}')\nprint('args', sys.argv[1:], __name__)\nassert len(sys.argv) == 3, 'two'\n(shared / 'fit.txt').write_text('a')\nsys.exit(int(sys.argv[2]))\n",
+        at("py"))).unwrap();
+    assert_eq!(live.eval(&[&format!("x <- 1; known <- '{}'", at("known"))]).0, 0);
+    let vars = || String::from_utf8_lossy(&live.corral(&["vars", "--json"]).stdout).to_string();
+    wait_for(Duration::from_secs(10), "known in the variables", || vars().contains("known"));
+    std::thread::scope(|s| {
+        let maps = s.spawn(|| job(&live, &live.agent, &["--why", "Draws the maps", "scripts/maps.R", "2026"]));
+        live.wait_held("maps");
+        // The console is free, and what it writes meanwhile says a job could have too.
+        let (code, text) = live.eval(&["writeLines('z', 'mine.txt'); exists('args')"]);
+        let listed = live.run("corral", &["jobs"]);
+        live.release("maps");
+        assert!(code == 0 && text.contains("mine.txt: new") && text.contains("may have written some of these"), "{text}");
+        assert!(listed.contains("running") && listed.contains("scripts/maps.R 2026") && listed.contains("Draws the maps"), "{listed}");
+        let (code, out, err) = maps.join().unwrap();
+        assert!(code == 4 && out == "year 2026 0 FALSE \n", "{code} {out} {err}");
+        for said in ["careful", "map.txt: new", "known.txt: new", "own.txt: new", "1 held, 0 failed"] {
+            assert!(err.contains(said), "{said}: {err}");
+        }
+    });
+    assert!(live.eval(&["cat(exists('shared'))"]).1.contains("FALSE"), "the job left objects in the console");
+    let (code, out, err) = job(&live, &live.agent, &["scripts/fit.py", "one", "0"]);
+    assert!(code == 0 && out == "args ['one', '0'] __main__\n" && err.contains("fit.txt: new"), "{code} {out} {err}");
+    let (code, out, _) = job(&live, &live.agent, &["-e", "cat(commandArgs(TRUE), 6 * 7)", "n"]);
+    assert_eq!((code, out.as_str()), (0, "n 42"));
+
+    let log = audit_lines(&live);
+    let of = |words: &[&str]| log.iter().find(|l| words.iter().all(|w| l.contains(w))).unwrap_or_else(|| panic!("{words:?}: {log:?}"));
+    let start = of(&["corral run scripts/maps.R 2026", r#""status":"running""#]);
+    assert!(start.contains(r#""path":"scripts/maps.R""#) && start.contains("Draws the maps") && start.contains(r#""job":true"#), "{start}");
+    let id = start.split(r#""request":""#).nth(1).unwrap().split('"').next().unwrap();
+    let end = of(&[r#""decision":"ended""#, id]);
+    assert!(end.contains(r#""status":"error","exit":4"#) && end.contains(r#""path":"map.txt","change":"new""#) && end.contains(r#""alongside":["#)
+            && end.contains(r#""check":"one year","ok":true"#) && end.contains("careful"), "{end}");
+    assert_eq!(end.matches("by_time").count(), 1, "only the folder its own variables name: {end}");
+    let summary = live.run("corral", &["audit", "--summary", "--today"]);
+    assert!(summary.contains("6 requests") && summary.contains("3 of them ran apart from the console"), "{summary}");
+    assert!(live.run("corral", &["audit", "--verify"]).contains("9"), "the links hold");
+}
+
+/// Three jobs run at once and a fourth waits for its turn. One goes on when the agent's
+/// command is killed with everything under it, and its end is in the log; one still waiting
+/// then doesn't run. An agent stops only the jobs its pane started.
+#[test]
+#[ignore]
+fn three_jobs_at_a_time_and_the_rest_wait() {
+    let live = Live::start("queue");
+    live.link_plugin();
+    let start = |name: &str| {
+        let mut c = live.command("corral");
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c.env("HERDR_PANE_ID", &live.agent).args(["run", "-e", &format!("{}; writeLines('a', '{name}.txt')", live.hold(name))])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
+    let kill = |c: &mut Child| {
+        let _ = Command::new("kill").args(["-9", "--", &format!("-{}", c.id())]).output();
+        let _ = c.wait();
+    };
+    let state = |name: &str| {
+        let all = live.run("corral", &["jobs", "--json"]);
+        let one = all.split(r#"{"id":"#).find(|j| j.contains(&format!("'{name}.txt'"))).map(String::from).unwrap_or_default();
+        (field(&format!(r#"{{"id":{one}"#), "id").unwrap_or_default(), field(&one, "state").unwrap_or_default())
+    };
+    let mut jobs: Vec<Child> = ["a", "b", "c"].iter().map(|n| { let j = start(n); live.wait_held(n); j }).collect();
+    jobs.push(start("d"));
+    wait_for(Duration::from_secs(10), "d in line", || state("d").1 == "waiting");
+    jobs.push(start("e"));
+    wait_for(Duration::from_secs(10), "e in line", || state("e").1 == "waiting");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!live.dir.join("d.held").exists() && !live.dir.join("e.held").exists(), "a fourth ran");
+    // The one in line whose caller goes doesn't run; the one that runs goes on.
+    kill(&mut jobs[3]);
+    wait_for(Duration::from_secs(10), "d let go", || state("d").1 == "not run");
+    kill(&mut jobs[0]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(state("a").1, "running");
+    live.release("a");
+    live.wait_held("e");
+    wait_for(Duration::from_secs(10), "a's end", || state("a").1 == "ok");
+    assert!(live.dir.join("proj/a.txt").exists() && !live.dir.join("d.held").exists());
+    // Another pane's agent can't stop b, which its own can: at once, with nothing written.
+    let stop = |pane: &str| live.command("corral").env("HERDR_PANE_ID", pane).args(["jobs", "stop", &state("b").0]).stdin(Stdio::null()).output().unwrap();
+    let other = stop("w9:p9");
+    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("isn't yours"), "{other:?}");
+    assert_eq!(state("b").1, "running");
+    let own = stop(&live.agent);
+    assert!(own.status.success() && String::from_utf8_lossy(&own.stdout).contains("stopped"), "{own:?}");
+    assert_eq!((jobs[1].wait().unwrap().code(), state("b").1.as_str()), (Some(130), "stopped"));
+    for n in ["c", "e"] {
+        live.release(n);
+    }
+    assert!(jobs[2].wait().unwrap().success() && jobs[4].wait().unwrap().success());
+    assert!(!live.dir.join("proj/b.txt").exists());
+    let log = audit_lines(&live);
+    let end = |id: &str| log.iter().rev().find(|l| l.contains(&format!(r#""request":"{id}""#))).unwrap();
+    assert!(end(&state("a").0).contains(r#""status":"ok""#) && end(&state("a").0).contains(r#""waiter":"gone""#), "{log:?}");
+    assert!(end(&state("b").0).contains(r#""status":"stopped""#) && end(&state("b").0).contains(r#""stopped_by":"agent""#), "{log:?}");
+    assert!(end(&state("d").0).contains(r#""decision":"not run","#), "{log:?}");
+}
+
+/// The user's rules hold for a job as for a request in the console: high-risk code asks,
+/// with the script's name; what they allow for the session covers both; a sensitive project
+/// always asks and gives back no values; and with agents off nothing runs.
+#[test]
+#[ignore]
+fn a_job_keeps_to_the_users_rules() {
+    let live = Live::start_full("jobrules", &[], |proj| {
+        std::fs::create_dir_all(proj.join("scripts")).unwrap();
+        std::fs::write(proj.join("scripts/load.R"), "n <- nchar(Sys.getenv('DB_PASSWORD'))\ncat('loaded', n, '\\n')\nd <- data.frame(id = 4711:4720, v = 1)\nprint(d)\n").unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    let load = |answer: Option<&str>| std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(|| { let tx = tx; tx.send(job(&live, &live.agent, &["scripts/load.R"])).unwrap() });
+        let request = answer.map(|a| live.answer_popup(&[], a)).unwrap_or_default();
+        let got = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("it asked, and shouldn't have")
+        });
+        (got, request)
+    });
+    let ((code, out, err), request) = load(Some("refuse"));
+    assert!(code == 3 && out.is_empty() && err.contains("refused"), "{code} {out} {err}");
+    assert!(request.contains(r#""job":"load.R""#) && request.contains("Sys.getenv (scripts/load.R)") && request.contains("DB_PASSWORD"), "{request}");
+    // Yes to the same for the session: the next job doesn't ask, nor does the console.
+    let ((code, out, _), _) = load(Some("run-session"));
+    assert!(code == 0 && out.starts_with("loaded "), "{code} {out}");
+    assert_eq!(load(None).0.0, 0);
+    assert_eq!(live.eval(&["source('scripts/load.R')"]).0, 0, "the same script in the console");
+    // With review, the user sees the output first, and what they keep doesn't reach it.
+    live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
+    for (answer, seen) in [("keep", false), ("share", true)] {
+        let (code, out, _) = std::thread::scope(|s| {
+            let asking = s.spawn(|| job(&live, &live.agent, &["-e", "cat('n is', 4711)"]));
+            let request = live.answer_popup(&[], answer);
+            assert!(request.contains("n is 4711"), "{request}");
+            asking.join().unwrap()
+        });
+        assert!(code == 0 && out.contains("4711") == seen, "{answer}: {out}");
+        assert!(audit_lines(&live).last().unwrap().contains(&format!(r#""shared":{seen}"#)), "{answer}");
+    }
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    // Sensitive: asks even so, and brings back how it went and the shapes, no values.
+    live.run("corral", &["profile", "sensitive", "--project", proj.to_str().unwrap()]);
+    let ((code, out, err), _) = load(Some("run"));
+    assert!(code == 0 && !out.contains("4711") && !out.contains("loaded") && !err.contains("4711"), "{code} {out} {err}");
+    assert!(out.contains("restricted output") && out.contains("d (data.frame, 10 × 2)"), "{out}");
+    let listed = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["jobs", "--json"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).matches("out.log").count(), 2, "only a full output's file is named: {listed:?}");
+    live.config(r#"{"agents":"off","update_check":"off"}"#);
+    let (code, _, err) = job(&live, &live.agent, &["-e", "1"]);
+    assert!(code == 3 && err.contains("can't run code"), "{code} {err}");
+    let log = audit_lines(&live);
+    for (decision, n) in [("refused", 1), ("ran", 6), ("ended", 5), ("blocked", 1)] {
+        assert_eq!(log.iter().filter(|l| l.contains(&format!(r#""decision":"{decision}""#))).count(), n, "{decision}: {log:?}");
+    }
+}
+
 /// Two consoles that run at once see each other's files: both lines say so, and a request
 /// that ran alone doesn't.
 #[test]

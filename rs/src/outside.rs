@@ -1487,7 +1487,7 @@ pub(crate) fn kept_dir() -> PathBuf {
 /// A script the agent ran, for its line: where it is (from the project, or ~/…), its
 /// SHA-256 and size, and a copy kept by that SHA-256 (the same script, run again, once);
 /// or that it wasn't there when the turn ended. Also returns whether a copy is kept.
-fn kept_script(path: &Path, root: Option<&Path>) -> (Value, bool) {
+pub(crate) fn kept_script(path: &Path, root: Option<&Path>) -> (Value, bool) {
     let shown = match root.and_then(|r| path.strip_prefix(r).ok()) {
         Some(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
         _ => crate::profile::short(path),
@@ -1639,6 +1639,7 @@ mod tests {
         assert_eq!(p("python3 load.py <<EOF\n1,2\nEOF")[0].code, None, "the here-document is its data");
         assert!(p("Rscript --version; git status; head -5 data/x.csv").is_empty());
         assert!(p("corral eval 'Sys.getenv(\"X\")'").is_empty(), "Corral's own: judged there");
+        assert!(p("cd sub && corral run a.R one > a.log 2>&1; corral run -e 'Sys.getenv(\"X\")'").is_empty());
         // An operator against the program's name, a module given a here-document as data,
         // a script's own -e, and a script a here-document adds to.
         assert_eq!(p("python3<<'PY'\nimport os\nos.remove('x')\nPY")[0].code.as_deref(), Some("import os\nos.remove('x')\n"));
@@ -1705,6 +1706,8 @@ mod tests {
     fn corral_setup_and_looking_around_are_not_found() {
         for cmd in [
             "env CORRAL_X=1 corral eval x",
+            "corral run scripts/a.R 2026 > logs/a.log 2>&1",
+            "corral run --lang python -e 'import pandas as pd; print(pd.read_csv(\"data/p.csv\"))'",
             "corral eval 'a <- 1; head(read.csv(\"data/x.csv\"))'",
             "corral eval --why \"x\" <<'EOF'\nread.csv(\"data/p.csv\")\nhead(d)\nEOF",
             "corral eval --lang python <<EOF\nimport pandas as pd\nprint(pd.read_csv('data/p.csv').head())\nEOF\nls data",

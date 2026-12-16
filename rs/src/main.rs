@@ -19,6 +19,7 @@ mod gate;
 mod eval;
 mod herdr;
 mod install;
+mod jobs;
 mod json;
 mod lazygit;
 mod layout;
@@ -78,6 +79,8 @@ Workspace
 Code and data
   send         sends code to the console (Ctrl+R, F5, ctrl+b enter)
   eval         runs code in your console and prints the result (for agents)
+  run          runs a script, or code, in an R or Python of its own, apart from your console
+  jobs         what runs apart: running, waiting and ended; stop ID stops one
   context      what your agent sees: consoles, SQL, its rules (--json for agents)
   profile      security profile for agents: open, balanced, standard, sensitive (--project for one folder, --forget)
   audit        what agents ran in your consoles (--last N, --json, --summary)
@@ -123,6 +126,8 @@ Espacio de trabajo
 Código y datos
   send         envía código a la consola (Ctrl+R, F5, ctrl+b enter)
   eval         ejecuta código en tu consola e imprime el resultado (para agentes)
+  run          corre un script, o código, en un R o Python propio, aparte de tu consola
+  jobs         lo que corre aparte: en curso, en espera y terminado; stop ID detiene uno
   context      lo que ve tu agente: consolas, SQL, sus reglas (--json para agentes)
   profile      perfil de seguridad para agentes: open, balanced, standard, sensitive (--project para una carpeta, --forget)
   audit        lo que los agentes ejecutaron en tus consolas (--last N, --json, --summary)
@@ -176,6 +181,9 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("send") => send::run(rest, &args),
         Some("eval") => eval::run(rest),
+        Some("run") => jobs::run(rest),
+        Some("jobs") => jobs::jobs(rest),
+        Some("_job") => jobs::watch(rest),
         Some("_approve") => approve::run(rest),
         Some("audit") => audit::run(rest, false),
         Some("_audit") => audit::run(rest, true),

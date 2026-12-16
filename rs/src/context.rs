@@ -207,7 +207,7 @@ fn start_text(ctx: &Value) -> String {
              Run R, Python and SQL in it with `corral eval`, following the corral skill (load it before the first request), \
              not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
              stay in their session, and Corral's audit log keeps it for them to review. \
-             The project's own pipeline commands, as its docs give them (such as `Rscript scripts/build.R`), run as usual. \
+             The project's scripts, and what takes minutes, run apart with `corral run scripts/build.R`, not Rscript. \
              {rules}{data}; `corral context --json` has the details.")
 }
 
@@ -460,7 +460,7 @@ mod tests {
         let waits = obj(vec![("running", false.into()), ("starts_on_request", true.into())]);
         let text = start_text(&ctx(console(true, "sensitive"), waits.clone()));
         for part in ["R console (R 4.6.1)", "corral eval", "corral skill", "Rscript", "audit log",
-                     "pipeline", "sensitive profile", "corral eval --lang python", "corral context --json"] {
+                     "corral run", "sensitive profile", "corral eval --lang python", "corral context --json"] {
             assert!(text.contains(part), "{part} missing in:\n{text}");
         }
         assert!(!text.contains('\n'), "one paragraph: {text}");

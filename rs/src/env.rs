@@ -657,6 +657,35 @@ pub fn spawn_detached(cmd: &mut Command, log: Option<&Path>) -> std::io::Result<
     cmd.spawn().map(|_| ())
 }
 
+/// spawn_detached, for a program that has to outlive whoever started this one: it also has
+/// no parent here, so a tool that kills an agent's command and everything under it doesn't
+/// reach it, SIGKILL included. Its standard input is the pipe returned, which closes when
+/// this process ends, however it does.
+pub fn spawn_apart(cmd: &mut Command) -> std::io::Result<std::process::ChildStdin> {
+    use std::process::Stdio;
+    extern "C" {
+        fn fork() -> i32;
+        fn _exit(code: i32) -> !;
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: setsid(), fork() and _exit() are async-signal-safe, and nothing else runs
+    // between this fork and the program's exec. The process in between ends at once.
+    unsafe {
+        cmd.pre_exec(|| {
+            setsid();
+            match fork() {
+                -1 => Err(std::io::Error::last_os_error()),
+                0 => Ok(()),
+                _ => _exit(0),
+            }
+        });
+    }
+    let mut between = cmd.spawn()?;
+    let stdin = between.stdin.take();
+    let _ = between.wait();
+    stdin.ok_or_else(|| std::io::Error::other("no pipe to the program"))
+}
+
 /// spawn_detached, with `input` on the program's standard input (written whole, then
 /// closed) and its output nowhere. This process doesn't wait for it: a thread collects its
 /// exit while this process lasts, and the system after.

@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 const COMMANDS: &[&str] = &[
     "layout", "close", "toggle", "switch", "script", "console", "keys",
-    "send", "eval", "audit", "vars", "view", "plots", "mirador", "open",
+    "send", "eval", "run", "jobs", "audit", "vars", "view", "plots", "mirador", "open",
     "verify", "review", "approve",
     "settings", "config", "theme", "ark", "doctor", "install", "uninstall", "versions",
 ];
