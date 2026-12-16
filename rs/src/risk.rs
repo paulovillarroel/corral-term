@@ -2014,7 +2014,7 @@ fn imported_modules(text: &str) -> Vec<String> {
 
 /// A path without its `.` and with each `..` taking the folder before it, as written: not
 /// through the links on the way.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

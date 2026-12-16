@@ -169,28 +169,29 @@ pub(crate) fn lang_of(file: &Path) -> Option<&'static str> {
 /// Never your home folder itself, nor the root.
 pub(crate) fn project_root(script: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
     let script = std::fs::canonicalize(script).map_err(|e| format!("{}: {e}", script.display()))?;
-    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
-    let fits = |d: &Path| script.starts_with(d) && d != home && d.parent().is_some();
     if let Some(g) = given {
         let g = std::fs::canonicalize(g).map_err(|e| format!("{}: {e}", g.display()))?;
         return if script.starts_with(&g) { Ok(g) } else {
             Err(trf!("{} isn't inside {}", "{} no está dentro de {}", script.display(), g.display()))
         };
     }
+    Ok(folder_root(script.parent().unwrap_or(Path::new("/"))))
+}
+
+/// The project folder `folder` (its real path) is in, found as project_root finds a script's.
+pub(crate) fn folder_root(folder: &Path) -> PathBuf {
+    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
+    let fits = |d: &Path| folder.starts_with(d) && d != home && d.parent().is_some();
     let consoles = crate::console::pick_session().into_iter()
         .filter_map(|s| s.get("started_in").str().or(s.get("cwd").str()).map(PathBuf::from))
         .filter_map(|d| std::fs::canonicalize(d).ok());
     if let Some(d) = consoles.into_iter().find(|d| fits(d)) {
-        return Ok(d);
+        return d;
     }
     const MARKS: &[&str] = &[".git", "renv.lock", "pyproject.toml", "uv.lock", "DESCRIPTION", "_quarto.yml", ".here"];
     let marked = |d: &Path| MARKS.iter().any(|m| d.join(m).exists())
         || std::fs::read_dir(d).map(|it| it.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".Rproj"))).unwrap_or(false);
-    let folder = script.parent().map(Path::to_path_buf).unwrap_or_default();
-    if let Some(d) = folder.ancestors().take_while(|d| fits(d)).find(|d| marked(d)) {
-        return Ok(d.to_path_buf());
-    }
-    Ok(folder)
+    folder.ancestors().take_while(|d| fits(d)).find(|d| marked(d)).unwrap_or(folder).to_path_buf()
 }
 
 /// The script's path from the project's folder, as the report shows it.
@@ -642,7 +643,7 @@ pub(crate) fn listing_why(e: &str) -> String {
 
 /// The objects the script left, by their shape, as the run reports them: checked, with no
 /// field but those, and text clipped.
-fn objects(outcome: &Value) -> Vec<Value> {
+pub(crate) fn objects(outcome: &Value) -> Vec<Value> {
     let text = |v: &Value, n: usize| v.str().map(|s| crate::audit::one_line(s).chars().take(n).collect::<String>());
     let count = |v: &Value| v.num().filter(|n| *n >= 0.0 && n.fract() == 0.0);
     outcome.get("objects").arr().iter().take(50).filter_map(|o| {
@@ -859,17 +860,8 @@ fn command(lang: &str, script: &Path, result: &Path, copy: &Path, root: &Path) -
             c.env("VERIFY_PROFILE", own);
         }
     } else {
-        let uv = env::which("uv").ok_or(tr("uv isn't installed: https://docs.astral.sh/uv/", "uv no está instalado: https://docs.astral.sh/uv/"))?;
-        // net: python-console: uv fetches the Python and packages its cache lacks, as the console does
-        c = Command::new(uv);
-        c.args(["run", "--quiet"]).args(crate::versions::uv_python_args(copy));
-        for p in crate::console::PYTHON_PACKAGES {
-            c.args(["--with", p]);
-        }
-        c.arg("python").arg(repo.join("py/verify.py")).arg(script).arg(result);
-        if crate::profile::local_only(Some(root)) || crate::profile::local_only(Some(script)) {
-            c.env("UV_OFFLINE", "1");
-        }
+        c = fresh_python(copy, crate::profile::local_only(Some(root)) || crate::profile::local_only(Some(script)))?;
+        c.arg(repo.join("py/verify.py")).arg(script).arg(result);
     }
     // Outside Corral: nothing tells the run it is in a console of Corral's or in herdr.
     for (k, _) in std::env::vars_os() {
@@ -879,6 +871,23 @@ fn command(lang: &str, script: &Path, result: &Path, copy: &Path, root: &Path) -
         }
     }
     Ok((c, profile))
+}
+
+/// A Python of its own in `dir`, with the packages the console has, as uv starts it; `offline`:
+/// without fetching what its cache lacks. What follows are Python's own words.
+pub(crate) fn fresh_python(dir: &Path, offline: bool) -> Result<Command, String> {
+    let uv = env::which("uv").ok_or(tr("uv isn't installed: https://docs.astral.sh/uv/", "uv no está instalado: https://docs.astral.sh/uv/"))?;
+    // net: python-console: uv fetches the Python and packages its cache lacks, as the console does
+    let mut c = Command::new(uv);
+    c.args(["run", "--quiet"]).args(crate::versions::uv_python_args(dir));
+    for p in crate::console::PYTHON_PACKAGES {
+        c.args(["--with", p]);
+    }
+    c.arg("python");
+    if offline {
+        c.env("UV_OFFLINE", "1");
+    }
+    Ok(c)
 }
 
 /// The versions installed now of what a receipt's `loaded` lists (`name version`, R's or

@@ -132,7 +132,11 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     // A block still running isn't reviewed yet: where its code takes the session isn't
     // known. It waits in the mark, and the first turn to end after it did reviews it.
     let (blocks, still) = sort_out(waiting, turn_blocks(&log, &pane, &since, last.as_deref()), &now, |e| run_ended(e, &log), session_alive);
-    let blocks: Vec<Value> = blocks.into_iter().map(|e| with_end(e, &log)).collect();
+    let blocks: Vec<Value> = blocks.into_iter().map(|e| with_end(e, &log)).map(|e| match crate::audit::is_job(&e) && crate::audit::open(&e) {
+        // It ended after the log was read.
+        true => with_end(e, &log_tail()),
+        false => e,
+    }).collect();
     // This turn ends now, reviewed or not: the next one starts after the log's last line.
     if let Some(dir) = mark.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -169,7 +173,8 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     // paths point isn't known. The agent's shell commands ran from the agent's folder.
     let here = console_folder(console.as_ref(), crate::profile::live_cwd);
     let shells = shell_runs(&shell, cwd.as_deref().unwrap_or(&root), read_kept);
-    if !needs_review(&blocks, here.as_deref()) && shell_reasons(&shells).is_empty() {
+    let read: Vec<Value> = blocks.iter().map(|e| with_script(e, read_kept)).collect();
+    if !needs_review(&read, here.as_deref()) && shell_reasons(&shells).is_empty() {
         return said;
     }
     // The agent only stopped to wait for work of its own in the background, which wakes it:
@@ -180,18 +185,18 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     }
     write_mark(&held);
     let transcript = input.get("transcript_path").str().map(Path::new);
-    let r = review_turn(&blocks, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
+    let r = review_turn(&read, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
     Some(answer_for_agent(&r))
 }
 
 /// The work of the agent's own still running in the background as its turn ends, by its
-/// ids: a command that runs R, Python, DuckDB or a SQL client (or corral eval), or a
+/// ids: a command that runs R, Python, DuckDB or a SQL client (or corral eval or run), or a
 /// subagent. Claude Code says it (`background_tasks`), and wakes the agent when one ends;
 /// other agents don't have it.
 fn in_background(input: &Value, cwd: Option<&Path>) -> Vec<String> {
     input.get("background_tasks").arr().iter()
         .filter(|t| match t.get("type").str() {
-            Some("shell") => t.get("command").str().is_some_and(|c| c.contains("corral eval") || crate::outside::runs_code(c, cwd)),
+            Some("shell") => t.get("command").str().is_some_and(|c| c.contains("corral eval") || c.contains("corral run") || crate::outside::runs_code(c, cwd)),
             Some("subagent" | "workflow") => true,
             _ => false,
         })
@@ -371,8 +376,11 @@ fn sort_out(waiting: Vec<Value>, blocks: Vec<Value>, now: &str, ended: impl Fn(&
     (ready, still.split_off(over))
 }
 
-/// Whether a block's console session is still there.
+/// Whether a block's console session is still there; for a job, whether it still runs.
 fn session_alive(e: &Value) -> bool {
+    if crate::audit::is_job(e) {
+        return crate::jobs::going(e);
+    }
     safe_name(e.get("session")).is_some_and(|id| env::sessions().iter().any(|s| s.get("id").str() == Some(id)))
 }
 
@@ -473,8 +481,11 @@ fn in_sensitive_session(blocks: &[Value]) -> bool {
 /// too), its result in its session's eval folder says so, once it has been there longer
 /// than that line takes.
 fn run_ended(e: &Value, log: &str) -> bool {
-    if e.get("status").str() != Some("timeout") || end_in(e, log).is_some() {
+    if !crate::audit::open(e) || end_in(e, log).is_some() {
         return true;
+    }
+    if crate::audit::is_job(e) {
+        return !crate::jobs::going(e);
     }
     match (safe_name(e.get("session")), safe_name(e.get("request"))) {
         (Some(sid), Some(rid)) => env::state_dir().join("sessions").join(sid).join("eval").join(format!("{rid}.json"))
@@ -483,9 +494,9 @@ fn run_ended(e: &Value, log: &str) -> bool {
     }
 }
 
-/// The line of the log with a block's end, for one that outlived its corral eval.
+/// The line of the log with a block's end, for a job or one that outlived its corral eval.
 fn end_in(e: &Value, log: &str) -> Option<Value> {
-    let rid = e.get("request").str().filter(|_| e.get("status").str() == Some("timeout"))?;
+    let rid = e.get("request").str().filter(|_| crate::audit::open(e))?;
     log.lines().rev().filter(|l| l.contains(rid)).filter_map(|l| crate::json::parse(l).ok()).find(|l| crate::audit::ends(e, l))
 }
 
@@ -494,6 +505,25 @@ fn with_end(mut e: Value, log: &str) -> Value {
     if let Some(end) = end_in(&e, log) {
         crate::audit::add_end(&mut e, &end);
     }
+    e
+}
+
+/// A block as the review reads it: one that ran a script apart from the session (corral
+/// run) has the command for its code in the log, and here the script's, as `read` gives
+/// the copy kept of it, its secrets hidden. `ran` keeps the command.
+fn with_script(e: &Value, read: impl Fn(&Value) -> Option<Vec<u8>>) -> Value {
+    let mut e = e.clone();
+    let Some(script) = e.get("scripts").arr().first().filter(|_| crate::audit::is_job(&e)).cloned() else { return e };
+    let name = script.get("path").str().unwrap_or("").to_string();
+    let body = if crate::review::secret_file(&name) { None } else { read(&script) };
+    let command = crate::review::hide_shell_secrets(e.get("code").str().unwrap_or(""));
+    let code = match body {
+        Some(b) => crate::review::hide_secrets(&String::from_utf8_lossy(&b), false),
+        None if crate::review::secret_file(&name) => format!("# {name}: not shown, since its name says it holds credentials\n"),
+        None => format!("# {name}: Corral has no copy of it\n"),
+    };
+    e.set("code", code.into());
+    e.set("ran", command.into());
     e
 }
 
@@ -874,6 +904,9 @@ this turn's code makes (a filter, a threshold, a period, a reading): a choice th
     } else {
         b += &format!("\n# What the agent ran\n\nThe agent ran these {} block(s) of code in the user's live session (corral eval), in this order. \
 Each block's lines are numbered.\n", shown.len());
+        if shown.iter().any(|e| crate::audit::is_job(e)) {
+            b += "One marked as a job (corral run) ran in a process of its own, apart from the session: it had none of the session's objects, and what it made isn't there, only in the files it wrote.\n";
+        }
     }
     if blocks.len() > shown.len() {
         b += &format!("It ran {} earlier block(s) in this turn that aren't shown.\n", blocks.len() - shown.len());
@@ -883,7 +916,11 @@ Each block's lines are numbered.\n", shown.len());
         let language = match lang { "python" => "Python", "sql" => "SQL", _ => "R" };
         let code = e.get("code").str().unwrap_or("");
         let time = e.get("time").str().and_then(|t| t.get(11..)).unwrap_or("");
-        b += &format!("\n## Block {} ({language}, {time})\n\n", i + 1);
+        let job = crate::audit::is_job(e);
+        b += &format!("\n## Block {} ({language}, {time}{})\n\n", i + 1, if job { ", a job" } else { "" });
+        if let Some(command) = e.get("ran").str() {
+            b += &format!("`{}` ran this script:\n\n", crate::audit::one_line(command));
+        }
         if fits[i] {
             b += &format!("```{lang}\n{}```\n", crate::review::numbered(code));
         } else {
@@ -907,10 +944,14 @@ Each block's lines are numbered.\n", shown.len());
         match e.get("status").str() {
             Some("error") => b += "It ended in an error.\n",
             Some("console ended") => b += "Its console ended while it ran.\n",
+            Some("stopped") => b += "It was stopped before its end: what it wrote may be incomplete.\n",
+            Some("running") => b += "Corral stopped seeing it before its end: it has no record of what it did.\n",
             Some("timeout") => b += "It was still running when corral eval stopped waiting for it, and has ended since: Corral has no record of what it did.\n",
             _ => {}
         }
-        if !e.get("ended").is_null() && e.get("status").str() != Some("timeout") {
+        if job && e.get("waiter").str() == Some("gone") {
+            b += "Nobody waited for its end, so the agent may not have seen all of its output.\n";
+        } else if !job && !e.get("ended").is_null() && !crate::audit::open(e) {
             b += "corral eval stopped waiting for it before it ended, so the agent didn't get its output back then.\n";
         }
         if e.get("earlier_turn") == &Value::Bool(true) {
@@ -1329,6 +1370,7 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     let transcript = opt("--transcript").map(PathBuf::from);
     let request = opt("--request").or_else(|| transcript.as_deref().and_then(|t| last_user_message(&transcript_turn(t))));
     let shells = shell_runs(&shell, &root, read_kept);
+    let blocks: Vec<Value> = blocks.iter().map(|e| with_script(e, read_kept)).collect();
     let mut r = review_turn(&blocks, &shells, Folders { project: &root, here: Some(&root) }, request.as_deref(), "entries", transcript.as_deref(), &log_tail());
     r.set("needed", (needs_review(&blocks, Some(&root)) || !shell_reasons(&shells).is_empty()).into());
     println!("{}", r.to_json_pretty(2));
@@ -1733,6 +1775,36 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\nsour
         assert!(!b.contains("a <- 1\n"), "{b}");
         // No file loaded: the brief is as it was.
         assert!(!brief(Some("adults"), &blocks, &[], Some(&root), false, &Earlier::default(), &[]).contains("# Code the blocks load"));
+    }
+
+    /// A job's script is reviewed as a block: its code is the copy kept as it ran, not the
+    /// command, which the brief names; one whose name says it holds credentials stays out.
+    #[test]
+    fn a_job_is_reviewed_by_its_script() {
+        let job = |script: &str, more: &str| crate::json::parse(&entry("2026-12-10 10:05:00", "p", "r", &format!("corral run {script} 2026"),
+            &format!(r#","job":true,"request":"1-a","scripts":[{{"path":"{script}","sha256":"00"}}]{more}"#))).unwrap();
+        let read = |_: &Value| Some(b"d <- na.omit(d)\npassword <- 'x9'\nwrite.csv(d, 'out.csv')\n".to_vec());
+        let e = with_script(&job("scripts/clean.R", ""), read);
+        assert!(needs_review(std::slice::from_ref(&e), None));
+        let looks = with_script(&job("scripts/look.R", ""), |_| Some(b"head(d)\n".to_vec()));
+        assert!(!needs_review(&[looks], None), "one that only looks needs none");
+        let b = brief(None, std::slice::from_ref(&e), &[], None, false, &Earlier::default(), &[]);
+        assert!(b.contains("## Block 1 (R, 10:05:00, a job)") && b.contains("`corral run scripts/clean.R 2026` ran this script") && b.contains("1 | d <- na.omit(d)"), "{b}");
+        assert!(b.contains("none of the session's objects") && !b.contains("x9") && !b.contains("corral eval stopped"), "{b}");
+        let b = |more: &str| brief(None, &[with_script(&job("a.R", more), read)], &[], None, false, &Earlier::default(), &[]);
+        assert!(b(r#","status":"stopped""#).contains("stopped before its end") && b(r#","status":"running""#).contains("no record of what it did"));
+        assert!(b(r#","status":"ok","waiter":"gone""#).contains("Nobody waited for its end"));
+        let e = with_script(&job("config/credentials.R", ""), |_| panic!("read"));
+        assert!(e.get("code").str().unwrap().contains("holds credentials"));
+        assert!(with_script(&job("gone.R", ""), |_| None).get("code").str().unwrap().contains("no copy"));
+        // Code given to it is in the log already, and a console's request stays as it is.
+        let plain = crate::json::parse(&entry("2026-12-10 10:05:00", "p", "r", "x <- 1", "")).unwrap();
+        assert_eq!(with_script(&plain, |_| panic!("read")).to_json(), plain.to_json());
+        // One still running waits for a later turn; its end is found in the log.
+        let running = job("a.R", r#","status":"running""#);
+        let end = r#"{"decision":"ended","lang":"r","request":"1-a","job":true,"status":"error","time":"2026-12-10 10:09:00"}"#;
+        assert!(run_ended(&running, end) && with_end(running, end).get("status").str() == Some("error"));
+        assert_eq!(in_background(&crate::json::parse(r#"{"background_tasks":[{"id":"1","type":"shell","command":"corral run a.R"}]}"#).unwrap(), None), ["1"]);
     }
 
     #[test]

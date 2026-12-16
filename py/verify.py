@@ -1,10 +1,13 @@
-"""How `corral verify` runs a Python script (rs/src/verify.rs).
+"""How `corral verify` (rs/src/verify.rs) and `corral run` (rs/src/jobs.rs) run a Python
+script.
 
-    python verify.py <script> <result.json>
+    python verify.py <script> <result.json> [args…]
 
-It runs the script as `python script.py` would, in a fresh Python that Corral started in
-a copy of the project: as __main__, with its folder first on sys.path and sys.argv as
-python sets it. Meanwhile it records what corral eval records about an agent's request
+It runs the script as `python script.py args…` would, in a fresh Python that Corral started
+(for corral verify, in a copy of the project): as __main__, with its folder first on
+sys.path and sys.argv as python sets it. With VERIFY_INLINE, the script holds code given
+to the command, and runs as `python -c` would: the working folder is first on sys.path,
+and sys.argv[0] is -c. Meanwhile it records what corral eval records about an agent's request
 (corral_py, whose code it uses):
   - each assert the script runs and whether it held, the script's code rewritten as
     corral_py rewrites a request's;
@@ -13,7 +16,9 @@ python sets it. Meanwhile it records what corral eval records about an agent's r
     for Python's random module, which is there before the script);
   - the packages imported, with their versions, and Python's;
   - the shape of the objects the script leaves: each one's type, a data frame's rows,
-    columns and their types, an array's shape, a collection's length; no values.
+    columns and their types, an array's shape, a collection's length; no values;
+  - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral looks
+    for what it wrote outside the project.
 With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
 runs after the script, on its own, in a process forked for it, so what one changes no
 other sees: whether it held (no exception), and its message if not.
@@ -77,6 +82,18 @@ def shapes(namespace: dict) -> list:
     return out
 
 
+def paths(namespace: dict) -> list:
+    """The whole paths the script's variables hold, each a string or a Path, as corral_py
+    gives them for a session's (vars.json)."""
+    out: list = []
+    for name in sorted(namespace):
+        v = namespace[name]
+        text = str(v) if isinstance(v, (str, os.PathLike)) else ""
+        if not name.startswith("_") and text.startswith(("/", "~/")) and len(text) < 1000 and "\n" not in text and text not in out:
+            out.append(text)
+    return out[:200]
+
+
 def check_once(code: str, name: str, namespace: dict):
     """One check run: None when it held, else its exception, as a line."""
     try:
@@ -127,6 +144,8 @@ def run_checks(folder: str, namespace: dict) -> dict:
 def main() -> int:
     script, result = sys.argv[1], sys.argv[2]
     checks_dir = os.environ.pop("VERIFY_CHECKS", "")
+    want_paths = bool(os.environ.pop("VERIFY_PATHS", ""))
+    inline = bool(os.environ.pop("VERIFY_INLINE", ""))
     # So corral verify can stop this Python at its time limit, whatever started it.
     with open(os.path.join(os.path.dirname(result), "pid"), "w") as f:
         f.write(str(os.getpid()))
@@ -173,8 +192,8 @@ def main() -> int:
     main_module.__file__ = script
     main_module.__builtins__ = __builtins__
     sys.modules["__main__"] = main_module
-    sys.argv = [script]
-    sys.path[0] = os.path.dirname(os.path.abspath(script))
+    sys.argv = ["-c" if inline else script, *sys.argv[3:]]
+    sys.path[0] = os.getcwd() if inline else os.path.dirname(os.path.abspath(script))
     corral_py._checking = corral_py._Checked()
     exit_code = 0
     try:
@@ -208,6 +227,11 @@ def main() -> int:
             status["objects"] = shapes(main_module.__dict__)
         except Exception:
             pass
+        if want_paths:
+            try:
+                status["paths"] = paths(main_module.__dict__)
+            except Exception:
+                pass
         # A reviewer's checks are recorded apart from the script's own.
         if status["status"] == "ok" and checks_dir and os.path.isdir(checks_dir):
             status["review_checks"] = run_checks(checks_dir, main_module.__dict__)

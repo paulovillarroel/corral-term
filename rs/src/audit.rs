@@ -1379,9 +1379,20 @@ pub(crate) fn joined(entries: Vec<Value>) -> Vec<Value> {
     out
 }
 
+/// Whether an entry's line was written before its code ended: `corral eval` stopped waiting
+/// for it (timeout), or it is a job, whose line goes in as it starts (running).
+pub(crate) fn open(e: &Value) -> bool {
+    matches!(e.get("status").str(), Some("timeout" | "running"))
+}
+
+/// Whether an entry is a job: code that ran in a process of its own (crate::jobs).
+pub(crate) fn is_job(e: &Value) -> bool {
+    e.get("job") == &Value::Bool(true)
+}
+
 /// Whether `end` is the end of `own`'s request, still without one.
 pub(crate) fn ends(own: &Value, end: &Value) -> bool {
-    is_end(end) && own.get("decision").str() == Some("ran") && own.get("status").str() == Some("timeout")
+    is_end(end) && own.get("decision").str() == Some("ran") && open(own)
         && !end.get("request").is_null() && own.get("request") == end.get("request") && own.get("session") == end.get("session")
 }
 
@@ -1463,9 +1474,10 @@ fn executed(e: &Value) -> bool {
 
 /// Whether an entry's code belongs in the script: it ran, and it ran to its end (or to an
 /// error). One the agent stopped waiting for (timeout), with no end in the log yet, may have
-/// run in part, or not at all: the log can't say, so it is only counted.
+/// run in part, or not at all: the log can't say, so it is only counted. A job's didn't run
+/// in the session, so it is a comment there (job_block).
 fn in_script(e: &Value) -> bool {
-    executed(e) && e.get("status").str() != Some("timeout")
+    executed(e) && !open(e) && !is_job(e)
 }
 
 /// Text for one comment line: control characters written out, no line breaks, so nothing
@@ -1573,8 +1585,8 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
         out.push(trf!("and {} more files", "y {} archivos más", n as u64));
     }
     if !out.is_empty() && !e.get("alongside").arr().is_empty() {
-        out.push(tr("another console was running a request at the same time, which may have written some of these",
-                    "otra consola corría una petición al mismo tiempo, que puede haber escrito algunos de estos").into());
+        out.push(tr("another console's request or another job was running at the same time, and may have written some of these",
+                    "otra petición u otro trabajo corría al mismo tiempo, y puede haber escrito algunos de estos").into());
     }
     if let Some(from) = code_from_outside(e) {
         out.push(trf!("its code runs a script from outside the project ({from}): the project's scripts may not make these files again",
@@ -1933,7 +1945,7 @@ fn outside_scripts<'a>(e: &'a Value, lang: &str) -> Vec<&'a Value> {
 /// names where they come from.
 fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
     let ran: Vec<&Value> = entries.iter().filter(|e| executed(e)).collect();
-    let timed_out = ran.iter().filter(|e| console_of(e) == lang && !in_script(e)).count();
+    let timed_out = ran.iter().filter(|e| console_of(e) == lang && open(e) && !is_job(e)).count();
     let mine: Vec<&&Value> = ran.iter().filter(|e| console_of(e) == lang && in_script(e)).collect();
     let other = ran.iter().filter(|e| console_of(e) != lang).count();
     // Requests only: not the lines of what agents did outside Corral, or of reviews and settings.
@@ -1974,7 +1986,16 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         out += &format!("# {}\n", trf!("{outside} script files agents ran outside Corral, each in a process of its own, are comments where they ran, with the copy kept of each.",
                                        "{outside} archivos de script que los agentes corrieron fuera de Corral, cada uno en un proceso propio, son comentarios donde corrieron, con la copia guardada de cada uno."));
     }
+    let apart = ran.iter().filter(|e| console_of(e) == lang && is_job(e)).count();
+    if apart > 0 {
+        out += &format!("# {}\n", trf!("{apart} ran apart from the session (corral run), each in a process of its own: they are comments where they started.",
+                                       "{apart} corrieron aparte de la sesión (corral run), cada uno en un proceso propio: son comentarios donde partieron."));
+    }
     for e in entries {
+        if executed(e) && is_job(e) && console_of(e) == lang {
+            out += &job_block(e);
+            continue;
+        }
         let scripts = outside_scripts(e, lang);
         if !scripts.is_empty() {
             out += &outside_block(e, &scripts);
@@ -2011,6 +2032,29 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
         let changes: String = measured_lines(e).iter().map(|l| format!("#   {l}\n")).collect();
         let code = e.get("code").str().unwrap_or("");
         out += &format!("\n# {head}\n{changes}{code}{}", if code.ends_with('\n') { "" } else { "\n" });
+    }
+    out
+}
+
+/// The comment for a job: when, in which pane, the command or the code it ran, how it
+/// ended, what it changed, and where the copy of its script is.
+fn job_block(e: &Value) -> String {
+    let time = e.get("time").str().and_then(|t| t.get(11..19)).unwrap_or("");
+    let pane = e.get("agent_pane").str().map(|p| trf!("pane {p}", "panel {p}")).unwrap_or_else(|| tr("outside herdr", "fuera de herdr").into());
+    let how = match e.get("status").str() {
+        Some("error") => tr(" · ended in an error", " · terminó con error"),
+        Some("stopped") => tr(" · stopped before its end", " · detenido antes de terminar"),
+        Some("running") => tr(" · its end isn't in the log", " · su final no está en el registro"),
+        _ => "",
+    };
+    let mut lines = vec![trf!("{time} · {pane} · apart from the session, in a process of its own{how}", "{time} · {pane} · aparte de la sesión, en un proceso propio{how}")];
+    lines.extend(measured_lines(e).into_iter().map(|l| format!("  {l}")));
+    lines.extend(e.get("scripts").arr().iter().filter_map(crate::outside::kept_copy)
+        .map(|c| trf!("  its script as it ran: {}", "  su script como corrió: {}", crate::profile::short(&c))));
+    let code = e.get("code").str().unwrap_or("").trim_end();
+    let mut out = String::from("\n");
+    for l in lines.iter().map(String::as_str).chain(code.lines()) {
+        out += &format!("# {}\n", one_line(l));
     }
     out
 }
@@ -2099,7 +2143,7 @@ fn script_command(today: bool, lang: Option<&str>, save: bool) -> Result<(), Str
         }
         None => trf!("today ({}), in every console", "hoy ({}), en todas las consolas", c.day),
     };
-    let ran = c.entries.iter().any(|e| in_script(e) && console_of(e) == lang || !outside_scripts(e, &lang).is_empty());
+    let ran = c.entries.iter().any(|e| (in_script(e) || executed(e) && is_job(e)) && console_of(e) == lang || !outside_scripts(e, &lang).is_empty());
     if !ran {
         let msg = tr("No code from agents to write: none ran here yet.", "No hay código de agentes que escribir: todavía no corrió nada aquí.");
         if from_palette {
@@ -2303,6 +2347,11 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!(" · {errors} ended in an error", " · {errors} terminaron con error");
     }
     out += "\n";
+    let apart = entries.iter().filter(|e| executed(e) && is_job(e)).count();
+    if apart > 0 {
+        out += &trf!("{apart} of them ran apart from the console, each in a process of its own (corral run)\n",
+                     "{apart} de ellas corrieron aparte de la consola, cada una en un proceso propio (corral run)\n");
+    }
     out += &others_line(&others);
     out += &outside_lines(&outside);
     let changed = entries.iter().filter(|e| executed(e) && !change_lines(e).is_empty()).count();
@@ -2327,8 +2376,8 @@ fn digest(title: &str, entries: &[&Value]) -> String {
     }
     let doubtful = entries.iter().filter(|e| executed(e) && !e.get("alongside").arr().is_empty()).count();
     if doubtful > 0 {
-        out += &trf!("{doubtful} of them ran while another console ran a request too, so the same file can be in both\n",
-                     "{doubtful} de ellas corrieron mientras otra consola también corría una, así que un mismo archivo puede estar en las dos\n");
+        out += &trf!("{doubtful} of them ran while something else ran too (another console's request or a job), so the same file can be in both\n",
+                     "{doubtful} de ellas corrieron mientras también corría otra cosa (una petición de otra consola o un trabajo), así que un mismo archivo puede estar en las dos\n");
     }
     let foreign: Vec<&&Value> = entries.iter().filter(|e| executed(e) && code_from_outside(e).is_some()).collect();
     if !foreign.is_empty() {
@@ -2475,6 +2524,28 @@ fn noted(e: &Value) -> Vec<String> {
 }
 
     /// A request that outlived its corral eval counts once, as it ended and with what it
+    /// A job's line goes in as it starts and its end in another: both read as one. In the
+    /// script of what ran it is a comment, since its code didn't run in the session.
+    #[test]
+    fn a_job_is_one_request_and_a_comment_in_the_script() {
+        let e = |s: &str| json::parse(s).unwrap();
+        let all = joined(vec![
+            e(r#"{"decision":"ran","lang":"r","code":"x <- 1","session":"s1","request":"0-z","status":"ok","time":"2026-12-16 11:59:00"}"#),
+            e(r#"{"decision":"ran","lang":"r","code":"corral run maps.R 2026","job":true,"session":"s1","request":"1-a","status":"running","time":"2026-12-16 12:00:00"}"#),
+            e(r#"{"decision":"ran","lang":"r","code":"a\nb","job":true,"session":"s1","request":"2-b","status":"running","time":"2026-12-16 12:01:00"}"#),
+            e(r#"{"decision":"ended","lang":"r","job":true,"session":"s1","request":"1-a","status":"ok","exit":0,"files":[{"path":"map.png","change":"new","size":2}],"time":"2026-12-16 12:19:00"}"#),
+        ]);
+        assert_eq!(all.len(), 3);
+        assert_eq!((all[1].get("status").str(), all[1].get("ended").str()), (Some("ok"), Some("2026-12-16 12:19:00")));
+        assert!(open(&all[2]) && !open(&all[1]));
+        let s = script_text(&all, "r", "today");
+        let code: Vec<&str> = s.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).collect();
+        assert_eq!(code, ["x <- 1"], "{s}");
+        assert!(s.contains("# corral run maps.R 2026\n") && s.contains("# a\n# b\n") && s.contains("map.png"), "{s}");
+        let d = digest("t", &all.iter().collect::<Vec<_>>());
+        assert!(d.contains(tr("2 of them ran apart", "2 de ellas corrieron aparte")), "{d}");
+    }
+
     /// did; its end alone, without the request's own line, is nobody's.
     #[test]
     fn a_request_and_its_end_are_one() {
@@ -2493,7 +2564,7 @@ fn noted(e: &Value) -> Vec<String> {
         let files = file_lines(one).join("\n");
         assert!(files.contains("t.csv") && files.contains(&p("may have written some of these", "puede haber escrito algunos de estos")), "{files}");
         let text = digest("t", &all.iter().collect::<Vec<_>>());
-        assert!(text.contains(&p("2 requests", "2 peticiones")) && text.contains(&p("1 of them ran while another console", "1 de ellas corrieron mientras otra consola")), "{text}");
+        assert!(text.contains(&p("2 requests", "2 peticiones")) && text.contains(&p("1 of them ran while something else ran too", "1 de ellas corrieron mientras también corría otra cosa")), "{text}");
 
         assert!(is_end(&joined(vec![e(end)])[0]));
         // The lines shown can start after the request's own.

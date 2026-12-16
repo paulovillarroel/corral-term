@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 /// The most of a hook's input read: a command is far less.
 const INPUT_MOST: u64 = 1 << 20;
 /// The largest script read; past it, the command is left to the agent's rules.
-const SCRIPT_MOST: u64 = 1 << 20;
+pub(crate) const SCRIPT_MOST: u64 = 1 << 20;
 
 /// What the hook gets, as each agent sends it: the command, the folder, and the agent's
 /// own words about it (Claude Code's and Gemini CLI's description).
@@ -84,17 +84,19 @@ fn denied(agent: &str, reason: &str) -> Value {
 }
 
 /// One script or piece of code the command runs, judged: what asks in it, named with
-/// the script; and what the popup shows of it.
-struct Judged {
-    asks: Vec<crate::risk::Reason>,
-    shown: Option<(String, String)>,
+/// the script; what it does that doesn't ask; and what the popup shows of it.
+#[derive(Default)]
+pub(crate) struct Judged {
+    pub(crate) asks: Vec<crate::risk::Reason>,
+    pub(crate) quiet: Vec<crate::risk::Reason>,
+    pub(crate) shown: Option<(String, String)>,
 }
 
 /// What asks in the code `plan` runs, from `folder`, where the agent works (scripts are
 /// named from there, so that two load.R in two folders aren't the same). `since`: when the
 /// console's session started, to tell a file that was there before it (None: no session,
 /// and overwriting doesn't ask).
-fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f64>) -> Judged {
+pub(crate) fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f64>) -> Judged {
     let (code, shown) = match (&plan.code, &plan.file) {
         (Some(c), _) => (c.clone(), None),
         (None, Some(f)) => {
@@ -102,10 +104,10 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
             let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= SCRIPT_MOST);
             match small.then(|| std::fs::read_to_string(path).ok()).flatten() {
                 Some(c) => (c.clone(), Some((f.clone(), c))),
-                None => return Judged { asks: Vec::new(), shown: None },
+                None => return Judged::default(),
             }
         }
-        (None, None) => return Judged { asks: Vec::new(), shown: None },
+        (None, None) => return Judged::default(),
     };
     let dir = plan.dir.as_deref().or(folder);
     let place = crate::risk::Place { folder: dir, since, functions: None };
@@ -116,8 +118,9 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
         (Some(_), Some(n)) => crate::risk::script_reasons(plan.lang, &code, place, n),
         _ => crate::risk::chunk_reasons(plan.lang, &code, place),
     }).0;
-    let asks = reasons.into_iter()
-        .filter(|r| r.asks && !(since.is_none() && r.kind == "files"))
+    let (found, quiet): (Vec<_>, Vec<_>) = reasons.into_iter().partition(|r| r.asks);
+    let asks = found.into_iter()
+        .filter(|r| !(since.is_none() && r.kind == "files"))
         // A fresh process ending or clearing itself (q(), sys.exit(), rm(list = ls())) is
         // nothing to ask about; stopping another one (os.kill) is.
         .filter_map(|r| if r.kind == "destroys" { crate::risk::keeping(r, |w| w.starts_with("os.kill")) } else { Some(r) })
@@ -126,7 +129,7 @@ fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since: Option<f6
             None => r,
         })
         .collect();
-    Judged { asks, shown }
+    Judged { asks, quiet, shown }
 }
 
 /// A script's path as the popup names it: from the folder the command runs in when it is

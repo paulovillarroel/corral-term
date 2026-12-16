@@ -25,6 +25,10 @@
 //! What it doesn't see: a folder that the session didn't name before the request (the one
 //! that first loads the project's paths and writes there at once), and a path kept only
 //! inside a list or a function.
+//!
+//! A job (crate::jobs) starts with no variables: the places are the ones its consoles and
+//! its code name, and, once it ended, the ones its own variables held. Those weren't
+//! listed before it, so there a file counts by its time (`by_time`).
 
 use crate::files::{self, Listing};
 use crate::json::Value;
@@ -32,7 +36,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The longest one listing of every place may take, before and after a request that can
 /// write. Larger than the project's (crate::files::BUDGET): it is only for those requests.
@@ -40,6 +44,11 @@ const BUDGET: Duration = Duration::from_millis(150);
 /// The longest the hashes of what changed may take: a shared folder can read 27 MB a
 /// second, and a file that isn't hashed in time keeps its size alone.
 const HASH_BUDGET: Duration = Duration::from_millis(150);
+/// The same two for a job, which nobody waits on for an answer in milliseconds.
+const JOB_BUDGET: Duration = Duration::from_secs(2);
+const JOB_HASH_BUDGET: Duration = Duration::from_secs(5);
+/// How far behind the clock a file's time can be: a Windows drive's under WSL was 1.5 s.
+const CLOCK_BEHIND: Duration = Duration::from_secs(2);
 const THREADS: usize = 16;
 /// At most this many places for one request.
 const MAX_PLACES: usize = 64;
@@ -76,17 +85,79 @@ pub(crate) fn may_write(reasons: &[crate::risk::Reason]) -> bool {
 /// session nor the code names one. `sdir`: the session's folder; `root`: the project's.
 pub(crate) fn before(sdir: &Path, started: Option<f64>, code: &str, lang: &str, root: &Path) -> Option<Before> {
     // The request's own first: past MAX_PLACES, the rest are left out.
-    let mut named: Vec<Place> = crate::risk::whole_paths(code, lang).into_iter().map(|(path, deep)| Place { path, deep }).collect();
-    let vars = crate::env::read_json(&sdir.join("vars.json"));
-    named.extend(vars.get("vars").arr().iter()
-        .filter_map(|v| crate::risk::resolve_path(None, v.get("path").str()?))
-        .map(|path| Place { path, deep: true }));
-    let places = choose(named, root, &files::slow_now(sdir, started));
+    let mut named = in_code(code, lang);
+    named.extend(in_session(sdir));
+    let places = choose(named, root, &files::slow_now(sdir, started), BUDGET);
     if places.is_empty() {
         return None;
     }
     let listing = list(sdir, started, &places, BUDGET);
     Some(Before { places, listing })
+}
+
+/// The places a piece of code writes out.
+fn in_code(code: &str, lang: &str) -> Vec<Place> {
+    crate::risk::whole_paths(code, lang).into_iter().map(|(path, deep)| Place { path, deep }).collect()
+}
+
+/// The places a session's variables hold.
+fn in_session(sdir: &Path) -> Vec<Place> {
+    let vars = crate::env::read_json(&sdir.join("vars.json"));
+    vars.get("vars").arr().iter().filter_map(|v| named(v.get("path").str()?)).collect()
+}
+
+fn named(path: &str) -> Option<Place> {
+    crate::risk::resolve_path(None, path).map(|path| Place { path, deep: true })
+}
+
+/// before(), for a job: the places its code writes out and the ones `sessions`, the
+/// consoles' folders, name. `dir`: the jobs' own folder, where slow places are remembered.
+pub(crate) fn before_job(dir: &Path, sessions: &[PathBuf], code: &str, lang: &str, root: &Path) -> Before {
+    let mut named = in_code(code, lang);
+    named.extend(sessions.iter().flat_map(|s| in_session(s)));
+    let places = choose(named, root, &files::slow_now(dir, None), JOB_BUDGET);
+    let listing = list(dir, None, &places, JOB_BUDGET);
+    Before { places, listing }
+}
+
+/// changed(), for a job that started at `since`: in the places looked at before it, and in
+/// `learned`, the ones its own variables held as it ended. In a folder that wasn't looked
+/// at before, the files written since it started, by their own time, are taken for its.
+pub(crate) fn changed_in_job(before: &Before, dir: &Path, root: &Path, learned: &[String], since: SystemTime) -> Changed {
+    let mut all: Vec<Place> = learned.iter().filter_map(|p| named(p)).collect();
+    all.extend(before.places.iter().cloned());
+    let seen = |file: &Path| before.places.iter().any(|p| file == p.path || if p.deep { file.starts_with(&p.path) } else { file.parent() == Some(&p.path) });
+    // The places from before are listed again as they were, and only the others are new: one
+    // in a folder already looked at whole must not narrow that folder, or the rest of what
+    // it holds would look removed.
+    let new: Vec<Place> = choose(all, root, &files::slow_now(dir, None), JOB_BUDGET).into_iter()
+        .filter(|p| !seen(&p.path)).collect();
+    let mut after = list(dir, None, &before.places, JOB_BUDGET);
+    if !new.is_empty() {
+        let found = list(dir, None, &new, JOB_BUDGET);
+        after.files.extend(found.files);
+        after.unread.extend(found.unread);
+    }
+    let from = since.checked_sub(CLOCK_BEHIND).unwrap_or(since).duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    // What was there before: as listed, and, where nothing was, what is older than the job.
+    let mut then = Listing { files: before.listing.files.clone(), unread: before.listing.unread.clone() };
+    let mut by_time = std::collections::HashSet::new();
+    for (path, facts) in after.files.iter().filter(|(p, _)| !before.listing.files.contains_key(*p) && !seen(Path::new(p))) {
+        if facts.1 < from {
+            then.files.insert(path.clone(), *facts);
+            continue;
+        }
+        by_time.insert(path.as_str());
+        // One that was made before the job (or the drive doesn't say when) was changed by it.
+        if !std::fs::metadata(path).and_then(|m| m.created()).is_ok_and(|t| t >= since.checked_sub(CLOCK_BEHIND).unwrap_or(since)) {
+            then.files.insert(path.clone(), (0, 0));
+        }
+    }
+    let (mut items, more) = files::changes_until(Path::new("/"), &then, &after, Instant::now() + JOB_HASH_BUDGET);
+    for item in items.iter_mut().filter(|i| i.get("path").str().is_some_and(|p| by_time.contains(p))) {
+        item.set("by_time", true.into());
+    }
+    Changed { items, more, unread: files::unread(&before.listing, &after) }
 }
 
 pub(crate) fn changed(before: &Before, sdir: &Path, started: Option<f64>) -> Changed {
@@ -106,7 +177,7 @@ pub(crate) fn is_scratch(path: &str) -> bool {
 /// The places to look at: outside the project, each once where it really is (through
 /// links), and not R's temporary folder, Corral's own or a file of credentials. `waiting`:
 /// the ones the session found too slow a while ago, which aren't looked up here either.
-fn choose(named: Vec<Place>, root: &Path, waiting: &[String]) -> Vec<Place> {
+fn choose(named: Vec<Place>, root: &Path, waiting: &[String], budget: Duration) -> Vec<Place> {
     let mine = crate::env::state_dir();
     let mut named: Vec<Place> = named.into_iter()
         .filter(|p| p.path.components().count() > 1 && !p.path.starts_with(&mine) && !crate::risk::is_secret_path(&p.path.to_string_lossy()))
@@ -115,7 +186,7 @@ fn choose(named: Vec<Place>, root: &Path, waiting: &[String]) -> Vec<Place> {
     named.dedup();
     named.truncate(MAX_PLACES);
     let slow = waiting.to_vec();
-    let looked = in_parallel(named, Instant::now() + BUDGET, move |p| {
+    let looked = in_parallel(named, Instant::now() + budget, move |p| {
         (!slow.contains(&shown(&p.path))).then(|| (real_path(&p.path), p.path.is_dir()))
     });
     let root = real_path(root);
@@ -343,6 +414,40 @@ mod tests {
         // Nothing else happened: nothing changed.
         let again = before(&session, None, "", "r", &project).unwrap();
         assert!(changed(&again, &session, None).items.is_empty());
+    }
+
+    /// A job's files: in a folder its console names, compared with what was there; in one only
+    /// its own variables named, by the files' times, and said so. A folder in one that was
+    /// looked at whole doesn't make the rest of that one look removed.
+    #[test]
+    fn a_job_s_folders_are_looked_at_before_it_and_once_it_ended() {
+        let (_base, project, shared, jobs) = folders("job");
+        let (known, learned, console) = (shared.join("known"), shared.join("learned"), jobs.join("console"));
+        for d in [&known.join("maps"), &known.join("other"), &learned, &console] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(known.join("other/kept.csv"), "1").unwrap();
+        std::fs::write(learned.join("old.csv"), "1").unwrap();
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(learned.join("old.csv")).unwrap().set_modified(long_ago).unwrap();
+        vars(&console, &[&known]);
+        let b = before_job(&jobs, std::slice::from_ref(&console), "source('config.R')", "r", &project);
+        let since = SystemTime::now();
+        std::fs::write(known.join("maps/a.png"), "a").unwrap();
+        std::fs::write(learned.join("b.csv"), "b").unwrap();
+        let named: Vec<String> = [&known.join("maps"), &learned, &project].iter().map(|p| p.display().to_string()).collect();
+        let c = changed_in_job(&b, &jobs, &project, &named, since);
+        let mut got = found(&c);
+        got.sort();
+        assert_eq!(got.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), [known.join("maps/a.png").to_str().unwrap(), learned.join("b.csv").to_str().unwrap()]);
+        let by_time = |end: &str| c.items.iter().find(|i| i.get("path").str().unwrap().ends_with(end)).unwrap().get("by_time").clone();
+        assert_eq!((by_time("a.png"), by_time("b.csv")), (Value::Null, Value::Bool(true)));
+        // One made long before the job and written by it changed: the folder wasn't looked at then.
+        std::fs::write(learned.join("old.csv"), "12").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let old = found(&changed_in_job(&b, &jobs, &project, &named, since)).into_iter().find(|(p, _)| p.ends_with("old.csv"));
+        assert!(old.is_some());
+        assert!(changed_in_job(&b, &jobs, &project, &named[1..2], later).items.iter().all(|i| !i.get("path").str().unwrap().contains("learned")));
     }
 
     /// The places are the ones outside the project: a path in it, through a link too, is
