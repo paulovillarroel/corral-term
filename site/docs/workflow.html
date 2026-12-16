@@ -165,7 +165,7 @@
     <h2 id="outside">What runs outside the live session</h2>
     <p>The live session is for exploring, checking and building the analysis. Work made to run on its own, from nothing, stays out of it:</p>
     <ul>
-      <li>The project's own pipeline commands, as its docs give them, such as <code>Rscript scripts/build.R</code>.</li>
+      <li>The project's own scripts, such as <code>corral run scripts/build.R</code>: each in an R or Python of its own, while your console stays free, with your rules and a line in the audit log that names the files it wrote (<a href="commands.html#corral-run">corral run</a>).</li>
       <li>Package checks: <code>devtools::test()</code>, <code>R CMD check</code>, <code>pytest</code>.</li>
       <li>Reports. Quarto renders a document apart from the consoles, starting from nothing, so it comes out the same each time; <code>corral preview</code> and <code>corral render</code> still follow your rules (<a href="quarto.html">Quarto and R Markdown</a>).</li>
       <li>Verifying a result before it goes out. <code>corral verify</code> reruns the script that makes it from scratch, in a copy of the project, and compares each file it writes with the project's (<a href="commands.html#corral-verify">corral verify</a>); a second agent reviews its decisions (<a href="commands.html#corral-review">corral review</a>); then you approve it to go out, and the approval holds while those files stay as they were (<a href="commands.html#corral-approve">corral approve</a>).</li>

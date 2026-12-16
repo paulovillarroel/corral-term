@@ -68,6 +68,7 @@
     <thead><tr><th>Tool</th><th>What the agent gets</th><th>What happens in your session</th><th>Who decides</th></tr></thead>
     <tbody>
     <tr><td><code>corral eval</code></td><td>What the code printed, errors, warnings and new plots as PNG; with review, what you choose to share; with restricted output, only whether it worked and the shape of the objects</td><td>The code runs in your console, in view, and its objects stay</td><td>You: <code>agents</code>, <code>agent_output</code>, <code>corral profile</code>, <code>corral_sensitive()</code></td></tr>
+    <tr><td><code>corral run</code></td><td>What the script printed and its exit code, with the files it wrote; with review or restricted output, the same as <code>corral eval</code></td><td>Nothing: the script runs in an R or Python of its own, and your console stays free</td><td>The same as <code>corral eval</code></td></tr>
     <tr><td><code>corral context --json</code></td><td>Which consoles run, their version and folder, which one is in view, whether SQL works in each, the rules you set as they apply to each session, and how each agent in the workspace treats the commands it runs in its own shell</td><td>Nothing: it reads files and starts no console</td><td>—</td></tr>
     <tr><td><code>corral eval --check</code></td><td>The same for one console, R or Python, without the rules</td><td>Nothing</td><td>—</td></tr>
     <tr><td><code>corral vars --json</code></td><td>Names, classes, dimensions and short previews of your objects (no previews of values with review or restricted output; nothing with <code>agents off</code>)</td><td>Nothing: it reads, it doesn't run code</td><td>You: <code>agent_output</code>, <code>corral profile</code>, <code>corral_sensitive()</code></td></tr>
@@ -115,7 +116,7 @@
     <p>An agent that reads images looks at each plot it draws, and sometimes fixes it: it moves labels or changes a scale. So that you don't end up with near-identical versions in Mirador, the fix goes with <code>corral eval --replace</code>, and the new plot replaces the ones from the previous request. If you ask for a different plot, or want to compare versions, it is added to the history as usual.</p>
 
     <h3>Waiting and taking turns</h3>
-    <p>If the console is busy, <code>corral eval</code> waits up to 20 seconds (<code>--wait-idle</code>). If you have a half-typed line, it runs nothing and says so. Several agents can use the same console: their requests run one at a time, and one waits for its turn up to <code>--wait-idle</code> plus <code>--timeout</code> (320 seconds by default) before it gives up with code 2.</p>
+    <p>If the console is busy, <code>corral eval</code> waits up to 20 seconds (<code>--wait-idle</code>). If you have a half-typed line, it runs nothing and says so. Several agents can use the same console: their requests run one at a time, and one waits for its turn up to <code>--wait-idle</code> plus <code>--timeout</code> (320 seconds by default) before it gives up with code 2. What takes minutes, or is a script made to run on its own, doesn't need the console: <a href="commands.html#corral-run"><code>corral run</code></a> runs it apart, up to three at once, with the same rules and the same record.</p>
     <p><code>--timeout</code> (300 seconds by default) is how long it waits for the result. After that, it exits with code 2 and the code may still be running; the audit log gets <a href="security.html#audit-end">how it ended</a>. A request the console only reaches after its agent gave up doesn't run at all.</p>
 
     <h3 id="context">What the agent knows before it runs anything</h3>
@@ -184,7 +185,7 @@
     </ul>
     <p>It never types keys into your console. If the console has a half-typed line, it asks you to finish or clear it.</p>
     <div class="note"><p>These are instructions for the agent. What Corral enforces whatever the agent decides (approving every request, restricted output, sensitive sessions, the audit log) is in the <a href="security.html">Security model</a>.</p></div>
-    <p>It still uses <code>Rscript</code> or a separate Python for package checks (<code>devtools::test()</code>, <code>R CMD check</code>, <code>pytest</code>), and for work you want kept apart from your session.</p>
+    <p>The project's scripts, and what would keep your console busy for minutes, it runs with <code>corral run</code>. It still uses <code>Rscript</code> or a separate Python for package checks (<code>devtools::test()</code>, <code>R CMD check</code>, <code>pytest</code>), and for work you want kept apart from your session.</p>
 
     <h2>Agents in your draft</h2>
     <pre><code><span class="p">$ </span>corral script --read

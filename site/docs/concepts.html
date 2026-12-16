@@ -179,6 +179,9 @@
     <h3 id="request">Request</h3>
     <p>Code an agent sends with <code>corral eval</code>, to run in a session. Each console takes one request at a time: several agents queue. Its life: Corral works out the <a href="#rules">rules</a> for that session, asks for your <a href="#approval">approval</a> if they say so, types the code into the console where you see it, waits for it (300 seconds by default, <code>--timeout</code>), works out the rules again for where the session ended up, returns what they allow and writes one <a href="#audit-log">audit</a> line, with what it <a href="#facts">measured</a> and the <a href="#check">checks</a> the code ran. Its exit code says how it went: 0 ran, 1 error, 2 busy or out of time, 3 not allowed. <code>corral eval --check</code> says which console and session a request would reach, without the rules and without sending one. <a href="harness.html#a-request">The life of a request</a>.</p>
 
+    <h3 id="job">Job</h3>
+    <p>A script, or code, that runs in an R or Python of its own with <code>corral run</code>, apart from the consoles, which stay free: what takes minutes, or is made to start from nothing. It has none of the session's objects and leaves none there. An agent's follows the <a href="#rules">rules</a> a request follows and goes in the <a href="#audit-log">audit log</a>, with the script as it ran and the files it wrote. At most three run at once and the rest wait their turn; <code>corral jobs</code> lists them and <code>corral jobs stop</code> ends one. <a href="commands.html#corral-run">corral run</a>.</p>
+
     <h3 id="rules">Rules</h3>
     <p>Two settings decide what a request may do. Access, <code>agents</code>: <code>balanced</code> (only high-risk requests ask, the default), <code>ask</code> (each one asks), <code>on</code> (none asks) or <code>off</code> (none runs). Output, <code>agent_output</code>: <code>full</code>, <code>review</code> (you see each result first) or <code>structure</code> (only whether it worked and the shape of the objects). For each session they combine the global settings, the project's <a href="#profile">profile</a> and the session's mark, and the stricter wins. An agent can read them (<code>corral context --json</code>) and can't loosen them through Corral without your yes in a popup. <a href="profiles.html">Security profiles</a>.</p>
 
@@ -249,11 +252,13 @@
     <tr><td>your keys</td><td>send code to</td><td>session</td><td>no rules, no audit line</td></tr>
     <tr><td>agent</td><td>sends</td><td>requests</td><td>any; one queue for each console</td></tr>
     <tr><td>request</td><td>runs in</td><td>session</td><td>exactly one</td></tr>
+    <tr><td>agent, you</td><td>start</td><td>jobs</td><td>any; three run at once, in no session</td></tr>
     <tr><td>global settings, project profile, session mark</td><td>make</td><td>rules</td><td>one set for each session; the stricter wins</td></tr>
     <tr><td>rules</td><td>judge</td><td>request</td><td>every request, again where it ended up</td></tr>
     <tr><td>request</td><td>may wait in</td><td>approval popup</td><td>at most one</td></tr>
     <tr><td>a yes on the popup</td><td>adds</td><td>allowance</td><td>for the rest of the session</td></tr>
     <tr><td>request</td><td>is recorded in</td><td>audit log</td><td>one line</td></tr>
+    <tr><td>an agent's job</td><td>is recorded in</td><td>audit log</td><td>two lines: its start and its end</td></tr>
     <tr><td>request</td><td>is measured as</td><td>facts</td><td>shapes, files, warnings, random numbers, packages</td></tr>
     <tr><td>request</td><td>records</td><td>checks</td><td>any; the first 100 listed, the last failed one always</td></tr>
     <tr><td>script</td><td>is rerun by</td><td>verification</td><td>any number, each in its own copy of the project</td></tr>
