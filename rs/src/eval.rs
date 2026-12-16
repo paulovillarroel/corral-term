@@ -978,7 +978,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // The request before this one may have outlived its corral eval, and its witness may be
     // listing what it wrote right now: after that, none of it can look like this one's.
-    let _recording = take_recording(&edir);
+    let (_recording, alone) = take_recording(&edir);
     // The project's files as the request finds them, to tell what it wrote (crate::files):
     // listed before the deadline is set, so the time it takes isn't taken from the request's.
     let since = SystemTime::now();
@@ -988,7 +988,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // If the console only gets to it after the agent gave up, it must not run.
     let deadline = now() + o.timeout;
     std::fs::write(edir.join(format!("{rid}.deadline")), format!("{deadline}")).map_err(|e| e.to_string())?;
-    let run = Run { sdir: &sdir, edir: &edir, rid: &rid, session: &session, listed, elsewhere, since, deadline };
+    let run = Run { sdir: &sdir, edir: &edir, rid: &rid, session: &session, listed, elsewhere, since, alone, deadline };
     let before = plots_json(&sid, "state");
     let started = SystemTime::now();
     let call = if o.lang == "python" { format!("_corral_eval(\"{rid}\")") } else { format!(".corral_eval(\"{rid}\")") };
@@ -1237,8 +1237,11 @@ struct Run<'a> {
     listed: Option<(PathBuf, Result<crate::files::Listing, String>)>,
     /// The same for the places outside the project, for a request that can write.
     elsewhere: Option<crate::elsewhere::Before>,
-    /// When those were listed, and until when the request could start.
+    /// When those were listed, and whether what the request before this one wrote was
+    /// already listed by then.
     since: SystemTime,
+    alone: bool,
+    /// Until when the request could start.
     deadline: f64,
 }
 
@@ -1259,7 +1262,10 @@ impl Run<'_> {
             // A folder outside the project can be any other project's too.
             let outside = files.arr().iter().any(|f| f.get("path").str().is_some_and(|p| p.starts_with('/')));
             let root = self.listed.as_ref().map(|(d, _)| d.as_path()).filter(|_| !outside);
-            let others = alongside(self.sdir, root, self.since);
+            let mut others = alongside(self.sdir, root, self.since);
+            if !self.alone {
+                others.extend(request_before(self.edir, self.rid));
+            }
             if !others.is_empty() {
                 facts.push(("alongside", Value::Arr(others.into_iter().map(Value::from).collect())));
             }
@@ -1304,15 +1310,34 @@ fn alongside(sdir: &Path, root: Option<&Path>, since: SystemTime) -> Vec<String>
 
 /// The lock a request holds from before its files are listed until its end is in the log,
 /// its witness after its `corral eval`: taken once the one before lets it go. That takes a
-/// moment, so one that is held longer isn't waited for.
-fn take_recording(edir: &Path) -> Option<File> {
-    let lock = File::create(edir.join(".recording")).ok()?;
+/// moment, so one that is held longer isn't waited for; whether it was taken says if the
+/// files of the one before can still look like this one's.
+fn take_recording(edir: &Path) -> (Option<File>, bool) {
+    let Ok(lock) = File::create(edir.join(".recording")) else { return (None, false) };
     let end = Instant::now() + Duration::from_secs(2);
     // SAFETY: flock on a file this process keeps open until it ends.
-    while unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 && Instant::now() < end {
+    while unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        if Instant::now() > end {
+            return (Some(lock), false);
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
-    Some(lock)
+    (Some(lock), true)
+}
+
+/// The request this console had before `rid`, if any.
+fn request_before(edir: &Path, rid: &str) -> Option<String> {
+    std::fs::read_dir(edir).ok()?.flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "deadline") && p.file_stem().is_some_and(|n| n != rid))
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
+}
+
+/// How the log already has a request, by its last line there: None when it has none.
+fn status_in(log: &str, sid: Option<&str>, rid: &str) -> Option<String> {
+    log.lines().rev().filter(|l| l.contains(rid)).filter_map(|l| json::parse(l).ok())
+        .find(|e| e.get("request").str() == Some(rid) && e.get("session").str() == sid)
+        .map(|e| e.get("status").str().unwrap_or("").to_string())
 }
 
 /// What a request's witness does (crate::witness) once its `corral eval` is gone: wait for
@@ -1328,7 +1353,14 @@ fn see_it_end(o: &mut Opts, code: &str, access: &str, output_mode: &'static str,
         e.set("request", run.rid.into());
         e
     };
-    let (mut told, mut seen_cwd, mut checked) = (gave_up, None, None::<Instant>);
+    // Killed right after it wrote its line, and before it could say so: the line is there.
+    let there = if gave_up { None } else { status_in(&crate::turn::tail(&audit::file(), 4 << 20), o.session.as_deref(), run.rid) };
+    if there.as_deref().is_some_and(|s| s != "timeout") {
+        return;
+    }
+    let (mut told, mut seen_cwd, mut checked) = (gave_up || there.is_some(), None, None::<Instant>);
+    // With its result already there, it may have reached the agent before corral eval ended.
+    let unread = !result_file.exists();
     let start = Instant::now();
     let ended_as = loop {
         if result_file.exists() {
@@ -1374,7 +1406,7 @@ fn see_it_end(o: &mut Opts, code: &str, access: &str, output_mode: &'static str,
         }
         let printed = std::fs::read(&out_file).map(|b| String::from_utf8_lossy(&b).chars().count()).unwrap_or(0);
         e.set("printed_chars", (printed as f64).into());
-        if !gave_up {
+        if !gave_up && unread {
             e.set("returned_chars", 0.0.into());
         }
     }
@@ -1614,6 +1646,18 @@ fn sql_audit(results: &[SqlResult]) -> Value {
     ])).collect())
 }
 
+    /// A request is in the log by its own line, not another session's with the same id nor
+    /// one that only mentions it; the last one says how it is.
+    #[test]
+    fn a_request_already_in_the_log_is_found() {
+        let log = [r#"{"decision":"ran","session":"s1","request":"1-a","status":"timeout"}"#,
+                   r#"{"decision":"ran","session":"s2","request":"1-a","status":"ok"}"#,
+                   r#"{"decision":"ran","session":"s1","request":"2-b","status":"error","alongside":["3-c"]}"#].join("\n");
+        assert_eq!(status_in(&log, Some("s1"), "1-a").as_deref(), Some("timeout"));
+        assert_eq!(status_in(&log, Some("s1"), "2-b").as_deref(), Some("error"));
+        assert_eq!(status_in(&log, Some("s1"), "3-c"), None);
+    }
+
     /// Only requests of other consoles in the project that were running then can have
     /// written the same files: not one that had ended, one the console never started, nor
     /// another project's, unless a file is outside the project.
@@ -1648,6 +1692,8 @@ fn sql_audit(results: &[SqlResult]) -> Value {
         let mine = base.0.join("mine");
         assert_eq!(alongside(&mine, Some(Path::new("/p")), at(60)), ["during", "running"]);
         assert_eq!(alongside(&mine, None, at(60)), ["during", "far", "running"]);
+        assert_eq!(request_before(&base.0.join("python/eval"), "never").as_deref(), Some("during"));
+        assert_eq!(request_before(&mine.join("eval"), "mine"), None);
     }
 
 #[cfg(test)]
