@@ -52,6 +52,7 @@ mod turn;
 mod update_offer;
 mod verify;
 mod versions;
+mod witness;
 mod workspace;
 mod zip;
 mod zmtp;

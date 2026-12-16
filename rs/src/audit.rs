@@ -1326,8 +1326,7 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         println!("{}", tr("No agent requests yet.", "Todavía no hay peticiones de agentes."));
         return Ok(());
     }
-    for l in shown {
-        let e = json::parse(l).unwrap_or(Value::Null);
+    for e in shown_entries(&lines, shown) {
         let outcome = match (e.get("decision").str(), e.get("status").str()) {
             (Some("ran"), Some(st)) => st.to_string(),
             (Some(d), _) => d.to_string(),
@@ -1340,6 +1339,62 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     }
     println!("\n{}", trf!("{} in all · {}", "{} en total · {}", lines.len(), file().display()));
     Ok(())
+}
+
+/// The entries of the lines `corral audit` shows, the end of a request with the request's
+/// own. One whose own line comes before the ones shown is shown with that line's code.
+fn shown_entries(lines: &[&str], shown: &[&str]) -> Vec<Value> {
+    let mut entries = joined(shown.iter().map(|l| json::parse(l).unwrap_or(Value::Null)).collect());
+    for e in entries.iter_mut().filter(|e| is_end(e)) {
+        let rid = e.get("request").str().unwrap_or("").to_string();
+        let own = lines[..lines.len() - shown.len()].iter().rev().filter(|l| l.contains(&rid))
+            .filter_map(|l| json::parse(l).ok()).find(|o| ends(o, e));
+        if let Some(mut own) = own {
+            add_end(&mut own, e);
+            *e = own;
+        }
+    }
+    entries
+}
+
+/// Whether an entry is the end of a request that outlived the `corral eval` that waited for
+/// it: a line of its own, after the request's (crate::witness).
+pub(crate) fn is_end(e: &Value) -> bool {
+    e.get("decision").str() == Some("ended")
+}
+
+/// The entries with each request in one: the end of one that outlived its `corral eval`
+/// goes into the request's own entry, with how it ended in place of the timeout and what it
+/// did (its files, the data's changes, its warnings), and when (`ended`). The end of a
+/// request whose own line isn't here stays as it is.
+pub(crate) fn joined(entries: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(entries.len());
+    for e in entries {
+        let own = if is_end(&e) { out.iter_mut().rev().find(|o| ends(o, &e)) } else { None };
+        match own {
+            Some(own) => add_end(own, &e),
+            None => out.push(e),
+        }
+    }
+    out
+}
+
+/// Whether `end` is the end of `own`'s request, still without one.
+pub(crate) fn ends(own: &Value, end: &Value) -> bool {
+    is_end(end) && own.get("decision").str() == Some("ran") && own.get("status").str() == Some("timeout")
+        && !end.get("request").is_null() && own.get("request") == end.get("request") && own.get("session") == end.get("session")
+}
+
+/// Put in a request's entry what the line of its end says.
+pub(crate) fn add_end(own: &mut Value, end: &Value) {
+    let Value::Obj(fields) = end else { return };
+    for (k, v) in fields {
+        match k.as_str() {
+            "decision" | "prev" => {}
+            "time" => own.set("ended", v.clone()),
+            _ => own.set(k, v.clone()),
+        }
+    }
 }
 
 /// The entries a digest or a script covers: the console in view's session, when it has
@@ -1355,7 +1410,9 @@ struct Chosen {
 
 fn chosen(today: bool) -> Chosen {
     let text = std::fs::read_to_string(file()).unwrap_or_default();
-    let entries: Vec<Value> = text.lines().filter_map(|l| json::parse(l).ok()).collect();
+    let mut entries = joined(text.lines().filter_map(|l| json::parse(l).ok()).collect());
+    // The end of a request whose own line the log no longer has.
+    entries.retain(|e| !is_end(e));
     let here = if today { None } else { crate::profile::console_here() };
     let sid = here.as_ref().and_then(|s| s.get("id").str().map(String::from));
     // This console's own: its id, and when it started, since a new console can get an old id.
@@ -1405,8 +1462,8 @@ fn executed(e: &Value) -> bool {
 }
 
 /// Whether an entry's code belongs in the script: it ran, and it ran to its end (or to an
-/// error). One the agent stopped waiting for (timeout) may have run in part, or not at all:
-/// the log can't say, so it is only counted.
+/// error). One the agent stopped waiting for (timeout), with no end in the log yet, may have
+/// run in part, or not at all: the log can't say, so it is only counted.
 fn in_script(e: &Value) -> bool {
     executed(e) && e.get("status").str() != Some("timeout")
 }
@@ -1514,6 +1571,10 @@ pub(crate) fn file_lines(e: &Value) -> Vec<String> {
     if more > 0.0 {
         let n = more;
         out.push(trf!("and {} more files", "y {} archivos más", n as u64));
+    }
+    if !out.is_empty() && !e.get("alongside").arr().is_empty() {
+        out.push(tr("another console was running a request at the same time, which may have written some of these",
+                    "otra consola corría una petición al mismo tiempo, que puede haber escrito algunos de estos").into());
     }
     if let Some(from) = code_from_outside(e) {
         out.push(trf!("its code runs a script from outside the project ({from}): the project's scripts may not make these files again",
@@ -2263,6 +2324,11 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{wrote} wrote, changed or removed files outside the project ({n} files): corral audit --changes\n",
                      "{wrote} escribieron, cambiaron o borraron archivos de fuera del proyecto ({n} archivos): corral audit --changes\n");
     }
+    let doubtful = entries.iter().filter(|e| executed(e) && !e.get("alongside").arr().is_empty()).count();
+    if doubtful > 0 {
+        out += &trf!("{doubtful} of them ran while another console ran a request too, so the same file can be in both\n",
+                     "{doubtful} de ellas corrieron mientras otra consola también corría una, así que un mismo archivo puede estar en las dos\n");
+    }
     let foreign: Vec<&&Value> = entries.iter().filter(|e| executed(e) && code_from_outside(e).is_some()).collect();
     if !foreign.is_empty() {
         let first = foreign[0];
@@ -2406,6 +2472,34 @@ fn models(e: &Value) -> Vec<String> {
 fn noted(e: &Value) -> Vec<String> {
     e.get("noted").arr().iter().filter_map(|n| n.str().map(String::from)).collect()
 }
+
+    /// A request that outlived its corral eval counts once, as it ended and with what it
+    /// did; its end alone, without the request's own line, is nobody's.
+    #[test]
+    fn a_request_and_its_end_are_one() {
+        let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
+        let e = |t: &str| json::parse(t).unwrap();
+        let own = r#"{"decision":"ran","lang":"r","code":"slow()","session":"s1","request":"1-a","status":"timeout","output":"full","time":"2026-12-16 12:00:00","prev":"p1"}"#;
+        let other = r#"{"decision":"ran","lang":"r","code":"x","session":"s2","request":"1-a","status":"timeout","time":"2026-12-16 12:00:01"}"#;
+        let end = r#"{"decision":"ended","lang":"r","session":"s1","request":"1-a","status":"ok","output":"structure","files":[{"path":"t.csv","change":"new","size":2}],"alongside":["9-z"],"time":"2026-12-16 12:19:00","prev":"p2"}"#;
+        let all = joined(vec![e(own), e(other), e(end)]);
+        assert_eq!(all.len(), 2);
+        let one = &all[0];
+        let get = |k: &str| one.get(k).str().unwrap_or("").to_string();
+        assert_eq!([get("decision"), get("code"), get("status"), get("output"), get("time"), get("ended"), get("prev")],
+                   ["ran", "slow()", "ok", "structure", "2026-12-16 12:00:00", "2026-12-16 12:19:00", "p1"]);
+        assert!(in_script(one) && !in_script(&all[1]));
+        let files = file_lines(one).join("\n");
+        assert!(files.contains("t.csv") && files.contains(&p("may have written some of these", "puede haber escrito algunos de estos")), "{files}");
+        let text = digest("t", &all.iter().collect::<Vec<_>>());
+        assert!(text.contains(&p("2 requests", "2 peticiones")) && text.contains(&p("1 of them ran while another console", "1 de ellas corrieron mientras otra consola")), "{text}");
+
+        assert!(is_end(&joined(vec![e(end)])[0]));
+        // The lines shown can start after the request's own.
+        let lines = [own, other, end];
+        assert_eq!(shown_entries(&lines, &lines[2..]).iter().map(|e| e.get("code").str().unwrap_or("").to_string()).collect::<Vec<_>>(), ["slow()"]);
+        assert_eq!(shown_entries(&lines, &lines[1..2]).len(), 1);
+    }
 
 #[cfg(test)]
 mod tests {
