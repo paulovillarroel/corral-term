@@ -84,12 +84,12 @@ def shapes(namespace: dict) -> list:
 
 def paths(namespace: dict) -> list:
     """The whole paths the script's variables hold, each a string or a Path, as corral_py
-    gives them for a session's (vars.json)."""
+    gives them for a session's (vars.json), and here the hidden ones (_x) too."""
     out: list = []
     for name in sorted(namespace):
         v = namespace[name]
         text = str(v) if isinstance(v, (str, os.PathLike)) else ""
-        if not name.startswith("_") and text.startswith(("/", "~/")) and len(text) < 1000 and "\n" not in text and text not in out:
+        if not name.startswith("__") and text.startswith(("/", "~/")) and len(text) < 1000 and "\n" not in text and text not in out:
             out.append(text)
     return out[:200]
 
@@ -146,12 +146,14 @@ def main() -> int:
     checks_dir = os.environ.pop("VERIFY_CHECKS", "")
     want_paths = bool(os.environ.pop("VERIFY_PATHS", ""))
     inline = bool(os.environ.pop("VERIFY_INLINE", ""))
+    # The copy corral run checked: the script may have been edited since.
+    copy = os.environ.pop("VERIFY_SOURCE", "")
     # So corral verify can stop this Python at its time limit, whatever started it.
     with open(os.path.join(os.path.dirname(result), "pid"), "w") as f:
         f.write(str(os.getpid()))
     status: dict = {"status": "ok", "version": platform.python_version()}
 
-    with open(script, "rb") as f:
+    with open(copy or script, "rb") as f:
         source = f.read()
     text = source.decode("utf-8", errors="replace")
     tree = ast.parse(source, filename=script)

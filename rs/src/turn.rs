@@ -358,10 +358,12 @@ fn sort_out(waiting: Vec<Value>, blocks: Vec<Value>, now: &str, ended: impl Fn(&
     let day_ago = minutes_before(now, WAITING_MINUTES);
     let (mut ready, mut still) = (Vec::new(), Vec::new());
     for mut e in waiting {
+        // Asked first: one that ends between the two questions has ended, and isn't gone.
+        let there = alive(&e);
         if ended(&e) {
             e.set("earlier_turn", true.into());
             ready.push(e);
-        } else if alive(&e) && e.get("time").str().is_some_and(|t| t > day_ago.as_str()) {
+        } else if there && e.get("time").str().is_some_and(|t| t > day_ago.as_str()) {
             still.push(e);
         }
     }
@@ -1459,6 +1461,11 @@ mod tests {
         assert_eq!(code(&ready), ["done_a <- 1", "done_b <- 1"]);
         assert!(ready[0].get("earlier_turn") == &Value::Bool(true) && ready[1].get("earlier_turn").is_null());
         assert_eq!(code(&still), ["running <- 1", "new <- 1"]);
+        // One that ends as it is looked at: running at the first look, over at the second.
+        let looks = std::cell::Cell::new(0);
+        let look = || { looks.set(looks.get() + 1); looks.get() };
+        let (over, _) = sort_out(vec![b("2026-12-11 09:30:00", "ending <- 1")], Vec::new(), now, |_| look() > 1, |_| look() == 1);
+        assert_eq!(code(&over), ["ending <- 1"]);
         let many: Vec<Value> = (0..MAX_WAITING + 5).map(|i| b(now, &format!("n{i} <- 1"))).collect();
         let (_, still) = sort_out(Vec::new(), many, now, ended, alive);
         assert_eq!(still.len(), MAX_WAITING);

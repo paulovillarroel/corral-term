@@ -45,7 +45,7 @@ const BUDGET: Duration = Duration::from_millis(150);
 /// second, and a file that isn't hashed in time keeps its size alone.
 const HASH_BUDGET: Duration = Duration::from_millis(150);
 /// The same two for a job, which nobody waits on for an answer in milliseconds.
-const JOB_BUDGET: Duration = Duration::from_secs(2);
+pub(crate) const JOB_BUDGET: Duration = Duration::from_secs(2);
 const JOB_HASH_BUDGET: Duration = Duration::from_secs(5);
 /// How far behind the clock a file's time can be: a Windows drive's under WSL was 1.5 s.
 const CLOCK_BEHIND: Duration = Duration::from_secs(2);
@@ -127,30 +127,37 @@ pub(crate) fn changed_in_job(before: &Before, dir: &Path, root: &Path, learned: 
     let mut all: Vec<Place> = learned.iter().filter_map(|p| named(p)).collect();
     all.extend(before.places.iter().cloned());
     let seen = |file: &Path| before.places.iter().any(|p| file == p.path || if p.deep { file.starts_with(&p.path) } else { file.parent() == Some(&p.path) });
+    // Whether a place was looked at before as it is asked for now: one looked at without the
+    // folders in it doesn't cover them.
+    let covered = |p: &Place| before.places.iter().any(|b| if b.deep { p.path.starts_with(&b.path) } else { !p.deep && p.path == b.path });
     // The places from before are listed again as they were, and only the others are new: one
     // in a folder already looked at whole must not narrow that folder, or the rest of what
     // it holds would look removed.
     let new: Vec<Place> = choose(all, root, &files::slow_now(dir, None), JOB_BUDGET).into_iter()
-        .filter(|p| !seen(&p.path)).collect();
+        .filter(|p| !covered(p)).collect();
     let mut after = list(dir, None, &before.places, JOB_BUDGET);
     if !new.is_empty() {
         let found = list(dir, None, &new, JOB_BUDGET);
         after.files.extend(found.files);
         after.unread.extend(found.unread);
     }
-    let from = since.checked_sub(CLOCK_BEHIND).unwrap_or(since).duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let since = since.checked_sub(CLOCK_BEHIND).unwrap_or(since);
+    let from = since.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     // What was there before: as listed, and, where nothing was, what is older than the job.
     let mut then = Listing { files: before.listing.files.clone(), unread: before.listing.unread.clone() };
-    let mut by_time = std::collections::HashSet::new();
+    let mut by_time = std::collections::BTreeSet::new();
     for (path, facts) in after.files.iter().filter(|(p, _)| !before.listing.files.contains_key(*p) && !seen(Path::new(p))) {
         if facts.1 < from {
             then.files.insert(path.clone(), *facts);
             continue;
         }
-        by_time.insert(path.as_str());
-        // One that was made before the job (or the drive doesn't say when) was changed by it.
-        if !std::fs::metadata(path).and_then(|m| m.created()).is_ok_and(|t| t >= since.checked_sub(CLOCK_BEHIND).unwrap_or(since)) {
-            then.files.insert(path.clone(), (0, 0));
+        by_time.insert(path.clone());
+    }
+    // One that was made before the job (or the drive doesn't say when, or not in time) was
+    // changed by it.
+    for (path, made) in in_parallel(by_time.iter().cloned().collect(), Instant::now() + JOB_BUDGET, |p: &String| std::fs::metadata(p).and_then(|m| m.created()).ok()) {
+        if !made.flatten().is_some_and(|t| t >= since) {
+            then.files.insert(path, (0, 0));
         }
     }
     let (mut items, more) = files::changes_until(Path::new("/"), &then, &after, Instant::now() + JOB_HASH_BUDGET);
@@ -231,7 +238,7 @@ fn real_path(path: &Path) -> PathBuf {
 /// It never waits past it: a folder on a network drive that stopped answering can hold a
 /// call for minutes, and that thread is left behind, with what it needs, to end on its own
 /// or with the process.
-fn in_parallel<T, R, F>(items: Vec<T>, end: Instant, f: F) -> Vec<(T, Option<R>)>
+pub(crate) fn in_parallel<T, R, F>(items: Vec<T>, end: Instant, f: F) -> Vec<(T, Option<R>)>
 where
     T: Clone + Send + Sync + 'static,
     R: Send + 'static,
@@ -448,6 +455,28 @@ mod tests {
         let old = found(&changed_in_job(&b, &jobs, &project, &named, since)).into_iter().find(|(p, _)| p.ends_with("old.csv"));
         assert!(old.is_some());
         assert!(changed_in_job(&b, &jobs, &project, &named[1..2], later).items.iter().all(|i| !i.get("path").str().unwrap().contains("learned")));
+    }
+
+    /// A folder looked at before the job for its own files alone (the code completes a name
+    /// in it) is looked at whole when a variable of the job held it, or one inside it.
+    #[test]
+    fn a_folder_looked_at_for_its_own_files_doesn_t_cover_the_ones_in_it() {
+        let (_base, project, shared, jobs) = folders("shallow");
+        std::fs::create_dir_all(shared.join("maps/north")).unwrap();
+        std::fs::write(shared.join("kept.csv"), "1").unwrap();
+        let code = format!("write.csv(x, sprintf('{}/summary_%s.csv', region))", shared.display());
+        let b = before_job(&jobs, &[], &code, "r", &project);
+        assert_eq!(b.places, [Place { path: shared.clone(), deep: false }]);
+        let since = SystemTime::now();
+        std::fs::write(shared.join("summary_1.csv"), "1").unwrap();
+        std::fs::write(shared.join("maps/north/a.csv"), "1").unwrap();
+        for learned in [shared.clone(), shared.join("maps")] {
+            let mut got: Vec<(String, Value)> = changed_in_job(&b, &jobs, &project, &[learned.display().to_string()], since).items.iter()
+                .map(|i| (i.get("path").str().unwrap().to_string(), i.get("by_time").clone())).collect();
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(got, [(shared.join("maps/north/a.csv").display().to_string(), Value::Bool(true)),
+                             (shared.join("summary_1.csv").display().to_string(), Value::Null)], "{}", learned.display());
+        }
     }
 
     /// The places are the ones outside the project: a path in it, through a link too, is

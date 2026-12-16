@@ -1953,7 +1953,8 @@ fn audit_lines(live: &Live) -> Vec<String> {
 /// `corral run` runs a script as Rscript and python do, with its arguments and its exit
 /// code, apart from the console, which answers meanwhile and keeps none of its objects. The
 /// log has what it wrote in the project and outside it: in a folder the console names, and
-/// in one only the script's own variables name.
+/// in one only the script's own variables name. One edited while it runs goes on as it was
+/// judged, though R reads a file as it runs it.
 #[test]
 #[ignore]
 fn a_job_runs_apart_and_its_files_are_in_the_log() {
@@ -2004,6 +2005,25 @@ fn a_job_runs_apart_and_its_files_are_in_the_log() {
     assert!(code == 0 && out == "args ['one', '0'] __main__\n" && err.contains("fit.txt: new"), "{code} {out} {err}");
     let (code, out, _) = job(&live, &live.agent, &["-e", "cat(commandArgs(TRUE), 6 * 7)", "n"]);
     assert_eq!((code, out.as_str()), (0, "n 42"));
+    let long = |said: &str| format!("{}\n{}cat('{said}', grep('^--file=scripts/long.R$', commandArgs()) > 0, '\\n')\n", live.hold("long"), "# as long as R reads at once\n".repeat(1000));
+    std::fs::write(proj.join("scripts/long.R"), long("judged")).unwrap();
+    std::thread::scope(|s| {
+        let running = s.spawn(|| job(&live, &live.agent, &["scripts/long.R"]));
+        live.wait_held("long");
+        std::fs::write(proj.join("scripts/long.R"), long("edited")).unwrap();
+        live.release("long");
+        let (code, out, err) = running.join().unwrap();
+        assert!(code == 0 && out == "judged TRUE \n", "{code} {out} {err}");
+    });
+    // What is redirected to it is its input.
+    std::fs::write(proj.join("in.txt"), "a\nb\nc\n").unwrap();
+    std::fs::write(proj.join("scripts/read.R"), "cat(length(readLines(file('stdin'))))\n").unwrap();
+    std::fs::write(proj.join("scripts/read.py"), "import sys\nprint(len(sys.stdin.readlines()), end='')\n").unwrap();
+    for script in ["scripts/read.R", "scripts/read.py"] {
+        let input = std::fs::File::open(proj.join("in.txt")).unwrap();
+        let out = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["run", script]).stdin(input).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "3", "{script}: {out:?}");
+    }
 
     let log = audit_lines(&live);
     let of = |words: &[&str]| log.iter().find(|l| words.iter().all(|w| l.contains(w))).unwrap_or_else(|| panic!("{words:?}: {log:?}"));
@@ -2015,13 +2035,14 @@ fn a_job_runs_apart_and_its_files_are_in_the_log() {
             && end.contains(r#""check":"one year","ok":true"#) && end.contains("careful"), "{end}");
     assert_eq!(end.matches("by_time").count(), 1, "only the folder its own variables name: {end}");
     let summary = live.run("corral", &["audit", "--summary", "--today"]);
-    assert!(summary.contains("6 requests") && summary.contains("3 of them ran apart from the console"), "{summary}");
-    assert!(live.run("corral", &["audit", "--verify"]).contains("9"), "the links hold");
+    assert!(summary.contains("9 requests") && summary.contains("6 of them ran apart from the console"), "{summary}");
+    assert!(live.run("corral", &["audit", "--verify"]).contains("15"), "the links hold");
 }
 
 /// Three jobs run at once and a fourth waits for its turn. One goes on when the agent's
 /// command is killed with everything under it, and its end is in the log; one still waiting
-/// then doesn't run. An agent stops only the jobs its pane started.
+/// then doesn't run, nor does one the rules got stricter for while it waited. An agent
+/// stops only the jobs its pane started.
 #[test]
 #[ignore]
 fn three_jobs_at_a_time_and_the_rest_wait() {
@@ -2064,9 +2085,13 @@ fn three_jobs_at_a_time_and_the_rest_wait() {
     let other = stop("w9:p9");
     assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("isn't yours"), "{other:?}");
     assert_eq!(state("b").1, "running");
+    jobs.push(start("f"));
+    wait_for(Duration::from_secs(10), "f in line", || state("f").1 == "waiting");
+    live.config(r#"{"agents":"on","agent_output":"structure","update_check":"off"}"#);
     let own = stop(&live.agent);
     assert!(own.status.success() && String::from_utf8_lossy(&own.stdout).contains("stopped"), "{own:?}");
     assert_eq!((jobs[1].wait().unwrap().code(), state("b").1.as_str()), (Some(130), "stopped"));
+    assert_eq!((jobs[5].wait().unwrap().code(), state("f").1.as_str()), (Some(2), "not run"));
     for n in ["c", "e"] {
         live.release(n);
     }
@@ -2077,6 +2102,7 @@ fn three_jobs_at_a_time_and_the_rest_wait() {
     assert!(end(&state("a").0).contains(r#""status":"ok""#) && end(&state("a").0).contains(r#""waiter":"gone""#), "{log:?}");
     assert!(end(&state("b").0).contains(r#""status":"stopped""#) && end(&state("b").0).contains(r#""stopped_by":"agent""#), "{log:?}");
     assert!(end(&state("d").0).contains(r#""decision":"not run","#), "{log:?}");
+    assert!(end(&state("f").0).contains(r#""status":"rules changed""#) && !live.dir.join("f.held").exists(), "{log:?}");
 }
 
 /// The user's rules hold for a job as for a request in the console: high-risk code asks,
@@ -2112,14 +2138,15 @@ fn a_job_keeps_to_the_users_rules() {
     assert_eq!(live.eval(&["source('scripts/load.R')"]).0, 0, "the same script in the console");
     // With review, the user sees the output first, and what they keep doesn't reach it.
     live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
+    // A long one is cut, and what they share is what they saw: not where the rest is.
     for (answer, seen) in [("keep", false), ("share", true)] {
         let (code, out, _) = std::thread::scope(|s| {
-            let asking = s.spawn(|| job(&live, &live.agent, &["-e", "cat('n is', 4711)"]));
+            let asking = s.spawn(|| job(&live, &live.agent, &["-e", "cat('n is', 4711, strrep('x', 50000))"]));
             let request = live.answer_popup(&[], answer);
             assert!(request.contains("n is 4711"), "{request}");
             asking.join().unwrap()
         });
-        assert!(code == 0 && out.contains("4711") == seen, "{answer}: {out}");
+        assert!(code == 0 && out.contains("4711") == seen && out.contains("output cut") == seen && !out.contains("out.log"), "{answer}: {out}");
         assert!(audit_lines(&live).last().unwrap().contains(&format!(r#""shared":{seen}"#)), "{answer}");
     }
     live.config(r#"{"agents":"balanced","update_check":"off"}"#);

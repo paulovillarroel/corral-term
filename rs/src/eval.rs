@@ -149,14 +149,19 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-pub(crate) fn clip_output(text: &str, limit: usize, full: &Path) -> String {
+/// The output, cut in its middle when it is longer than `limit` characters. `full`: the file
+/// that has it whole; None when the agent gets only what the user saw of it (review).
+pub(crate) fn clip_output(text: &str, limit: usize, full: Option<&Path>) -> String {
     let n = text.chars().count();
     if n <= limit {
         return text.to_string();
     }
     let head: String = text.chars().take(limit / 2).collect();
     let tail: String = text.chars().skip(n - limit / 2).collect();
-    let full = full.display();
+    let Some(full) = full.map(Path::display) else {
+        return trf!("{head}\n\n[corral] … output cut: the agent gets what is shown here, not the rest …\n\n{tail}",
+                    "{head}\n\n[corral] … salida recortada: el agente recibe lo que se ve aquí, no el resto …\n\n{tail}");
+    };
     trf!("{head}\n\n[corral] … output cut ({n} characters); full output in {full} …\n\n{tail}",
          "{head}\n\n[corral] … salida recortada ({n} caracteres); completa en {full} …\n\n{tail}")
 }
@@ -1067,7 +1072,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if ended {
         if output_mode == "full" && !output.trim().is_empty() {
-            println!("{}", clip_output(output.trim_end(), o.max_chars, &out_file));
+            println!("{}", clip_output(output.trim_end(), o.max_chars, Some(&out_file)));
         }
         let mut e = audit_entry(&o, &code, access, output_mode, "ran");
         e.set("status", "console ended".into());
@@ -1087,7 +1092,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if !result_file.exists() {
         if output_mode == "full" {
-            println!("{}", clip_output(&output, o.max_chars, &out_file));
+            println!("{}", clip_output(&output, o.max_chars, Some(&out_file)));
         }
         let mut e = audit_entry(&o, &code, access, output_mode, "ran");
         e.set("status", "timeout".into());
@@ -1113,7 +1118,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // can wait minutes for the user, and what they save meanwhile isn't the request's.
     let files = if result.get("status").str() == Some("expired") { Vec::new() } else { run.files() };
     let full_text = {
-        let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
+        let mut text = clip_output(output.trim_end(), o.max_chars, (output_mode == "full").then_some(out_file.as_path()));
         // R gives its warnings after the request, outside its output; Python shows them in
         // it, so there they would come twice.
         let after_output = if o.lang == "python" { &[][..] } else { result.get("warnings").arr() };

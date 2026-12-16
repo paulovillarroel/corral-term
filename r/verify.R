@@ -21,6 +21,9 @@
 #     columns and their types, an array's dimensions, a list's length; no values;
 #   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral
 #     looks for what it wrote outside the project.
+# R reads a script as it runs it, so one edited meanwhile would go on with its new lines:
+# corral run gives R a copy, and VERIFY_SCRIPT is the script's own path, which commandArgs()
+# then gives, as with Rscript.
 # With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
 # runs after the script ended without an error, on its own, in an R forked for it
 # (parallel's mcparallel), so what one changes (a data.table in place, an environment) no
@@ -33,9 +36,23 @@ invisible(local({
   profile <- Sys.getenv("VERIFY_PROFILE")
   checks_dir <- Sys.getenv("VERIFY_CHECKS")
   want_paths <- nzchar(Sys.getenv("VERIFY_PATHS"))
-  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "R_PROFILE_USER"))
+  script <- Sys.getenv("VERIFY_SCRIPT")
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "VERIFY_SCRIPT", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
+  if (nzchar(script)) local({
+    given <- base::commandArgs
+    at <- match("--file=", substr(given(), 1L, 7L))
+    # As Rscript writes it, spaces included.
+    named <- paste0("--file=", gsub(" ", "~+~", script, fixed = TRUE))
+    unlockBinding("commandArgs", baseenv())
+    assign("commandArgs", function(trailingOnly = FALSE) {
+      args <- given(trailingOnly)
+      if (!trailingOnly && !is.na(at)) args[[at]] <- named
+      args
+    }, envir = baseenv())
+    lockBinding("commandArgs", baseenv())
+  })
   # As R reads a profile: in the global environment, an error in it said and R going on.
   if (nzchar(profile)) {
     tryCatch(source(profile, local = globalenv()),
@@ -130,10 +147,10 @@ invisible(local({
     arr(vapply(utils::head(names, 50L), function(n) tryCatch(one(n), error = function(e) sprintf("{\"name\":%s}", str(n))), ""))
   }
   # The whole paths the script's variables hold, each a single string, as corral.R gives
-  # them for a session's (vars.json).
+  # them for a session's (vars.json), and here the hidden ones (.x) too.
   paths <- function() {
     env <- globalenv()
-    found <- unlist(lapply(sort(ls(env)), function(n) {
+    found <- unlist(lapply(sort(ls(env, all.names = TRUE)), function(n) {
       x <- tryCatch(get(n, envir = env), error = function(e) NULL)
       if (is.character(x) && length(x) == 1L && !is.na(x) && nchar(x) < 1000L && grepl("^(/|~/)", x)) as.character(x)[[1L]]
     }))
