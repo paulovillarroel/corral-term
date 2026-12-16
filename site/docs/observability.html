@@ -347,7 +347,7 @@ service:
     <tr><td><code>refused</code></td><td>You said no in the popup, and nothing ran; if you said why, it is in <code>note</code>. With <code>lang: setting</code>, a change of settings you refused.</td></tr>
     <tr><td><code>not approved</code></td><td>The popup got no answer: you didn't answer in time, or it couldn't be shown. Nothing ran.</td></tr>
     <tr><td><code>blocked</code></td><td>Agents can't run code (<code>corral config agents off</code>). Nothing ran.</td></tr>
-    <tr><td><code>not run</code></td><td>It never got to run: no console, the console was busy, or its turn didn't come.</td></tr>
+    <tr><td><code>not run</code></td><td>It never got to run: no console, the console was busy, or its turn didn't come; a job also when its script changed, or the rules became stricter, while it waited (<code>status</code>).</td></tr>
     <tr><td><code>outside</code></td><td>A command the agent ran in its own shell with R, Python, DuckDB or a SQL client, or a data file it opened, wrote or deleted itself, without going through Corral. Written at the end of its turn, with <code>runs</code>, <code>reads</code>, <code>writes</code>, <code>removes</code> and <code>scripts</code> (each script file it ran, by its SHA-256: <a href="commands.html#outside-scripts">scripts the agent ran</a>). The lists of names go as attributes; <code>scripts</code>, a list of objects, only in the body.</td></tr>
     <tr><td><code>reviewed</code></td><td>The review of the agent's turn by a second agent, with what it found.</td></tr>
     <tr><td><code>allowed</code></td><td>An agent's request to change a setting, which you allowed. The <code>allowed</code> field in the table above is another thing.</td></tr>
