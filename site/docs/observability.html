@@ -334,7 +334,7 @@ service:
     <tr><td><code>call</code></td><td>On an <code>outside</code> line, the agent's id for the tool call that ran it, the one its own record and telemetry use.</td></tr>
     <tr><td><code>prev</code></td><td>The SHA-256 of the line before it, so that a line changed, removed or added shows (<a href="security.html#audit-links">the log's links</a>). A copy's records link the same way: one missing from the copy shows there too.</td></tr>
     <tr><td><code>request</code></td><td>The request's id, the same on its <code>ended</code> line.</td></tr>
-    <tr><td><code>alongside</code></td><td>The requests of other consoles in the project that ran at the same time, when files changed: some of the line's <code>files</code> may be theirs (<a href="security.html#audit-alongside">more</a>).</td></tr>
+    <tr><td><code>alongside</code></td><td>The requests of other consoles in the project (in any project, when a file outside it changed) that ran at the same time, when files changed: some of the line's <code>files</code> may be theirs (<a href="security.html#audit-alongside">more</a>).</td></tr>
     <tr><td><code>status</code>, <code>printed_chars</code>, <code>returned_chars</code></td><td>How it ended (<code>ok</code>, <code>timeout</code>…), how much it printed and how much of that went to the agent.</td></tr>
     </tbody>
     </table>
