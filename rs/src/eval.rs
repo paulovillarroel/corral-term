@@ -976,18 +976,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let text: String = shown.iter().map(|(l, _)| format!("{l}\n")).collect();
         std::fs::write(edir.join(format!("{rid}.shown")), text).map_err(|e| e.to_string())?;
     }
+    // The request before this one may have outlived its corral eval, and its witness may be
+    // listing what it wrote right now: after that, none of it can look like this one's.
+    let _recording = take_recording(&edir);
     // The project's files as the request finds them, to tell what it wrote (crate::files):
     // listed before the deadline is set, so the time it takes isn't taken from the request's.
+    let since = SystemTime::now();
     let listed = cwd.as_deref().map(|c| (c.to_path_buf(), crate::files::list_in_session(&sdir, o.session_started, c, crate::files::BUDGET)));
     // And the places outside it that the session or the code names, when it can write.
     let elsewhere = cwd.as_deref().filter(|_| writes).and_then(|c| crate::elsewhere::before(&sdir, o.session_started, &written, &written_lang, c));
     // If the console only gets to it after the agent gave up, it must not run.
-    std::fs::write(edir.join(format!("{rid}.deadline")), format!("{}", now() + o.timeout)).map_err(|e| e.to_string())?;
+    let deadline = now() + o.timeout;
+    std::fs::write(edir.join(format!("{rid}.deadline")), format!("{deadline}")).map_err(|e| e.to_string())?;
+    let run = Run { sdir: &sdir, edir: &edir, rid: &rid, session: &session, listed, elsewhere, since, deadline };
     let before = plots_json(&sid, "state");
     let started = SystemTime::now();
     let call = if o.lang == "python" { format!("_corral_eval(\"{rid}\")") } else { format!(".corral_eval(\"{rid}\")") };
-    herdr::send_text(&pane, &format!("{call}\r"))
-        .unwrap_or_else(|e| not_run(&o, &code, access, output_mode, "couldn't type in the console", 1, &e));
+    // Whoever runs the agent can kill this process while the code goes on in the console:
+    // a copy stays to record how it ended.
+    let mut witness = crate::witness::stay(&lock, |gave_up| see_it_end(&mut o, &code, access, output_mode, &run, gave_up));
+    let mut recorded = || witness.take().into_iter().for_each(crate::witness::Witness::recorded);
+    if let Err(e) = herdr::send_text(&pane, &format!("{call}\r")) {
+        recorded();
+        not_run(&o, &code, access, output_mode, "couldn't type in the console", 1, &e);
+    }
 
     // Wait for the outcome: often a few milliseconds, so look often at first.
     let result_file = edir.join(format!("{rid}.json"));
@@ -1033,7 +1045,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let mut e = audit_entry(&o, &code, access, output_mode, "ran");
         e.set("status", "console ended".into());
+        e.set("request", rid.as_str().into());
         audit::record(e);
+        recorded();
         let lang = console::lang_name(&o.lang);
         let next = if env::config().get("checkpoints").str() == Some("off") {
             tr("its objects are gone, and the next request starts a new session", "sus objetos se perdieron, y la próxima petición abre una sesión nueva")
@@ -1051,9 +1065,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let mut e = audit_entry(&o, &code, access, output_mode, "ran");
         e.set("status", "timeout".into());
-        // Its result lands in the session's eval folder once it ends (crate::turn looks).
         e.set("request", rid.as_str().into());
         audit::record(e);
+        // It goes on in the console: its witness adds how it ended, in a line of its own.
+        witness.take().into_iter().for_each(crate::witness::Witness::gave_up);
         let secs = o.timeout;
         if output_mode == "full" {
             let file = out_file.display();
@@ -1070,13 +1085,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let sql = sql_results(&result);
     // The project's files as the request left them, listed and hashed now: a review popup
     // can wait minutes for the user, and what they save meanwhile isn't the request's.
-    let files = if result.get("status").str() == Some("expired") { Vec::new() } else {
-        let inside = file_facts(&sdir, o.session_started, listed.as_ref());
-        match &elsewhere {
-            Some(b) => with_elsewhere(inside, crate::elsewhere::changed(b, &sdir, o.session_started)),
-            None => inside,
-        }
-    };
+    let files = if result.get("status").str() == Some("expired") { Vec::new() } else { run.files() };
     let full_text = {
         let mut text = clip_output(output.trim_end(), o.max_chars, &out_file);
         // R gives its warnings after the request, outside its output; Python shows them in
@@ -1128,6 +1137,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let status = result.get("status").str().unwrap_or("ok").to_string();
     let mut entry = audit_entry(&o, &code, access, output_mode, "ran");
     entry.set("status", status.as_str().into());
+    entry.set("request", rid.as_str().into());
     if let Some(changes) = &changes {
         entry.set("changes", changes.clone());
     }
@@ -1150,6 +1160,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if result.get("status").str() == Some("expired") {
         audit::record(entry);
+        recorded();
         println!("{}", tr("[corral] the request expired before it ran", "[corral] la petición venció antes de ejecutarse"));
         std::process::exit(2);
     }
@@ -1212,7 +1223,174 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     entry.set("plots_shared", (plots_shared as f64).into());
     audit::record(entry);
+    recorded();
     std::process::exit(if result.get("status").str() == Some("error") { 1 } else { 0 })
+}
+
+/// A request in the console, with what tells what it did once it ends.
+struct Run<'a> {
+    sdir: &'a Path,
+    edir: &'a Path,
+    rid: &'a str,
+    session: &'a Value,
+    /// The folder the console was in, and its files before the request.
+    listed: Option<(PathBuf, Result<crate::files::Listing, String>)>,
+    /// The same for the places outside the project, for a request that can write.
+    elsewhere: Option<crate::elsewhere::Before>,
+    /// When those were listed, and until when the request could start.
+    since: SystemTime,
+    deadline: f64,
+}
+
+impl Run<'_> {
+    fn file(&self, ext: &str) -> PathBuf {
+        self.edir.join(format!("{}.{ext}", self.rid))
+    }
+
+    /// The files it wrote, changed or removed, as fields of its audit entry, with the
+    /// requests of other consoles that could have written them too (`alongside`).
+    fn files(&self) -> Vec<(&'static str, Value)> {
+        let started = self.session.get("started").num();
+        let mut facts = file_facts(self.sdir, started, self.listed.as_ref());
+        if let Some(b) = &self.elsewhere {
+            facts = with_elsewhere(facts, crate::elsewhere::changed(b, self.sdir, started));
+        }
+        if let Some((_, files)) = facts.iter().find(|(k, _)| *k == "files") {
+            // A folder outside the project can be any other project's too.
+            let outside = files.arr().iter().any(|f| f.get("path").str().is_some_and(|p| p.starts_with('/')));
+            let root = self.listed.as_ref().map(|(d, _)| d.as_path()).filter(|_| !outside);
+            let others = alongside(self.sdir, root, self.since);
+            if !others.is_empty() {
+                facts.push(("alongside", Value::Arr(others.into_iter().map(Value::from).collect())));
+            }
+        }
+        facts
+    }
+}
+
+/// The requests of other consoles that were running at some moment since `since`, by their
+/// ids: what changed in the files meanwhile can be theirs. Only the consoles in `root`'s
+/// project, or in a folder that holds it or that it holds; without `root`, every one.
+fn alongside(sdir: &Path, root: Option<&Path>, since: SystemTime) -> Vec<String> {
+    // Files' times come from a clock up to 10 ms behind.
+    let since = since - Duration::from_millis(10);
+    let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    let mut out = Vec::new();
+    for other in std::fs::read_dir(sdir.parent().unwrap_or(sdir)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != sdir) {
+        let meta = env::read_json(&other.join("meta.json"));
+        let near = |k: &str| meta.get(k).str().map(Path::new).is_some_and(|d| root.is_none_or(|r| d.starts_with(r) || r.starts_with(d)));
+        if !near("cwd") && !near("started_in") {
+            continue;
+        }
+        let alive = meta.get("pid").num().is_some_and(|p| env::pid_alive(p as i64));
+        for asked in std::fs::read_dir(other.join("eval")).into_iter().flatten().flatten().map(|e| e.path()) {
+            // One the console never started has no output file.
+            if asked.extension().is_none_or(|x| x != "deadline") || !asked.with_extension("out").exists() {
+                continue;
+            }
+            let ended = match time(&asked.with_extension("json")) {
+                None if alive => None,
+                None => time(&asked.with_extension("out")),
+                t => t,
+            };
+            if ended.is_none_or(|t| t >= since) {
+                out.extend(asked.file_stem().map(|n| n.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The lock a request holds from before its files are listed until its end is in the log,
+/// its witness after its `corral eval`: taken once the one before lets it go. That takes a
+/// moment, so one that is held longer isn't waited for.
+fn take_recording(edir: &Path) -> Option<File> {
+    let lock = File::create(edir.join(".recording")).ok()?;
+    let end = Instant::now() + Duration::from_secs(2);
+    // SAFETY: flock on a file this process keeps open until it ends.
+    while unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(lock)
+}
+
+/// What a request's witness does (crate::witness) once its `corral eval` is gone: wait for
+/// the code to end, however long it takes, and put in the log what the request's own line
+/// would have had. `gave_up`: that line is already there, as a timeout; a `corral eval` that
+/// was killed left none, so it's written first. The end goes in a line of its own
+/// (`ended`), which crate::audit::joined reads with the request's.
+fn see_it_end(o: &mut Opts, code: &str, access: &str, output_mode: &'static str, run: &Run, gave_up: bool) {
+    let (result_file, out_file) = (run.file("json"), run.file("out"));
+    let pid = run.session.get("pid").num().map(|p| p as i64);
+    let line = |o: &Opts, output: &str| {
+        let mut e = audit_entry(o, code, access, output, "ran");
+        e.set("request", run.rid.into());
+        e
+    };
+    let (mut told, mut seen_cwd, mut checked) = (gave_up, None, None::<Instant>);
+    let start = Instant::now();
+    let ended_as = loop {
+        if result_file.exists() {
+            break None;
+        }
+        if checked.is_none_or(|c| c.elapsed() > Duration::from_millis(250)) {
+            checked = Some(Instant::now());
+            seen_cwd = crate::profile::live_cwd(run.session).or(seen_cwd);
+            if pid.is_some_and(|p| !env::pid_alive(p)) && !result_file.exists() {
+                break Some("console ended");
+            }
+            // It didn't start before its deadline, so it never will: the console drops it.
+            if now() > run.deadline + 5.0 && !out_file.exists() && !result_file.exists() {
+                break Some("expired");
+            }
+        }
+        if !told {
+            let mut e = line(o, output_mode);
+            e.set("status", "timeout".into());
+            e.set("waiter", "gone".into());
+            audit::record(e);
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(if start.elapsed() < Duration::from_secs(15) { 25 } else { 100 }));
+    };
+    // Corral's state was removed meanwhile (uninstalled): nothing is left to write it in.
+    if !env::state_dir().is_dir() {
+        return;
+    }
+    let after = crate::profile::session_rules_seen(run.sdir, run.session, seen_cwd.as_deref());
+    o.sensitive |= after.sensitive;
+    let whole = line(o, crate::profile::stricter_output(output_mode, after.output));
+    let mut e = if told { end_line(&whole) } else { whole };
+    let result = std::fs::read_to_string(&result_file).ok().and_then(|t| json::parse(&t).ok()).unwrap_or(Value::obj());
+    let status = ended_as.unwrap_or_else(|| result.get("status").str().unwrap_or("ok"));
+    e.set("status", status.into());
+    if status != "expired" {
+        if let Some(changes) = data_changes(&result) {
+            e.set("changes", changes);
+        }
+        for (k, v) in run.files().into_iter().chain(runtime_facts(&result)) {
+            e.set(k, v);
+        }
+        let printed = std::fs::read(&out_file).map(|b| String::from_utf8_lossy(&b).chars().count()).unwrap_or(0);
+        e.set("printed_chars", (printed as f64).into());
+        if !gave_up {
+            e.set("returned_chars", 0.0.into());
+        }
+    }
+    audit::record(e);
+}
+
+/// The line of a request's end, from the line the request has: whose it is and under which
+/// rules, not its code again.
+fn end_line(whole: &Value) -> Value {
+    let mut e = obj(vec![("decision", "ended".into())]);
+    for k in ["lang", "console", "agent_pane", "workspace", "access", "output", "session", "session_started", "project", "sensitive", "request"] {
+        if !whole.get(k).is_null() {
+            e.set(k, whole.get(k).clone());
+        }
+    }
+    e
 }
 
 /// What the agent hears after its request, besides its output: what Corral noted for the
@@ -1435,6 +1613,42 @@ fn sql_audit(results: &[SqlResult]) -> Value {
         ("fingerprint", r.fingerprint.as_str().into()),
     ])).collect())
 }
+
+    /// Only requests of other consoles in the project that were running then can have
+    /// written the same files: not one that had ended, one the console never started, nor
+    /// another project's, unless a file is outside the project.
+    #[test]
+    fn other_consoles_requests_at_the_same_time_are_found() {
+        let base = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-alongside-{}", std::process::id())));
+        let session = |id: &str, cwd: &str, pid: u32| {
+            std::fs::create_dir_all(base.0.join(id).join("eval")).unwrap();
+            std::fs::write(base.0.join(id).join("meta.json"), format!(r#"{{"pid":{pid},"cwd":"{cwd}"}}"#)).unwrap();
+        };
+        let at = |secs: u64| SystemTime::now() - Duration::from_secs(secs);
+        let file = |id: &str, name: &str, when: SystemTime| {
+            let f = File::create(base.0.join(id).join("eval").join(name)).unwrap();
+            f.set_modified(when).unwrap();
+        };
+        let me = std::process::id();
+        session("mine", "/p", me);
+        session("python", "/p/sub", me);
+        session("gone", "/p", 0);
+        session("far", "/q", me);
+        for f in ["deadline", "out"] {
+            file("mine", &format!("mine.{f}"), at(60));
+            file("python", &format!("before.{f}"), at(300));
+            file("python", &format!("during.{f}"), at(40));
+            file("python", &format!("running.{f}"), at(90));
+            file("gone", &format!("died.{f}"), at(200));
+            file("far", &format!("far.{f}"), at(30));
+        }
+        file("python", "before.json", at(120));
+        file("python", "during.json", at(35));
+        file("python", "never.deadline", at(20));
+        let mine = base.0.join("mine");
+        assert_eq!(alongside(&mine, Some(Path::new("/p")), at(60)), ["during", "running"]);
+        assert_eq!(alongside(&mine, None, at(60)), ["during", "far", "running"]);
+    }
 
 #[cfg(test)]
 mod tests {

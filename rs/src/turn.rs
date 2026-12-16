@@ -131,7 +131,8 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     let log = log_tail();
     // A block still running isn't reviewed yet: where its code takes the session isn't
     // known. It waits in the mark, and the first turn to end after it did reviews it.
-    let (blocks, still) = sort_out(waiting, turn_blocks(&log, &pane, &since, last.as_deref()), &now, run_ended, session_alive);
+    let (blocks, still) = sort_out(waiting, turn_blocks(&log, &pane, &since, last.as_deref()), &now, |e| run_ended(e, &log), session_alive);
+    let blocks: Vec<Value> = blocks.into_iter().map(|e| with_end(e, &log)).collect();
     // This turn ends now, reviewed or not: the next one starts after the log's last line.
     if let Some(dir) = mark.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -467,16 +468,33 @@ fn in_sensitive_session(blocks: &[Value]) -> bool {
     })
 }
 
-/// Whether a block's run has ended: one still running when corral eval stopped waiting has
-/// its result in its session's eval folder once it ends.
-fn run_ended(e: &Value) -> bool {
-    if e.get("status").str() != Some("timeout") {
+/// Whether a block's run has ended: one still running when corral eval stopped waiting gets
+/// a line in the log with its end (crate::witness). Without one (its witness was stopped
+/// too), its result in its session's eval folder says so, once it has been there longer
+/// than that line takes.
+fn run_ended(e: &Value, log: &str) -> bool {
+    if e.get("status").str() != Some("timeout") || end_in(e, log).is_some() {
         return true;
     }
     match (safe_name(e.get("session")), safe_name(e.get("request"))) {
-        (Some(sid), Some(rid)) => env::state_dir().join("sessions").join(sid).join("eval").join(format!("{rid}.json")).exists(),
+        (Some(sid), Some(rid)) => env::state_dir().join("sessions").join(sid).join("eval").join(format!("{rid}.json"))
+            .metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > std::time::Duration::from_secs(3)),
         _ => false,
     }
+}
+
+/// The line of the log with a block's end, for one that outlived its corral eval.
+fn end_in(e: &Value, log: &str) -> Option<Value> {
+    let rid = e.get("request").str().filter(|_| e.get("status").str() == Some("timeout"))?;
+    log.lines().rev().filter(|l| l.contains(rid)).filter_map(|l| crate::json::parse(l).ok()).find(|l| crate::audit::ends(e, l))
+}
+
+/// A block with its end, when the log has it in a line of its own.
+fn with_end(mut e: Value, log: &str) -> Value {
+    if let Some(end) = end_in(&e, log) {
+        crate::audit::add_end(&mut e, &end);
+    }
+    e
 }
 
 /// A name from the audit log that can be a file's: no path in it.
@@ -888,8 +906,12 @@ Each block's lines are numbered.\n", shown.len());
         }
         match e.get("status").str() {
             Some("error") => b += "It ended in an error.\n",
+            Some("console ended") => b += "Its console ended while it ran.\n",
             Some("timeout") => b += "It was still running when corral eval stopped waiting for it, and has ended since: Corral has no record of what it did.\n",
             _ => {}
+        }
+        if !e.get("ended").is_null() && e.get("status").str() != Some("timeout") {
+            b += "corral eval stopped waiting for it before it ended, so the agent didn't get its output back then.\n";
         }
         if e.get("earlier_turn") == &Value::Bool(true) {
             b += "It started in an earlier turn, which wasn't reviewed while something in it was still running: the request above may be a later one.\n";
@@ -1296,8 +1318,8 @@ fn from_entries(args: &[String], at: usize) -> Result<(), String> {
     let file = args.get(at + 1).ok_or(usage())?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     // The blocks, and what the agent ran in its own shell (`outside` lines).
-    let (shell, blocks): (Vec<Value>, Vec<Value>) = text.lines().filter_map(|l| crate::json::parse(l).ok())
-        .partition(|e| e.get("decision").str() == Some("outside"));
+    let (shell, blocks): (Vec<Value>, Vec<Value>) = crate::audit::joined(text.lines().filter_map(|l| crate::json::parse(l).ok()).collect())
+        .into_iter().partition(|e| e.get("decision").str() == Some("outside"));
     let shell: Vec<Value> = shell.into_iter().filter(ran_code).collect();
     let root = opt("--root").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     if crate::profile::local_only(Some(&root)) || in_sensitive_session(&blocks) || in_sensitive_session(&shell) {
@@ -1462,10 +1484,24 @@ mod tests {
     #[test]
     fn a_block_still_running_waits() {
         let e = |extra: &str| crate::json::parse(&entry("2026-12-10 10:00:00", "p", "r", "fit <- lm(y ~ x, d)", extra)).unwrap();
-        assert!(run_ended(&e("")) && run_ended(&e(r#","status":"error""#)));
-        assert!(!run_ended(&e(r#","status":"timeout""#)));
-        assert!(!run_ended(&e(r#","status":"timeout","session":"no-such-session-x1","request":"101010-abcdef""#)));
-        assert!(!run_ended(&e(r#","status":"timeout","session":"..","request":"x""#)));
+        assert!(run_ended(&e(""), "") && run_ended(&e(r#","status":"error""#), ""));
+        assert!(!run_ended(&e(r#","status":"timeout""#), ""));
+        assert!(!run_ended(&e(r#","status":"timeout","session":"no-such-session-x1","request":"101010-abcdef""#), ""));
+        assert!(!run_ended(&e(r#","status":"timeout","session":"..","request":"x""#), ""));
+    }
+
+    /// Once the log has a block's end, the block has ended and is reviewed with what it did.
+    #[test]
+    fn a_block_s_end_comes_from_the_log() {
+        let own = entry("2026-12-10 10:00:00", "p", "r", "fit <- lm(y ~ x, d)", r#","status":"timeout","session":"s1","request":"101010-abcdef""#);
+        let end = |session: &str| format!(r#"{{"decision":"ended","session":"{session}","request":"101010-abcdef","status":"error","files":[{{"path":"fit.rds","change":"new","size":3}}],"time":"2026-12-10 10:20:00"}}"#);
+        let e = crate::json::parse(&own).unwrap();
+        assert!(!run_ended(&e, &format!("{own}\n{}", end("s2"))));
+        let log = format!("{own}\n{}", end("s1"));
+        assert!(run_ended(&e, &log));
+        let e = with_end(e, &log);
+        assert_eq!((e.get("status").str(), e.get("ended").str()), (Some("error"), Some("2026-12-10 10:20:00")));
+        assert!(decisions_in(&e, None).contains(&"wrote fit.rds".to_string()));
     }
 
     /// A review only for a turn that did more than look: exploration costs nothing.

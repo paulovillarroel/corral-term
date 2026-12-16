@@ -1846,6 +1846,117 @@ fn a_timeout_leaves_the_code_running() {
     assert!(kept.contains("slow done"), "{file} has: {kept}");
 }
 
+/// Code that outlives the `corral eval` waiting for it has its end in the log, with what it
+/// wrote: when its time was up, when the agent's whole process tree was killed, and when the
+/// console died too. The next request isn't given what the one before wrote, and the log
+/// reads as one request each.
+#[test]
+#[ignore]
+fn a_request_left_behind_has_its_end_in_the_log() {
+    let live = Live::start("left");
+    live.link_plugin();
+    let log = || -> Vec<String> {
+        std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap_or_default().lines().map(String::from).collect()
+    };
+    let wait_for = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while log().len() < n && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log()
+    };
+    assert_eq!(live.eval(&["x <- 1"]).0, 0);
+    let request = |l: &str| l.split(r#""request":""#).nth(1).unwrap().split('"').next().unwrap().to_string();
+    let one = log();
+    assert!(one.len() == 1 && one[0].contains(r#""status":"ok""#) && !request(&one[0]).is_empty(), "{one:?}");
+
+    let slow = format!("{}; writeLines('a', 'late.txt')", live.hold("slow"));
+    let (code, text) = live.eval(&["--timeout", "1", &slow]);
+    assert!(code == 2 && text.contains("still running"), "{text}");
+    live.release("slow");
+    // It waits for the console, and for the line before its own.
+    let (code, text) = live.eval(&["y <- 2"]);
+    assert!(code == 0 && !text.contains("late.txt"), "{text}");
+    let l = wait_for(4);
+    assert!(l[1].contains(r#""status":"timeout""#) && !l[1].contains("waiter"), "{l:?}");
+    assert!(l[2].contains(r#""decision":"ended""#) && l[2].contains(r#""status":"ok""#) && l[2].contains(r#""path":"late.txt","change":"new""#)
+            && !l[2].contains("writeLines"), "{l:?}");
+    assert_eq!(request(&l[1]), request(&l[2]));
+    assert!(l[3].contains("y <- 2") && !l[3].contains("late.txt"), "{l:?}");
+
+    // As a tool does with a command it stops: everything under it, and its process group.
+    let held = format!("cat('on\\n'); {}; writeLines('a', 'killed.txt'); stop('no')", live.hold("killed"));
+    let mut c = live.command("corral");
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut c = c.args(["eval", &held]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    live.wait_held("killed");
+    let root = c.id();
+    let ps = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output().unwrap();
+    let all: Vec<(u32, u32)> = String::from_utf8_lossy(&ps.stdout).lines()
+        .filter_map(|l| { let mut n = l.split_whitespace().filter_map(|n| n.parse().ok()); Some((n.next()?, n.next()?)) }).collect();
+    let mut tree = vec![root];
+    while let Some(&(p, _)) = all.iter().find(|(p, up)| tree.contains(up) && !tree.contains(p)) {
+        tree.push(p);
+    }
+    let mut kill = Command::new("kill");
+    kill.args(["-9", "--", &format!("-{root}")]).args(tree.iter().map(|p| p.to_string()));
+    let _ = kill.output();
+    // Its output closes with it: whoever reads it isn't left waiting for the one that stays.
+    let read = Instant::now();
+    let mut out = String::new();
+    let _ = std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out);
+    let _ = c.wait();
+    assert!(read.elapsed() < Duration::from_secs(5), "its output stayed open {:?}", read.elapsed());
+    let l = wait_for(5);
+    assert!(l.len() == 5 && l[4].contains(r#""status":"timeout""#) && l[4].contains(r#""waiter":"gone""#) && l[4].contains("killed.txt"), "{l:?}");
+    live.release("killed");
+    let l = wait_for(6);
+    assert!(l[5].contains(r#""decision":"ended""#) && l[5].contains(r#""status":"error""#) && l[5].contains(r#""path":"killed.txt","change":"new""#)
+            && l[5].contains(r#""returned_chars":0"#) && request(&l[4]) == request(&l[5]), "{l:?}");
+
+    // Each one is one request, as it ended.
+    let summary = live.run("corral", &["audit", "--summary"]);
+    assert!(summary.contains("4 requests") && summary.contains("1 ended in an error")
+            && summary.contains("2 wrote, changed or removed files in the project (2 files)"), "{summary}");
+    let list = live.run("corral", &["audit"]);
+    assert!(!list.contains("timeout") && !list.contains("ended ") && list.contains("6 in all"), "{list}");
+    let changes = live.run("corral", &["audit", "--changes"]);
+    assert!(changes.contains("late.txt: new") && changes.contains("killed.txt: new"), "{changes}");
+    assert!(live.run("corral", &["audit", "--verify"]).contains("6"), "the links hold");
+
+    // Its console dies while nobody waits.
+    let (code, text) = live.eval(&["--timeout", "1", &live.hold("dies")]);
+    assert_eq!(code, 2, "{text}");
+    let pid = live.kernel_pid();
+    live.run("kill", &["-9", &pid.to_string()]);
+    let l = wait_for(8);
+    assert!(l.len() >= 8 && l[7].contains(r#""decision":"ended""#) && l[7].contains(r#""status":"console ended""#), "{l:?}");
+}
+
+/// Two consoles that run at once see each other's files: both lines say so, and a request
+/// that ran alone doesn't.
+#[test]
+#[ignore]
+fn files_written_while_two_consoles_run_are_doubtful() {
+    let live = Live::start("both");
+    live.link_plugin();
+    assert_eq!(live.eval(&["writeLines('a', 'alone.txt')"]).0, 0);
+    assert_eq!(live.eval(&["--lang", "python", "y = 1"]).0, 0);
+    std::thread::scope(|s| {
+        let slow = s.spawn(|| live.eval(&[&format!("{}; z <- 1", live.hold("r"))]));
+        live.wait_held("r");
+        let (code, text) = live.eval(&["--lang", "python", "n = open('py.txt', 'w').write('abc')"]);
+        assert!(code == 0 && text.contains("py.txt: new") && text.contains("may have written some of these"), "{text}");
+        live.release("r");
+        let (code, text) = slow.join().unwrap();
+        assert!(code == 0 && text.contains("may have written some of these"), "{text}");
+    });
+    let log = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let l: Vec<&str> = log.lines().collect();
+    assert!(l[0].contains("alone.txt") && !l[0].contains("alongside"), "{log}");
+    assert!(l[2].contains(r#""alongside":["#) && l[3].contains(r#""alongside":["#), "{log}");
+}
+
 /// Ctrl+C in the console stops what an agent started, and the session's
 /// objects stay.
 #[test]
