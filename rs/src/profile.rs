@@ -234,6 +234,11 @@ pub(crate) fn stricter(a: Rules, b: Rules) -> Rules {
     Rules { access, output, sensitive, profile: name_of(access, output, sensitive), project }
 }
 
+/// Whether `now` allows less than the access and output something was let run with.
+pub(crate) fn tightened(access: &str, output: &str, sensitive: bool, now: &Rules) -> bool {
+    access_rank(now.access) < access_rank(access) || output_rank(now.output) < output_rank(output) || (now.sensitive && !sensitive)
+}
+
 /// The folder `corral profile --project` means: the one given, else the folder the
 /// console in view started in, else the current one.
 /// The folder the console in view started in, as its session wrote it. None without a console.
@@ -620,6 +625,11 @@ mod tests {
         assert_eq!(of(rules("off", "full", false), rules("on", "full", false)), ("off", "full", false));
         assert_eq!(of(rules("on", "full", false), rules("ask", "structure", true)), ("ask", "structure", true));
         assert_eq!(of(rules("ask", "structure", true), rules("on", "full", false)), ("ask", "structure", true));
+        // What was let run before the rules changed: less access, less output, sensitive now.
+        let now = rules("balanced", "full", false);
+        assert!(!tightened("balanced", "full", false, &now) && !tightened("ask", "review", false, &now) && tightened("on", "full", false, &now));
+        assert!(tightened("balanced", "full", false, &rules("balanced", "structure", false)) && tightened("ask", "structure", false, &rules("ask", "structure", true)));
+        assert!(tightened("ask", "structure", true, &rules("off", "structure", true)) && !tightened("ask", "structure", true, &rules("on", "full", false)));
     }
 
     /// A grant is for the session that made it: a new session in a folder of the same name

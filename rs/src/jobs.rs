@@ -8,7 +8,9 @@
 //! files it wrote.
 //!
 //! It runs as Rscript or python would run it: from the folder the command ran in, with its
-//! arguments, the R profile R would read, its output as it comes and its exit code. The
+//! arguments, what is piped or redirected to it, the R profile R would read, its output as
+//! it comes and its exit code. What runs is a copy of the script, made as it starts: R reads
+//! a file as it runs it, and one edited meanwhile would go on with lines nobody judged. The
 //! same rules as `corral eval` decide whether an agent's asks first (crate::gate reads the
 //! script) and what comes back to it. Meanwhile r/verify.R and py/verify.py note what
 //! corral eval notes about a request: checks, warnings, seeds, packages.
@@ -22,14 +24,14 @@
 //!
 //! At most AT_ONCE run at the same time, in the order they were asked for. Each has a
 //! folder in state_dir/jobs for a day: request.json (what was asked), job.json (how it
-//! goes), out.log and err.log, result.json (what R or Python noted) and end.json.
+//! goes), run/ (the copy of the script), out.log and err.log, result.json (what R or Python noted) and end.json.
 
 use crate::env;
 use crate::i18n::tr;
 use crate::json::{obj, Value};
 use std::fs::File;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -159,6 +161,24 @@ fn near(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
+/// The script named `name` from `cwd`, without its `.` and `..` when that leaves the same
+/// file: after a link to a folder, `..` is the folder above where the link leads.
+fn script_path(cwd: &Path, name: &str) -> PathBuf {
+    let (given, plain) = (cwd.join(name), crate::risk::lexical(&cwd.join(name)));
+    match std::fs::canonicalize(&given) {
+        Ok(real) if std::fs::canonicalize(&plain).ok().as_ref() != Some(&real) => real,
+        _ => plain,
+    }
+}
+
+/// The rules for what runs in `cwd`: its folder's, its script's and its consoles', the
+/// stricter. One marked sensitive covers what runs next to it.
+fn rules(script: Option<&Path>, cwd: &Path, root: &Path, sessions: impl Iterator<Item = (PathBuf, Value)>) -> crate::profile::Rules {
+    sessions.map(|(dir, meta)| crate::profile::session_rules(&dir, &meta))
+        .chain([crate::profile::script_rules(cwd, root)])
+        .fold(crate::profile::script_rules(script.unwrap_or(cwd), root), crate::profile::stricter)
+}
+
 /// Whether an agent asks. Yours come from a terminal, in a pane herdr sees no agent in:
 /// with no terminal at all, the rules hold, whoever it is.
 fn by_agent() -> bool {
@@ -185,7 +205,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     };
     let cwd = std::env::current_dir().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
-    let script = asked.script.as_ref().map(|s| crate::risk::lexical(&cwd.join(s)));
+    let script = asked.script.as_ref().map(|s| script_path(&cwd, s));
     if let Some(s) = script.as_ref().filter(|s| !s.is_file()) {
         return Err(trf!("{} doesn't exist", "{} no existe", s.display()));
     }
@@ -242,7 +262,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     ]);
     env::write_private(&jdir.join("request.json"), request.to_json().as_bytes()).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let watcher = env::spawn_apart(Command::new(exe).args(["_job", &id])).map_err(|e| e.to_string())?;
+    let mut watch = Command::new(exe);
+    watch.args(["_job", &id]);
+    // What the script reads, as it is here: a file, a pipe. Not a terminal, which a process
+    // apart can't read, nor what the code itself came from.
+    let input = (script.is_some() && !std::io::stdin().is_terminal()).then(input_to_pass).flatten();
+    if let Some(fd) = &input {
+        watch.arg(fd.as_raw_fd().to_string());
+    }
+    let watcher = env::spawn_apart(&mut watch).map_err(|e| e.to_string())?;
+    drop(input);
     std::process::exit(follow(&jdir, &request, watcher))
 }
 
@@ -251,11 +280,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// When it may not, the log has it and this process ends here, with 3.
 fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path, ws: Option<&str>, sessions: &[Value]) -> (Value, &'static str) {
     let folder_of = |s: &Value| s.get("dir").str().map(PathBuf::from).unwrap_or_default();
-    // The folder's rules and its consoles', the stricter: one marked sensitive covers what
-    // runs next to it.
-    let rules = sessions.iter().map(|s| crate::profile::session_rules(&folder_of(s), s))
-        .chain([crate::profile::script_rules(cwd, root)])
-        .fold(crate::profile::script_rules(script.unwrap_or(cwd), root), crate::profile::stricter);
+    let rules = rules(script, cwd, root, sessions.iter().map(|s| (folder_of(s), s.clone())));
     // This workspace's console of its language: what you allowed there doesn't ask again.
     let lang_is = |s: &Value, l: &str| s.get("lang").str().unwrap_or("r") == l;
     let here: Vec<&Value> = sessions.iter().filter(|s| ws.is_some() && s.get("workspace_id").str() == ws).collect();
@@ -404,6 +429,17 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     (entry, rules.output)
 }
 
+/// This process's input in a descriptor that the program it starts gets too, with the same
+/// number.
+fn input_to_pass() -> Option<OwnedFd> {
+    extern "C" {
+        fn dup(fd: i32) -> i32;
+    }
+    // SAFETY: dup() of a descriptor, which gives a new one that is only ours.
+    let fd = unsafe { dup(0) };
+    (fd > 2).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 /// What a descriptor of this process goes to: a file, a pipe, a terminal.
 fn open_file(fd: i32) -> Option<std::fs::Metadata> {
     // SAFETY: the descriptor is only looked at, while this process has it open.
@@ -504,11 +540,10 @@ fn follow(jdir: &Path, request: &Value, mut watcher: std::process::ChildStdin) -
     }
     let mut kept = mode == "structure";
     if mode == "review" {
-        let read = |p: &Path| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let text = read(&out.file) + &read(&err.file);
+        let text = Printed::read(&[&out.file, &err.file]).text();
         let dir = env::state_dir().join("requests");
         let _ = std::fs::create_dir_all(&dir);
-        let full = crate::eval::clip_output(text.trim_end(), 20000, &out.file);
+        let full = crate::eval::clip_output(text.trim_end(), REVIEW_CHARS, None);
         // Nothing to see needs no question.
         let share = text.trim().is_empty() || crate::eval::review(&dir, request.get("id").str().unwrap_or("job"), &full, lang, 0);
         let _ = watcher.write_all(&[if share { SHARE } else { KEEP }]);
@@ -544,11 +579,48 @@ fn follow(jdir: &Path, request: &Value, mut watcher: std::process::ChildStdin) -
     exit
 }
 
+/// The most of a job's output that its review shows, in characters.
+const REVIEW_CHARS: usize = 20_000;
+/// As many bytes as those characters can take.
+const REVIEW_BYTES: usize = REVIEW_CHARS * 4;
+
+/// What a job printed, read through without holding it: a log can be larger than the
+/// memory there is. Its start and its end, each up to REVIEW_BYTES, and how many lines.
+#[derive(Default)]
+struct Printed {
+    start: Vec<u8>,
+    end: std::collections::VecDeque<u8>,
+    lines: usize,
+}
+
+impl Printed {
+    fn read(files: &[&Path]) -> Printed {
+        let mut p = Printed::default();
+        let mut buf = vec![0u8; 1 << 16];
+        for mut f in files.iter().filter_map(|f| File::open(f).ok()) {
+            while let Ok(n @ 1..) = f.read(&mut buf) {
+                p.lines += buf[..n].iter().filter(|c| **c == b'\n').count();
+                let fits = n.min(REVIEW_BYTES - p.start.len());
+                p.start.extend(&buf[..fits]);
+                p.end.extend(&buf[fits..n]);
+                p.end.drain(..p.end.len().saturating_sub(REVIEW_BYTES));
+            }
+        }
+        p
+    }
+
+    /// Whole when it is short. A longer one is always more than REVIEW_CHARS, with the
+    /// first and the last of them as they were.
+    fn text(mut self) -> String {
+        self.start.extend(&self.end);
+        String::from_utf8_lossy(&self.start).into_owned()
+    }
+}
+
 /// What comes back when the rules keep its output from the agent: whether it worked, how
 /// much it printed, and the shape of the objects it left.
 fn structure(job: &Value, end: &Value, out: &Path, err: &Path) -> String {
-    let count = |p: &Path| std::fs::read(p).map(|b| b.iter().filter(|c| **c == b'\n').count()).unwrap_or(0);
-    let printed = count(out) + count(err);
+    let printed = Printed::read(&[out, err]).lines;
     let mut lines = vec![trf!("[corral] restricted output: the agent doesn't see values ({printed} lines printed)",
                               "[corral] salida restringida: el agente no ve valores ({printed} líneas impresas)")];
     match job.get("status").str() {
@@ -766,6 +838,11 @@ pub fn watch(args: &[String]) -> Result<(), String> {
     let hold = File::create(jdir.join("watched")).map_err(|e| e.to_string())?;
     // SAFETY: as in locked(); whoever looks at it lets go at once.
     unsafe { crate::eval::flock(hold.as_raw_fd(), crate::eval::LOCK_EX) };
+    // SAFETY: `corral run` left it open for this process, under this number.
+    let input = args.get(1).and_then(|n| n.parse().ok()).map(|n| unsafe { OwnedFd::from_raw_fd(n) })
+        // This one closes by itself in the programs started from here: R or Python gets it
+        // as its input, and no other way.
+        .and_then(|fd| fd.try_clone().ok());
     let caller = Caller::listen();
     let state = ["id", "lang", "command", "purpose", "cwd", "root", "output", "agent", "agent_pane", "asked"].iter()
         .fold(Value::obj(), |mut s, k| { s.set(k, request.get(k).clone()); s });
@@ -779,7 +856,7 @@ pub fn watch(args: &[String]) -> Result<(), String> {
         return Ok(());
     };
     job.say(vec![("state", "starting".into())]);
-    see_through(&mut job, &caller, slot);
+    see_through(&mut job, &caller, slot, input);
     Ok(())
 }
 
@@ -792,8 +869,9 @@ fn r_profile(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The command that runs it: Rscript's or python's, with Corral's r/verify.R or
-/// py/verify.py noting what it does.
-fn command(request: &Value, result: &Path) -> Result<Command, String> {
+/// py/verify.py noting what it does. `copy`: the script as it was judged, which runs in its
+/// place and under its name.
+fn command(request: &Value, copy: Option<&Path>, result: &Path) -> Result<Command, String> {
     let text = |k: &str| request.get(k).str().unwrap_or("").to_string();
     let (cwd, run) = (PathBuf::from(text("cwd")), text("run"));
     let args = request.get("args").arr().iter().filter_map(|a| a.str().map(String::from));
@@ -802,7 +880,11 @@ fn command(request: &Value, result: &Path) -> Result<Command, String> {
         let rscript = crate::versions::rscript().or_else(|| env::which("Rscript"))
             .ok_or(tr("R isn't installed (corral versions r)", "R no está instalado (corral versions r)"))?;
         c = Command::new(rscript);
-        c.arg(&run).args(args).env("R_PROFILE_USER", env::repo().join("r/verify.R"));
+        match copy {
+            Some(copy) => c.arg(copy).env("VERIFY_SCRIPT", &run),
+            None => c.arg(&run),
+        };
+        c.args(args).env("R_PROFILE_USER", env::repo().join("r/verify.R"));
         if let Some(p) = r_profile(&cwd) {
             c.env("VERIFY_PROFILE", p);
         }
@@ -814,6 +896,9 @@ fn command(request: &Value, result: &Path) -> Result<Command, String> {
         if request.get("inline") == &Value::Bool(true) {
             c.env("VERIFY_INLINE", "1");
         }
+        if let Some(copy) = copy {
+            c.env("VERIFY_SOURCE", copy);
+        }
     }
     c.env("VERIFY_RESULT", result).env("VERIFY_PATHS", "1").current_dir(&cwd);
     Ok(c)
@@ -821,21 +906,47 @@ fn command(request: &Value, result: &Path) -> Result<Command, String> {
 
 /// Its turn came: run it to its end, and record what it did. `slot` is its place among the
 /// ones that run, which the next one takes as soon as this one's process ends.
-fn see_through(job: &mut Job, caller: &Caller, slot: File) {
+fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd>) {
     let (cwd, root, lang) = (PathBuf::from(job.text("cwd")), PathBuf::from(job.text("root")), job.text("lang").to_string());
     let script = cwd.join(job.text("run"));
-    // The popup and the queue can take minutes: what runs is the script that was judged.
-    if let Some(sha) = job.request.get("sha256").str() {
-        if crate::files::sha256_file(&script).as_deref() != Some(sha) {
+    // What runs is a copy, and the script that was judged: the popup and the queue can take
+    // minutes, and R reads a file as it runs it.
+    let copy = if job.request.get("inline") == &Value::Bool(true) {
+        None
+    } else {
+        let copy = job.dir.join("run").join(script.file_name().unwrap_or_default());
+        let made = std::fs::create_dir_all(job.dir.join("run")).and_then(|()| std::fs::copy(&script, &copy));
+        if let Err(e) = made {
+            return job.not_run("couldn't start", &trf!("it couldn't start: {}: {e}", "no pudo partir: {}: {e}", script.display()));
+        }
+        if job.request.get("sha256").str().is_some_and(|sha| crate::files::sha256_file(&copy).as_deref() != Some(sha)) {
             return job.not_run("script changed", tr("the script changed since it was asked for, so it didn't run: run it again",
                                                     "el script cambió desde que se pidió, así que no corrió: vuelve a correrlo"));
         }
-    }
-    let code = std::fs::read_to_string(&script).unwrap_or_default();
+        Some(copy)
+    };
+    let code = std::fs::read_to_string(copy.as_deref().unwrap_or(&script)).unwrap_or_default();
     let sessions: Vec<PathBuf> = job.request.get("sessions").arr().iter().filter_map(|s| s.str().map(PathBuf::from)).collect();
     let since = SystemTime::now();
     let listed = (root.clone(), crate::files::list_in_session(&dir(), None, &root, LIST_BUDGET));
     let before = crate::elsewhere::before_job(&dir(), &sessions, &code, &lang, &root);
+
+    // What may have changed while it waited, and while its files were listed.
+    if job.stopped_by(caller).is_some() {
+        return job.not_run("stopped", tr("stopped before it started: it didn't run", "detenido antes de partir: no corrió"));
+    }
+    if caller.gone() {
+        return job.not_run("abandoned", tr("whoever asked for it went away before it started: it didn't run", "quien lo pidió se fue antes de que partiera: no corrió"));
+    }
+    let entry = job.request.get("entry");
+    if !entry.is_null() {
+        let open = sessions.iter().map(|d| (d.clone(), env::read_json(&d.join("meta.json")))).filter(|(_, m)| !m.is_null());
+        let now = rules(copy.is_some().then_some(script.as_path()), &cwd, &root, open);
+        if crate::profile::tightened(entry.get("access").str().unwrap_or("off"), job.text("output"), entry.get("sensitive") == &Value::Bool(true), &now) {
+            return job.not_run("rules changed", tr("the rules for agents became stricter while it waited, so it didn't run: run it again to have it judged by them",
+                                                   "las reglas para los agentes se hicieron más estrictas mientras esperaba, así que no corrió: vuelve a correrlo para que se juzgue con ellas"));
+        }
+    }
 
     let result = job.dir.join("result.json");
     let files = || -> std::io::Result<(File, File)> {
@@ -844,9 +955,9 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File) {
         Ok((out, err))
     };
     let started = files().map_err(|e| e.to_string()).and_then(|(out, err)| {
-        let mut c = command(&job.request, &result)?;
+        let mut c = command(&job.request, copy.as_deref(), &result)?;
         // Its own group, with what it starts: stopping it stops them too.
-        c.stdin(Stdio::null()).stdout(out).stderr(err).process_group(0);
+        c.stdin(input.map_or_else(Stdio::null, Stdio::from)).stdout(out).stderr(err).process_group(0);
         c.spawn().map_err(|e| e.to_string())
     });
     let mut child = match started {
@@ -911,8 +1022,13 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File) {
     let found = crate::elsewhere::changed_in_job(&before, &dir(), &root, &learned, since);
     let mut facts = crate::eval::with_elsewhere(crate::eval::file_facts_in(&dir(), None, Some(&listed), LIST_BUDGET), found);
     let logs: Vec<&str> = job.request.get("logs").arr().iter().filter_map(|l| l.str()).collect();
-    let its_log = |f: &Value| f.get("path").str().and_then(|p| std::fs::metadata(root.join(p)).ok()).is_some_and(|m| logs.contains(&file_id(&m).as_str()));
-    let wrote: Vec<Value> = facts.iter().find(|(k, _)| *k == "files").map(|(_, f)| f.arr().iter().filter(|f| !its_log(f)).cloned().collect()).unwrap_or_default();
+    let mut wrote: Vec<Value> = facts.iter().find(|(k, _)| *k == "files").map(|(_, f)| f.arr().to_vec()).unwrap_or_default();
+    if !logs.is_empty() {
+        let whole = |f: &Value| root.join(f.get("path").str().unwrap_or(""));
+        let ids = crate::elsewhere::in_parallel(wrote.iter().map(whole).collect(), Instant::now() + crate::elsewhere::JOB_BUDGET, |p| std::fs::metadata(p).ok().map(|m| file_id(&m)));
+        let its: Vec<PathBuf> = ids.into_iter().filter(|(_, id)| id.as_ref().and_then(Option::as_deref).is_some_and(|id| logs.contains(&id))).map(|(p, _)| p).collect();
+        wrote.retain(|f| !its.contains(&whole(f)));
+    }
     facts.retain(|(k, _)| *k != "files");
     if !wrote.is_empty() {
         facts.push(("files", Value::Arr(wrote.clone())));
@@ -1145,6 +1261,46 @@ mod tests {
 
     fn asked(words: &[&str]) -> Result<Option<Asked>, String> {
         parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), || Some("1 + 1\n".into()))
+    }
+
+    #[test]
+    fn a_script_is_the_file_its_path_leads_to() {
+        let base = std::env::temp_dir().join(format!("corral-job-path-{}", std::process::id()));
+        let (cwd, common) = (base.join("project"), base.join("common"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(common.join("scripts")).unwrap();
+        std::os::unix::fs::symlink(common.join("scripts"), cwd.join("shared")).unwrap();
+        for f in [common.join("fit.R"), common.join("both.R"), cwd.join("both.R"), cwd.join("a.R")] {
+            std::fs::write(f, "1").unwrap();
+        }
+        let common = std::fs::canonicalize(&common).unwrap();
+        // Above where the link leads, not above the link.
+        assert_eq!(script_path(&cwd, "shared/../fit.R"), common.join("fit.R"));
+        assert_eq!(script_path(&cwd, "shared/../both.R"), common.join("both.R"));
+        assert_eq!(script_path(&cwd, "./a.R"), cwd.join("a.R"));
+        assert_eq!(script_path(&cwd, "../project/a.R"), cwd.join("a.R"));
+        assert_eq!(script_path(&cwd, "nothing.R"), cwd.join("nothing.R"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_long_log_is_read_without_holding_it() {
+        let d = std::env::temp_dir().join(format!("corral-job-log-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (out, err) = (d.join("out.log"), d.join("err.log"));
+        std::fs::write(&out, "uno\ndos\n").unwrap();
+        std::fs::write(&err, "aviso\n").unwrap();
+        let p = Printed::read(&[&out, &err, &d.join("none.log")]);
+        assert_eq!((p.lines, p.text().as_str()), (3, "uno\ndos\naviso\n"));
+        std::fs::write(&out, format!("first\n{}", "ñandú €\n".repeat(200_000))).unwrap();
+        std::fs::write(&err, "last").unwrap();
+        let p = Printed::read(&[&out, &err]);
+        assert_eq!(p.lines, 200_001);
+        assert!(p.start.len() + p.end.len() <= 2 * REVIEW_BYTES);
+        let shown = crate::eval::clip_output(&p.text(), REVIEW_CHARS, None);
+        assert!(shown.starts_with("first\nñandú €\n") && shown.ends_with("ñandú €\nlast"), "{shown}");
+        assert!(!shown.contains('\u{fffd}') && !shown.contains("out.log"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The script's own arguments are its own, --help and -e among them; code is given with
