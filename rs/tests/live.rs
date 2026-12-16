@@ -4186,13 +4186,9 @@ fn r_starts_programs_without_waiting_for_a_signal() {
         }
     }
     assert_eq!(waits(), before, "R waited for a signal");
-    // The check sees that wait when there is one. Last, and with a time limit: this is the
-    // call that can hang. Five times, as a shell that ends at once may need no wait.
-    for _ in 0..5 {
-        if waits() == before {
-            live.eval(&["--timeout", "5", "system2('true', wait = FALSE)"]);
-        }
-    }
+    // The check sees that wait when there is one: R's own, for a shell that lasts 0.2 s, so R
+    // is waiting before it ends. Last, and with a time limit: this is the call that can hang.
+    live.eval(&["--timeout", "5", "system('sleep 0.2; true', wait = FALSE)"]);
     assert!(waits() > before, "strace didn't see R's own wait");
 }
 
