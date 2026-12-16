@@ -55,7 +55,7 @@ struct App {
 type Shared = Arc<Mutex<App>>;
 
 /// Close what this process got from its parent beyond stdin, stdout and stderr. R starts
-/// the plot watcher with system2(), which hands it every descriptor R has open, httpgd's
+/// the plot watcher with system(), which hands it every descriptor R has open, httpgd's
 /// listening socket among them; kept for the watcher's life, a `corral eval` running at
 /// that moment waited out its 10 s read timeout and lost its plots (measured: 10.3 s, then
 /// 0.1 s with them closed; closing only the sockets is enough, only the pipes isn't).
@@ -388,7 +388,7 @@ fn plots_dir(checkpoint: &Path) -> Option<PathBuf> {
 /// 250 ms it reads `plots-rev`, which R rewrites when the plots change, and then asks
 /// httpgd for them over HTTP, as Mirador does. Not in R's forked copy, where drawing can
 /// hang it for good (httpgd's server thread may hold a lock at the fork), nor started
-/// from R for each plot: R's system2() forks R, 8 ms with 400-650 MB in use.
+/// from R for each plot.
 /// The newest 30 are kept. A plot whose SVG is over 20 MB is skipped from then on
 /// (too_heavy); otherwise its SVG is kept up to
 /// 2 MB, and a 720x576 PNG always, for the terminal's viewer. The newest is written

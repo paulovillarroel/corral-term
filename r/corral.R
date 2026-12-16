@@ -151,6 +151,17 @@ local({
     unname(bin)
   }
 
+  # Start Corral's own program and go on. Not with system2(wait = FALSE): since R 4.4 an
+  # interactive R then waits for the shell that starts the program in sigsuspend(), until
+  # SIGCHLD reaches R's own thread. Ark has more threads, and one of them can take that
+  # signal when the shell ends just before the wait: R then waits until Ctrl+C. With the "&"
+  # in the command and wait = TRUE, R waits for that same shell, which ends at once, in C's
+  # system(), which needs no signal and, unlike system2(wait = FALSE), doesn't copy R to
+  # start it: 0.6 ms instead of 8 with 500 MB in use.
+  start_corral <- function(args, quiet = TRUE, bin = env$corral_bin()) {
+    system(paste(c(shQuote(bin), args, if (quiet) ">/dev/null 2>&1", "&"), collapse = " "))
+  }
+
   in_herdr <- function() identical(Sys.getenv("HERDR_ENV"), "1")
 
   write_json_atomic <- function(x, path) {
@@ -555,8 +566,8 @@ local({
   # plots-rev and asks httpgd over HTTP. Here R only checks that it still runs (0.1 ms)
   # and starts it again if it doesn't. Not in the forked copy: httpgd's server thread
   # may hold a lock at the fork, and unigd then hangs the copy for good, and every
-  # checkpoint after it. Not started for each plot either: system2() forks R, 8 ms
-  # with 400-650 MB in use. Rendered by httpgd for another process, R's memory stays put.
+  # checkpoint after it. Nor started for each plot: one process that stays has nothing to
+  # start while you draw. Rendered by httpgd for another process, R's memory stays put.
   keep_bin <- NULL
   keep_plots_now <- function() {
     if (!checkpoints_on()) return(invisible())
@@ -580,7 +591,7 @@ local({
     }
     if (is.null(keep_bin)) keep_bin <<- tryCatch(env$corral_bin(), error = function(e) "")
     if (nzchar(keep_bin)) {
-      system2(keep_bin, c("_keep-plots", session_id, r_pid), wait = FALSE, stdout = FALSE, stderr = FALSE)
+      start_corral(c("_keep-plots", session_id, r_pid), bin = keep_bin)
     }
     invisible()
   }
@@ -1017,10 +1028,9 @@ local({
     f <- write_table(x)
     # Mirador and herdr popups are separate from this terminal, so R stays free.
     # Elsewhere the viewer takes over this terminal until you quit it.
-    system2(env$corral_bin(),
-            c("view", shQuote(f), "--title", shQuote(title), "--session", session_id, "--temp",
-              if (isTRUE(mirador)) "--mirador"),
-            wait = !in_herdr() && !isTRUE(mirador))
+    args <- c("view", shQuote(f), "--title", shQuote(title), "--session", session_id, "--temp",
+              if (isTRUE(mirador)) "--mirador")
+    if (in_herdr() || isTRUE(mirador)) start_corral(args, quiet = FALSE) else system2(env$corral_bin(), args)
     invisible(f)
   }
 
@@ -1236,7 +1246,7 @@ local({
       mirador = c("mirador", if (force) "--open"),
       if (force) "plots" else "_plot-ready"
     )
-    try(system2(env$corral_bin(), args, wait = FALSE, stdout = FALSE, stderr = FALSE), silent = TRUE)
+    try(start_corral(args), silent = TRUE)
   }
 
   start_httpgd <- function(...) {
@@ -1279,7 +1289,7 @@ local({
     ))
     # Ark shows help as HTML (?mean): open those pages in a browser window.
     options(browser = function(url) {
-      try(system2(env$corral_bin(), c("open", shQuote(url)), wait = FALSE), silent = TRUE)
+      try(start_corral(c("open", shQuote(url)), quiet = FALSE), silent = TRUE)
       invisible()
     })
   }

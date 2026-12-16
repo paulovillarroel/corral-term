@@ -4061,9 +4061,10 @@ fn a_plot_object_opens_mirador_while_r_draws() {
     let _ = std::fs::remove_file(&log);
 }
 
-/// strace's options for following connections: every child (-f), with the filter in the
+/// strace's options for following connections, the programs started and the waits for a
+/// signal: every child (-f), with the filter in the
 /// kernel so the processes followed don't slow down (--seccomp-bpf), into the file after -o.
-const STRACE: &[&str] = &["-f", "--seccomp-bpf", "-qq", "-e", "trace=execve,connect,sendto,sendmsg", "-o"];
+const STRACE: &[&str] = &["-f", "--seccomp-bpf", "-qq", "-e", "trace=execve,connect,sendto,sendmsg,rt_sigsuspend", "-o"];
 
 /// The lines of a strace log that reach beyond the machine: an IPv4 or IPv6 address other
 /// than loopback, and any DNS query (port 53), a resolver on the machine included, since it
@@ -4157,6 +4158,42 @@ fn ordinary_work_stays_on_the_machine() {
     assert!(seen > 0, "strace logged nothing at all");
     assert!(beyond.is_empty(), "connections beyond the machine:\n{}", beyond.join("\n"));
     println!("{seen} connections followed, all on the machine");
+}
+
+/// R starts Corral's programs (the plot watcher, a plot's viewer, a table, a link) without
+/// waiting for a signal. Its own system2(wait = FALSE) waits in sigsuspend() since R 4.4,
+/// and hung the console for good when another of Ark's threads took the SIGCHLD it waited
+/// for. strace sees that wait whether or not the signal is lost. Skipped without strace.
+#[test]
+#[ignore]
+fn r_starts_programs_without_waiting_for_a_signal() {
+    if Command::new("strace").arg("-V").output().is_err() {
+        eprintln!("strace isn't installed: skipped");
+        return;
+    }
+    let live = Live::start_traced("sigchld", &[("CORRAL_BROWSER", "print")]);
+    let r = live.kernel_pid().to_string();
+    let log = || std::fs::read_to_string(live.dir.join("strace-herdr.log")).unwrap_or_default();
+    let waits = || log().lines().filter(|l| l.split_whitespace().next() == Some(r.as_str()) && l.contains("rt_sigsuspend(")).count();
+    let before = waits();
+    for (code, programs) in [("plot(1:3)", &["_keep-plots", "_plot-ready"][..]),
+                             ("corral_view(mtcars, mirador = TRUE)", &["view"]),
+                             ("browseURL('http://127.0.0.1:9/')", &["open"])] {
+        let (status, out) = live.eval(&["--timeout", "30", code]);
+        assert_eq!(status, 0, "{code}: {out}");
+        for p in programs {
+            wait_for(Duration::from_secs(10), p, || log().lines().any(|l| l.contains("execve(") && l.contains(&format!(", \"{p}\""))));
+        }
+    }
+    assert_eq!(waits(), before, "R waited for a signal");
+    // The check sees that wait when there is one. Last, and with a time limit: this is the
+    // call that can hang. Five times, as a shell that ends at once may need no wait.
+    for _ in 0..5 {
+        if waits() == before {
+            live.eval(&["--timeout", "5", "system2('true', wait = FALSE)"]);
+        }
+    }
+    assert!(waits() > before, "strace didn't see R's own wait");
 }
 
 /// With the sensitive profile, opening the workspace doesn't ask GitHub for a newer Corral,
