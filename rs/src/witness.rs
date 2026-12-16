@@ -108,7 +108,11 @@ fn let_go(release: &File) {
             unsafe { dup2(null.as_raw_fd(), fd) };
         }
     }
-    for fd in 3..256 {
+    // /dev/fd lists the ones open, on Linux and on macOS.
+    let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(|fd| *fd > 2).collect())
+        .unwrap_or_else(|_| (3..256).collect());
+    for fd in open {
         // SAFETY: asks about a number that may not be open, and closes only one that is and
         // that no object of this process owns.
         unsafe {

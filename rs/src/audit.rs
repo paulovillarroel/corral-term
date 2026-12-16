@@ -2261,8 +2261,9 @@ fn outside_lines(entries: &[&Value]) -> String {
 /// The digest of `entries`, oldest first, under `title`.
 fn digest(title: &str, entries: &[&Value]) -> String {
     let mut out = format!("{title}\n");
-    // `corral audit --last N` counts every entry in the log, so its hint below counts them all.
-    let logged = entries.len();
+    // `corral audit --last N` counts every line in the log, so its hint below counts them all,
+    // the line of a request's end too.
+    let logged = entries.len() + entries.iter().filter(|e| !e.get("ended").is_null()).count();
     let (outside, entries): (Vec<&Value>, Vec<&Value>) = entries.iter().copied().partition(|e| e.get("decision").str() == Some("outside"));
     let (others, requests): (Vec<&Value>, Vec<&Value>) = entries.into_iter().partition(|e| other_kind(e).is_some());
     let entries: &[&Value] = &requests;

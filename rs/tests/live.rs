@@ -1902,11 +1902,18 @@ fn a_request_left_behind_has_its_end_in_the_log() {
     kill.args(["-9", "--", &format!("-{root}")]).args(tree.iter().map(|p| p.to_string()));
     let _ = kill.output();
     // Its output closes with it: whoever reads it isn't left waiting for the one that stays.
-    let read = Instant::now();
-    let mut out = String::new();
-    let _ = std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out);
+    let mut stdout = c.stdout.take().unwrap();
+    let (tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut String::new());
+        let _ = tx.send(());
+    });
+    let closed = closed.recv_timeout(Duration::from_secs(5)).is_ok();
+    if !closed {
+        live.release("killed");
+    }
+    assert!(closed, "its output stayed open");
     let _ = c.wait();
-    assert!(read.elapsed() < Duration::from_secs(5), "its output stayed open {:?}", read.elapsed());
     let l = wait_for(5);
     assert!(l.len() == 5 && l[4].contains(r#""status":"timeout""#) && l[4].contains(r#""waiter":"gone""#) && l[4].contains("killed.txt"), "{l:?}");
     live.release("killed");
@@ -1946,8 +1953,8 @@ fn files_written_while_two_consoles_run_are_doubtful() {
         let slow = s.spawn(|| live.eval(&[&format!("{}; z <- 1", live.hold("r"))]));
         live.wait_held("r");
         let (code, text) = live.eval(&["--lang", "python", "n = open('py.txt', 'w').write('abc')"]);
-        assert!(code == 0 && text.contains("py.txt: new") && text.contains("may have written some of these"), "{text}");
         live.release("r");
+        assert!(code == 0 && text.contains("py.txt: new") && text.contains("may have written some of these"), "{text}");
         let (code, text) = slow.join().unwrap();
         assert!(code == 0 && text.contains("may have written some of these"), "{text}");
     });
