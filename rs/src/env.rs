@@ -309,8 +309,15 @@ pub fn active_lang(ws: Option<&str>, panes: &[Value]) -> String {
 }
 
 /// The agents Corral knows: the command, and the name people know it by. With no
-/// `corral config agent`, the agent pane runs the first one installed.
-pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI"), ("opencode", "opencode")];
+/// `corral config agent`, the agent pane runs the first one installed. Antigravity comes
+/// before Gemini CLI, which Google no longer lets personal accounts use: with both
+/// installed, the one that starts opens.
+pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex"), ("agy", "Antigravity"), ("gemini", "Gemini CLI"), ("opencode", "opencode")];
+
+/// Their names, for the messages that say which ones Corral looks for.
+pub fn known_agents() -> String {
+    AGENTS.iter().map(|(_, name)| *name).collect::<Vec<_>>().join(", ")
+}
 
 /// The first agent in AGENTS that `installed` finds.
 pub fn first_agent(installed: impl Fn(&str) -> bool) -> Option<&'static str> {
@@ -839,6 +846,8 @@ mod tests {
     fn the_first_agent_installed() {
         assert_eq!(first_agent(|c| c == "opencode"), Some("opencode"));
         assert_eq!(first_agent(|c| c == "codex" || c == "opencode"), Some("codex"));
+        assert_eq!(first_agent(|c| c == "gemini" || c == "agy"), Some("agy"));
+        assert_eq!(known_agents(), "Claude Code, Codex, Antigravity, Gemini CLI, opencode");
         assert_eq!(first_agent(|_| true), Some("claude"));
         assert_eq!(first_agent(|_| false), None);
         assert_eq!(agent_name("opencode"), "opencode");

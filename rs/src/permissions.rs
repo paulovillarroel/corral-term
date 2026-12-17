@@ -10,10 +10,11 @@
 //! `--dangerously-skip-permissions`, `--yolo`, opencode's default).
 //!
 //! Each agent is read in full: the command line, its settings files in the order it reads
-//! them, and its built-in default (auto mode in Claude Code 2.1.283 and later, a sandbox in
-//! Codex, asking in Gemini CLI, allow in opencode). What doesn't show from outside: a mode
-//! changed while the agent runs (Claude Code's Shift+Tab, Codex's /permissions, Gemini
-//! CLI's Ctrl+Y, opencode's settings), and settings an organization serves from a server
+//! them, and its built-in default (auto mode in Claude Code 2.1.283 and later and in
+//! Antigravity 1.5.7 and later, a sandbox in Codex, asking in Gemini CLI, allow in
+//! opencode). What doesn't show from outside: a mode changed while the agent runs (Claude
+//! Code's and Antigravity's Shift+Tab, Codex's /permissions, Gemini CLI's Ctrl+Y,
+//! opencode's settings), and settings an organization serves from a server
 //! or through macOS's device management. A Claude Code older than 2.1.283 may still start
 //! by asking; it reads as auto, the way Corral errs here: toward fewer checks than there
 //! are, never more.
@@ -111,12 +112,15 @@ pub fn why_unknown(agent: &str, mode: &str, from: &str) -> String {
 
 /// What stands between an agent and the shell commands it runs without asking you
 /// (Shell::Reviews), by its mode, for people: Claude Code's classifier, Codex's sandbox,
-/// or Codex's sandbox with its reviewer answering in your place.
+/// Codex's sandbox with its reviewer answering in your place, or Antigravity's sandbox,
+/// with its check of what leaves it in auto mode.
 pub fn reviewer_words(agent: &str, mode: &str) -> &'static str {
     match (agent, mode) {
         ("codex", "auto_review") => tr("they run inside a sandbox of its own, and when one needs to leave it, a reviewer of its own approves it instead of asking you",
                                        "corren dentro de un sandbox propio, y si uno necesita salir de él, lo aprueba un revisor propio en vez de preguntarte"),
-        ("codex", _) => tr("they run inside a sandbox of its own", "corren dentro de un sandbox propio"),
+        ("agy", "auto") => tr("they run inside a sandbox of its own, and when one needs to leave it, a check of its own decides whether to ask you",
+                              "corren dentro de un sandbox propio, y si uno necesita salir de él, una comprobación propia decide si te pregunta"),
+        ("codex" | "agy", _) => tr("they run inside a sandbox of its own", "corren dentro de un sandbox propio"),
         _ => tr("a classifier of its own reviews them", "los revisa un clasificador propio"),
     }
 }
@@ -145,6 +149,8 @@ pub fn to_ask(agent: &str) -> &'static str {
                        "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --permission-mode, --dangerously-skip-permissions ni una regla allow para todo comando Bash que lo anule"),
         "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, with no approval policy (-a, approval_policy) or --sandbox danger-full-access overriding it",
                       "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin una política de aprobación (-a, approval_policy) ni --sandbox danger-full-access que lo anule"),
+        "agy" => tr("\"toolPermission\": \"strict\" in ~/.gemini/antigravity-cli/settings.json, with no --dangerously-skip-permissions, --settings or command(*) in permissions.allow overriding it",
+                    "\"toolPermission\": \"strict\" en ~/.gemini/antigravity-cli/settings.json, sin --dangerously-skip-permissions, --settings ni command(*) en permissions.allow que lo anule"),
         "gemini" => tr("its default approval mode, with no --yolo, and no shell in --allowed-tools, tools.allowed, tools.core or a policy that allows every command",
                        "su modo de aprobación por defecto, sin --yolo, y sin la shell en --allowed-tools, tools.allowed, tools.core ni una política que permita todo comando"),
         "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json, under agent.build when a rule for the build agent allows it, with no \"autoaccept\" in cli.json's session.permissions",
@@ -254,6 +260,7 @@ pub fn of(args: &[String], place: &Place) -> Option<Permissions> {
             "claude" => "bypassPermissions",
             "codex" => "danger-full-access",
             "gemini" => "yolo",
+            "agy" => "always-proceed",
             _ => "allow",
         };
         return Some(Permissions::new(agent, Shell::Skips, mode, flag));
@@ -261,6 +268,7 @@ pub fn of(args: &[String], place: &Place) -> Option<Permissions> {
     Some(match agent {
         "claude" => claude(&opts, place),
         "codex" => codex(&opts, place),
+        "agy" => antigravity(&opts, place),
         "gemini" => gemini(&opts, place),
         "opencode" => opencode(&opts, place),
         _ => Permissions::new(agent, Shell::Unknown, "", ""),
@@ -290,7 +298,7 @@ fn values(opts: &[&str], long: &str, short: Option<&str>) -> Vec<(String, String
 }
 
 /// The flags that turn an agent's checks off, as written, as the agents' own --help gives
-/// them (Claude Code 2.1.339, Gemini CLI 0.42.0, opencode 1.18.32) and Codex's source
+/// them (Claude Code 2.1.339, Antigravity 1.6.0, Gemini CLI 0.42.0, opencode 1.18.32) and Codex's source
 /// (0.174.0). Gemini CLI's --yolo counts even where it goes back to default (a folder it
 /// doesn't trust): toward fewer checks.
 fn skip_flag(agent: &str, opts: &[&str]) -> Option<String> {
@@ -305,6 +313,7 @@ fn skip_flag(agent: &str, opts: &[&str]) -> Option<String> {
             let sandbox = set_to("--sandbox", Some("-s"), "danger-full-access")?;
             Some(format!("{sandbox} {}", set_to("--ask-for-approval", Some("-a"), "never")?))
         }),
+        "agy" => has("--dangerously-skip-permissions"),
         "gemini" => has("--yolo").or_else(|| has("-y")).or_else(|| set_to("--approval-mode", None, "yolo")),
         // --yolo and --dangerously-skip-permissions are opencode 2's other names for --auto.
         "opencode" => has("--auto").or_else(|| has("--yolo")).or_else(|| has("--dangerously-skip-permissions")),
@@ -382,6 +391,64 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
     match (shell_of(&mode), every_bash) {
         (Shell::Asks | Shell::Reviews, Some(file)) => Permissions::new("claude", Shell::Skips, "Bash", file),
         (shell, _) => Permissions::new("claude", shell, &mode, from),
+    }
+}
+
+/// Antigravity's CLI, by what decides it: --settings over your settings file, key by key.
+/// A rule for every command (`command(*)`) in `permissions`, allow's before ask's; then
+/// `toolPermission`, whose `always-proceed` and `strict` count in every mode; then the mode
+/// (--mode, or `agentMode`), auto unless you chose another. Out of auto, `toolPermission`
+/// again: it asks, but in its sandbox when that one is `proceed-in-sandbox`. As its
+/// documentation says and version 1.6.0 does; allow's rule let commands through also with
+/// `strict`, and with the same rule in ask. An organization's settings come from its server.
+fn antigravity(opts: &[&str], place: &Place) -> Permissions {
+    let p = |shell, mode: &str, from: String| Permissions::new("agy", shell, mode, from);
+    let mut files: Vec<(String, Text)> = Vec::new();
+    if let Some((settings, _)) = value(opts, "--settings", None) {
+        if settings.trim_start().starts_with('{') {
+            // Named, not quoted, as Claude Code's: it may hold what isn't for others to read.
+            files.push(("--settings {…}".into(), Ok(Some(settings))));
+        } else {
+            files.push(place.read(&place.cwd.map(|c| c.join(&settings)).unwrap_or_else(|| PathBuf::from(&settings))));
+        }
+    }
+    files.push(place.read(&place.home.join(".gemini/antigravity-cli/settings.json")));
+    let mut layers: Vec<Layer> = Vec::new();
+    for (name, text) in files {
+        let text = match text {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(()) => return p(Shell::Unknown, "", name),
+        };
+        let Ok(v) = json::parse(&text) else { return p(Shell::Unknown, "", name) };
+        layers.push((name, v));
+    }
+    let set = |key: &str| layers.iter().find_map(|(name, v)| v.get(key).str().map(|s| (s.to_string(), name.clone())));
+    let every = |list: &str| layers.iter().find(|(_, v)| v.get("permissions").get(list).arr().iter().any(|r| r.str() == Some("command(*)")))
+        .map(|(name, _)| name.clone());
+    let tool = set("toolPermission");
+    if let Some(file) = every("allow") {
+        return p(Shell::Skips, "command(*)", file);
+    }
+    match &tool {
+        Some((t, from)) if t == "always-proceed" => return p(Shell::Skips, t, from.clone()),
+        Some((t, from)) if t == "strict" => return p(Shell::Asks, t, from.clone()),
+        _ => {}
+    }
+    if let Some(file) = every("ask") {
+        return p(Shell::Asks, "command(*)", file);
+    }
+    let (mode, from) = value(opts, "--mode", None).or_else(|| set("agentMode")).unwrap_or_else(|| ("auto".into(), "default".into()));
+    match mode.as_str() {
+        "auto" => return p(Shell::Reviews, "auto", from),
+        "" | "default" | "accept-edits" | "plan" => {}
+        _ => return p(Shell::Unknown, "", from),
+    }
+    let sandbox = opts.contains(&"--sandbox") || set("enableTerminalSandbox").is_some_and(|(v, _)| v != "off");
+    match tool {
+        Some((t, from)) if t == "proceed-in-sandbox" && sandbox => p(Shell::Reviews, &t, from),
+        Some((t, from)) if t != "proceed-in-sandbox" && t != "request-review" => p(Shell::Unknown, "", from),
+        _ => p(Shell::Asks, if mode.is_empty() { "default" } else { &mode }, from),
     }
 }
 
@@ -1025,6 +1092,7 @@ mod tests {
                    Some("codex: --yolo".into()));
         assert_eq!(flag("bun run --preload ./p.ts /home/u/.bun/bin/gemini --yolo"), Some("gemini: --yolo".into()));
         assert_eq!(flag("deno run -A /x/gemini --yolo"), Some("gemini: --yolo".into()));
+        assert_eq!(flag("/home/u/.local/bin/agy --mode auto --dangerously-skip-permissions"), Some("agy: --dangerously-skip-permissions".into()));
         assert_eq!(flag("gemini --approval-mode yolo"), Some("gemini: --approval-mode yolo".into()));
         assert_eq!(flag("codex --yolo"), Some("codex: --yolo".into()));
         assert_eq!(flag("node /usr/lib/node_modules/@openai/codex/bin/codex.js --dangerously-bypass-approvals-and-sandbox"),
@@ -1036,6 +1104,7 @@ mod tests {
         assert_eq!(flag("opencode --yolo"), Some("opencode: --yolo".into()));
         for none in ["claude", "claude --resume 2be16374-a9be-4e10-b324-f6a42b984c03", "claude --allow-dangerously-skip-permissions",
                      "claude --permission-mode acceptEdits", "claude --permission-mode auto", "claude -p --dangerously-skip-permissions-x",
+                     "agy", "agy --mode auto", "agy --sandbox",
                      "gemini", "gemini --approval-mode auto_edit", "gemini --sandbox",
                      "codex", "codex -a never", "codex --sandbox danger-full-access", "codex --sandbox workspace-write -a never",
                      "opencode", "opencode run hello"] {
@@ -1056,7 +1125,7 @@ mod tests {
         }
         // Each one Corral knows has a state, from its flags first.
         assert_eq!(state(&dir, "gemini --yolo", &[]), st(Shell::Skips, "yolo", "--yolo"));
-        for line in ["claude", "codex", "gemini", "opencode"] {
+        for line in AGENTS.iter().map(|(cmd, _)| *cmd) {
             assert!(state(&dir, line, &[]).is_some_and(|(shell, _, from)| shell != Shell::Unknown && !from.is_empty()), "{line}");
         }
     }
@@ -1220,6 +1289,52 @@ mod tests {
         unknown("gemini", "~/.gemini/policies/zero.toml");
         std::fs::create_dir_all(dir.join("home/.gemini/settings.json")).unwrap();
         unknown("gemini", "~/.gemini/settings.json");
+    }
+
+    /// Antigravity: auto unless you chose another mode, and what counts in every mode: its
+    /// `toolPermission` set to never or always ask, and a rule for every command. As its
+    /// version 1.6.0 ran, or didn't, one command with each of these.
+    #[test]
+    fn antigravitys_mode() {
+        let dir = folder("agy");
+        let (user, at) = (dir.join("home/.gemini/antigravity-cli/settings.json"), "~/.gemini/antigravity-cli/settings.json");
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Reviews, "auto", "default"));
+        assert_eq!(state(&dir, "agy --dangerously-skip-permissions", &[]), st(Shell::Skips, "always-proceed", "--dangerously-skip-permissions"));
+        assert_eq!(state(&dir, "agy --mode accept-edits", &[]), st(Shell::Asks, "accept-edits", "--mode accept-edits"));
+        assert_eq!(state(&dir, "agy --mode plan", &[]), st(Shell::Asks, "plan", "--mode plan"));
+        assert_eq!(state(&dir, "agy --mode other", &[]), st(Shell::Unknown, "", "--mode other"));
+        // Your settings: other keys and narrow rules change nothing.
+        write(&user, r#"{"model": "Gemini 4 Carbon (High)", "permissions": {"allow": ["command(npm run)", "command(head)"]}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Reviews, "auto", "default"));
+        write(&user, r#"{"agentMode": ""}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "default", at));
+        assert_eq!(state(&dir, "agy --mode auto", &[]), st(Shell::Reviews, "auto", "--mode auto"));
+        // Never asking and always asking count in every mode.
+        write(&user, r#"{"toolPermission": "always-proceed"}"#);
+        assert_eq!(state(&dir, "agy --mode accept-edits", &[]), st(Shell::Skips, "always-proceed", at));
+        write(&user, r#"{"toolPermission": "strict"}"#);
+        assert_eq!(state(&dir, "agy --mode auto", &[]), st(Shell::Asks, "strict", at));
+        // In its sandbox only when that is on.
+        write(&user, r#"{"agentMode": "", "toolPermission": "proceed-in-sandbox"}"#);
+        assert_eq!(state(&dir, "agy", &[]).unwrap().0, Shell::Asks);
+        assert_eq!(state(&dir, "agy --sandbox", &[]), st(Shell::Reviews, "proceed-in-sandbox", at));
+        write(&user, r#"{"agentMode": "", "toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": "on"}"#);
+        assert_eq!(state(&dir, "agy", &[]).unwrap().0, Shell::Reviews);
+        // A rule for every command.
+        write(&user, r#"{"permissions": {"ask": ["command(*)"]}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "command(*)", at));
+        write(&user, r#"{"toolPermission": "strict", "permissions": {"allow": ["command(*)"], "ask": ["command(*)"]}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Skips, "command(*)", at));
+        // --settings over yours, named and never quoted; a file too.
+        write(&user, r#"{"toolPermission": "strict"}"#);
+        assert_eq!(state(&dir, r#"agy --settings {"toolPermission":"always-proceed","x":"secret"}"#, &[]), st(Shell::Skips, "always-proceed", "--settings {…}"));
+        write(&dir.join("home/proj/s.json"), r#"{"toolPermission": "request-review", "agentMode": ""}"#);
+        assert_eq!(state(&dir, "agy --settings s.json", &[]), st(Shell::Asks, "default", "~/proj/s.json"));
+        // What Corral can't read or doesn't know.
+        write(&user, r#"{"agentMode": "", "toolPermission": "new-one"}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Unknown, "", at));
+        write(&user, "{ not json");
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Unknown, "", at));
     }
 
     /// Codex: its commands run unasked inside its sandbox, read-only or workspace-write by
@@ -1449,6 +1564,7 @@ mod tests {
     #[test]
     fn what_makes_an_agent_ask_names_what_overrides_it() {
         for (agent, parts) in [("claude", &["defaultMode", "--permission-mode", "Bash"][..]), ("codex", &["untrusted", "-a", "danger-full-access"][..]),
+                               ("agy", &["strict", "--dangerously-skip-permissions", "command(*)"][..]),
                                ("gemini", &["--yolo", "--allowed-tools", "tools.allowed", "tools.core"][..]), ("opencode", &["\"ask\"", "agent.build", "autoaccept"][..])] {
             let hint = to_ask(agent);
             assert!(parts.iter().all(|part| hint.contains(part)), "{agent}: {hint}");

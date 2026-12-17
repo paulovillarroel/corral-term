@@ -217,15 +217,15 @@ const SKILL: &str = "corral";
 const OLD_SKILL: &str = "corral-r";
 
 /// Where Corral's skill goes. It follows the open Agent Skills standard
-/// (agentskills.io): ~/.agents/skills is the shared place (Codex, opencode and
-/// others read it), and Claude Code and Gemini CLI read their own folders.
+/// (agentskills.io): ~/.agents/skills is the shared place (Codex, Antigravity, opencode
+/// and others read it), and Claude Code and Gemini CLI read their own folders.
 fn skill_places() -> Vec<(PathBuf, &'static str)> {
     let mut places = vec![(env::home().join(".agents/skills").join(SKILL),
-                           tr("~/.agents/skills (Codex, opencode and other agents)", "~/.agents/skills (Codex, opencode y otros agentes)"))];
+                           tr("~/.agents/skills (Codex, Antigravity, opencode and other agents)", "~/.agents/skills (Codex, Antigravity, opencode y otros agentes)"))];
     if which("claude").is_some() || claude_dir().is_dir() {
         places.push((claude_dir().join("skills").join(SKILL), "~/.claude/skills (Claude Code)"));
     }
-    if which("gemini").is_some() || gemini_dir().is_dir() {
+    if gemini_here() {
         places.push((gemini_dir().join("skills").join(SKILL), "~/.gemini/skills (Gemini CLI)"));
     }
     places
@@ -233,6 +233,12 @@ fn skill_places() -> Vec<(PathBuf, &'static str)> {
 
 fn gemini_dir() -> PathBuf {
     env::home().join(".gemini")
+}
+
+/// Whether Gemini CLI is here: installed, or with settings of its own. Its folder alone
+/// doesn't say so, since Antigravity keeps its own things there too.
+fn gemini_here() -> bool {
+    which("gemini").is_some() || gemini_dir().join("settings.json").exists()
 }
 
 fn codex_dir() -> PathBuf {
@@ -250,11 +256,18 @@ fn hook_places() -> Vec<(PathBuf, &'static str)> {
     if which("codex").is_some() || codex_dir().is_dir() {
         places.push((codex_dir().join("hooks.json"), "Codex"));
     }
-    if which("gemini").is_some() || gemini_dir().is_dir() {
+    if which("agy").is_some() || gemini_dir().join("antigravity-cli").is_dir() {
+        places.push((gemini_dir().join("config/hooks.json"), ANTIGRAVITY));
+    }
+    if gemini_here() {
         places.push((gemini_dir().join("settings.json"), "Gemini CLI"));
     }
     places
 }
+
+/// The agent whose hooks file has a shape of its own: a name for each hook, and under it
+/// its events (with_agy_hook).
+const ANTIGRAVITY: &str = "Antigravity";
 
 fn opencode_dir() -> PathBuf {
     theme::config_home().join("opencode")
@@ -793,7 +806,7 @@ fn checks(in_place: bool, src: &Path) -> Vec<Check> {
         Some("none") => out.push(check("optional", State::Ok, agent, tr("none: the agent pane is a shell (corral config agent)", "ninguno: el panel del agente es una shell (corral config agent)"), &[])),
         Some(cmd) => out.push(check("optional", State::Ok, agent, &trf!("{}, your choice (corral config agent)", "{}, el que elegiste (corral config agent)", env::agent_name(cmd)), &[])),
         None if found.is_empty() => out.push(check("optional", State::Warn, agent,
-            tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane will be a shell", "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente será una shell"),
+            &trf!("none found ({}): the agent pane will be a shell", "no encontré ninguno ({}): el panel del agente será una shell", env::known_agents()),
             &[tr("Install one; Corral opens the first it finds, and Settings (ctrl+b space → Settings, agents) chooses another.", "Instala uno; Corral abre el primero que encuentre, y Ajustes (ctrl+b space → Ajustes, agentes) elige otro.")])),
         None => {
             let more = if found.len() > 1 { trf!("; also {}: Settings chooses (agents)", "; también {}: Ajustes elige (agentes)", found[1..].join(", ")) } else { String::new() };
@@ -2140,6 +2153,73 @@ fn is_start_hook(h: &Value) -> bool {
     path == "corral" || path.ends_with("/corral")
 }
 
+/// The command Corral's start hook runs in Antigravity, which reads another JSON.
+fn agy_hook_command() -> String {
+    hook_command().replace(" --agent-start ", " --agent-start agy ")
+}
+
+/// Whether a hook is Corral's start hook in Antigravity, from this install or an earlier one.
+fn is_agy_hook(h: &Value) -> bool {
+    let Some(c) = h.get("command").str().map(str::trim) else { return false };
+    let c = c.strip_suffix("2>/dev/null || true").map(str::trim_end).unwrap_or(c);
+    c.strip_suffix(" agy").is_some_and(|c| is_start_hook(&json::obj(vec![("command", c.into())])))
+}
+
+/// Antigravity's hooks file `cfg` with Corral's start hook, in a hook named `corral`; an
+/// older one goes, one already as it should be stays where it is, also turned off
+/// (`enabled`). None when its shape has no room for it.
+fn with_agy_hook(cfg: &Value) -> Option<Value> {
+    let Value::Obj(_) = cfg else { return None };
+    let command = agy_hook_command();
+    let ours = |h: &Value| h.get("command").str() == Some(command.as_str());
+    let mut out = without_agy_hooks(cfg, |h| is_agy_hook(h) && !ours(h));
+    if let Value::Obj(named) = &out {
+        if named.iter().any(|(_, hook)| hook.get("SessionStart").arr().iter().any(ours)) {
+            return Some(out);
+        }
+    }
+    let mut hook = match out.get("corral") {
+        Value::Null => Value::obj(),
+        v @ Value::Obj(_) => v.clone(),
+        _ => return None,
+    };
+    let mut list = match hook.get("SessionStart") {
+        Value::Null => Vec::new(),
+        Value::Arr(list) => list.clone(),
+        _ => return None,
+    };
+    list.push(json::obj(vec![("type", "command".into()), ("command", command.as_str().into()), ("timeout", 10.0.into())]));
+    hook.set("SessionStart", Value::Arr(list));
+    out.set("corral", hook);
+    Some(out)
+}
+
+/// `cfg` without the SessionStart hooks of Antigravity's that `drop` picks. A named hook
+/// they leave with no event goes; everything else stays as it was.
+fn without_agy_hooks(cfg: &Value, drop: impl Fn(&Value) -> bool) -> Value {
+    let Value::Obj(named) = cfg else { return cfg.clone() };
+    let mut out = cfg.clone();
+    for (name, hook) in named {
+        let list = hook.get("SessionStart").arr();
+        if !list.iter().any(&drop) {
+            continue;
+        }
+        let rest: Vec<Value> = list.iter().filter(|h| !drop(h)).cloned().collect();
+        let mut hook = hook.clone();
+        if rest.is_empty() {
+            hook.remove("SessionStart");
+        } else {
+            hook.set("SessionStart", Value::Arr(rest));
+        }
+        if matches!(&hook, Value::Obj(left) if left.iter().all(|(k, _)| k == "enabled")) {
+            out.remove(name);
+        } else {
+            out.set(name, hook);
+        }
+    }
+    out
+}
+
 /// Whether `cfg` has a shape Corral can add its hooks to without losing anything: no
 /// hooks yet, or hooks as an object whose SessionStart, Stop and AfterAgent, where there,
 /// are lists.
@@ -2260,7 +2340,7 @@ fn with_gate_hook(cfg: &Value, agent: &str) -> Value {
 
 /// What gives Claude Code its task list on every model. Since 2.1.233 it leaves the list
 /// out on the newer ones unless this is set, so its pane doesn't say what is done and what
-/// is left; Codex, Gemini CLI and opencode have theirs without asking.
+/// is left; Codex, Antigravity, Gemini CLI and opencode have theirs without asking.
 const TASK_LIST: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 
 /// `cfg` with Claude Code's task list on, in its `env`, where it reaches a session however
@@ -2311,10 +2391,10 @@ pub(crate) fn turn_hooked() -> Vec<&'static str> {
 /// How long an end-of-turn hook may take: a review's one answer (300 s) and the rest.
 const TURN_HOOK_SECONDS: u64 = 360;
 
-/// `cfg` without Corral's hooks: the start hook, the end-of-turn one and the one before a
-/// shell command.
+/// `cfg` without Corral's hooks: the start hook, in either shape, the end-of-turn one and
+/// the one before a shell command.
 fn without_corral_hooks(cfg: &Value) -> Value {
-    let c = ["Stop", "AfterAgent"].iter().fold(without_start_hook(cfg), |c, e| without_hooks_in(&c, e, is_turn_hook));
+    let c = ["Stop", "AfterAgent"].iter().fold(without_start_hook(&without_agy_hooks(cfg, is_agy_hook)), |c, e| without_hooks_in(&c, e, is_turn_hook));
     ["PreToolUse", "BeforeTool"].iter().fold(c, |c, e| without_hooks_in(&c, e, is_gate_hook))
 }
 
@@ -2459,12 +2539,18 @@ pub(crate) fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Res
 /// session is there: its own context shows it the folder, not herdr's variables. A file
 /// that isn't JSON (Gemini CLI's may have comments) or holds hooks in another shape is left
 /// alone, with the line to add; Codex runs a new hook only once you trust it in /hooks.
+/// Antigravity gets the one at its start only: Corral doesn't review its turns yet, nor ask
+/// before what it runs in its own shell.
 fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     let command = hook_command();
     // What to add by hand where Corral can't: the hooks, and Claude Code's task list.
-    let by_hand = |agent: &str| if agent == "Claude Code" { format!("\"env\": {{\"{TASK_LIST}\": \"1\"}}, ") } else { String::new() } + &trf!("a SessionStart hook that runs {command}, a {} hook that runs {}, and a {} hook for {} that runs {}",
+    let by_hand = |agent: &str| if agent == ANTIGRAVITY {
+        trf!("a SessionStart hook that runs {}", "un hook SessionStart que ejecute {}", agy_hook_command())
+    } else {
+        (if agent == "Claude Code" { format!("\"env\": {{\"{TASK_LIST}\": \"1\"}}, ") } else { String::new() }) + &trf!("a SessionStart hook that runs {command}, a {} hook that runs {}, and a {} hook for {} that runs {}",
                                      "un hook SessionStart que ejecute {command}, un hook {} que ejecute {}, y un hook {} para {} que ejecute {}",
-                                     turn_event(agent), turn_hook_command(agent), gate_event(agent).0, gate_event(agent).1, gate_hook_command(agent));
+                                     turn_event(agent), turn_hook_command(agent), gate_event(agent).0, gate_event(agent).1, gate_hook_command(agent))
+    };
     let mut placed: Vec<Value> = Vec::new();
     let mut created: Vec<Value> = before.get("hooks_created").arr().to_vec();
     // Where Corral turned the task list on: uninstalling turns it off only there.
@@ -2475,22 +2561,25 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
             step(&trf!("Codex: its hooks are in config.toml, so I left them alone; add there {}", "Codex: sus hooks están en config.toml, así que no los toqué; agrega ahí {}", by_hand(agent)), State::Warn);
             continue;
         }
-        let exists = cfg_path.exists();
-        let text = if exists { std::fs::read_to_string(&cfg_path).ok() } else { None };
-        let cfg = if exists {
-            match text.as_deref().and_then(|t| json::parse(t).ok()) {
-                Some(v) if hooks_shape_ok(&v) => v,
-                _ => {
-                    step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); add {}", "{agent}: no toqué {at} (no es JSON simple, o tiene hooks de otra forma); agrega {}", by_hand(agent)), State::Warn);
-                    continue;
-                }
-            }
-        } else {
-            Value::obj()
-        };
         // At its start, at the end of each turn (crate::turn), and before each shell
         // command, which asks when it runs R or Python code that asks (crate::gate).
-        let hooked = with_gate_hook(&with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent), agent);
+        let add = |cfg: &Value| if agent == ANTIGRAVITY {
+            with_agy_hook(cfg)
+        } else {
+            hooks_shape_ok(cfg).then(|| with_gate_hook(&with_turn_hook(&with_start_hook(cfg, &command, agent == "Gemini CLI"), agent), agent))
+        };
+        let exists = cfg_path.exists();
+        let text = if exists { std::fs::read_to_string(&cfg_path).ok() } else { None };
+        // An empty file, as Antigravity leaves some of its own, holds nothing to lose.
+        let blank = text.as_deref().is_some_and(|t| t.trim().is_empty());
+        let cfg = if exists && !blank { text.as_deref().and_then(|t| json::parse(t).ok()) } else { Some(Value::obj()) };
+        let (cfg, hooked) = match cfg.and_then(|cfg| add(&cfg).map(|hooked| (cfg, hooked))) {
+            Some(both) => both,
+            None => {
+                step(&trf!("{agent}: left {at} alone (not plain JSON, or hooks in another shape); add {}", "{agent}: no toqué {at} (no es JSON simple, o tiene hooks de otra forma); agrega {}", by_hand(agent)), State::Warn);
+                continue;
+            }
+        };
         let new = with_task_list(&hooked, agent);
         let path = Value::from(cfg_path.to_string_lossy().as_ref());
         // One you changed or took out is yours from then on, whatever it says later.
@@ -2520,6 +2609,8 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         let told = if agent == "Codex" {
             trf!("Codex: told at its start when Corral is open, each turn reviewed at its end when needed, and asked before R or Python of its own that is high risk (hooks in {at}; trust them once in Codex with /hooks)",
                  "Codex: avisado al arrancar cuando Corral está abierto, cada turno revisado al terminar cuando hace falta, y se te pregunta antes de su propio R o Python de alto riesgo (hooks en {at}; confía en ellos una vez en Codex con /hooks)")
+        } else if agent == ANTIGRAVITY {
+            trf!("{agent}: told at its start when Corral is open (a hook in {at})", "{agent}: avisado al arrancar cuando Corral está abierto (un hook en {at})")
         } else {
             trf!("{agent}: told at its start when Corral is open, each turn reviewed at its end when needed, and asked before R or Python of its own that is high risk (hooks in {at})",
                  "{agent}: avisado al arrancar cuando Corral está abierto, cada turno revisado al terminar cuando hace falta, y se te pregunta antes de su propio R o Python de alto riesgo (hooks en {at})")
@@ -4610,6 +4701,44 @@ mod tests {
     use super::*;
 
     const HOOK: &str = "/home/u/.local/bin/corral context --agent-start 2>/dev/null || true";
+
+    /// Antigravity's hooks file has a shape of its own, a name for each hook: Corral's goes
+    /// in under `corral`, next to herdr's and yours, once, and comes out leaving them as
+    /// they were.
+    #[test]
+    fn antigravitys_hooks_file_gets_the_start_hook() {
+        let herdr = r#"{"herdr":{"PreInvocation":[{"command":"bash '/home/u/.gemini/config/hooks/herdr-agent-state.sh' session","timeout":10,"type":"command"}]}}"#;
+        let yours = json::parse(herdr).unwrap();
+        let with = with_agy_hook(&yours).unwrap();
+        assert_eq!(with.get("herdr"), yours.get("herdr"));
+        let hook = &with.get("corral").get("SessionStart").arr()[0];
+        assert_eq!(hook.get("command").str(), Some(agy_hook_command().as_str()));
+        assert!(agy_hook_command().contains(" context --agent-start agy 2>/dev/null"), "{}", agy_hook_command());
+        assert!(is_agy_hook(hook) && !is_start_hook(hook));
+        assert_eq!(with_agy_hook(&with).as_ref(), Some(&with), "once");
+        assert_eq!(without_corral_hooks(&with), yours);
+        assert_eq!(without_corral_hooks(&with_agy_hook(&Value::obj()).unwrap()), Value::obj());
+        // An earlier install's goes; one turned off stays off, and goes with Corral.
+        let old = json::parse(r#"{"corral":{"enabled":false,"SessionStart":[{"command":"/old/corral context --agent-start agy"}]}}"#).unwrap();
+        assert_eq!(without_corral_hooks(&old), Value::obj());
+        let mut off = with_agy_hook(&Value::obj()).unwrap();
+        let mut entry = off.get("corral").clone();
+        entry.set("enabled", false.into());
+        off.set("corral", entry);
+        assert_eq!(with_agy_hook(&off), Some(off));
+        // A hook of yours with that name keeps what it does.
+        let named = json::parse(r#"{"corral":{"Stop":[{"command":"say done"}],"SessionStart":[{"command":"echo hi"}]}}"#).unwrap();
+        let both = with_agy_hook(&named).unwrap();
+        assert_eq!(both.get("corral").get("SessionStart").arr().len(), 2);
+        assert_eq!(without_corral_hooks(&both), named);
+        // No room for it: the file is left alone.
+        for odd in ["[]", r#"{"corral":[]}"#, r#"{"corral":{"SessionStart":"x"}}"#] {
+            assert_eq!(with_agy_hook(&json::parse(odd).unwrap()), None, "{odd}");
+        }
+        // The other agents' files hold none of these, and nothing of theirs is taken for one.
+        let claude = with_start_hook(&Value::obj(), HOOK, false);
+        assert_eq!(without_agy_hooks(&claude, is_agy_hook), claude);
+    }
 
     /// Corral's start hook goes in next to yours, once, and comes out leaving yours as it was.
     #[test]

@@ -489,8 +489,8 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
     // nothing in between an ✗.
     let sensitive = crate::profile::folder_rules(here.as_deref().unwrap_or(&home)).profile == "sensitive";
     match (args.and_then(|a| crate::permissions::of(&a, &place)), which.is_empty()) {
-        (_, true) => report.check(false, agent, tr("none found (Claude Code, Codex, Gemini CLI, opencode): the agent pane is a shell",
-                                                   "no encontré ninguno (Claude Code, Codex, Gemini CLI, opencode): el panel del agente es una shell").into()),
+        (_, true) => report.check(false, agent, trf!("none found ({}): the agent pane is a shell",
+                                                     "no encontré ninguno ({}): el panel del agente es una shell", env::known_agents())),
         (Some(p), _) if expands && p.shell != Shell::Skips => {
             report.check(true, agent, trf!("{which}: Corral can't tell whether it asks before its shell commands; its command has $, ` or ~, which only its shell expands",
                                            "{which}: Corral no sabe si pregunta antes de sus comandos de shell; su comando tiene $, ` o ~, que solo su shell expande"))

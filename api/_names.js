@@ -6,7 +6,7 @@ export const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 // The checks a stop can name: corral install's required ones, then install.sh's.
 const CHECKS = ["herdr", "herdr_old", "r", "r_packages", "folder", "other", "system", "arch", "basics",
   "sha256", "sha256_missing", "attestation"];
-const AGENTS = ["claude", "codex", "gemini", "opencode", "none", "other"];
+const AGENTS = ["claude", "codex", "agy", "gemini", "opencode", "none", "other"];
 export const ENV = ["agent", "distro", "herdr", "r", "python"];
 // The R packages an install puts in by itself and can report as failed.
 const R_PACKAGES = ["httpgd", "nanoparquet", "duckdb"];
