@@ -2287,8 +2287,14 @@ fn is_url(s: &str) -> bool {
 pub(crate) fn is_secret_name(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     // The same names as secret_name in r/corral.R and SECRET_NAME in py/corral_py.py.
-    ["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "api.key", "access_key", "access-key", "accesskey",
+    ["password", "passwd", "pwd", "token", "apikey", "api_key", "api-key", "api.key", "access_key", "access-key", "accesskey",
      "access.key", "private_key", "private-key", "privatekey", "private.key", "credential", "bearer"].iter().any(|w| s.contains(w))
+        || s.match_indices("secret").any(|(at, w)| {
+            // Not a secretary or a ministry: "Subsecretaría", "secretario", "secretariat". Yes
+            // AWS's secretArn.
+            let after = &s[at + w.len()..];
+            !after.starts_with("ar") || after.starts_with("arn")
+        })
 }
 
 /// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
@@ -2850,7 +2856,8 @@ fn python_findings(code: &str) -> Findings {
             }
         }
         if let Some((kind, _)) = PY_MODULES.iter().find(|(_, list)| list.contains(&parts[0])) {
-            if parts.len() > 1 || call {
+            // urllib.parse only takes addresses apart and puts them together: unquote(), urlencode().
+            if (parts.len() > 1 || call) && !parts.starts_with(&["urllib", "parse"]) {
                 out.push((*kind, name.clone()));
             }
         }
@@ -3722,6 +3729,10 @@ mod tests {
         assert_eq!(kinds("!ls -la", "python"), [Kind::System]);
         assert_eq!(kinds("%pip install glue", "python"), [Kind::Packages]);
         assert_eq!(kinds("requests.get(u)", "python"), [Kind::Network]);
+        assert_eq!(kinds("import urllib.request\nurllib.request.urlopen(u)", "python"), [Kind::Network]);
+        // Taking an address apart reaches nothing.
+        assert!(kinds("import urllib.parse\nname = urllib.parse.unquote(s)", "python").is_empty());
+        assert!(kinds("from urllib.parse import urlencode, urlparse\nq = urlencode({'a': 1})\nh = urlparse(u).netloc", "python").is_empty());
         assert_eq!(kinds("pd.read_csv(\"https://example.org/a.csv\")", "python"), [Kind::Network]);
         assert_eq!(kinds("os.chdir('/tmp')", "python"), [Kind::Environment]);
         assert_eq!(kinds("os.environ['X'] = '1'", "python"), [Kind::Environment]);
@@ -3750,6 +3761,13 @@ mod tests {
     fn secrets_exports_and_bias_ask() {
         assert_eq!(kinds("key <- Sys.getenv(\"OPENAI_API_KEY\")", "r"), [Kind::Secrets]);
         assert_eq!(kinds("print(Sys.getenv())", "r"), [Kind::Secrets]);
+        // A path with the name of a ministry next to a variable that isn't a secret: the folder
+        // of a real project, which asked as if it read credentials.
+        assert!(r_findings("base <- Sys.getenv(\"DATA_FOLDER\", unset = \"~/data\")\nstop(\"ln -s '/mnt/c/OneDrive - SUBSECRETARIA DE SALUD/'\")").is_empty());
+        for (name, secret) in [("Subsecretaría de Salud", false), ("secretario", false), ("SECRETARIAT", false), ("secretary_id", false),
+                               ("CLIENT_SECRET", true), ("secret", true), ("secretArn", true), ("secretaria_secret", true)] {
+            assert_eq!(is_secret_name(name), secret, "{name}");
+        }
         assert_eq!(kinds("readLines(\"~/.aws/credentials\")", "r"), [Kind::Secrets]);
         assert_eq!(kinds("token = os.environ.get('GITHUB_TOKEN')", "python"), [Kind::Secrets]);
         assert_eq!(kinds("print(os.environ)", "python"), [Kind::Secrets]);
