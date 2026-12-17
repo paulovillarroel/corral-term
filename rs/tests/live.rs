@@ -6154,7 +6154,7 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
     };
     let told = start(live.command("corral").env("HERDR_ENV", "1"));
     for part in [r#""hookEventName":"SessionStart""#, "Corral is open in this herdr workspace", "R console (R ", "corral eval",
-                 "corral skill", "balanced profile"] {
+                 "corral skill", "task list", "balanced profile"] {
         assert!(told.contains(part), "{part} missing: {told}");
     }
     let ctx = live.command("corral").env("HERDR_ENV", "1").args(["context", "--json"]).output().unwrap();
