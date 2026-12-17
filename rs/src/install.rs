@@ -2493,6 +2493,10 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         let hooked = with_gate_hook(&with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent), agent);
         let new = with_task_list(&hooked, agent);
         let path = Value::from(cfg_path.to_string_lossy().as_ref());
+        // One you changed or took out is yours from then on, whatever it says later.
+        if cfg.get("env").get(TASK_LIST).str() != Some("1") {
+            task_lists.retain(|p| p != &path);
+        }
         if new != cfg {
             if exists && !backup(&cfg_path, saved) {
                 step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; add {}", "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; agrega {}", by_hand(agent)), State::Warn);
@@ -2592,11 +2596,31 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
             places.push(p);
         }
     }
+    let recorded = |key: &str, at: &Path| done.get(key).arr().iter().any(|p| p.str().map(Path::new) == Some(at));
+    // Left there, the hooks run nothing: their commands are quiet when Corral is gone. The
+    // record of what Corral set goes with it, so the task list's variable is named here.
+    let still_there = |at: &Path, why: &str, list: bool| {
+        let (at, list) = (short(at), if list { trf!(", and {TASK_LIST} in its env", ", y {TASK_LIST} en su env") } else { String::new() });
+        step(&trf!("{at}: Corral's hooks are still there ({why}); take out the hooks that run corral context --agent-start, corral _turn-review and corral _shell-check{list}",
+                   "{at}: los hooks de Corral siguen ahí ({why}); quita los hooks que ejecutan corral context --agent-start, corral _turn-review y corral _shell-check{list}"), State::Warn)
+    };
     for cfg_path in places {
-        let Ok(text) = std::fs::read_to_string(&cfg_path) else { continue };
-        let Ok(cfg) = json::parse(&text) else { continue };
+        let ours = recorded("task_lists", &cfg_path);
+        let read = match std::fs::read_to_string(&cfg_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e.to_string()),
+            Ok(text) => json::parse(&text).map(|cfg| (text, cfg)).map_err(|_| tr("it isn't plain JSON", "no es JSON simple").to_string()),
+        };
+        let (text, cfg) = match read {
+            Ok(both) => both,
+            Err(why) => {
+                if recorded("agent_hooks", &cfg_path) {
+                    still_there(&cfg_path, &why, ours);
+                }
+                continue;
+            }
+        };
         let hookless = without_corral_hooks(&cfg);
-        let ours = done.get("task_lists").arr().iter().any(|p| p.str().map(Path::new) == Some(cfg_path.as_path()));
         let clean = if ours { without_task_list(&hookless) } else { hookless.clone() };
         if clean == cfg {
             continue;
@@ -2612,13 +2636,7 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
         };
         match removed {
             Ok(()) => step(&trf!("{at}: Corral's hooks", "{at}: los hooks de Corral"), State::Ok),
-            // Left there, they run nothing: their commands are quiet when Corral is gone. The
-            // record of what Corral set goes with it, so the task list's variable is named here.
-            Err(e) => {
-                let list = if clean != hookless { trf!(", and {TASK_LIST} in its env", ", y {TASK_LIST} en su env") } else { String::new() };
-                step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start, corral _turn-review and corral _shell-check{list}",
-                           "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start, corral _turn-review y corral _shell-check{list}"), State::Warn)
-            }
+            Err(e) => still_there(&cfg_path, &e, clean != hookless),
         }
     }
 }
