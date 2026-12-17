@@ -149,8 +149,8 @@ pub fn to_ask(agent: &str) -> &'static str {
                        "\"defaultMode\": \"default\" en .claude/settings.json del proyecto, sin --permission-mode, --dangerously-skip-permissions ni una regla allow para todo comando Bash que lo anule"),
         "codex" => tr("trust_level = \"untrusted\" for the project in ~/.codex/config.toml, with no approval policy (-a, approval_policy) or --sandbox danger-full-access overriding it",
                       "trust_level = \"untrusted\" para el proyecto en ~/.codex/config.toml, sin una política de aprobación (-a, approval_policy) ni --sandbox danger-full-access que lo anule"),
-        "agy" => tr("\"toolPermission\": \"strict\" in ~/.gemini/antigravity-cli/settings.json, with no --dangerously-skip-permissions, --settings or command(*) in permissions.allow overriding it",
-                    "\"toolPermission\": \"strict\" en ~/.gemini/antigravity-cli/settings.json, sin --dangerously-skip-permissions, --settings ni command(*) en permissions.allow que lo anule"),
+        "agy" => tr("\"toolPermission\": \"strict\" in ~/.gemini/antigravity-cli/settings.json, with no --dangerously-skip-permissions, --settings or allow rule for every command (command(*), see /permissions) overriding it",
+                    "\"toolPermission\": \"strict\" en ~/.gemini/antigravity-cli/settings.json, sin --dangerously-skip-permissions, --settings ni una regla allow para todo comando (command(*), míralas en /permissions) que lo anule"),
         "gemini" => tr("its default approval mode, with no --yolo, and no shell in --allowed-tools, tools.allowed, tools.core or a policy that allows every command",
                        "su modo de aprobación por defecto, sin --yolo, y sin la shell en --allowed-tools, tools.allowed, tools.core ni una política que permita todo comando"),
         "opencode" => tr("\"permission\": {\"bash\": \"ask\"} in the project's opencode.json, under agent.build when a rule for the build agent allows it, with no \"autoaccept\" in cli.json's session.permissions",
@@ -395,7 +395,8 @@ fn claude(opts: &[&str], place: &Place) -> Permissions {
 }
 
 /// Antigravity's CLI, by what decides it: --settings over your settings file, key by key.
-/// A rule for every command (`command(*)`) in `permissions`, allow's before ask's; then
+/// A rule for every command (`command(*)`), allow's before ask's, in `permissions` there, or
+/// among the rules it shares with the Antigravity app or keeps for a project (agy_rules); then
 /// `toolPermission`, whose `always-proceed` and `strict` count in every mode; then the mode
 /// (--mode, or `agentMode`), auto unless you chose another. Out of auto, `toolPermission`
 /// again: it asks, but in its sandbox when that one is `proceed-in-sandbox`. As its
@@ -424,7 +425,12 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
         layers.push((name, v));
     }
     let set = |key: &str| layers.iter().find_map(|(name, v)| v.get(key).str().map(|s| (s.to_string(), name.clone())));
-    let every = |list: &str| layers.iter().find(|(_, v)| v.get("permissions").get(list).arr().iter().any(|r| r.str() == Some("command(*)")))
+    let mut rules: Vec<Layer> = layers.iter().map(|(name, v)| (name.clone(), v.get("permissions").clone())).collect();
+    match agy_rules(opts, place) {
+        Ok(more) => rules.extend(more),
+        Err(name) => return p(Shell::Unknown, "", name),
+    }
+    let every = |list: &str| rules.iter().find(|(_, v)| v.get(list).arr().iter().any(|r| r.str() == Some("command(*)")))
         .map(|(name, _)| name.clone());
     let tool = set("toolPermission");
     if let Some(file) = every("allow") {
@@ -450,6 +456,40 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
         Some((t, from)) if t != "proceed-in-sandbox" && t != "request-review" => p(Shell::Unknown, "", from),
         _ => p(Shell::Asks, if mode.is_empty() { "default" } else { &mode }, from),
     }
+}
+
+/// The permission rules Antigravity keeps out of its settings file, in ~/.gemini/config:
+/// those it shares with its app (config.json), and those of the project it works in (one of
+/// projects/*.json: --project's, by its id or name, else the CLI's own). Where they are and
+/// their keys aren't documented: read from version 1.6.0, which ran a command with a rule in
+/// each. Err names a file Corral can't read.
+fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, String> {
+    let config = place.home.join(".gemini/config");
+    let read = |path: &Path| match place.read(path) {
+        (_, Ok(None)) => Ok(None),
+        (name, Ok(Some(text))) if text.trim().is_empty() => Ok(Some((name, Value::Null))),
+        (name, Ok(Some(text))) => json::parse(&text).map(|v| Some((name.clone(), v))).map_err(|_| name),
+        (name, Err(())) => Err(name),
+    };
+    let mut rules = Vec::new();
+    if let Some((name, v)) = read(&config.join("config.json"))? {
+        rules.push((name, v.get("userSettings").get("globalPermissionGrants").clone()));
+    }
+    let projects = config.join("projects");
+    let project = match value(opts, "--project", None) {
+        None => read(&projects.join("default-cli-project.json"))?,
+        Some((wanted, _)) => {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&projects).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            files.retain(|f| f.extension().is_some_and(|e| e == "json"));
+            files.sort();
+            files.iter().filter_map(|f| read(f).ok().flatten())
+                .find(|(_, v)| [v.get("id").str(), v.get("name").str()].contains(&Some(wanted.as_str())))
+        }
+    };
+    if let Some((name, v)) = project {
+        rules.push((name, v.get("permissionGrants").get("permissionGrants").clone()));
+    }
+    Ok(rules)
 }
 
 /// Where Claude Code keeps an organization's managed settings, under the system's root.
@@ -1325,6 +1365,25 @@ mod tests {
         assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "command(*)", at));
         write(&user, r#"{"toolPermission": "strict", "permissions": {"allow": ["command(*)"], "ask": ["command(*)"]}}"#);
         assert_eq!(state(&dir, "agy", &[]), st(Shell::Skips, "command(*)", at));
+        // The same rule among those it shares with its app, and in the project it works in:
+        // the CLI's own, or --project's, by id or name. Another project's doesn't count.
+        write(&user, r#"{"agentMode": ""}"#);
+        let (shared, own) = (dir.join("home/.gemini/config/config.json"), dir.join("home/.gemini/config/projects/default-cli-project.json"));
+        write(&shared, r#"{"plugins": {}, "userSettings": {"globalPermissionGrants": {"allow": ["command(*)"]}}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/config.json"));
+        write(&shared, r#"{"userSettings": {"globalPermissionGrants": {"allow": ["command(git)"]}}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "default", at));
+        write(&own, r#"{"id": "default-cli-project", "permissionGrants": {"permissionGrants": {"allow": ["command(*)"]}}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/projects/default-cli-project.json"));
+        write(&own, r#"{"id": "default-cli-project"}"#);
+        write(&own.with_file_name("1-2.json"), r#"{"id": "1-2", "name": "toy", "permissionGrants": {"permissionGrants": {"allow": ["command(*)"]}}}"#);
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "default", at));
+        for chosen in ["agy --project 1-2", "agy --project=toy"] {
+            assert_eq!(state(&dir, chosen, &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/projects/1-2.json"), "{chosen}");
+        }
+        write(&shared, "{ not json");
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Unknown, "", "~/.gemini/config/config.json"));
+        write(&shared, "");
         // --settings over yours, named and never quoted; a file too.
         write(&user, r#"{"toolPermission": "strict"}"#);
         assert_eq!(state(&dir, r#"agy --settings {"toolPermission":"always-proceed","x":"secret"}"#, &[]), st(Shell::Skips, "always-proceed", "--settings {…}"));
