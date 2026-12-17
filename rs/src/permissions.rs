@@ -429,12 +429,13 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
     }
     let set = |key: &str| layers.iter().find_map(|(name, v)| v.get(key).str().map(|s| (s.to_string(), name.clone())));
     let mut rules: Vec<Layer> = layers.iter().map(|(name, v)| (name.clone(), v.get("permissions").clone())).collect();
-    match agy_rules(opts, place) {
-        Ok(more) => rules.extend(more),
-        // Your settings may say it already, whatever the project's do.
-        Err(_) if rules.iter().any(|(_, v)| every_command(v, "allow")) => {}
-        Err((mode, name)) => return p(Shell::Unknown, mode, name),
-    }
+    // Rules Corral can't tell could only let more through: they leave in doubt that it asks,
+    // never that it doesn't.
+    let unsure = agy_rules(opts, place, &mut rules).err();
+    let asks = |mode: &str, from: String| match &unsure {
+        Some((rule, name)) => p(Shell::Unknown, rule, name.clone()),
+        None => p(Shell::Asks, mode, from),
+    };
     let every = |list: &str| rules.iter().find(|(_, v)| every_command(v, list)).map(|(name, _)| name.clone());
     let tool = set("toolPermission");
     if let Some(file) = every("allow") {
@@ -442,11 +443,11 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
     }
     match &tool {
         Some((t, from)) if t == "always-proceed" => return p(Shell::Skips, t, from.clone()),
-        Some((t, from)) if t == "strict" => return p(Shell::Asks, t, from.clone()),
+        Some((t, from)) if t == "strict" => return asks(t, from.clone()),
         _ => {}
     }
     if let Some(file) = every("ask") {
-        return p(Shell::Asks, EVERY_COMMAND, file);
+        return asks(EVERY_COMMAND, file);
     }
     let (mode, from) = value(opts, "--mode", None).or_else(|| set("agentMode")).unwrap_or_else(|| ("auto".into(), "default".into()));
     match mode.as_str() {
@@ -459,11 +460,11 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
     match tool {
         Some((t, from)) if t == "proceed-in-sandbox" && sandbox => p(Shell::Reviews, &t, from),
         Some((t, from)) if t != "proceed-in-sandbox" && t != "request-review" => p(Shell::Unknown, "", from),
-        _ => p(Shell::Asks, if mode.is_empty() { "default" } else { &mode }, from),
+        _ => asks(if mode.is_empty() { "default" } else { &mode }, from),
     }
 }
 
-/// The permission rules Antigravity keeps out of its settings file, in ~/.gemini/config:
+/// Adds to `rules` the permission rules Antigravity keeps out of its settings file, in ~/.gemini/config:
 /// those it shares with its app (config.json), and those of the project it works in, one of
 /// projects/*.json: --project's, by its id or name, or the one it starts in (the id in its
 /// default_project_id.txt); none yet with --new-project. A conversation taken up again goes
@@ -471,7 +472,7 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
 /// aren't documented: read from version 1.6.0, which ran a command with a rule in each. Err
 /// is what Corral can't tell: a file it can't read, or, with the rule as its mode, one of a
 /// project that lets every command run and may be the conversation's.
-fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, (&'static str, String)> {
+fn agy_rules(opts: &[&str], place: &Place, rules: &mut Vec<Layer>) -> Result<(), (&'static str, String)> {
     let config = place.home.join(".gemini/config");
     let read = |path: &Path| match place.read(path) {
         (_, Ok(None)) => Ok(None),
@@ -480,7 +481,6 @@ fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, (&'static str, 
         (name, Err(())) => Err(("", name)),
     };
     let grants = |(name, v): Layer| (name, v.get("permissionGrants").get("permissionGrants").clone());
-    let mut rules = Vec::new();
     if let Some((name, v)) = read(&config.join("config.json"))? {
         rules.push((name, v.get("userSettings").get("globalPermissionGrants").clone()));
     }
@@ -509,7 +509,7 @@ fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, (&'static str, 
         };
         rules.extend(read(&projects.join(format!("{}.json", id.as_deref().unwrap_or("default-cli-project"))))?.map(grants));
     }
-    Ok(rules)
+    Ok(())
 }
 
 /// Antigravity's rule for every shell command.
@@ -1420,6 +1420,18 @@ mod tests {
         for resumed in ["agy --conversation x", "agy --conversation=x", "agy --resume x", "agy -r x", "agy --continue", "agy -c"] {
             assert_eq!(state(&dir, resumed, &[]), st(Shell::Unknown, "command(*)", "~/.gemini/config/projects/1-2.json"), "{resumed}");
         }
+        // What lets its commands through whatever the project says is still known: a sensitive
+        // project keeps its warning.
+        for (settings, shell, mode) in [(r#"{"agentMode": "auto"}"#, Shell::Reviews, "auto"), (r#"{"toolPermission": "always-proceed"}"#, Shell::Skips, "always-proceed")] {
+            write(&user, settings);
+            assert_eq!(state(&dir, "agy -c", &[]), st(shell, mode, at), "{settings}");
+        }
+        write(&user, r#"{"agentMode": "", "toolPermission": "strict"}"#);
+        assert_eq!(state(&dir, "agy -c", &[]).unwrap().0, Shell::Unknown);
+        write(&user, r#"{"agentMode": ""}"#);
+        write(&shared, r#"{"userSettings": {"globalPermissionGrants": {"allow": ["command(*)"]}}}"#);
+        assert_eq!(state(&dir, "agy -c", &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/config.json"));
+        write(&shared, "");
         // A project's file it can't read may be the one --project or the conversation means.
         write(&own.with_file_name("1-2.json"), "{ not json");
         for unread in ["agy --project toy", "agy -c"] {
