@@ -255,8 +255,8 @@ fn let_through_by(kind: &str, what: &str) -> Vec<String> {
     }
 }
 
-/// Where a grant holds. Names are read from somewhere: a script's from the folder the code
-/// runs in, and `.env` or `$DB_PASSWORD`, which a project loads from its `.env`, are each
+/// Where a grant holds. Names are read from somewhere: a script's and a command's from the
+/// folder the code runs in, and `.env` or `$DB_PASSWORD`, which a project loads from its `.env`, are each
 /// project's own. In another folder the same name is another thing, and asks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Holds {
@@ -272,7 +272,10 @@ pub(crate) fn holds(grant: &str) -> Holds {
         Some((file, ANY_SCRIPT)) => if absolute(file) { Holds::Anywhere } else { Holds::InProject },
         // A function is the console's own, and an absolute path says which script it is.
         Some((_, code)) => if absolute(code) || code.ends_with("()") { Holds::Anywhere } else { Holds::InFolder },
-        None => if kind == "secrets" && !absolute(what) { Holds::InProject } else { Holds::Anywhere },
+        None if kind == "secrets" && !absolute(what) => Holds::InProject,
+        // `make` or `git push` does another thing in another folder.
+        None if kind == "system" => Holds::InFolder,
+        None => Holds::Anywhere,
     }
 }
 
