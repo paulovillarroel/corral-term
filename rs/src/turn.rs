@@ -3,8 +3,8 @@
 //!
 //! `corral review` covers scripts; most of the work an agent does for a request goes
 //! through `corral eval` in the shared session and never becomes one. At the end of each
-//! turn the agent's own hook runs `corral _turn-review AGENT` (Claude Code's and Codex's
-//! Stop, Gemini CLI's AfterAgent, Corral's opencode plugin on session.idle). It reads,
+//! turn the agent's own hook runs `corral _turn-review AGENT` (Claude Code's, Codex's and
+//! Antigravity's Stop, Gemini CLI's AfterAgent, Corral's opencode plugin on session.idle). It reads,
 //! from the audit log, the blocks that agent's pane ran since its last turn ended, and
 //! decides by Corral's own record, not by the agent, whether they need a review: any block
 //! that does more than look at the data, load a package or read a file into a name
@@ -23,7 +23,7 @@
 //! decision, which every one of these agents reads as a new message): it fixes what the
 //! record shows wrong, or says why it holds, and tells the user what the review found. A
 //! review with no concerns, or one that couldn't run, is a line the agent's window shows
-//! the user. The turn the agent then continues isn't reviewed again. Each review is kept
+//! the user (with Antigravity, whose hook has no such line, the agent says the latter). The turn the agent then continues isn't reviewed again. Each review is kept
 //! in state_dir/verify/turn-<id>.json and goes in the audit log.
 //!
 //! Off with `corral config turn_review off` (on by default), and never in a sensitive
@@ -104,11 +104,91 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut input = String::new();
     let _ = std::io::stdin().take(1 << 20).read_to_string(&mut input);
     let input = crate::json::parse(&input).unwrap_or_else(|_| Value::obj());
+    // Antigravity's hooks speak JSON of their own.
+    let agy = agent == "agy";
+    let input = if agy { from_agy(&input) } else { Some(input) };
     // Never in the agent's way: whatever happens, the hook ends well, saying at most a line.
-    if let Some(out) = hook(agent, &input) {
+    if let Some(out) = input.and_then(|input| hook(agent, &input)).and_then(|out| if agy { to_agy(&out) } else { Some(out) }) {
         println!("{}", out.to_json());
     }
     Ok(())
+}
+
+/// What Antigravity's Stop hook is given, as Claude Code's says it. None when no turn of
+/// the user's ended by itself: a subagent's end, whose blocks are part of the turn that
+/// sent it, or one an error, a limit or the user cut, whose blocks go with the next.
+fn from_agy(input: &Value) -> Option<Value> {
+    let said = |k: &str| input.get(k).str().filter(|s| !s.is_empty());
+    if said("terminationReason").is_some_and(|r| r != "NO_TOOL_CALL") || said("rootConversationId").is_some_and(|root| said("conversationId") != Some(root)) {
+        return None;
+    }
+    let mut out = obj(vec![("stop_hook_active", input.get("continuationActive").clone())]);
+    for (theirs, ours) in [("cwd", "cwd"), ("lastUserInput", "prompt"), ("transcriptPath", "transcript_path")] {
+        if let Some(v) = said(theirs) {
+            out.set(ours, v.into());
+        }
+    }
+    // It says whether something still runs, and its transcript what.
+    if input.get("fullyIdle") == &Value::Bool(false) {
+        let text = said("transcriptPath").map(|p| tail(Path::new(p), TRANSCRIPT_STEPS[0])).unwrap_or_default();
+        out.set("background_tasks", Value::Arr(agy_background(&text)));
+    }
+    Some(out)
+}
+
+/// What still runs in the background by Antigravity's transcript: the commands and the
+/// subagents it started that haven't sent their message yet, which is what wakes the agent.
+/// When none shows (started before what Corral reads of it), one with no name: the turn
+/// waits for it once, as for any other.
+fn agy_background(text: &str) -> Vec<Value> {
+    let mut running: Vec<(String, Value)> = Vec::new();
+    for e in text.lines().filter_map(|l| crate::json::parse(l).ok()) {
+        let content = e.get("content").str().unwrap_or("");
+        let after = |mark: &str| content.split_once(mark).map(|(_, rest)| rest);
+        match e.get("type").str() {
+            Some("GENERIC") => {
+                if let Some(rest) = after("Tool is running as a background task with task id: ") {
+                    let id = rest.lines().next().unwrap_or("").trim().to_string();
+                    let command = after("\nTask Description: ").map(|c| c.split("\nTask logs are available at: ").next().unwrap_or(c)).unwrap_or("");
+                    running.push((id.clone(), obj(vec![("type", "shell".into()), ("id", id.into()), ("command", command.into())])));
+                } else if let Some(made) = after("Created the following subagent:").and_then(|rest| crate::json::parse(rest).ok()) {
+                    let id = made.get("conversationId").str().unwrap_or("").to_string();
+                    running.push((id.clone(), obj(vec![("type", "subagent".into()), ("id", id.into())])));
+                }
+            }
+            Some("SYSTEM_MESSAGE") => running.retain(|(id, _)| after(" sender=").and_then(|s| s.split_whitespace().next()) != Some(id)),
+            _ => {}
+        }
+    }
+    if running.is_empty() {
+        return vec![obj(vec![("type", "subagent".into()), ("id", "unnamed".into())])];
+    }
+    running.into_iter().map(|(_, task)| task).collect()
+}
+
+/// The answer for an agent whose window has no line for the user: what they should know, a
+/// review that couldn't run or that missed part of the code, the agent tells them. One with
+/// no concerns goes in herdr's notification, which is off unless they turned it on: what
+/// they aren't told is that all is well.
+fn told_by_agent(mut answer: Value, r: &Value) -> Value {
+    let shown = answer.get("systemMessage").str().unwrap_or("").to_string();
+    let whole = r.get("unseen").num().unwrap_or(0.0) == 0.0;
+    match r.get("outcome").str() {
+        Some("concerns") => {}
+        Some("no concerns") if whole => env::toast(tr("Turn reviewed", "Turno revisado"), &shown),
+        _ => {
+            answer.set("decision", "block".into());
+            answer.set("reason", trf!("[corral] {shown} There is nothing for you to fix: your answer stands as it is. Don't repeat it or run anything; tell the user this in one line, in their language, and end your turn.",
+                                      "[corral] {shown} No tienes nada que corregir: tu respuesta queda como está. No la repitas ni ejecutes nada; cuéntale esto al usuario en una línea, en su idioma, y termina tu turno.").into());
+        }
+    }
+    answer
+}
+
+/// The hook's answer as Antigravity takes it: the review keeps the agent going. It has no
+/// line for the user, and an answer with a key it doesn't know is dropped whole.
+fn to_agy(out: &Value) -> Option<Value> {
+    (out.get("decision").str() == Some("block")).then(|| obj(vec![("decision", "continue".into()), ("reason", out.get("reason").clone())]))
 }
 
 /// What the hook answers the agent, if anything: a block with the review for it, or a line
@@ -186,13 +266,14 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     write_mark(&held);
     let transcript = input.get("transcript_path").str().map(Path::new);
     let r = review_turn(&read, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
-    Some(answer_for_agent(&r))
+    let answer = answer_for_agent(&r);
+    Some(if agent == "agy" { told_by_agent(answer, &r) } else { answer })
 }
 
 /// The work of the agent's own still running in the background as its turn ends, by its
 /// ids: a command that runs R, Python, DuckDB or a SQL client (or corral eval or run), or a
-/// subagent. Claude Code says it (`background_tasks`), and wakes the agent when one ends;
-/// other agents don't have it.
+/// subagent. Claude Code says it (`background_tasks`), Antigravity's transcript too
+/// (from_agy), and both wake the agent when one ends; other agents don't have it.
 fn in_background(input: &Value, cwd: Option<&Path>) -> Vec<String> {
     input.get("background_tasks").arr().iter()
         .filter(|t| match t.get("type").str() {
@@ -701,15 +782,20 @@ fn request_of(input: &Value) -> Option<String> {
     })
 }
 
-/// The last message the user typed in a transcript. Only a line that names a user can be
-/// one: the others aren't parsed.
+/// Whether a transcript's line names a user: only one that does can be a message of theirs,
+/// and the others aren't parsed.
+fn names_user(line: &str) -> bool {
+    line.contains("\"user\"") || line.contains("\"USER_INPUT\"")
+}
+
+/// The last message the user typed in a transcript.
 fn last_user_message(text: &str) -> Option<String> {
-    text.lines().rev().filter(|l| l.contains("\"user\"")).filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
+    text.lines().rev().filter(|l| names_user(l)).filter_map(|l| crate::json::parse(l).ok()).find_map(|e| user_words(&e))
 }
 
 /// Every message the user typed in a transcript, oldest first.
 fn user_messages(text: &str) -> Vec<String> {
-    text.lines().filter(|l| l.contains("\"user\"")).filter_map(|l| crate::json::parse(l).ok()).filter_map(|e| user_words(&e)).collect()
+    text.lines().filter(|l| names_user(l)).filter_map(|l| crate::json::parse(l).ok()).filter_map(|e| user_words(&e)).collect()
 }
 
 /// `text` cut to `max` characters, with " […]" when it was longer.
@@ -810,8 +896,8 @@ fn checks_since(log: &str, project: &str, since: &str, until: &str, blocks: &[Va
 }
 
 /// What the user typed, when a transcript entry is a message of theirs, as Claude Code
-/// (type user, its text), Codex (a user message's input_text) or Gemini CLI (type user,
-/// its parts' text) keep it. What an agent adds as if the user said it (tool results,
+/// (type user, its text), Codex (a user message's input_text), Gemini CLI (type user, its
+/// parts' text) or Antigravity (type USER_INPUT, in a tag of its own) keep it. What an agent adds as if the user said it (tool results,
 /// context in tags, a skill's text, a summary, Corral's own review) isn't theirs. A command
 /// they typed (Claude Code's /name and its arguments, which it keeps in tags) is.
 pub(crate) fn user_words(e: &Value) -> Option<String> {
@@ -819,6 +905,12 @@ pub(crate) fn user_words(e: &Value) -> Option<String> {
     // as the user's, marked as its own.
     if e.get("isMeta") == &Value::Bool(true) || e.get("isCompactSummary") == &Value::Bool(true) {
         return None;
+    }
+    if e.get("type").str() == Some("USER_INPUT") {
+        // Next to the words, in other tags, what Antigravity adds: the time, your settings.
+        let (_, rest) = e.get("content").str().filter(|_| e.get("source").str() == Some("USER_EXPLICIT"))?.split_once("<USER_REQUEST>")?;
+        let words = rest.split("\n</USER_REQUEST>").next().unwrap_or(rest).trim();
+        return (!words.is_empty()).then(|| words.to_string());
     }
     let content = if e.get("type").str() == Some("user") && e.get("message").get("role").str() == Some("user") {
         e.get("message").get("content")
@@ -1412,6 +1504,64 @@ mod tests {
         let back = format!("{log}\n{ended}\n{}", entry("2026-12-10 23:10:00", "w1:p1", "r", "d <- subset(d, age > 18)", ""));
         assert_eq!(codes(turn_blocks(&back, "w1:p1", "2026-12-10 23:50:00", Some(&ended))), ["d <- subset(d, age > 18)"]);
         assert!(turn_blocks(&back, "w1:p1", "2026-12-10 23:50:00", Some("{\"gone\":1}")).is_empty());
+    }
+
+    /// Antigravity's hook and transcript, as its 1.6.0 writes them, read as the other agents'.
+    #[test]
+    fn antigravity_s_hook_is_read_as_the_others() {
+        let dir = std::env::temp_dir().join(format!("corral-turn-agy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let transcript = dir.join("transcript_full.jsonl");
+        let user = |text: &str| obj(vec![("source", "USER_EXPLICIT".into()), ("type", "USER_INPUT".into()), ("content", format!(
+            "<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-17T17:46:52-03:00.\n</ADDITIONAL_METADATA>").into())]).to_json();
+        let tool = |text: &str| obj(vec![("source", "MODEL".into()), ("type", "GENERIC".into()), ("content", format!("Created At: 2026-12-17T17:48:03-03:00\n{text}").into())]).to_json();
+        let system = |text: &str| obj(vec![("source", "SYSTEM".into()), ("type", "SYSTEM_MESSAGE".into()), ("content", format!("<SYSTEM_MESSAGE>\n{text}\n</SYSTEM_MESSAGE>").into())]).to_json();
+        let shell = |n: u8, command: &str| tool(&format!("Tool is running as a background task with task id: c1/task-{n}\nTask Description: {command}\nTask logs are available at: file:///tmp/task-{n}.log"));
+        let ended = |who: &str| system(&format!("[Message] timestamp=2026-12-17T20:48:28Z sender={who} priority=MESSAGE_PRIORITY_HIGH content=finished"));
+        let input = |extra: &str| crate::json::parse(&format!(r#"{{"conversationId":"c1","rootConversationId":"c1","cwd":"/p","terminationReason":"NO_TOOL_CALL","continuationActive":false,"fullyIdle":true,"lastUserInput":"and by month?","transcriptPath":"{}"{extra}}}"#, transcript.display())).unwrap();
+        let with = |key: &str, v: Value| { let mut i = input(""); i.set(key, v); from_agy(&i) };
+
+        std::fs::write(&transcript, [user("What share\nhas it?"), system("Stop hook blocked termination: [corral] Corral reviewed this turn"), user("and by month?")].join("\n")).unwrap();
+        let read = from_agy(&input("")).unwrap();
+        assert_eq!((read.get("cwd").str(), read.get("stop_hook_active")), (Some("/p"), &Value::Bool(false)));
+        assert_eq!(request_of(&read).as_deref(), Some("and by month?"));
+        assert_eq!(earlier_words(&transcript), ["What share has it?"]);
+        // Without the request in the hook, the transcript's, and only the user's own words.
+        assert_eq!(request_of(&with("lastUserInput", "".into()).unwrap()).as_deref(), Some("and by month?"));
+        let added = r#"{"source":"SYSTEM","type":"USER_INPUT","content":"<USER_REQUEST>\nnot theirs\n</USER_REQUEST>"}"#;
+        assert_eq!(user_messages(added), Vec::<String>::new());
+        assert_eq!(with("continuationActive", true.into()).unwrap().get("stop_hook_active"), &Value::Bool(true));
+        // A subagent's end, and a turn cut short, aren't a turn of the user's that ended.
+        assert_eq!(with("conversationId", "c2".into()), None);
+        for cut in ["ERROR", "USER_CANCELED", "MAX_INVOCATIONS"] {
+            assert_eq!(with("terminationReason", cut.into()), None, "{cut}");
+        }
+
+        // What still runs: a command or a subagent whose message hasn't come.
+        let running = |lines: &[String]| {
+            std::fs::write(&transcript, lines.join("\n")).unwrap();
+            in_background(&with("fullyIdle", false.into()).unwrap(), None)
+        };
+        let sub = tool("Created the following subagent:\n{\n  \"conversationId\": \"s1\",\n  \"workspaceUris\": []\n}");
+        assert_eq!(running(&[user("go"), shell(1, "python3 fit.py"), shell(2, "corral eval 'x <- 1\ny <- 2'"), sub.clone()]), ["c1/task-1", "c1/task-2", "s1"]);
+        assert_eq!(running(&[user("go"), shell(1, "python3 fit.py"), sub.clone(), ended("c1/task-1"), ended("s1"), shell(3, "Rscript b.R")]), ["c1/task-3"]);
+        assert_eq!(running(&[user("go"), shell(1, "npm run dev")]), Vec::<String>::new(), "a server isn't waited for");
+        assert_eq!(running(&[user("go"), shell(1, "python3 fit.py"), ended("c1/task-1")]), ["unnamed"], "something it doesn't name");
+        assert_eq!(in_background(&from_agy(&input("")).unwrap(), None), Vec::<String>::new());
+
+        // The answer has the two keys it takes, and none when there is nothing for the agent.
+        let out = to_agy(&obj(vec![("decision", "block".into()), ("reason", "[corral] fix it".into()), ("systemMessage", "shown".into())])).unwrap();
+        assert_eq!(out.to_json(), r#"{"decision":"continue","reason":"[corral] fix it"}"#);
+        assert_eq!(to_agy(&obj(vec![("systemMessage", "no concerns".into())])), None);
+        // What the user should know that its window can't show, the agent tells them.
+        let heard = |r: &str| { let r = crate::json::parse(r).unwrap(); to_agy(&told_by_agent(answer_for_agent(&r), &r)).map(|o| o.get("reason").str().unwrap_or("").to_string()) };
+        assert_eq!(heard(r#"{"outcome":"no concerns","problems":0,"doubts":0,"unseen":0}"#), None);
+        let failed = heard(r#"{"outcome":"failed","why":"no reviewer installed"}"#).unwrap();
+        assert!(failed.starts_with("[corral] ") && failed.contains("no reviewer installed") && failed.contains(tr("in one line", "en una línea")), "{failed}");
+        assert!(heard(r#"{"outcome":"no concerns","problems":0,"doubts":0,"unseen":2}"#).unwrap().contains("2 b"));
+        let found = heard(r#"{"outcome":"concerns","problems":1,"doubts":0,"unseen":0,"decisions":[{"decision":"a filter","verdict":"wrong","why":"w"}]}"#).unwrap();
+        assert!(!found.contains(tr("in one line", "en una línea")) && found.contains("a filter"), "{found}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The mark keeps when the turn ended and the log's last line then; an old mark, or
