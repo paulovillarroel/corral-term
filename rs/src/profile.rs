@@ -833,13 +833,17 @@ mod tests {
         assert_eq!(at(&clinic.join("reports")), [variable.as_str(), file, "network: https://example.org/a.csv", "dynamic: eval (/srv/shared/x.R)"]);
         // In a copy of it, only what means the same anywhere, until it is allowed there.
         assert_eq!(at(&copy), ["network: https://example.org/a.csv", "dynamic: eval (/srv/shared/x.R)"]);
+        // A command is of its folder: `make` there is another one.
+        let other = top.join("loose");
+        offer(&session, &[("system", "make")], &other).allow(None).unwrap();
+        assert!(at(&other).contains(&"system: make".to_string()) && !at(&copy).contains(&"system: make".to_string()) && !at(&clinic).contains(&"system: make".to_string()));
         offer(&session, &[("secrets", &var)], &copy).allow(None).unwrap();
         assert!(at(&copy).contains(&variable) && !at(&copy).contains(&file.to_string()));
         // Shown: the console's own as they are, the others with their folder.
         let shown = session_allows(&session);
-        assert_eq!(shown.len(), 6, "{shown:?}");
+        assert_eq!(shown.len(), 7, "{shown:?}");
         assert_eq!(shown[0], variable);
-        assert!(shown[5].starts_with(&format!("{variable} [")) && shown[5].ends_with("/copy]"), "{shown:?}");
+        assert!(shown[6].starts_with(&format!("{variable} [")) && shown[6].ends_with("/copy]"), "{shown:?}");
         assert!(allows_words(&shown).contains(tr(".env from any script", ".env desde cualquier script")), "{}", allows_words(&shown));
         // A folder nothing marks as a project is its own, unless the console started above it.
         assert_eq!(project(&top.join("loose/sub"), Some(&top.join("loose"))), top.join("loose"));
