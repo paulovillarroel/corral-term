@@ -2595,10 +2595,9 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
     for cfg_path in places {
         let Ok(text) = std::fs::read_to_string(&cfg_path) else { continue };
         let Ok(cfg) = json::parse(&text) else { continue };
-        let mut clean = without_corral_hooks(&cfg);
-        if done.get("task_lists").arr().iter().any(|p| p.str().map(Path::new) == Some(cfg_path.as_path())) {
-            clean = without_task_list(&clean);
-        }
+        let hookless = without_corral_hooks(&cfg);
+        let ours = done.get("task_lists").arr().iter().any(|p| p.str().map(Path::new) == Some(cfg_path.as_path()));
+        let clean = if ours { without_task_list(&hookless) } else { hookless.clone() };
         if clean == cfg {
             continue;
         }
@@ -2613,9 +2612,13 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
         };
         match removed {
             Ok(()) => step(&trf!("{at}: Corral's hooks", "{at}: los hooks de Corral"), State::Ok),
-            // Left there, they run nothing: their commands are quiet when Corral is gone.
-            Err(e) => step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start, corral _turn-review and corral _shell-check",
-                                 "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start, corral _turn-review y corral _shell-check"), State::Warn),
+            // Left there, they run nothing: their commands are quiet when Corral is gone. The
+            // record of what Corral set goes with it, so the task list's variable is named here.
+            Err(e) => {
+                let list = if clean != hookless { trf!(", and {TASK_LIST} in its env", ", y {TASK_LIST} en su env") } else { String::new() };
+                step(&trf!("{at}: Corral's hooks are still there ({e}); take out the hooks that run corral context --agent-start, corral _turn-review and corral _shell-check{list}",
+                           "{at}: los hooks de Corral siguen ahí ({e}); quita los hooks que ejecutan corral context --agent-start, corral _turn-review y corral _shell-check{list}"), State::Warn)
+            }
         }
     }
 }
