@@ -721,9 +721,16 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 0, "{text}");
-    assert!(request.contains(r#""allow":"Sys.getenv""#), "the popup should offer `a` for it: {request}");
-    let (code, text) = unasked(r#"cat("key", nchar(Sys.getenv("OTHER_API_KEY")), "\n")"#);
+    assert!(request.contains(r#""allow":"$CORRAL_TEST_TOKEN""#) && request.contains(r#""yes_keeps":true"#), "the popup should name it: {request}");
+    let (code, text) = unasked(r#"k <- Sys.getenv("CORRAL_TEST_TOKEN", unset = ""); cat("same", nchar(k), "\n")"#);
     assert_eq!(code, 0, "{text}");
+    let ((code, text), request) = std::thread::scope(|s| {
+        let asking = s.spawn(|| live.eval(&[r#"cat("key", nchar(Sys.getenv("OTHER_API_KEY")), "\n")"#]));
+        let request = live.answer_popup(&[], "refuse");
+        (asking.join().unwrap(), request)
+    });
+    assert_eq!(code, 3, "another variable ran without asking: {text}");
+    assert!(request.contains("$OTHER_API_KEY"), "{request}");
     let ((code, text), request) = std::thread::scope(|s| {
         let asking = s.spawn(|| live.eval(&[r#"cat(file.exists(".env"), nchar(Sys.getenv("CORRAL_TEST_TOKEN")), "\n")"#]));
         let request = live.answer_popup(&[], "run");
@@ -732,10 +739,10 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
     assert_eq!(code, 0, "{text}");
     assert!(request.contains(r#""why":["reads credentials or secret files: .env"]"#), "only what is new should ask: {request}");
     let profile = live.run("corral", &["profile", "--json"]);
-    assert!(profile.contains(r#""session_allows":["secrets: Sys.getenv"]"#), "{profile}");
+    assert!(profile.contains(r#""session_allows":["secrets: $CORRAL_TEST_TOKEN"]"#), "{profile}");
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
-    assert!(audit.lines().any(|l| l.contains("CORRAL_TEST_TOKEN") && l.contains(r#""granted":["secrets: Sys.getenv"]"#)), "{audit}");
-    assert!(audit.lines().any(|l| l.contains("OTHER_API_KEY") && l.contains(r#""allowed":["secrets: Sys.getenv"]"#) && !l.contains("\"asked\"")),
+    assert!(audit.lines().any(|l| l.contains("CORRAL_TEST_TOKEN") && l.contains(r#""granted":["secrets: $CORRAL_TEST_TOKEN"]"#)), "{audit}");
+    assert!(audit.lines().any(|l| l.contains("same") && l.contains(r#""allowed":["secrets: $CORRAL_TEST_TOKEN"]"#) && !l.contains("\"asked\"")),
             "{audit}");
     // A function of the console's, loaded there before (typed, as you would): a request that
     // uses it is judged by its code as the console has it, whatever its name, and asks for
@@ -755,41 +762,41 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 0, "{text}");
-    assert!(request.contains("reads credentials or secret files: Sys.getenv (leer_clave())"), "{request}");
+    assert!(request.contains("reads credentials or secret files: $DB_PASSWORD (leer_clave())"), "{request}");
     let (code, text) = unasked("cat('otra vez', leer_clave(), '\\n')");
     assert_eq!(code, 0, "{text}");
     // `a` on what a script of helpers does holds for the function it leaves in the console,
     // and no longer once the console has another by that name.
-    std::fs::write(proj.join("helpers.R"), "connect_db <- function() { # the live database\n  nchar(Sys.getenv('DB_PASSWORD')) |> sum()\n}\n").unwrap();
+    std::fs::write(proj.join("helpers.R"), "refresh_cache <- function() { # another program's\n  system2('true') |> sum()\n}\n").unwrap();
     let ((code, text), request) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&["source('helpers.R'); cat('cargada', connect_db(), '\\n')"]));
+        let asking = s.spawn(|| live.eval(&["source('helpers.R'); cat('cargada', refresh_cache(), '\\n')"]));
         let request = live.answer_popup(&[], "run-session");
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 0, "{text}");
-    assert!(request.contains("Sys.getenv (helpers.R)"), "{request}");
-    let (code, text) = unasked("cat('directa', connect_db(), '\\n')");
+    assert!(request.contains("system2 (helpers.R)"), "{request}");
+    let (code, text) = unasked("cat('directa', refresh_cache(), '\\n')");
     assert_eq!(code, 0, "{text}");
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
-    assert!(audit.lines().any(|l| l.contains("'directa'") && l.contains(r#""allowed":["secrets: Sys.getenv (helpers.R)"]"#) && !l.contains("\"asked\"")),
+    assert!(audit.lines().any(|l| l.contains("'directa'") && l.contains(r#""allowed":["system: system2 (helpers.R)"]"#) && !l.contains("\"asked\"")),
             "{audit}");
-    live.run("herdr", &["pane", "send-text", &live.console, r#"connect_db <- function() nchar(Sys.getenv("OTHER_PASSWORD"))"#]);
+    live.run("herdr", &["pane", "send-text", &live.console, r#"refresh_cache <- function() system2("false")"#]);
     live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
     let written = (0..100).any(|_| {
         std::thread::sleep(Duration::from_millis(100));
-        functions().contains("OTHER_PASSWORD")
+        functions().contains("false")
     });
     assert!(written, "the console didn't write its function: {}", functions());
     let ((code, text), request) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&["cat('otra', connect_db(), '\\n')"]));
+        let asking = s.spawn(|| live.eval(&["cat('otra', refresh_cache(), '\\n')"]));
         let request = live.answer_popup(&[], "refuse");
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 3, "it ran without asking: {text}");
-    assert!(request.contains("Sys.getenv (connect_db())"), "{request}");
+    assert!(request.contains("system2 (refresh_cache())"), "{request}");
     // A function you load while a request waits for the console (a long cell of yours):
     // the request, judged before it existed, is judged again with it before it runs.
-    live.run("herdr", &["pane", "send-text", &live.console, r#"{ Sys.sleep(3); otra_clave <- function() nchar(Sys.getenv("DB_PASSWORD")) }"#]);
+    live.run("herdr", &["pane", "send-text", &live.console, r#"{ Sys.sleep(3); otra_clave <- function() nchar(Sys.getenv("OTHER_PASSWORD")) }"#]);
     live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
     std::thread::sleep(Duration::from_millis(500));
     let ((code, text), request) = std::thread::scope(|s| {
@@ -798,7 +805,7 @@ fn the_balanced_profile_asks_only_for_risky_requests() {
         (asking.join().unwrap(), request)
     });
     assert_eq!(code, 3, "it ran without asking: {text}");
-    assert!(request.contains("Sys.getenv (otra_clave())"), "{request}");
+    assert!(request.contains("$OTHER_PASSWORD (otra_clave())"), "{request}");
     // Settings that can't be read (cut short by a full disk, say) fail closed: even
     // everyday code asks, as it did before balanced was the default.
     std::fs::write(live.dir.join("config/corral/config.json"), r#"{"agents":"bal"#).unwrap();
@@ -1445,6 +1452,40 @@ fn quarto_render_runs_what_your_rules_allow() {
     assert!(said(&out).contains("it wasn't rendered"), "{}", said(&out));
     assert!(!proj.join("risky.html").exists(), "rendered though refused");
 
+    // A report rendered again and again asks once: what you allow for it holds for the
+    // session, after it is edited too, until it does something new.
+    let render = |doc: &'static str, answer: Option<&str>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut cmd = live.command(corral.to_str().unwrap());
+        cmd.args(["render", doc]).stdin(Stdio::null());
+        std::thread::spawn(move || tx.send(cmd.output().unwrap()));
+        let request = answer.map(|a| live.answer_popup(&[], a)).unwrap_or_default();
+        let out = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("{doc} asked again")
+        });
+        (out.status.code(), request)
+    };
+    let text = "```{r}\nload <- function(f) sys.source(f, envir = globalenv())\nload(f)\nn <- nchar(Sys.getenv('DB_PASSWORD'))\n```\n";
+    std::fs::write(proj.join("team.qmd"), text).unwrap();
+    let (code, request) = render("team.qmd", Some("run-session"));
+    assert_eq!(code, Some(0));
+    assert!(request.contains(r#""allow":"$DB_PASSWORD, sys.source (team.qmd)""#) && request.contains(r#""yes_keeps":true"#), "{request}");
+    assert_eq!(render("team.qmd", None).0, Some(0));
+    std::fs::write(proj.join("team.qmd"), format!("# Title\n\n{text}\n```{{r}}\nsummary(n)\n```\n")).unwrap();
+    assert_eq!(render("team.qmd", None).0, Some(0));
+    // The console, too: the same credential.
+    let (code, said_there) = live.eval(&["cat('there', nchar(Sys.getenv('DB_PASSWORD')), '\\n')"]);
+    assert!(code == 0 && said_there.contains("there"), "{said_there}");
+    std::fs::write(proj.join("team.qmd"), format!("{text}\n```{{r}}\nsystem2('true')\n```\n")).unwrap();
+    let (code, request) = render("team.qmd", Some("refuse"));
+    assert_eq!(code, Some(3));
+    assert!(request.contains(r#""why":["runs system commands: system2 (team.qmd)"]"#), "only what is new: {request}");
+    let log = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    let team: Vec<&str> = log.lines().filter(|l| l.contains("team.qmd") && l.contains(r#""lang":"render""#)).collect();
+    assert!(team[0].contains(r#""granted":["secrets: $DB_PASSWORD","dynamic: sys.source (team.qmd)"]"#) && team[0].contains(r#""asked":true"#), "{team:?}");
+    assert!(team[1].contains(r#""allowed":["secrets: $DB_PASSWORD","dynamic: sys.source (team.qmd)"]"#) && !team[1].contains(r#""asked""#), "{team:?}");
+
     // Results kept from the agent: where the document went, not Quarto's messages.
     live.config(r#"{"agents":"balanced","agent_output":"structure","update_check":"off"}"#);
     std::fs::remove_file(proj.join("report.html")).unwrap();
@@ -1677,7 +1718,7 @@ fn an_agents_own_shell_command_asks_when_its_code_is_risky() {
         let request = live.answer_popup(&[], "refuse");
         (asking.join().unwrap(), request)
     });
-    assert!(request.contains("Sys.getenv (scripts/load.R)") && request.contains("\"shell\":\"Rscript scripts/load.R\""), "{request}");
+    assert!(request.contains("$DB_PASSWORD (scripts/load.R)") && request.contains("\"shell\":\"Rscript scripts/load.R\""), "{request}");
     assert!(request.contains("Loads the visits to count them") && request.contains("DB_PASSWORD"), "the agent's words and the script's code: {request}");
     assert!(out.contains(r#""permissionDecision":"deny""#) && out.contains("refused"), "{out}");
     // `a` on code that reads credentials: the same doesn't ask again in the session.
@@ -1688,18 +1729,20 @@ fn an_agents_own_shell_command_asks_when_its_code_is_risky() {
         (asking.join().unwrap(), request)
     });
     assert_eq!(out, "", "a yes lets it run");
-    assert!(request.contains(r#""allow":"Sys.getenv""#), "{request}");
+    assert!(request.contains(r#""allow":"$DB_PASSWORD""#), "{request}");
     assert_eq!(unasked("t5", inline), "");
+    // The same credential from a script, and in the console: one thing, allowed once.
+    assert_eq!(unasked("t7", "Rscript scripts/load.R"), "");
     // Outside herdr, nothing to say: the agent's own rules decide.
     assert_eq!(check_from(None, "t6", "Rscript scripts/load.R"), "");
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     let gate: Vec<&str> = audit.lines().filter(|l| l.contains(r#""lang":"gate""#)).collect();
     assert!(gate.iter().any(|l| l.contains(r#""decision":"refused""#) && l.contains(r#""call":"t3""#)), "{audit}");
-    assert!(gate.iter().any(|l| l.contains(r#""decision":"approved""#) && l.contains(r#""granted":["secrets: Sys.getenv"]"#)), "{audit}");
+    assert!(gate.iter().any(|l| l.contains(r#""decision":"approved""#) && l.contains(r#""granted":["secrets: $DB_PASSWORD"]"#)), "{audit}");
     assert!(gate.iter().any(|l| l.contains(r#""decision":"allowed""#) && l.contains(r#""call":"t5""#)), "{audit}");
-    assert_eq!(gate.len(), 3, "everyday commands aren't logged here: {audit}");
+    assert_eq!(gate.len(), 4, "everyday commands aren't logged here: {audit}");
     let summary = live.run("corral", &["audit", "--summary"]);
-    assert!(summary.contains("3 shell commands of an agent's own with high-risk R or Python"), "{summary}");
+    assert!(summary.contains("4 shell commands of an agent's own with high-risk R or Python"), "{summary}");
 }
 
 /// In Python, a function brought in by name (`from os import remove`) is read as what it
@@ -1752,7 +1795,7 @@ fn an_imported_name_still_asks_in_python() {
     assert_eq!(out.0, 3, "{}", out.1);
     assert!(request.contains("(connect_db())"), "{request}");
     // `a` on what a script does holds for the function it leaves in the console.
-    std::fs::write(live.dir.join("proj/access.py"), "import os\n\ndef open_db():\n    # the live database\n    return len(os.environ.get('DB_PASSWORD', ''))\n\nready = True\n").unwrap();
+    std::fs::write(live.dir.join("proj/access.py"), "import subprocess\n\ndef open_db():\n    # another program's\n    return subprocess.run(['true']).returncode\n\nready = True\n").unwrap();
     let (out, request) = std::thread::scope(|s| {
         let asking = s.spawn(|| live.eval(&["--lang", "python", "%run access.py\nprint('loaded', open_db())"]));
         let request = live.answer_popup(&[], "run-session");
@@ -2130,12 +2173,37 @@ fn a_job_keeps_to_the_users_rules() {
     });
     let ((code, out, err), request) = load(Some("refuse"));
     assert!(code == 3 && out.is_empty() && err.contains("refused"), "{code} {out} {err}");
-    assert!(request.contains(r#""job":"load.R""#) && request.contains("Sys.getenv (scripts/load.R)") && request.contains("DB_PASSWORD"), "{request}");
+    assert!(request.contains(r#""job":"load.R""#) && request.contains("$DB_PASSWORD (scripts/load.R)") && request.contains("DB_PASSWORD"), "{request}");
     // Yes to the same for the session: the next job doesn't ask, nor does the console.
     let ((code, out, _), _) = load(Some("run-session"));
     assert!(code == 0 && out.starts_with("loaded "), "{code} {out}");
     assert_eq!(load(None).0.0, 0);
     assert_eq!(live.eval(&["source('scripts/load.R')"]).0, 0, "the same script in the console");
+    // A copy of the project: its credentials are others, and so is its script of that name. It
+    // asks once there, saying where, and the same doesn't ask again.
+    let copy = live.dir.canonicalize().unwrap().join("copy");
+    std::fs::create_dir_all(copy.join("scripts")).unwrap();
+    std::fs::write(copy.join(".here"), "").unwrap();
+    std::fs::write(copy.join("scripts/load.R"), "n <- nchar(Sys.getenv('DB_PASSWORD'))\nsystem2('true')\ncat('copy', n, '\\n')\n").unwrap();
+    let in_copy = |answer: Option<&str>| std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(|| {
+            let tx = tx;
+            let out = live.command("corral").env("HERDR_ENV", "1").env("HERDR_PANE_ID", &live.agent).current_dir(&copy).args(["run", "scripts/load.R"]).stdin(Stdio::null()).output().unwrap();
+            tx.send(String::from_utf8_lossy(&out.stdout).into_owned()).unwrap()
+        });
+        let request = answer.map(|a| live.answer_popup(&[], a)).unwrap_or_default();
+        let got = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("it asked again in the copy")
+        });
+        (got, request)
+    });
+    let (out, request) = in_copy(Some("run-session"));
+    assert!(out.starts_with("copy ") && request.contains("$DB_PASSWORD [") && request.contains("/copy]") && request.contains(r#""yes_keeps":true"#), "{out} {request}");
+    assert!(in_copy(None).0.starts_with("copy "));
+    let profile = live.run("corral", &["profile"]);
+    assert!(profile.contains("$DB_PASSWORD") && profile.contains("system2 (scripts/load.R) [") && profile.contains("/copy]"), "{profile}");
     // With review, the user sees the output first, and what they keep doesn't reach it.
     live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
     // A long one is cut, and what they share is what they saw: not where the rest is.
@@ -2156,12 +2224,12 @@ fn a_job_keeps_to_the_users_rules() {
     assert!(code == 0 && !out.contains("4711") && !out.contains("loaded") && !err.contains("4711"), "{code} {out} {err}");
     assert!(out.contains("restricted output") && out.contains("d (data.frame, 10 × 2)"), "{out}");
     let listed = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["jobs", "--json"]).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&listed.stdout).matches("out.log").count(), 2, "only a full output's file is named: {listed:?}");
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).matches("out.log").count(), 4, "only a full output's file is named: {listed:?}");
     live.config(r#"{"agents":"off","update_check":"off"}"#);
     let (code, _, err) = job(&live, &live.agent, &["-e", "1"]);
     assert!(code == 3 && err.contains("can't run code"), "{code} {err}");
     let log = audit_lines(&live);
-    for (decision, n) in [("refused", 1), ("ran", 6), ("ended", 5), ("blocked", 1)] {
+    for (decision, n) in [("refused", 1), ("ran", 8), ("ended", 7), ("blocked", 1)] {
         assert_eq!(log.iter().filter(|l| l.contains(&format!(r#""decision":"{decision}""#))).count(), n, "{decision}: {log:?}");
     }
 }
@@ -5113,7 +5181,7 @@ fn a_yes_holds_for_the_session_when_its_name_is_exact() {
     assert_eq!(press(3, false, &["Enter run it", "a "], "enter"), "run");
     assert_eq!(press(4, false, &["Enter run it"], "a"), "run-session");
 
-    // What the popup is given: exact for a script's call, not for one typed in the request.
+    // What the popup is given: exact for a credential by its name, not for one the code makes up.
     let proj = live.dir.join("proj");
     std::fs::write(proj.join("keys.R"), "k <- nchar(Sys.getenv('DB_PASSWORD'))\n").unwrap();
     let ask = |code: &str, word: &str| {
@@ -5126,10 +5194,10 @@ fn a_yes_holds_for_the_session_when_its_name_is_exact() {
         request
     };
     let exact = ask("source('keys.R')", "run-session");
-    assert!(exact.contains(r#""allow":"Sys.getenv (keys.R)""#) && exact.contains(r#""yes_keeps":true"#), "{exact}");
+    assert!(exact.contains(r#""allow":"$DB_PASSWORD""#) && exact.contains(r#""yes_keeps":true"#), "{exact}");
     let (status, text) = live.eval(&["source('keys.R'); cat('again', k, '\\n')"]);
     assert!(status == 0 && text.contains("again"), "{text}");
-    let wide = ask("cat(nchar(Sys.getenv('DB_PASSWORD')))", "run");
+    let wide = ask("v <- paste('a', 'token'); cat(nchar(Sys.getenv(v)))", "run");
     assert!(wide.contains(r#""allow":"Sys.getenv""#) && wide.contains(r#""yes_keeps":false"#), "{wide}");
 }
 

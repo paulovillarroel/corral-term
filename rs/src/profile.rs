@@ -138,50 +138,196 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
     rules
 }
 
-/// What you allowed for the rest of a console session from the approval popup (its `a`
-/// key), as grants (crate::risk::grants): a kind of risk allowed as a whole ("files":
-/// overwriting files) or one thing found ("dynamic: sys.source (functions/canal.R)"),
+/// What you allowed for the rest of a console session from the approval popup, as grants
+/// (crate::risk::grants): a kind of risk allowed as a whole ("files": overwriting files) or
+/// one thing found ("secrets: $DB_PASSWORD", "dynamic: sys.source (functions/canal.R)"),
 /// that stop asking in the balanced profile. They live in the session's folder, tied to
 /// when that session started (its meta.json): a new session asks again, even one that
 /// reuses an old folder's name (the same pane and a reused process id). `corral profile
 /// --forget` asks again sooner.
-pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
-    let allowed = env::read_json(&dir.join("allowed.json"));
-    let started = env::read_json(&dir.join("meta.json")).get("started").clone();
-    if started.is_null() || allowed.get("started") != &started {
-        return Vec::new();
-    }
-    // `kinds`, the name it had when only kinds could be allowed: an older Corral still reads its own.
-    let mut grants: Vec<String> = Vec::new();
-    for g in allowed.get("kinds").arr().iter().filter_map(|k| k.str()).filter(|g| crate::risk::grant_words(g).is_some()) {
-        if !grants.iter().any(|a| a == g) {
-            grants.push(g.to_string());
-        }
-    }
-    grants
+///
+/// A session's grants also serve what runs beside its console: a job (crate::jobs), a
+/// command of the agent's shell (crate::gate), a document Quarto renders (crate::quarto).
+/// Those can run in another folder, where the same name is another script or another
+/// project's credentials, so each grant keeps the folder its name is read from.
+#[derive(Clone, Debug, PartialEq)]
+struct Allowed {
+    grant: String,
+    /// None when the name means the same anywhere (crate::risk::holds).
+    place: Option<PathBuf>,
 }
 
-/// Add `grants` to what the session allows (only those that can be given); the error when
-/// it can't be saved. `started`: when the session the request was for started, so a grant
-/// answered after a new session took the folder's name isn't given to that one.
-pub(crate) fn allow_for_session(dir: &Path, grants: &[String], started_at: Option<f64>) -> std::io::Result<()> {
-    let mut all = session_allows(dir);
-    for g in grants.iter().filter(|g| crate::risk::grant_words(g).is_some()) {
-        if !all.iter().any(|a| a == g) {
-            all.push(g.clone());
+/// Where code runs, for what a session allows: the folder the popup names its scripts
+/// from, and the one it runs in, whose project's credentials it reads.
+#[derive(Clone, Debug)]
+pub(crate) struct Runs {
+    named_from: PathBuf,
+    folder: PathBuf,
+}
+
+impl Runs {
+    pub(crate) fn at(folder: &Path) -> Runs {
+        Runs::named_from(folder, folder)
+    }
+
+    pub(crate) fn named_from(named_from: &Path, folder: &Path) -> Runs {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        Runs { named_from: real(named_from), folder: real(folder) }
+    }
+
+    /// The folder a grant's name is read from here. `started_in`: the console's.
+    fn place(&self, grant: &str, started_in: Option<&Path>) -> Option<PathBuf> {
+        match crate::risk::holds(grant) {
+            crate::risk::Holds::Anywhere => None,
+            crate::risk::Holds::InFolder => Some(self.named_from.clone()),
+            crate::risk::Holds::InProject => Some(project(&self.folder, started_in)),
         }
     }
-    let started = env::read_json(&dir.join("meta.json")).get("started").clone();
-    // Without it the grant could never be matched to this session: don't pretend it was saved.
-    if started.is_null() {
-        return Err(std::io::Error::other("the session doesn't say when it started"));
+}
+
+/// The project `folder` is in: the one marked as such (a repository, renv's files…), else
+/// the folder the console started in when it holds it, else itself.
+fn project(folder: &Path, started_in: Option<&Path>) -> PathBuf {
+    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
+    crate::verify::marked_folder(folder)
+        .or_else(|| started_in.filter(|d| folder.starts_with(d) && **d != home && d.parent().is_some()).map(Path::to_path_buf))
+        .unwrap_or_else(|| folder.to_path_buf())
+}
+
+/// The folder a session's console started in, and the one it was in last, as it noted them.
+fn folders(meta: &Value) -> (Option<PathBuf>, Option<PathBuf>) {
+    let of = |k: &str| meta.get(k).str().filter(|d| !d.is_empty()).map(PathBuf::from).map(|d| std::fs::canonicalize(&d).unwrap_or(d));
+    let cwd = of("cwd");
+    (of("started_in").or_else(|| cwd.clone()), cwd)
+}
+
+/// Everything a session allows, each once. A grant from before they kept their place, whose
+/// name needs one, counts for none: it asks once more.
+fn allowed(dir: &Path, meta: &Value) -> Vec<Allowed> {
+    let file = env::read_json(&dir.join("allowed.json"));
+    let started = meta.get("started");
+    if matches!(started, Value::Null) || file.get("started") != started {
+        return Vec::new();
     }
-    // Not the session the request was for: a new one took the folder's name meanwhile.
-    if started_at.is_some_and(|t| started.num() != Some(t)) {
-        return Err(std::io::Error::other("the console restarted while you answered"));
+    let mut out: Vec<Allowed> = Vec::new();
+    for k in file.get("kinds").arr() {
+        let a = match k.str() {
+            Some(g) => Allowed { grant: g.into(), place: None },
+            None => Allowed { grant: k.get("grant").str().unwrap_or("").into(), place: k.get("in").str().map(PathBuf::from) },
+        };
+        let placed = a.place.is_some() || crate::risk::holds(&a.grant) == crate::risk::Holds::Anywhere;
+        if placed && crate::risk::grant_words(&a.grant).is_some() && !out.contains(&a) {
+            out.push(a);
+        }
     }
-    let body = obj(vec![("kinds", Value::Arr(all.iter().map(|k| Value::from(k.as_str())).collect())), ("started", started)]).to_json();
-    env::write_private(&dir.join("allowed.json"), body.as_bytes())
+    out
+}
+
+/// What the session allows of code that runs at `runs`, as grants.
+pub(crate) fn session_allows_at(dir: &Path, runs: &Runs) -> Vec<String> {
+    let meta = env::read_json(&dir.join("meta.json"));
+    let (started_in, _) = folders(&meta);
+    allowed(dir, &meta).into_iter().filter(|a| a.place.is_none() || a.place == runs.place(&a.grant, started_in.as_deref())).map(|a| a.grant).collect()
+}
+
+/// Everything the session allows, to show it: as grants, those that hold in another folder
+/// than the console's with it after ("secrets: $DB_PASSWORD [~/other]").
+pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
+    let meta = env::read_json(&dir.join("meta.json"));
+    allowed(dir, &meta).iter().map(|a| named(a, &meta)).collect()
+}
+
+fn named(a: &Allowed, meta: &Value) -> String {
+    let (started_in, cwd) = folders(meta);
+    let consoles = |p: &PathBuf| [&started_in, &cwd].into_iter().flatten().any(|d| d == p || project(d, started_in.as_deref()) == *p);
+    match a.place.as_ref().filter(|p| !consoles(p)) {
+        Some(p) => format!("{} [{}]", a.grant, short_end(p)),
+        None => a.grant.clone(),
+    }
+}
+
+/// A folder in few letters: with `~`, and a long one by its last two names.
+fn short_end(folder: &Path) -> String {
+    let whole = short(folder);
+    let names: Vec<_> = folder.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if whole.chars().count() <= 40 || names.len() < 2 { whole } else { format!("…/{}/{}", names[1], names[0]) }
+}
+
+/// What the popup can allow for the rest of a session (with a plain yes when it is named
+/// exactly, crate::risk::yes_keeps; else with its `a`): nothing when empty.
+pub(crate) struct Offer {
+    dir: PathBuf,
+    meta: Value,
+    kept: Vec<Allowed>,
+}
+
+impl Offer {
+    /// Nothing: what asks can't be allowed, or there is no session to keep it.
+    pub(crate) fn nothing() -> Offer {
+        Offer { dir: PathBuf::new(), meta: Value::Null, kept: Vec::new() }
+    }
+
+    /// For the session in `dir`.
+    pub(crate) fn to(dir: &Path) -> Offer {
+        Offer { dir: dir.to_path_buf(), meta: env::read_json(&dir.join("meta.json")), kept: Vec::new() }
+    }
+
+    /// All that `asking` asks about, run at `runs`; nothing when some of it can't be allowed.
+    pub(crate) fn of<'a>(dir: &Path, asking: impl IntoIterator<Item = (&'a crate::risk::Reason, &'a Runs)>) -> Offer {
+        let mut offer = Offer::to(dir);
+        let (started_in, _) = folders(&offer.meta);
+        for (reason, runs) in asking {
+            let Some(grants) = crate::risk::grants(reason) else { return Offer::to(dir) };
+            for grant in grants {
+                let a = Allowed { place: runs.place(&grant, started_in.as_deref()), grant };
+                if !offer.kept.contains(&a) {
+                    offer.kept.push(a);
+                }
+            }
+        }
+        offer
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+
+    pub(crate) fn yes_keeps(&self) -> bool {
+        crate::risk::yes_keeps(&self.kept.iter().map(|a| a.grant.clone()).collect::<Vec<_>>())
+    }
+
+    /// As session_allows gives them, for the popup and the audit log.
+    pub(crate) fn named(&self) -> Vec<String> {
+        self.kept.iter().map(|a| named(a, &self.meta)).collect()
+    }
+
+    /// Add it to what the session allows; the error when it can't be saved. `started_at`:
+    /// when the session the request was for started, so a grant answered after a new session
+    /// took the folder's name isn't given to that one.
+    pub(crate) fn allow(&self, started_at: Option<f64>) -> std::io::Result<()> {
+        let meta = env::read_json(&self.dir.join("meta.json"));
+        let mut all = allowed(&self.dir, &meta);
+        for a in self.kept.iter().filter(|a| crate::risk::grant_words(&a.grant).is_some()) {
+            if !all.contains(a) {
+                all.push(a.clone());
+            }
+        }
+        let started = meta.get("started").clone();
+        // Without it the grant could never be matched to this session: don't pretend it was saved.
+        if started.is_null() {
+            return Err(std::io::Error::other("the session doesn't say when it started"));
+        }
+        // Not the session the request was for: a new one took the folder's name meanwhile.
+        if started_at.is_some_and(|t| started.num() != Some(t)) {
+            return Err(std::io::Error::other("the console restarted while you answered"));
+        }
+        let kinds = all.iter().map(|a| match &a.place {
+            Some(p) => obj(vec![("grant", a.grant.as_str().into()), ("in", p.display().to_string().into())]),
+            None => a.grant.as_str().into(),
+        }).collect();
+        let body = obj(vec![("kinds", Value::Arr(kinds)), ("started", started)]).to_json();
+        env::write_private(&self.dir.join("allowed.json"), body.as_bytes())
+    }
 }
 
 /// What a session allows, in words: "overwriting files, sys.source (functions/canal.R)".
@@ -632,28 +778,73 @@ mod tests {
         assert!(tightened("ask", "structure", true, &rules("off", "structure", true)) && !tightened("ask", "structure", true, &rules("on", "full", false)));
     }
 
+    /// What a request that asks about `what` offers to allow, run at `folder`.
+    fn offer(dir: &Path, what: &[(&'static str, &str)], folder: &Path) -> Offer {
+        let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()] }).collect();
+        let runs = Runs::at(folder);
+        Offer::of(dir, asking.iter().map(|r| (r, &runs)))
+    }
+
     /// A grant is for the session that made it: a new session in a folder of the same name
     /// (the same pane, a reused process id) asks again.
     #[test]
     fn a_grant_belongs_to_the_session_that_made_it() {
-        let dir = std::env::temp_dir().join(format!("corral-grant-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-grant-{}", std::process::id())));
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
-        let asked: Vec<String> = ["files", "network", "deletes: unlink", "dynamic: sys.source (functions/canal.R)", "files"]
-            .map(String::from).to_vec();
-        allow_for_session(&dir, &asked, Some(1000.5)).unwrap();
-        assert_eq!(session_allows(&dir), ["files", "dynamic: sys.source (functions/canal.R)"],
-                   "only overwriting as a whole, and things that can be allowed one by one");
-        assert_eq!(allows_words(&session_allows(&dir)), format!("{}, sys.source (functions/canal.R)", tr("overwriting files", "sobrescribir archivos")));
+        let here = Path::new("/work/clinic");
+        let asked = offer(&dir, &[("files", "saveRDS → a.rds"), ("dynamic", "sys.source (functions/canal.R)"), ("files", "saveRDS → b.rds")], here);
+        asked.allow(Some(1000.5)).unwrap();
+        assert_eq!(session_allows_at(&dir, &Runs::at(here)), ["files", "dynamic: sys.source (functions/canal.R)"]);
+        assert_eq!(allows_words(&session_allows_at(&dir, &Runs::at(here))), format!("{}, sys.source (functions/canal.R)", tr("overwriting files", "sobrescribir archivos")));
+        // Nothing is offered when part of it can't be allowed, nor taken from a file edited by hand.
+        assert!(offer(&dir, &[("files", "saveRDS → a.rds"), ("deletes", "unlink")], here).is_empty());
         // A grant answered for a session that has since been replaced isn't saved.
-        assert!(allow_for_session(&dir, &["files".to_string()], Some(999.0)).is_err());
+        assert!(asked.allow(Some(999.0)).is_err());
         std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":2000.25}"#).unwrap();
         assert!(session_allows(&dir).is_empty(), "a new session inherited the grant");
-        // A grant from before it was tied to its session counts for none.
+        // A grant from before it was tied to its session counts for none, and neither does one
+        // that can't be given, or that doesn't say where its name is from.
         std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files"]}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files","network","deletes: unlink","dynamic: source (run.R)","secrets: .env"],"started":2000.25}"#).unwrap();
+        assert_eq!(session_allows(&dir), ["files"]);
+    }
+
+    /// A name is read from a folder: a job in a copy of the project runs another script of
+    /// the same name, with another .env. What was allowed there holds there, and here, here.
+    #[test]
+    fn a_grant_holds_where_its_name_is_the_same_thing() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-grant-at-{}", std::process::id())));
+        let top = std::fs::canonicalize(&*dir).unwrap();
+        for d in ["session", "clinic/.git", "clinic/reports", "copy/.git", "loose/sub"] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+        }
+        let (session, clinic, copy) = (top.join("session"), top.join("clinic"), top.join("copy"));
+        let meta = |started_in: &Path| std::fs::write(session.join("meta.json"), obj(vec![("started", 7.0.into()), ("started_in", started_in.display().to_string().into())]).to_json()).unwrap();
+        meta(&clinic);
+        let var = format!("$DB_{}", "PASSWORD");
+        let at = |folder: &Path| session_allows_at(&session, &Runs::at(folder));
+        let (variable, file) = (format!("secrets: {var}"), "secrets: .env (any script)");
+        offer(&session, &[("secrets", &format!("{var} (load.R)")), ("secrets", ".env (load.R)"), ("dynamic", "source (load.R)"),
+                          ("network", "https://example.org/a.csv"), ("dynamic", "eval (/srv/shared/x.R)")], &clinic).allow(None).unwrap();
+        assert_eq!(at(&clinic), [variable.as_str(), file, "dynamic: source (load.R)", "network: https://example.org/a.csv", "dynamic: eval (/srv/shared/x.R)"]);
+        // In another folder of the project: its credentials too, not a script of that name.
+        assert_eq!(at(&clinic.join("reports")), [variable.as_str(), file, "network: https://example.org/a.csv", "dynamic: eval (/srv/shared/x.R)"]);
+        // In a copy of it, only what means the same anywhere, until it is allowed there.
+        assert_eq!(at(&copy), ["network: https://example.org/a.csv", "dynamic: eval (/srv/shared/x.R)"]);
+        offer(&session, &[("secrets", &var)], &copy).allow(None).unwrap();
+        assert!(at(&copy).contains(&variable) && !at(&copy).contains(&file.to_string()));
+        // Shown: the console's own as they are, the others with their folder.
+        let shown = session_allows(&session);
+        assert_eq!(shown.len(), 6, "{shown:?}");
+        assert_eq!(shown[0], variable);
+        assert!(shown[5].starts_with(&format!("{variable} [")) && shown[5].ends_with("/copy]"), "{shown:?}");
+        assert!(allows_words(&shown).contains(tr(".env from any script", ".env desde cualquier script")), "{}", allows_words(&shown));
+        // A folder nothing marks as a project is its own, unless the console started above it.
+        assert_eq!(project(&top.join("loose/sub"), Some(&top.join("loose"))), top.join("loose"));
+        assert_eq!(project(&top.join("loose/sub"), Some(&clinic)), top.join("loose/sub"));
+        assert_eq!(project(&clinic.join("reports"), Some(&top)), clinic);
     }
 
     #[test]

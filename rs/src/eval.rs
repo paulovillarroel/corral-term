@@ -21,6 +21,7 @@ use crate::herdr;
 use crate::i18n::tr;
 use crate::json::{self, obj, Value};
 use crate::mirador::{plots_json, plots_raw};
+use crate::profile::Offer;
 use std::fs::File;
 use std::io::{IsTerminal, Read};
 use std::os::fd::AsRawFd;
@@ -569,11 +570,18 @@ fn approval_from(answer: &str, offered: bool) -> Approval {
     }
 }
 
-/// Ask before the code runs. `offer`: what the popup can allow for the rest of the
-/// session, as grants (crate::risk::grants; empty: nothing), with a plain yes when they
-/// are named exactly (crate::risk::yes_keeps), else with its `a`; `purpose`: what the agent
-/// says it does.
-fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &[String],
+/// What the popup can allow for the rest of the session, in its request: in words, and
+/// whether a plain yes does (crate::profile::Offer).
+fn offered(request: &mut Value, offer: &Offer) {
+    let words = crate::profile::allows_words(&offer.named());
+    if !words.is_empty() {
+        request.set("allow", words.into());
+        request.set("yes_keeps", offer.yes_keeps().into());
+    }
+}
+
+/// Ask before the code runs. `purpose`: what the agent says it does.
+fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, why: &[String], offer: &Offer,
            purpose: Option<&str>) -> Result<Approval, String> {
     let mut request = obj(vec![("code", code.into()), ("lang", lang.into()), ("output", output_mode.into())]);
     if let Some(p) = purpose {
@@ -582,11 +590,7 @@ fn approve(edir: &Path, rid: &str, code: &str, lang: &str, output_mode: &str, wh
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    let words = crate::profile::allows_words(offer);
-    if !words.is_empty() {
-        request.set("allow", words.into());
-        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
-    }
+    offered(&mut request, offer);
     ask_user_for(edir, rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
@@ -602,8 +606,9 @@ fn not_asked(why: NoAnswer) -> String {
 
 /// Ask before Quarto runs a document's code (crate::quarto): an agent starting a preview
 /// or a render (`render`), or a change to the document while its preview runs (`changed`;
-/// who made it is unknown). `name` is the document's, `code` its chunks as the popup shows them.
-pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String], changed: bool, render: bool) -> Result<Approval, String> {
+/// who made it is unknown). `name` is the document's, `code` its chunks as the popup shows
+/// them, `offer` what it can allow for the rest of the console's session.
+pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String], offer: &Offer, changed: bool, render: bool) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
     let _ = std::fs::create_dir_all(&dir);
     env::remove_old(&dir, "json", 86400);
@@ -613,7 +618,8 @@ pub(crate) fn approve_render(name: &str, code: &str, lang: &str, why: &[String],
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
+    offered(&mut request, offer);
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
 /// The approval popup for `corral verify` (crate::verify): an agent wants a script rerun
@@ -635,7 +641,7 @@ pub(crate) fn approve_verify(name: &str, code: &str, lang: &str, why: &[String])
 /// that asks (crate::gate): `command` as the agent gave it, `code` what the popup shows
 /// (the command, and each script it runs as Corral read it), `offer` what it can allow for
 /// the rest of the session, `purpose` the agent's own words about it.
-pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String], offer: &[String], purpose: Option<&str>) -> Result<Approval, String> {
+pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String], offer: &Offer, purpose: Option<&str>) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
     let _ = std::fs::create_dir_all(&dir);
     env::remove_old(&dir, "json", 86400);
@@ -648,18 +654,14 @@ pub(crate) fn approve_shell(command: &str, code: &str, lang: &str, why: &[String
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    let words = crate::profile::allows_words(offer);
-    if !words.is_empty() {
-        request.set("allow", words.into());
-        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
-    }
+    offered(&mut request, offer);
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
 /// The approval popup for a job (crate::jobs): an agent wants `name`, a script or code of its
 /// own, run apart from your consoles. `code` is what the popup shows, `output` what comes
 /// back to the agent, `offer` what it can allow for the rest of the console's session.
-pub(crate) fn approve_job(name: &str, code: &str, lang: &str, output: &str, why: &[String], offer: &[String], purpose: Option<&str>) -> Result<Approval, String> {
+pub(crate) fn approve_job(name: &str, code: &str, lang: &str, output: &str, why: &[String], offer: &Offer, purpose: Option<&str>) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
     let _ = std::fs::create_dir_all(&dir);
     env::remove_old(&dir, "json", 86400);
@@ -672,11 +674,7 @@ pub(crate) fn approve_job(name: &str, code: &str, lang: &str, output: &str, why:
     if !why.is_empty() {
         request.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
     }
-    let words = crate::profile::allows_words(offer);
-    if !words.is_empty() {
-        request.set("allow", words.into());
-        request.set("yes_keeps", crate::risk::yes_keeps(offer).into());
-    }
+    offered(&mut request, offer);
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, !offer.is_empty())).map_err(not_asked)
 }
 
@@ -760,12 +758,12 @@ fn remove_old_requests(edir: &Path) {
 /// Ask the user before the request runs, and do what they answer: go on when they say
 /// yes (and keep what it allows for the session), or record the refusal and exit 3.
 #[allow(clippy::too_many_arguments)]
-fn decide(o: &mut Opts, edir: &Path, sdir: &Path, rid: &str, code: &str, access: &str, output_mode: &str, why: &[String], offer: &[String]) {
+fn decide(o: &mut Opts, edir: &Path, rid: &str, code: &str, access: &str, output_mode: &str, why: &[String], offer: &Offer) {
     match approve(edir, rid, code, asked_lang(o), output_mode, why, offer, o.purpose.as_deref()) {
         Ok(Approval::Run) => {}
-        Ok(Approval::RunForSession) => match crate::profile::allow_for_session(sdir, offer, o.session_started) {
+        Ok(Approval::RunForSession) => match offer.allow(o.session_started) {
             // The request runs either way (the user said yes); only a saved grant is recorded.
-            Ok(()) => o.granted.extend(offer.iter().cloned()),
+            Ok(()) => o.granted.extend(offer.named()),
             Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                   &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
                                         "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
@@ -920,7 +918,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         || access == "ask" && crate::elsewhere::may_write(&crate::risk::reasons_in(&written, &written_lang, place));
     o.models = judged.iter().filter(|r| r.kind == "models").flat_map(|r| r.what.iter().cloned()).collect();
     let found = if access == "balanced" { judged } else { Vec::new() };
-    let allows = if access == "balanced" { crate::profile::session_allows(&sdir) } else { Vec::new() };
+    // Where the console is now, for the names of what it allows.
+    let runs = crate::profile::Runs::at(cwd.as_deref().unwrap_or(Path::new("")));
+    let allows = if access == "balanced" { crate::profile::session_allows_at(&sdir, &runs) } else { Vec::new() };
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
     // What the session allows stops asking; what is new still does, and the popup names only it.
     let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
@@ -937,11 +937,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
     // `a` only when all it asks about can be allowed: never for one that also deletes.
-    let offer: Vec<String> = asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default();
+    let offer = Offer::of(&sdir, asking.iter().map(|r| (r, &runs)));
     if access == "ask" || !why.is_empty() {
         o.asked = true;
         o.why = why.clone();
-        decide(&mut o, &edir, &sdir, &rid, &code, access, output_mode, &why, &offer);
+        decide(&mut o, &edir, &rid, &code, access, output_mode, &why, &offer);
     }
 
     if let Err(e) = console::wait_for_prompt(&pane, o.wait_idle, &o.lang, Some(&edir)) {
@@ -954,7 +954,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let now = crate::risk::session_functions(&sdir);
         if now != functions {
             let place = crate::risk::Place { functions: Some(&now), ..place };
-            let allows = crate::profile::session_allows(&sdir);
+            let allows = crate::profile::session_allows_at(&sdir, &runs);
             let loaded = crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref());
             let mut asking: Vec<crate::risk::Reason> = Vec::new();
             let judged = crate::risk::reasons_in(&written, &written_lang, place);
@@ -975,10 +975,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             asking.retain(|r| !o.why.contains(&r.text));
             if !asking.is_empty() {
                 let why: Vec<String> = asking.iter().map(|r| r.text.clone()).collect();
-                let offer: Vec<String> = asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default();
+                let offer = Offer::of(&sdir, asking.iter().map(|r| (r, &runs)));
                 o.asked = true;
                 o.why.extend(why.iter().cloned());
-                decide(&mut o, &edir, &sdir, &format!("{rid}b"), &code, access, output_mode, &why, &offer);
+                decide(&mut o, &edir, &format!("{rid}b"), &code, access, output_mode, &why, &offer);
                 if let Err(e) = console::wait_for_prompt(&pane, o.wait_idle, &o.lang, Some(&edir)) {
                     not_run(&o, &code, access, output_mode, "console busy", 2, &e);
                 }

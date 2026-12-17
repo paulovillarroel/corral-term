@@ -188,10 +188,17 @@ pub(crate) fn folder_root(folder: &Path) -> PathBuf {
     if let Some(d) = consoles.into_iter().find(|d| fits(d)) {
         return d;
     }
+    marked_folder(folder).unwrap_or_else(|| folder.to_path_buf())
+}
+
+/// The closest folder, from `folder` (its real path) up to your home folder, with what
+/// marks a project: a repository, renv's or uv's files, a Quarto or RStudio project.
+pub(crate) fn marked_folder(folder: &Path) -> Option<PathBuf> {
+    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
     const MARKS: &[&str] = &[".git", "renv.lock", "pyproject.toml", "uv.lock", "DESCRIPTION", "_quarto.yml", ".here"];
     let marked = |d: &Path| MARKS.iter().any(|m| d.join(m).exists())
         || std::fs::read_dir(d).map(|it| it.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".Rproj"))).unwrap_or(false);
-    folder.ancestors().take_while(|d| fits(d)).find(|d| marked(d)).unwrap_or(folder).to_path_buf()
+    folder.ancestors().take_while(|d| *d != home && d.parent().is_some()).find(|d| marked(d)).map(Path::to_path_buf)
 }
 
 /// The script's path from the project's folder, as the report shows it.
