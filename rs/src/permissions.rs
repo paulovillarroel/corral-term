@@ -101,6 +101,9 @@ pub fn why_unknown(agent: &str, mode: &str, from: &str) -> String {
     if agent == "opencode" && !mode.is_empty() {
         trf!("it reads only opencode's build agent, and this one starts {mode} ({from})",
              "solo lee el agente build de opencode, y este arranca {mode} ({from})")
+    } else if agent == "agy" && !mode.is_empty() {
+        trf!("it goes on with a conversation, and {from} lets every command run ({mode}) if that is the conversation's project",
+             "sigue una conversación, y {from} deja correr todo comando ({mode}) si ese es el proyecto de la conversación")
     } else if !from.is_empty() {
         trf!("it couldn't read {from}, or doesn't know what it sets", "no pudo leer {from}, o no conoce lo que fija")
     } else if AGENTS.iter().any(|(cmd, _)| *cmd == agent) {
@@ -428,13 +431,14 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
     let mut rules: Vec<Layer> = layers.iter().map(|(name, v)| (name.clone(), v.get("permissions").clone())).collect();
     match agy_rules(opts, place) {
         Ok(more) => rules.extend(more),
-        Err(name) => return p(Shell::Unknown, "", name),
+        // Your settings may say it already, whatever the project's do.
+        Err(_) if rules.iter().any(|(_, v)| every_command(v, "allow")) => {}
+        Err((mode, name)) => return p(Shell::Unknown, mode, name),
     }
-    let every = |list: &str| rules.iter().find(|(_, v)| v.get(list).arr().iter().any(|r| r.str() == Some("command(*)")))
-        .map(|(name, _)| name.clone());
+    let every = |list: &str| rules.iter().find(|(_, v)| every_command(v, list)).map(|(name, _)| name.clone());
     let tool = set("toolPermission");
     if let Some(file) = every("allow") {
-        return p(Shell::Skips, "command(*)", file);
+        return p(Shell::Skips, EVERY_COMMAND, file);
     }
     match &tool {
         Some((t, from)) if t == "always-proceed" => return p(Shell::Skips, t, from.clone()),
@@ -442,7 +446,7 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
         _ => {}
     }
     if let Some(file) = every("ask") {
-        return p(Shell::Asks, "command(*)", file);
+        return p(Shell::Asks, EVERY_COMMAND, file);
     }
     let (mode, from) = value(opts, "--mode", None).or_else(|| set("agentMode")).unwrap_or_else(|| ("auto".into(), "default".into()));
     match mode.as_str() {
@@ -450,7 +454,8 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
         "" | "default" | "accept-edits" | "plan" => {}
         _ => return p(Shell::Unknown, "", from),
     }
-    let sandbox = opts.contains(&"--sandbox") || set("enableTerminalSandbox").is_some_and(|(v, _)| v != "off");
+    let sandbox = opts.contains(&"--sandbox")
+        || layers.iter().map(|(_, v)| v.get("enableTerminalSandbox")).find(|v| !v.is_null()) == Some(&Value::Bool(true));
     match tool {
         Some((t, from)) if t == "proceed-in-sandbox" && sandbox => p(Shell::Reviews, &t, from),
         Some((t, from)) if t != "proceed-in-sandbox" && t != "request-review" => p(Shell::Unknown, "", from),
@@ -459,37 +464,60 @@ fn antigravity(opts: &[&str], place: &Place) -> Permissions {
 }
 
 /// The permission rules Antigravity keeps out of its settings file, in ~/.gemini/config:
-/// those it shares with its app (config.json), and those of the project it works in (one of
-/// projects/*.json: --project's, by its id or name, else the CLI's own). Where they are and
-/// their keys aren't documented: read from version 1.6.0, which ran a command with a rule in
-/// each. Err names a file Corral can't read.
-fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, String> {
+/// those it shares with its app (config.json), and those of the project it works in, one of
+/// projects/*.json: --project's, by its id or name, or the one it starts in (the id in its
+/// default_project_id.txt); none yet with --new-project. A conversation taken up again goes
+/// on in its own project, which doesn't show from outside. Where they are and their keys
+/// aren't documented: read from version 1.6.0, which ran a command with a rule in each. Err
+/// is what Corral can't tell: a file it can't read, or, with the rule as its mode, one of a
+/// project that lets every command run and may be the conversation's.
+fn agy_rules(opts: &[&str], place: &Place) -> Result<Vec<Layer>, (&'static str, String)> {
     let config = place.home.join(".gemini/config");
     let read = |path: &Path| match place.read(path) {
         (_, Ok(None)) => Ok(None),
         (name, Ok(Some(text))) if text.trim().is_empty() => Ok(Some((name, Value::Null))),
-        (name, Ok(Some(text))) => json::parse(&text).map(|v| Some((name.clone(), v))).map_err(|_| name),
-        (name, Err(())) => Err(name),
+        (name, Ok(Some(text))) => json::parse(&text).map(|v| Some((name.clone(), v))).map_err(|_| ("", name)),
+        (name, Err(())) => Err(("", name)),
     };
+    let grants = |(name, v): Layer| (name, v.get("permissionGrants").get("permissionGrants").clone());
     let mut rules = Vec::new();
     if let Some((name, v)) = read(&config.join("config.json"))? {
         rules.push((name, v.get("userSettings").get("globalPermissionGrants").clone()));
     }
     let projects = config.join("projects");
-    let project = match value(opts, "--project", None) {
-        None => read(&projects.join("default-cli-project.json"))?,
-        Some((wanted, _)) => {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&projects).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-            files.retain(|f| f.extension().is_some_and(|e| e == "json"));
-            files.sort();
-            files.iter().filter_map(|f| read(f).ok().flatten())
-                .find(|(_, v)| [v.get("id").str(), v.get("name").str()].contains(&Some(wanted.as_str())))
-        }
+    // Every project's file: one that can't be read may be the one looked for.
+    let all = || -> Result<Vec<Layer>, (&'static str, String)> {
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(&projects) {
+            Ok(dir) => dir.flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|e| e == "json")).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(("", "~/.gemini/config/projects".into())),
+        };
+        files.sort();
+        files.iter().filter_map(|f| read(f).transpose()).collect()
     };
-    if let Some((name, v)) = project {
-        rules.push((name, v.get("permissionGrants").get("permissionGrants").clone()));
+    let resumed = opts.iter().any(|a| ["--conversation", "--resume", "-r", "--continue", "-c"].contains(&a.split('=').next().unwrap_or(a)));
+    if let Some((wanted, _)) = value(opts, "--project", None) {
+        rules.extend(all()?.into_iter().find(|(_, v)| [v.get("id").str(), v.get("name").str()].contains(&Some(wanted.as_str()))).map(grants));
+    } else if resumed {
+        if let Some((name, _)) = all()?.into_iter().map(grants).find(|(_, v)| every_command(v, "allow")) {
+            return Err((EVERY_COMMAND, name));
+        }
+    } else if !opts.contains(&"--new-project") {
+        let id = match place.read(&place.home.join(".gemini/antigravity-cli/cache/default_project_id.txt")) {
+            (_, Ok(id)) => id.map(|t| t.trim().to_string()).filter(|id| !id.is_empty() && !id.contains('/')),
+            (name, Err(())) => return Err(("", name)),
+        };
+        rules.extend(read(&projects.join(format!("{}.json", id.as_deref().unwrap_or("default-cli-project"))))?.map(grants));
     }
     Ok(rules)
+}
+
+/// Antigravity's rule for every shell command.
+const EVERY_COMMAND: &str = "command(*)";
+
+/// Whether one of Antigravity's permission `rules`' lists (allow, ask) has that rule.
+fn every_command(rules: &Value, list: &str) -> bool {
+    rules.get(list).arr().iter().any(|r| r.str() == Some(EVERY_COMMAND))
 }
 
 /// Where Claude Code keeps an organization's managed settings, under the system's root.
@@ -1358,8 +1386,9 @@ mod tests {
         write(&user, r#"{"agentMode": "", "toolPermission": "proceed-in-sandbox"}"#);
         assert_eq!(state(&dir, "agy", &[]).unwrap().0, Shell::Asks);
         assert_eq!(state(&dir, "agy --sandbox", &[]), st(Shell::Reviews, "proceed-in-sandbox", at));
-        write(&user, r#"{"agentMode": "", "toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": "on"}"#);
+        write(&user, r#"{"agentMode": "", "toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": true}"#);
         assert_eq!(state(&dir, "agy", &[]).unwrap().0, Shell::Reviews);
+        assert_eq!(state(&dir, r#"agy --settings {"enableTerminalSandbox":false}"#, &[]).unwrap().0, Shell::Asks);
         // A rule for every command.
         write(&user, r#"{"permissions": {"ask": ["command(*)"]}}"#);
         assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "command(*)", at));
@@ -1381,6 +1410,24 @@ mod tests {
         for chosen in ["agy --project 1-2", "agy --project=toy"] {
             assert_eq!(state(&dir, chosen, &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/projects/1-2.json"), "{chosen}");
         }
+        // The project it starts in, when that isn't the CLI's own; a new one has no rules.
+        let started = dir.join("home/.gemini/antigravity-cli/cache/default_project_id.txt");
+        write(&started, "1-2\n");
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Skips, "command(*)", "~/.gemini/config/projects/1-2.json"));
+        assert_eq!(state(&dir, "agy --new-project", &[]), st(Shell::Asks, "default", at));
+        write(&started, "default-cli-project");
+        // A conversation goes on in its own project: can't tell, while one lets every command run.
+        for resumed in ["agy --conversation x", "agy --conversation=x", "agy --resume x", "agy -r x", "agy --continue", "agy -c"] {
+            assert_eq!(state(&dir, resumed, &[]), st(Shell::Unknown, "command(*)", "~/.gemini/config/projects/1-2.json"), "{resumed}");
+        }
+        // A project's file it can't read may be the one --project or the conversation means.
+        write(&own.with_file_name("1-2.json"), "{ not json");
+        for unread in ["agy --project toy", "agy -c"] {
+            assert_eq!(state(&dir, unread, &[]), st(Shell::Unknown, "", "~/.gemini/config/projects/1-2.json"), "{unread}");
+        }
+        assert_eq!(state(&dir, "agy", &[]), st(Shell::Asks, "default", at));
+        std::fs::remove_file(own.with_file_name("1-2.json")).unwrap();
+        assert_eq!(state(&dir, "agy -c", &[]), st(Shell::Asks, "default", at));
         write(&shared, "{ not json");
         assert_eq!(state(&dir, "agy", &[]), st(Shell::Unknown, "", "~/.gemini/config/config.json"));
         write(&shared, "");
