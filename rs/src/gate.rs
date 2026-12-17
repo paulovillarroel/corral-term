@@ -351,7 +351,7 @@ mod tests {
         let plans = crate::outside::planned("Rscript scripts/load.R; Rscript scripts/plot.R", Some(&dir));
         let load = judge(&plans[0], Some(&dir), None);
         assert_eq!(load.asks.len(), 1, "q() in its own R doesn't ask: {:?}", load.asks.iter().map(|r| &r.text).collect::<Vec<_>>());
-        assert!(load.asks[0].text.contains("Sys.getenv (scripts/load.R)"), "{}", load.asks[0].text);
+        assert!(load.asks[0].text.contains("$DB_PASSWORD (scripts/load.R)"), "{}", load.asks[0].text);
         assert!(load.shown.is_some_and(|(f, c)| f.ends_with("scripts/load.R") && c.contains("dbConnect")));
         assert!(judge(&plans[1], Some(&dir), None).asks.is_empty(), "an everyday script runs");
         let inline = crate::outside::planned("python3 -c 'import shutil; shutil.rmtree(\"out\")'", Some(&dir));
@@ -364,7 +364,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("a")).unwrap();
         std::fs::write(dir.join("a/load.R"), "Sys.getenv('DB_PASSWORD')\n").unwrap();
         let in_a = crate::outside::planned("cd a && Rscript load.R", Some(&dir));
-        assert!(judge(&in_a[0], Some(&dir), None).asks[0].text.contains("Sys.getenv (a/load.R)"));
+        assert!(judge(&in_a[0], Some(&dir), None).asks[0].text.contains("$DB_PASSWORD (a/load.R)"));
         // Stopping another process asks; ending its own doesn't.
         let kill = crate::outside::planned("python3 -c 'import os, sys; os.kill(123, 9); sys.exit(0)'", Some(&dir));
         let asks = judge(&kill[0], Some(&dir), None).asks;

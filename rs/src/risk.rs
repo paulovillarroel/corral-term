@@ -164,7 +164,10 @@ pub fn allowable(kind: &str) -> Option<&'static str> {
 /// replace a table.
 fn allowable_by_item(kind: &str, what: &str) -> bool {
     match kind {
-        "secrets" | "dynamic" | "system" | "network" | "exports" => true,
+        // A chunk of another language (bash, Rcpp) is code Corral doesn't read: it could
+        // delete files, so it asks each time.
+        "system" => !what.starts_with('{'),
+        "secrets" | "dynamic" | "network" | "exports" => true,
         "database" => {
             // A statement found in a script is named with it: "DELETE (etl.R)".
             let statement = what.split(" (").next().unwrap_or(what);
@@ -179,7 +182,7 @@ const SQL_ASKS_EVERY_TIME: &[&str] = &["DELETE", "DROP", "TRUNCATE", "CREATE OR 
                                         "LOAD", "dbRemoveTable", "dbWriteTable(overwrite = TRUE)", ".to_sql(replace)",
                                         ".write_database(replace)"];
 
-/// A reason with each thing found named with the script it was found in ("Sys.getenv
+/// A reason with each thing found named with the script it was found in ("$DB_PASSWORD
 /// (scripts/load.R)"), as those of a script run with source() are; one already named with
 /// a script or a function keeps its name.
 pub fn in_script(mut r: Reason, script: &str) -> Reason {
@@ -215,19 +218,74 @@ pub fn grants(r: &Reason) -> Option<Vec<String>> {
     }
 }
 
+/// A credential is allowed by what it is, not by the code that reads it: an environment
+/// variable by its name, and a file, when a script or a function reads it, for any of them
+/// (ANY_SCRIPT). On a real project, the same database password asked again for each
+/// script that connected, 27 of 35 questions in two days. A request that names the file
+/// itself (`readLines(".env")`) is another thing: it can print what the file holds.
 fn grant(kind: &str, what: &str) -> String {
-    format!("{kind}: {what}")
+    match credential(what).filter(|_| kind == "secrets") {
+        Some((variable, _)) if variable.starts_with('$') => format!("{kind}: {variable}"),
+        Some((file, true)) => format!("{kind}: {file} ({ANY_SCRIPT})"),
+        _ => format!("{kind}: {what}"),
+    }
+}
+
+/// In a grant, where a script's name goes, for a credentials file that any may read.
+const ANY_SCRIPT: &str = "any script";
+
+/// The credential in a thing found of the kind `secrets`, an environment variable or a
+/// file, and whether a script or a function reads it: "$DB_PASSWORD (functions/common.R)".
+/// None for a call that doesn't say which one (Sys.getenv(), a keyring's).
+fn credential(what: &str) -> Option<(&str, bool)> {
+    let (name, named_in) = match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+        Some((name, _)) => (name, true),
+        None => (what, false),
+    };
+    (name.starts_with('$') || is_secret_path(name)).then_some((name, named_in))
+}
+
+/// The grants that let a thing found through: its own, and for a credentials file that a
+/// script reads, also the one for the file wherever it is read.
+fn let_through_by(kind: &str, what: &str) -> Vec<String> {
+    let own = grant(kind, what);
+    match credential(what).filter(|_| kind == "secrets") {
+        Some((file, true)) if !file.starts_with('$') => vec![own, format!("{kind}: {file}")],
+        _ => vec![own],
+    }
+}
+
+/// Where a grant holds. Names are read from somewhere: a script's from the folder the code
+/// runs in, and `.env` or `$DB_PASSWORD`, which a project loads from its `.env`, are each
+/// project's own. In another folder the same name is another thing, and asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Holds {
+    Anywhere,
+    InProject,
+    InFolder,
+}
+
+pub(crate) fn holds(grant: &str) -> Holds {
+    let absolute = |p: &str| p.starts_with(['/', '~']);
+    let Some((kind, what)) = grant.split_once(": ") else { return Holds::Anywhere };
+    match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+        Some((file, ANY_SCRIPT)) => if absolute(file) { Holds::Anywhere } else { Holds::InProject },
+        // A function is the console's own, and an absolute path says which script it is.
+        Some((_, code)) => if absolute(code) || code.ends_with("()") { Holds::Anywhere } else { Holds::InFolder },
+        None => if kind == "secrets" && !absolute(what) { Holds::InProject } else { Holds::Anywhere },
+    }
 }
 
 /// Whether a plain yes on the popup also keeps these grants for the session: when each
-/// names exactly what it allows, the call in its script or function ("Sys.getenv
-/// (functions/common.R)"), a credentials file, an address or a command given whole. A name that says only how
-/// ("Sys.getenv", "source" typed in the request, "UPDATE", overwriting files) would allow
-/// any variable, script, table or file, more than a quick yes means: those take `a`.
+/// names exactly what it allows: an environment variable or a credentials file, the call in
+/// its script or function ("source (run.R)"), an address or a command given whole. A name
+/// that says only how ("Sys.getenv" of a name the code makes up, "source" typed in the
+/// request, "UPDATE", overwriting files) would allow any variable, script, table or file,
+/// more than a quick yes means: those take `a`.
 pub fn yes_keeps(grants: &[String]) -> bool {
     !grants.is_empty() && grants.iter().all(|g| match g.split_once(": ") {
         Some(("secrets" | "dynamic" | "system" | "network" | "exports", what)) if what.ends_with(')') && what.contains(" (") => true,
-        Some(("secrets", what)) => is_secret_path(what),
+        Some(("secrets", what)) => what.starts_with('$') || is_secret_path(what),
         Some(("network", what)) => is_url(what),
         // A command given whole: cat(x, file = "|gzip > a.gz").
         Some(("system", what)) => what.contains("(\"|"),
@@ -243,7 +301,10 @@ pub fn grant_words(g: &str) -> Option<String> {
         return Some(words.to_string());
     }
     let (kind, what) = g.split_once(": ")?;
-    (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| shown(what))
+    (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| match what.split_once(&format!(" ({ANY_SCRIPT})")) {
+        Some((file, place)) => trf!("{} from any script{place}", "{} desde cualquier script{place}", shown(file)),
+        None => shown(what),
+    })
 }
 
 /// What of a reason still asks, given what the session allows (`allows`, as grants):
@@ -258,7 +319,7 @@ pub fn still_asks(r: &Reason, allows: &[String], loaded: &[(String, String)]) ->
     }
     let (mut applied, mut left): (Vec<String>, Vec<&String>) = (Vec::new(), Vec::new());
     for w in &r.what {
-        match given(&grant(r.kind, w)).filter(|_| allowable_by_item(r.kind, w)) {
+        match let_through_by(r.kind, w).iter().find_map(|g| given(g)).filter(|_| allowable_by_item(r.kind, w)) {
             Some(g) if !applied.contains(g) => applied.push(g.clone()),
             Some(_) => {}
             None => left.push(w),
@@ -271,12 +332,12 @@ pub fn still_asks(r: &Reason, allows: &[String], loaded: &[(String, String)]) ->
     (Some(Reason { text: line(r.words, &what), what, ..r.clone() }), applied)
 }
 
-/// What the session allows for a script (`a` on "Sys.getenv (functions/common.R)"), for
+/// What the session allows for a script (`a` on "sys.source (functions/common.R)"), for
 /// the functions the console loaded from it too: each as a request that calls the function
-/// names it ("secrets: Sys.getenv (connect_db())"), with the grant it comes from. The same
+/// names it ("dynamic: sys.source (load_rules())"), with the grant it comes from. The same
 /// call from the same script stopped asking when the request loads the script, and asked
-/// again when the next one called the function already there: on a real project, the same
-/// credentials twice in two minutes.
+/// again when the next one called the function already there: on a real project, twice in
+/// two minutes. Credentials don't need it: they are allowed by what they are (grant).
 ///
 /// Only a function that is still what the script defines, compared as text with the script
 /// as it is now: one you or the agent defined again in the console, or whose script changed
@@ -288,7 +349,7 @@ pub(crate) fn grants_in_functions(allows: &[String], session_dir: &Path, lang: &
     // Each grant that names a script, as (what it allows, the script, the grant).
     let named: Vec<(&str, &str, &String)> = allows.iter().filter_map(|g| {
         let (what, script) = g.strip_suffix(')')?.rsplit_once(" (")?;
-        (!script.ends_with("()")).then_some((what, script, g))
+        (!script.ends_with("()") && script != ANY_SCRIPT).then_some((what, script, g))
     }).collect();
     if named.is_empty() {
         return Vec::new();
@@ -2297,6 +2358,46 @@ pub(crate) fn is_secret_name(s: &str) -> bool {
         })
 }
 
+/// The environment variables the code reads whose name says they hold a secret, each as
+/// `$DB_PASSWORD`: what the popup names and the session allows (grant). `calls`: how the
+/// language reads one, up to its argument. One whose name isn't written there
+/// (`Sys.getenv(v)`, a pasted name) can be any of the secrets the code's strings mention:
+/// it is `any`, which names none, so a quick yes doesn't keep it.
+fn secret_variables(read: &Read, calls: &[&str], any: &str) -> Vec<String> {
+    let (mut out, mut seen): (Vec<String>, std::collections::HashSet<String>) = Default::default();
+    let mut add = |v: String| if seen.insert(v.clone()) { out.push(v) };
+    let mut arguments: Vec<usize> = calls.iter().flat_map(|call| read.text.match_indices(call).map(|(at, _)| at + call.len())).collect();
+    arguments.sort_unstable();
+    if arguments.is_empty() {
+        return out;
+    }
+    let mentions_one = read.strings.iter().any(|s| is_secret_name(s));
+    // Each string is a "" in the text, in order: how many come before each argument.
+    let (mut first, mut counted) = (0, 0);
+    for from in arguments {
+        first += read.text[counted..from].matches("\"\"").count();
+        counted = from;
+        // One string, or R's c("A", "B").
+        let argument = read.text[from..].trim_start();
+        let (list, several) = match argument.strip_prefix("c(") {
+            Some(inside) => (inside.split(')').next().unwrap_or(""), true),
+            None => (argument.split([',', ')', ']']).next().unwrap_or(""), false),
+        };
+        let names = list.matches("\"\"").count();
+        let written = names > 0 && (several || names == 1) && list.chars().all(|c| matches!(c, '"' | ',') || c.is_whitespace());
+        if written {
+            for name in read.strings.iter().skip(first).take(names).filter(|n| is_secret_name(n)) {
+                let plain = !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                add(if plain { format!("${name}") } else { any.to_string() });
+            }
+        // Sys.getenv() reads them all, and is found on its own.
+        } else if !argument.starts_with(')') && mentions_one {
+            add(any.to_string());
+        }
+    }
+    out
+}
+
 /// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
 pub(crate) fn is_secret_path(s: &str) -> bool {
     let s = s.trim().to_ascii_lowercase();
@@ -2430,10 +2531,7 @@ fn r_findings(code: &str) -> Findings {
         }
     }
     // An environment variable whose name says it's a secret, or all of them at once.
-    let reads_env = read.text.contains("Sys.getenv(");
-    if reads_env && read.strings.iter().any(|s| is_secret_name(s)) {
-        out.push((Kind::Secrets, "Sys.getenv".into()));
-    }
+    out.extend(secret_variables(&read, &["Sys.getenv("], "Sys.getenv").into_iter().map(|v| (Kind::Secrets, v)));
     if read.text.contains("Sys.getenv()") {
         out.push((Kind::Secrets, "Sys.getenv()".into()));
     }
@@ -2904,10 +3002,7 @@ fn python_findings(code: &str) -> Findings {
         }
     }
     // An environment variable whose name says it's a secret, or all of them at once.
-    let reads_env = ["os.getenv(", "os.environ.get(", "os.environ["].iter().any(|p| read.text.contains(p));
-    if reads_env && read.strings.iter().any(|s| is_secret_name(s)) {
-        out.push((Kind::Secrets, "os.environ".into()));
-    }
+    out.extend(secret_variables(&read, &["os.getenv(", "os.environ.get(", "os.environ["], "os.environ").into_iter().map(|v| (Kind::Secrets, v)));
     let whole_env = names(&read.text).iter().any(|(n, call)| n == "os.environ" && !call)
         && read.text.match_indices("os.environ").any(|(i, _)| !read.text[i + "os.environ".len()..].starts_with(['[', '.']));
     if whole_env {
@@ -3870,7 +3965,7 @@ mod tests {
         let request = "local({\n  source(\"functions/read_query.R\")\n  con <- conectar_bd_viva()\n  on.exit(DBI::dbDisconnect(con))\n  print(DBI::dbGetQuery(con, read_query(\"sql/frescura.sql\", dias = 10)))\n})";
         let (asks, _) = judge(request, "r", place);
         assert_eq!(asks.len(), 1, "{asks:?}");
-        assert!(asks[0].contains("Sys.getenv (conectar_bd_viva())") && asks[0].contains(".env (conectar_bd_viva())"), "{asks:?}");
+        assert!(asks[0].contains("$DB_PASSWORD (conectar_bd_viva())") && asks[0].contains(".env (conectar_bd_viva())"), "{asks:?}");
         // Without the console's functions, only a name: nothing to ask (what happened).
         assert!(judge(request, "r", Place { folder: Some(&dir), ..Place::default() }).0.is_empty());
         // Whatever it is called, and through another function of the console's.
@@ -4533,7 +4628,7 @@ mod tests {
         // address, SQL and sending data out, thing by thing.
         let files = Reason { kind: "files", words: "changes files", text: String::new(), asks: true, what: vec!["write.csv → a.csv".into()] };
         assert_eq!(grants(&files), Some(vec!["files".to_string()]));
-        assert_eq!(granted("key <- Sys.getenv('API_TOKEN')"), Some(vec!["secrets: Sys.getenv".to_string()]));
+        assert_eq!(granted("key <- Sys.getenv('API_TOKEN')"), Some(vec!["secrets: $API_TOKEN".to_string()]));
         assert_eq!(granted("f <- 'x.R'; sys.source(f, envir = e)"), Some(vec!["dynamic: sys.source".to_string()]));
         assert_eq!(granted("download.file(u, 'x.csv'); clipr::write_clip(d)"),
                    Some(vec!["network: download.file".to_string(), "exports: clipr::write_clip".to_string()]));
@@ -4543,6 +4638,8 @@ mod tests {
                      "key <- Sys.getenv('API_TOKEN'); unlink('out')"] {
             assert_eq!(granted(code), None, "{code}");
         }
+        // A chunk of another language, whose code Corral doesn't read: it asks each time too.
+        assert_eq!(chunk_reasons("bash", "rm -r out", Place::default()).iter().map(grants).collect::<Option<Vec<_>>>(), None);
         // SQL by its statement, except one that deletes or replaces data or installs an extension.
         let sql = |code: &str| reasons(code, "sql").iter().filter(|r| r.asks).map(grants).collect::<Option<Vec<_>>>().map(|g| g.concat());
         assert_eq!(sql("UPDATE visits SET region = 'X' WHERE id = 3"), Some(vec!["database: UPDATE".to_string()]));
@@ -4583,7 +4680,7 @@ mod tests {
     #[test]
     fn a_yes_keeps_only_what_its_name_says_exactly() {
         let keeps = |g: &[&str]| yes_keeps(&g.iter().map(|g| g.to_string()).collect::<Vec<_>>());
-        for g in ["secrets: Sys.getenv (functions/common.R)", "secrets: Sys.getenv (connect_db())", "secrets: .env", "secrets: ~/.aws/credentials",
+        for g in ["secrets: $API_TOKEN", "secrets: .env (any script)", "secrets: Sys.getenv (functions/common.R)", "secrets: .env", "secrets: ~/.aws/credentials",
                   "dynamic: sys.source (functions/canal.R)", "system: system2 (cache.R)", "network: https://example.org/a.csv",
                   "exports: clipr::write_clip (report.R)"] {
             assert!(keeps(&[g]), "{g}");
@@ -4600,24 +4697,61 @@ mod tests {
 
     #[test]
     fn what_is_allowed_stops_asking_and_what_is_new_still_asks() {
-        let r = Reason { kind: "secrets", words: "reads credentials or secret files", text: String::new(), asks: true,
-                         what: vec!["Sys.getenv (functions/common.R)".into(), ".env (functions/common.R)".into()] };
-        let both = vec!["secrets: Sys.getenv (functions/common.R)".to_string(), "secrets: .env (functions/common.R)".to_string()];
+        let found = |kind: &'static str, words: &'static str, what: &[&str]| Reason { kind, words, text: String::new(), asks: true, what: what.iter().map(|w| w.to_string()).collect() };
+        let r = found("dynamic", "runs code it builds or hides", &["sys.source (functions/common.R)", "eval (functions/common.R)"]);
+        let both = vec!["dynamic: sys.source (functions/common.R)".to_string(), "dynamic: eval (functions/common.R)".to_string()];
         assert_eq!(still_asks(&r, &both, &[]), (None, both.clone()));
         // One of them allowed: the other asks, and the popup names only it.
         let (left, applied) = still_asks(&r, &both[..1], &[]);
         let left = left.expect("a new thing found should ask");
-        assert_eq!(left.text, "reads credentials or secret files: .env (functions/common.R)");
-        assert_eq!(left.what, [".env (functions/common.R)"]);
+        assert_eq!(left.text, "runs code it builds or hides: eval (functions/common.R)");
+        assert_eq!(left.what, ["eval (functions/common.R)"]);
         assert_eq!(applied, &both[..1]);
         // Another kind's grant, or another script's, allows nothing here.
-        let other = vec!["dynamic: Sys.getenv (functions/common.R)".to_string(), "secrets: Sys.getenv".to_string()];
+        let other = vec!["system: sys.source (functions/common.R)".to_string(), "dynamic: sys.source (run.R)".to_string(), "dynamic: eval".to_string()];
         assert_eq!(still_asks(&r, &other, &[]).0.map(|r| r.what.len()), Some(2));
         // A kind that can't be allowed asks whatever the session holds.
         let del = Reason { kind: "deletes", words: "deletes files", text: "deletes files: unlink".into(), asks: true, what: vec!["unlink".into()] };
         assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()], &[]).0, Some(del.clone()));
         let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()] };
         assert_eq!(still_asks(&over, &["files".to_string()], &[]), (None, vec!["files".to_string()]));
+    }
+
+    /// The same credentials are one thing, whichever script reads them: on a real project
+    /// each script that connected to the database asked again. Another variable or file
+    /// asks, and so does a request that names the file itself, which can print it.
+    #[test]
+    fn a_credential_is_allowed_by_what_it_is() {
+        let [key, other] = ["DB", "OTHER"].map(|who| format!("{who}_{}", "PASSWORD"));
+        let connect = |v: &str| format!("load_dot_env(here::here(\".env\"))\ncon <- connect(user = Sys.getenv(\"DB_USER\"), password = Sys.getenv(\"{v}\"))");
+        let left = |found: Vec<Reason>, allows: &[String]| -> Vec<String> {
+            found.iter().filter(|r| r.asks).filter_map(|r| still_asks(r, allows, &[]).0).flat_map(|r| r.what).collect()
+        };
+        let script = |v: &str, name: &str| script_reasons("r", &connect(v), Place::default(), name).into_iter().map(|r| in_script(r, name)).collect::<Vec<_>>();
+        let first = script(&key, "scripts/one.R");
+        assert_eq!(first[0].text, format!("{}: ${key} (scripts/one.R), .env (scripts/one.R)", Kind::Secrets.words()));
+        let given = grants(&first[0]).unwrap();
+        assert_eq!(given, [format!("secrets: ${key}"), "secrets: .env (any script)".to_string()]);
+        assert!(yes_keeps(&given));
+        // Another script, and a function of the console's.
+        assert!(left(script(&key, "scripts/two.R"), &given).is_empty());
+        let fns = vec![("connect_db".to_string(), format!("function () \n{{\n{}\n}}", connect(&key)))];
+        assert!(left(reasons_in("connect_db()", "r", Place { functions: Some(&fns), ..Place::default() }), &given).is_empty());
+        // Another variable: it asks, named.
+        assert_eq!(left(script(&other, "scripts/two.R"), &given), [format!("${other} (scripts/two.R)")]);
+        // The file named in the request itself: what it holds can come back to the agent.
+        assert_eq!(left(reasons("readLines('.env')", "r"), &given), [".env"]);
+        // Allowed there, it is for the scripts as well.
+        assert!(left(script(&key, "scripts/two.R"), &[given[0].clone(), "secrets: .env".to_string()]).is_empty());
+        // A name the code makes up can be any: it isn't named. Written there, each is; Python's, too.
+        let names = |code: &str, lang: &str| reasons(code, lang).into_iter().filter(|r| r.kind == "secrets").flat_map(|r| r.what).collect::<Vec<_>>();
+        assert_eq!(names(&format!("for (v in c('DB_USER', '{key}')) print(nchar(Sys.getenv(v)))"), "r"), ["Sys.getenv"]);
+        assert_eq!(names("Sys.getenv(paste0(who, '_TOKEN'))", "r"), ["Sys.getenv"]);
+        assert_eq!(names(&format!("x <- Sys.getenv(c('DB_USER', \"{key}\",\n  '{other}'), unset = NA)"), "r"), [format!("${key}"), format!("${other}")]);
+        assert_eq!(names("all <- Sys.getenv(); f('the token')", "r"), ["Sys.getenv()"]);
+        assert_eq!(names(&format!("import os\na = os.environ['{key}']\nb = os.getenv(\"{other}\", '')\nc = os.environ.get('HOME')"), "python"), [format!("${key}"), format!("${other}")]);
+        // A variable that is no secret, next to a string that names one: nothing is read.
+        assert!(names("base <- Sys.getenv('DATA_FOLDER', unset = '~/data'); stop('Set the token first')", "r").is_empty());
     }
 
     /// `a` on what a script does holds for the functions the console loaded from it, while
@@ -4629,19 +4763,16 @@ mod tests {
         let session = dir.join("session");
         std::fs::create_dir_all(dir.join("functions")).unwrap();
         std::fs::create_dir_all(&session).unwrap();
-        // The names of two credentials, put together here: one written whole next to code
-        // reads as a secret to a scanner.
-        let [key, other] = ["DB", "OTHER"].map(|who| format!("{who}_{}", "PASSWORD"));
-        let (key, other) = (key.as_str(), other.as_str());
-        let body = |var: &str| format!("function() {{ # the live database\n  load_dot_env(here::here(\".env\"))\n  connect(Sys.getenv('{var}'))\n}}");
-        let script = |var: &str| format!("# Helpers\r\nconnect_db <- {}\r\nother <- \\(x) x + 1 # one\r\n", body(var).replace('\n', "\r\n"));
+        let (key, other) = ("north", "south");
+        let body = |rules: &str| format!("function() {{ # the rules\n  sys.source(path, envir = e)\n  system2('rules-{rules}')\n}}");
+        let script = |rules: &str| format!("# Helpers\r\nload_rules <- {}\r\nother <- \\(x) x + 1 # one\r\n", body(rules).replace('\n', "\r\n"));
         std::fs::write(dir.join("functions/common.R"), script(key)).unwrap();
-        let printed = |var: &str| format!("function () \n{{\n    load_dot_env(here::here(\".env\"))\n    connect(Sys.getenv(\"{var}\"))\n}}");
+        let printed = |rules: &str| format!("function () \n{{\n    sys.source(path, envir = e)\n    system2(\"rules-{rules}\")\n}}");
         let console = |listed: &[(&str, String, &str)]| {
             let fns = listed.iter().map(|(n, code, source)| crate::json::obj(vec![("name", (*n).into()), ("code", code.as_str().into()), ("source", (*source).into())])).collect();
             std::fs::write(session.join("functions.json"), crate::json::obj(vec![("functions", crate::json::Value::Arr(fns))]).to_json()).unwrap();
         };
-        let allows = ["secrets: Sys.getenv (functions/common.R)".to_string(), "secrets: .env (functions/common.R)".to_string()];
+        let allows = ["system: system2 (functions/common.R)".to_string(), "dynamic: sys.source (functions/common.R)".to_string()];
         // What still asks in `code`, and the grants that applied.
         let left = |code: &str, lang: &str, allows: &[String]| {
             let fns = session_functions(&session);
@@ -4655,33 +4786,33 @@ mod tests {
             }
             (asks, applied)
         };
-        let asks_both = vec!["secrets: Sys.getenv (connect_db()), .env (connect_db())".to_string()];
+        let asks_both = vec!["system: system2 (load_rules())".to_string(), "dynamic: sys.source (load_rules())".to_string()];
 
         // As loaded: the same things stop asking, and the log gets the grants as given.
-        console(&[("connect_db", printed(key), &body(key)), ("other", "function (x) \nx + 1".into(), "\\(x) x + 1")]);
-        let (asks, applied) = left("d <- query(connect_db())", "r", &allows);
+        console(&[("load_rules", printed(key), &body(key)), ("other", "function (x) \nx + 1".into(), "\\(x) x + 1")]);
+        let (asks, applied) = left("d <- query(load_rules())", "r", &allows);
         assert!(asks.is_empty(), "{asks:?}");
         assert_eq!(applied, allows);
         // Through another function of the console's that calls it, too.
-        console(&[("connect_db", printed(key), &body(key)), ("read_all", "function () \nquery(connect_db())".into(), "")]);
+        console(&[("load_rules", printed(key), &body(key)), ("read_all", "function () \nquery(load_rules())".into(), "")]);
         assert!(left("d <- read_all()", "r", &allows).0.is_empty());
         // One of the two allowed: the other asks. Nothing allowed for the script, all does.
-        console(&[("connect_db", printed(key), &body(key))]);
-        assert_eq!(left("connect_db()", "r", &allows[..1]).0, ["secrets: .env (connect_db())"]);
-        assert_eq!(left("connect_db()", "r", &[]).0, asks_both);
-        assert_eq!(left("connect_db()", "r", &["secrets: Sys.getenv (connect())".to_string()]).0, asks_both);
+        console(&[("load_rules", printed(key), &body(key))]);
+        assert_eq!(left("load_rules()", "r", &allows[..1]).0, ["dynamic: sys.source (load_rules())"]);
+        assert_eq!(left("load_rules()", "r", &[]).0, asks_both);
+        assert_eq!(left("load_rules()", "r", &["system: system2 (load())".to_string()]).0, asks_both);
 
         // Defined again in the console, by hand or from another file: it asks.
-        console(&[("connect_db", printed(other), "")]);
-        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
-        console(&[("connect_db", printed(other), &body(other))]);
-        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        console(&[("load_rules", printed(other), "")]);
+        assert_eq!(left("load_rules()", "r", &allows).0, asks_both);
+        console(&[("load_rules", printed(other), &body(other))]);
+        assert_eq!(left("load_rules()", "r", &allows).0, asks_both);
         // The script changed after it was loaded, or is gone: it asks.
-        console(&[("connect_db", printed(key), &body(key))]);
+        console(&[("load_rules", printed(key), &body(key))]);
         std::fs::write(dir.join("functions/common.R"), script(other)).unwrap();
-        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        assert_eq!(left("load_rules()", "r", &allows).0, asks_both);
         std::fs::remove_file(dir.join("functions/common.R")).unwrap();
-        assert_eq!(left("connect_db()", "r", &allows).0, asks_both);
+        assert_eq!(left("load_rules()", "r", &allows).0, asks_both);
 
         // What can't be allowed asks, whatever the script was allowed.
         std::fs::write(dir.join("clean.R"), "wipe <- function(p) unlink(p)\n").unwrap();
@@ -4689,17 +4820,17 @@ mod tests {
         assert_eq!(left("wipe('out')", "r", &["deletes: unlink (clean.R)".to_string()]).0, ["deletes: unlink (wipe())"]);
 
         // Python: the console gives each function's own text, after its file's imports.
-        let def = format!("def connect_db():\n    return connect(os.environ['{key}'])\n");
-        std::fs::write(dir.join("helpers.py"), format!("import os\n\n{def}\n\ndef other():\n    return 1\n")).unwrap();
-        let code = |def: &str| format!("import os\n{def}");
-        console(&[("connect_db", code(&def), "")]);
-        let (asks, _) = left("connect_db()", "python", &[]);
+        let def = format!("def load_rules():\n    return subprocess.run(['{key}'])\n");
+        std::fs::write(dir.join("helpers.py"), format!("import subprocess\n\n{def}\n\ndef other():\n    return 1\n")).unwrap();
+        let code = |def: &str| format!("import subprocess\n{def}");
+        console(&[("load_rules", code(&def), "")]);
+        let (asks, _) = left("load_rules()", "python", &[]);
         assert_eq!(asks.len(), 1, "{asks:?}");
-        let what = reasons_in("%run helpers.py\nconnect_db()", "python", Place { folder: Some(&*dir), ..Place::default() }).iter().filter(|r| r.asks)
+        let what = reasons_in("%run helpers.py\nload_rules()", "python", Place { folder: Some(&*dir), ..Place::default() }).iter().filter(|r| r.asks)
             .map(grants).collect::<Option<Vec<_>>>().unwrap().concat();
         assert!(what.iter().all(|g| g.ends_with(" (helpers.py)")), "{what:?}");
-        assert!(left("connect_db()", "python", &what).0.is_empty());
-        console(&[("connect_db", code(&def.replace(key, other)), "")]);
-        assert_eq!(left("connect_db()", "python", &what).0.len(), 1);
+        assert!(left("load_rules()", "python", &what).0.is_empty());
+        console(&[("load_rules", code(&def.replace(key, other)), "")]);
+        assert_eq!(left("load_rules()", "python", &what).0.len(), 1);
     }
 }
