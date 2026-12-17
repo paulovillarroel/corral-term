@@ -5,9 +5,10 @@
 //! herdr's list of panes: it starts no console and asks nothing over the network.
 //! `--json` is for agents; without it, the same in words (the palette shows it).
 //! `--agent-start` is what an agent's start hook runs (the installer adds one to Claude
-//! Code, Codex and Gemini CLI, and a plugin in opencode that reads the same JSON): inside
-//! a herdr workspace with Corral's panes, a few lines that tell the agent so, in the JSON
-//! their SessionStart hooks read; elsewhere nothing.
+//! Code, Codex, Antigravity and Gemini CLI, and a plugin in opencode that reads the same
+//! JSON): inside a herdr workspace with Corral's panes, a few lines that tell the agent so,
+//! in the JSON their SessionStart hooks read (Antigravity's, `--agent-start agy`, is another);
+//! elsewhere nothing.
 //! The agent's own context shows it the folder, not herdr's variables, so without this
 //! it can't tell that the user's live session is next to it.
 
@@ -16,28 +17,41 @@ use crate::env;
 use crate::herdr;
 use crate::i18n::tr;
 use crate::json::{obj, Value};
+use std::io::{IsTerminal, Read};
 use std::path::Path;
+
+/// The most of a hook's input read: what Antigravity sends at a session's start is far less.
+const INPUT_MOST: u64 = 1 << 20;
 
 /// The panes Corral's own programs run in: the consoles, the editor and the variables.
 const CORRAL_PROGRAMS: &[&str] = &["corral:r", "corral:python", "corral:script", "corral:vars"];
 
 fn usage() -> &'static str {
-    tr("usage: corral context [--json | --agent-start]", "uso: corral context [--json | --agent-start]")
+    tr("usage: corral context [--json | --agent-start [agy]]", "uso: corral context [--json | --agent-start [agy]]")
 }
 
-/// `corral context [--json | --agent-start]`; `corral _context` is the palette's popup.
+/// `corral context [--json | --agent-start [agy]]`; `corral _context` is the palette's popup.
 pub fn run(args: &[String], popup: bool) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", usage());
         return Ok(());
     }
-    if let Some(bad) = args.iter().find(|a| a.as_str() != "--json" && a.as_str() != "--agent-start") {
+    let start = args.iter().position(|a| a == "--agent-start");
+    // Antigravity's hooks answer in JSON of their own.
+    let agy = start.is_some_and(|at| args.get(at + 1).is_some_and(|a| a == "agy"));
+    if let Some((_, bad)) = args.iter().enumerate()
+        .find(|(i, a)| a.as_str() != "--json" && a.as_str() != "--agent-start" && !(agy && start == i.checked_sub(1))) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", usage()));
     }
-    if args.iter().any(|a| a == "--agent-start") {
+    if start.is_some() {
+        if agy {
+            to_session_folder();
+        }
         // A hook never fails the agent's start: nothing to say prints nothing.
-        if let Some(text) = agent_start() {
-            println!("{}", hook_output(&text));
+        match agent_start() {
+            Some(text) if agy => println!("{}", agy_output(&text)),
+            Some(text) => println!("{}", hook_output(&text)),
+            None => {}
         }
         return Ok(());
     }
@@ -169,6 +183,32 @@ fn agent_start() -> Option<String> {
 /// Codex and Gemini CLI read the same shape, and so does Corral's opencode plugin.
 fn hook_output(text: &str) -> String {
     obj(vec![("hookSpecificOutput", obj(vec![("hookEventName", "SessionStart".into()), ("additionalContext", text.into())]))]).to_json()
+}
+
+/// The same for Antigravity, whose SessionStart hook adds a message to the conversation. It
+/// takes this shape and no other key: with one it doesn't know, it drops the whole answer.
+fn agy_output(text: &str) -> String {
+    let message = obj(vec![("systemMessage", obj(vec![("systemMessage", text.into())]))]);
+    obj(vec![("injectSteps", Value::Arr(vec![message]))]).to_json()
+}
+
+/// Antigravity runs its hooks in the folder of their file, not in the agent's, which it
+/// names in their input: from there, the rules the agent hears are its project's.
+fn to_session_folder() {
+    if std::io::stdin().is_terminal() {
+        return;
+    }
+    let mut text = String::new();
+    let _ = std::io::stdin().take(INPUT_MOST).read_to_string(&mut text);
+    if let Some(dir) = session_folder(&text) {
+        let _ = std::env::set_current_dir(dir);
+    }
+}
+
+/// The agent's folder in the input of one of Antigravity's hooks.
+fn session_folder(input: &str) -> Option<std::path::PathBuf> {
+    let cwd = crate::json::parse(input).ok()?.get("cwd").str().map(std::path::PathBuf::from)?;
+    cwd.is_absolute().then_some(cwd)
 }
 
 /// What the agent hears about its task list, each agent's own, which it shows in its pane.
@@ -501,6 +541,18 @@ mod tests {
         assert_eq!(ctx.get("layout"), &Value::Bool(true));
         for lang in ["r", "python"] {
             assert_eq!(ctx.get("consoles").get(lang).get("running"), &Value::Bool(false), "{lang}: {}", ctx.to_json());
+        }
+    }
+
+    /// Antigravity takes one shape and drops an answer with any other key.
+    #[test]
+    fn the_hook_prints_what_antigravity_reads() {
+        assert_eq!(agy_output("Corral is \"open\""), r#"{"injectSteps":[{"systemMessage":{"systemMessage":"Corral is \"open\""}}]}"#);
+        // The agent's folder, from the hook's input: the hook runs in the folder of its file.
+        let input = r#"{"conversationId":"x","workspacePaths":["/home/u/proj"],"hookEventName":"SessionStart","cwd":"/home/u/proj"}"#;
+        assert_eq!(session_folder(input), Some("/home/u/proj".into()));
+        for none in ["", "not json", "{}", r#"{"cwd":""}"#, r#"{"cwd":"proj"}"#] {
+            assert_eq!(session_folder(none), None, "{none}");
         }
     }
 

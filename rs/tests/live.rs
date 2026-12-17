@@ -6171,7 +6171,7 @@ fn the_audit_gives_back_the_agents_code_as_a_script() {
 }
 
 /// An agent started in the layout's workspace hears that Corral is open, in the JSON its
-/// start hook reads (Claude Code, Codex and Gemini CLI alike), and `corral context --json`
+/// start hook reads (Claude Code, Codex and Gemini CLI alike; Antigravity's is another), and `corral context --json`
 /// says `layout: true`. One in a workspace without Corral's panes, one outside a herdr pane
 /// (where the workspace herdr has in front isn't its own) and any with agent_hint off hear
 /// nothing, and the hook still ends well.
@@ -6190,6 +6190,20 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
                  "corral skill", "task list", "balanced profile"] {
         assert!(told.contains(part), "{part} missing: {told}");
     }
+    // The same words for Antigravity, whose hook runs in the folder of its file and says the
+    // agent's in its input: the rules are that folder's.
+    let secret = live.dir.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    live.run("corral", &["profile", "sensitive", "--project", secret.to_str().unwrap()]);
+    let agy = |cwd: &std::path::Path| -> String {
+        let mut child = live.command("corral").env("HERDR_ENV", "1").current_dir("/").args(["context", "--agent-start", "agy"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), format!(r#"{{"hookEventName":"SessionStart","cwd":"{}"}}"#, cwd.display()).as_bytes()).unwrap();
+        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+    };
+    let told_agy = agy(&live.dir.join("proj"));
+    assert!(told_agy.starts_with(r#"{"injectSteps":[{"systemMessage":{"systemMessage":"Corral is open"#) && told_agy.contains("task list"), "{told_agy}");
+    assert!(!told_agy.contains("It is sensitive") && agy(&secret).contains("It is sensitive"), "{told_agy}");
     let ctx = live.command("corral").env("HERDR_ENV", "1").args(["context", "--json"]).output().unwrap();
     assert!(String::from_utf8_lossy(&ctx.stdout).contains(r#""layout":true"#), "{}", String::from_utf8_lossy(&ctx.stdout));
     // Sensitive: also not the project's data files with its own tools, whose values

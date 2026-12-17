@@ -49,6 +49,7 @@ const TABS: &[Tab] = &[
         Setting("The agent pane opens", "El panel del agente abre", &[
             Opt("agent-claude", &["config", "agent", "claude"], "Claude Code", "Claude Code"),
             Opt("agent-codex", &["config", "agent", "codex"], "Codex", "Codex"),
+            Opt("agent-agy", &["config", "agent", "agy"], "Antigravity", "Antigravity"),
             Opt("agent-gemini", &["config", "agent", "gemini"], "Gemini CLI", "Gemini CLI"),
             Opt("agent-opencode", &["config", "agent", "opencode"], "opencode", "opencode"),
             Opt("agent-none", &["config", "agent", "none"], "none, a shell", "ninguno, una shell"),

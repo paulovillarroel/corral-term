@@ -178,10 +178,7 @@ fn purpose_room(rows: usize, reasons: usize) -> usize {
 fn who(pane: Option<&str>, agent: Option<&str>) -> String {
     let Some(pane) = pane else { return tr("outside herdr (no pane)", "fuera de herdr (sin panel)").into() };
     let name = match agent {
-        Some("claude") => "Claude Code".to_string(),
-        Some("codex") => "Codex".to_string(),
-        Some("gemini") => "Gemini CLI".to_string(),
-        Some(other) => other.to_string(),
+        Some(seen) => env::agent_name(seen),
         None => return trf!("pane {pane}", "panel {pane}"),
     };
     trf!("{name} · pane {pane}", "{name} · panel {pane}")

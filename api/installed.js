@@ -20,8 +20,8 @@
 // counts right.
 //
 // Since Corral 0.1.20 an install, update or stop also says where Corral runs, in
-// categories that name no person, machine or path: the agent (claude, codex, gemini,
-// opencode, none, other), the Ubuntu or Debian release (noble, bookworm…), herdr's
+// categories that name no person, machine or path: the agent (claude, codex, agy,
+// gemini, opencode, none, other), the Ubuntu or Debian release (noble, bookworm…), herdr's
 // version, R's major version and whether uv is there. They go in one more segment,
 // e_<agent>_<release>_<herdr>_<r>_<python>, which older names never have; each value
 // is checked here against a list or a pattern, so nothing else can get in. An
