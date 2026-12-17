@@ -2179,7 +2179,11 @@ fn with_agy_hook(cfg: &Value) -> Option<Value> {
         }
     }
     let mut hook = match out.get("corral") {
-        Value::Null => Value::obj(),
+        // An older one of Corral's that you turned off was all it held: the new one stays off.
+        Value::Null => match cfg.get("corral").get("enabled") {
+            Value::Null => Value::obj(),
+            enabled => json::obj(vec![("enabled", enabled.clone())]),
+        },
         v @ Value::Obj(_) => v.clone(),
         _ => return None,
     };
@@ -4721,6 +4725,9 @@ mod tests {
         // An earlier install's goes; one turned off stays off, and goes with Corral.
         let old = json::parse(r#"{"corral":{"enabled":false,"SessionStart":[{"command":"/old/corral context --agent-start agy"}]}}"#).unwrap();
         assert_eq!(without_corral_hooks(&old), Value::obj());
+        let renewed = with_agy_hook(&old).unwrap();
+        assert_eq!(renewed.get("corral").get("enabled"), &Value::Bool(false));
+        assert_eq!(renewed.get("corral").get("SessionStart").arr().iter().map(|h| h.get("command").str()).collect::<Vec<_>>(), [Some(agy_hook_command().as_str())]);
         let mut off = with_agy_hook(&Value::obj()).unwrap();
         let mut entry = off.get("corral").clone();
         entry.set("enabled", false.into());

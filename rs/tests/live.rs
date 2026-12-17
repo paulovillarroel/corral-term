@@ -6204,6 +6204,8 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
     let told_agy = agy(&live.dir.join("proj"));
     assert!(told_agy.starts_with(r#"{"injectSteps":[{"systemMessage":{"systemMessage":"Corral is open"#) && told_agy.contains("task list"), "{told_agy}");
     assert!(!told_agy.contains("It is sensitive") && agy(&secret).contains("It is sensitive"), "{told_agy}");
+    // A folder it can't go to: nothing, rather than another folder's rules.
+    assert_eq!(agy(&live.dir.join("gone")), "");
     let ctx = live.command("corral").env("HERDR_ENV", "1").args(["context", "--json"]).output().unwrap();
     assert!(String::from_utf8_lossy(&ctx.stdout).contains(r#""layout":true"#), "{}", String::from_utf8_lossy(&ctx.stdout));
     // Sensitive: also not the project's data files with its own tools, whose values

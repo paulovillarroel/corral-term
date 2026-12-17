@@ -44,11 +44,8 @@ pub fn run(args: &[String], popup: bool) -> Result<(), String> {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", usage()));
     }
     if start.is_some() {
-        if agy {
-            to_session_folder();
-        }
         // A hook never fails the agent's start: nothing to say prints nothing.
-        match agent_start() {
+        match if agy && !to_session_folder() { None } else { agent_start() } {
             Some(text) if agy => println!("{}", agy_output(&text)),
             Some(text) => println!("{}", hook_output(&text)),
             None => {}
@@ -193,16 +190,16 @@ fn agy_output(text: &str) -> String {
 }
 
 /// Antigravity runs its hooks in the folder of their file, not in the agent's, which it
-/// names in their input: from there, the rules the agent hears are its project's.
-fn to_session_folder() {
+/// names in their input: from there, the rules the agent hears are its project's. False
+/// when it can't go there: another folder's rules could leave out that the project is
+/// sensitive. From a terminal there is no input, and this folder is the one.
+fn to_session_folder() -> bool {
     if std::io::stdin().is_terminal() {
-        return;
+        return true;
     }
     let mut text = String::new();
     let _ = std::io::stdin().take(INPUT_MOST).read_to_string(&mut text);
-    if let Some(dir) = session_folder(&text) {
-        let _ = std::env::set_current_dir(dir);
-    }
+    session_folder(&text).is_some_and(|dir| std::env::set_current_dir(dir).is_ok())
 }
 
 /// The agent's folder in the input of one of Antigravity's hooks.
