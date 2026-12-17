@@ -2498,9 +2498,9 @@ fn a_month_without_a_look_shows_in_the_variables_pane() {
 fn values_that_may_be_secrets_show_no_preview() {
     let live = Live::start("secrets");
     // The made-up secrets are put together in the session, so no string here looks like one.
-    let code = r#"db_password <- paste0("hunter", "2-xyz"); conn_url <- paste0("postgres://ana", ":", "s3cr3t-pw", "@db.example.org/clinic"); my_key <- paste0("sk", "-abc123def456"); cache_url <- paste0("redis://", ":", "pw2-zz", "@localhost:6379"); n_rows <- 42L; author <- "Paulo""#;
+    let code = r#"db_password <- paste0("hunter", "2-xyz"); conn_url <- paste0("postgres://ana", ":", "s3cr3t-pw", "@db.example.org/clinic"); my_key <- paste0("sk", "-abc123def456"); cache_url <- paste0("redis://", ":", "pw2-zz", "@localhost:6379"); n_rows <- 42L; author <- "Paulo"; subsecretaria <- "Redes""#;
     assert_eq!(live.eval(&[code]).0, 0);
-    let python = "db_password = 'hunter' + '2-xyz'; conn_url = 'postgres://ana' + ':' + 's3cr3t-pw' + '@db.example.org/clinic'; my_key = 'sk' + '-abc123def456'; cache_url = 'redis://' + ':' + 'pw2-zz' + '@localhost:6379'; n_rows = 42; author = 'Paulo'";
+    let python = "db_password = 'hunter' + '2-xyz'; conn_url = 'postgres://ana' + ':' + 's3cr3t-pw' + '@db.example.org/clinic'; my_key = 'sk' + '-abc123def456'; cache_url = 'redis://' + ':' + 'pw2-zz' + '@localhost:6379'; n_rows = 42; author = 'Paulo'; subsecretaria = 'Redes'";
     assert_eq!(live.eval(&["--lang", "python", "--timeout", "180", python]).0, 0);
     for lang in ["r", "python"] {
         let vars = || String::from_utf8_lossy(&live.corral(&["vars", "--json", "--lang", lang]).stdout).to_string();
@@ -2511,7 +2511,8 @@ fn values_that_may_be_secrets_show_no_preview() {
             assert!(!json.contains(secret), "{lang}: {secret} reached the agent: {json}");
         }
         assert_eq!(json.matches("hidden: may be a secret").count(), 4, "{lang}: {json}");
-        assert!(json.contains("42") && json.contains("Paulo"), "{lang}: other values show: {json}");
+        // "Subsecretaria" has a "secret" in it, and is a ministry.
+        assert!(json.contains("42") && json.contains("Paulo") && json.contains("Redes"), "{lang}: other values show: {json}");
         let file = std::fs::read_to_string(live.session_dir(lang).unwrap().join("vars.json")).unwrap();
         assert!(!file.contains("hunter2") && !file.contains("s3cr3t-pw"), "{lang}: on disk: {file}");
     }
