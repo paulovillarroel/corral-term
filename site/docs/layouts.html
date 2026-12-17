@@ -84,7 +84,7 @@
     <table>
     <thead><tr><th>Pane</th><th>What it holds</th><th>Keys</th></tr></thead>
     <tbody>
-    <tr><td>Agent</td><td>Your agent: the one in <code>corral config agent</code>, or else the first installed of Claude Code, Codex, Gemini CLI and opencode. You talk to it here; it runs its code in your console with <code>corral eval</code>.</td><td></td></tr>
+    <tr><td>Agent</td><td>Your agent: the one in <code>corral config agent</code>, or else the first installed of Claude Code, Codex, Antigravity, Gemini CLI and opencode. You talk to it here; it runs its code in your console with <code>corral eval</code>.</td><td></td></tr>
     <tr><td>Script <code>corral:script</code></td><td>The editor, Fresh, with an empty draft ready to use: <code>draft.R</code>, or <code>draft.py</code> when Corral starts with Python. Switching the console to the other language opens that language's draft in another tab. If you don't save them, they are deleted when you close Corral (<a href="editor.html#the-draft">The draft</a>).</td><td><kbd>Ctrl</kbd>+<kbd>R</kbd> line or selection, <kbd>F5</kbd> the file, <kbd>Ctrl</kbd>+<kbd>S</kbd> save</td></tr>
     <tr><td>Console <code>corral:r</code>, <code>corral:python</code></td><td>The live session you and the agent share: R on Ark (or plain R), or Python in IPython.</td><td><kbd>ctrl+b</kbd> <kbd>y</kbd> switches R and Python</td></tr>
     <tr><td>Variables <code>corral:vars</code></td><td>The objects in the session, in tabs: Data, Plots, Values, Functions and Other. <kbd>Enter</kbd> shows one: a data frame opens in the table viewer.</td><td><kbd>ctrl+b</kbd> <kbd>d</kbd> a bigger view</td></tr>
@@ -117,7 +117,7 @@
     <p><code>--focus code</code> opens the layout focused on the code, and <code>--focus notebook</code> the notebook. A layout starts in the project's language: Python where it has a <code>pyproject.toml</code>, <code>uv.lock</code>, <code>requirements.txt</code>, <code>.python-version</code>, <code>Pipfile</code> or <code>environment.yml</code>; R where it has an <code>.Rproj</code>, <code>renv.lock</code> or <code>DESCRIPTION</code>; with both or neither, R if it's installed, Python if not. <code>--lang r</code> or <code>--lang python</code> picks one for a layout; <code>corral config start</code> (or the settings window's layout tab) makes one the rule. <code>--shell</code> adds a shell next to the variables. <code>--ratio</code> changes the width of the left column (the one you left in that layout, else 0.516 for the agent first and 0.62 for the other two). <code>--default-sizes</code> forgets the sizes you left and gives the open layout Corral's. <code>--editor ''</code> leaves out the script and <code>--agent ''</code> leaves a shell where the agent would be. <a href="commands.html#corral-layout">Commands</a> has the rest of the options.</p>
 
     <h3>Another agent</h3>
-    <p>The agent pane runs the first agent installed of Claude Code, Codex, Gemini CLI and opencode. To run another one there every time, set its command:</p>
+    <p>The agent pane runs the first agent installed of Claude Code, Codex, Antigravity, Gemini CLI and opencode. To run another one there every time, set its command:</p>
     <pre><code><span class="p">$ </span>corral config agent codex</code></pre>
     <p><code>--agent</code> and the <code>CORRAL_AGENT</code> variable win over this setting.</p>
 

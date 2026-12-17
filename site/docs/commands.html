@@ -72,7 +72,7 @@
     <tr><td><code>--shell</code></td><td>Adds a shell next to the variables</td></tr>
     <tr><td><code>--ratio N</code></td><td>Width of the left column, as a fraction (the one you left in that layout; else 0.516 for the agent first, 0.62 for code first and the notebook)</td></tr>
     <tr><td><code>--default-sizes</code></td><td>Forgets the pane sizes you left in every layout and gives the open one Corral's; it opens nothing</td></tr>
-    <tr><td><code>--agent COMMAND</code></td><td>The agent's command (<code>CORRAL_AGENT</code>, then <code>corral config agent</code>, else the first installed of <code>claude</code>, <code>codex</code>, <code>gemini</code> and <code>opencode</code>); <code>''</code> leaves a shell</td></tr>
+    <tr><td><code>--agent COMMAND</code></td><td>The agent's command (<code>CORRAL_AGENT</code>, then <code>corral config agent</code>, else the first installed of <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>gemini</code> and <code>opencode</code>); <code>''</code> leaves a shell</td></tr>
     <tr><td><code>--editor COMMAND</code></td><td>The editor (<code>fresh</code>, or <code>CORRAL_EDITOR</code>); <code>''</code> leaves out the script</td></tr>
     <tr><td><code>--console COMMAND</code></td><td>The console's command (for R, <code>CORRAL_R</code>; else <code>corral _console r</code> or <code>corral _console python</code>)</td></tr>
     <tr><td><code>--cwd FOLDER</code></td><td>The folder to open it in (the pane's current folder)</td></tr>
@@ -336,7 +336,7 @@
     <p>What's new: the release notes of every version since the one you had, newest first. After an update, the next time you open the workspace they open by themselves in a popup, once; this shows them again. They come from the <code>CHANGELOG.md</code> installed with Corral, so nothing is downloaded. In the palette: "Help: what's new in this version of Corral", in a popup that scrolls with the arrows or the wheel and closes with <kbd>Enter</kbd> or <kbd>Esc</kbd>; in a terminal, it prints them. An agent that runs it gets them as text, and the popup still opens for you.</p>
 
     <h3>corral uninstall</h3>
-    <p>Removes Corral from herdr, R, the editor and your agents (the skill for Claude Code, Codex, Gemini CLI and opencode). Your settings and sessions stay. See <a href="install.html#uninstall">Install</a>.</p>
+    <p>Removes Corral from herdr, R, the editor and your agents (the skill for Claude Code, Codex, Antigravity, Gemini CLI and opencode). Your settings and sessions stay. See <a href="install.html#uninstall">Install</a>.</p>
 
     <h3>corral --version</h3>
     <p>Prints the version and the folder the binary comes from. <code>corral --help</code> (or <code>corral help</code>) lists the commands.</p>
