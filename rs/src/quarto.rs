@@ -24,6 +24,7 @@
 
 use crate::i18n::tr;
 use crate::json::{obj, Value};
+use crate::risk::Reason;
 use crate::{env, herdr};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
@@ -503,10 +504,72 @@ fn access_for(dir: &Path) -> &'static str {
 /// What in a chunk is high risk, by the balanced profile, run from the document's folder
 /// (where the scripts it runs are found) after the imports `before` it. No file counts
 /// as there before: a render writes its outputs again each time.
-fn asking(engine: &str, code: &str, before: &str, dir: &Path) -> Vec<String> {
+fn asking(engine: &str, code: &str, before: &str, dir: &Path) -> Vec<Reason> {
     // A render runs in a new R or Python, without the console's functions.
     let place = crate::risk::Place { folder: Some(dir), since: None, functions: None };
-    crate::risk::chunk_reasons(engine, &format!("{before}{code}"), place).into_iter().filter(|r| r.asks).map(|r| r.text).collect()
+    crate::risk::chunk_reasons(engine, &format!("{before}{code}"), place).into_iter().filter(|r| r.asks).collect()
+}
+
+/// The console whose session keeps what you allow for a document: this workspace's, of the
+/// document's main language or the other one. Quarto runs the document in an R or Python of
+/// its own, but it is the same work: what you allowed there doesn't ask here, nor the other
+/// way. Without a console, each render asks.
+struct Keeper {
+    dir: PathBuf,
+    since: Option<f64>,
+    /// The document's name, for what it does, as a script's ("source (report.qmd)").
+    name: String,
+    runs: crate::profile::Runs,
+}
+
+impl Keeper {
+    fn of(file: &Path, chunks: &[(String, String)]) -> Option<Keeper> {
+        let ws = env::current_workspace()?;
+        let main = popup_lang(chunks);
+        let s = [main, if main == "r" { "python" } else { "r" }].into_iter().find_map(|l| crate::console::session(l, Some(&ws)).ok()).map(|(_, s)| s)?;
+        Some(Keeper {
+            dir: PathBuf::from(s.get("dir").str()?), since: s.get("started").num(),
+            name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            runs: crate::profile::Runs::at(&folder_of(file)),
+        })
+    }
+
+    /// What of `asks` still does, and the grants that let the rest through.
+    fn still_ask(&self, asks: Vec<Reason>) -> (Vec<Reason>, Vec<String>) {
+        let allows = crate::profile::session_allows_at(&self.dir, &self.runs);
+        let (mut left, mut applied) = (Vec::new(), Vec::new());
+        for r in asks {
+            let (l, used) = crate::risk::still_asks(&crate::risk::in_script(r, &self.name), &allows, &[]);
+            left.extend(l);
+            applied.extend(used);
+        }
+        (left, once(applied.into_iter()))
+    }
+
+    fn offer(&self, asking: &[Reason]) -> crate::profile::Offer {
+        crate::profile::Offer::of(&self.dir, asking.iter().map(|r| (r, &self.runs)))
+    }
+}
+
+/// What you answered a popup about a document with, and what it allows from now on: the
+/// grants kept, for the audit log. A grant that can't be saved is said, and asks again.
+fn granted(answer: &crate::eval::Approval, offer: &crate::profile::Offer, keeper: Option<&Keeper>) -> Vec<String> {
+    if !matches!(answer, crate::eval::Approval::RunForSession) {
+        return Vec::new();
+    }
+    match offer.allow(keeper.and_then(|k| k.since)) {
+        Ok(()) => offer.named(),
+        Err(_) => {
+            env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
+                        tr("The document renders, but I couldn't save the permission: the next time asks again.",
+                           "El documento se renderiza, pero no pude guardar la autorización: la próxima vez vuelve a preguntar."));
+            Vec::new()
+        }
+    }
+}
+
+fn texts(reasons: &[Reason]) -> Vec<String> {
+    once(reasons.iter().map(|r| r.text.clone()))
 }
 
 /// Chunks as the approval popup and the audit log show them: each in its fence.
@@ -520,11 +583,23 @@ fn popup_lang(chunks: &[(String, String)]) -> &'static str {
     if has("python") && !has("r") { "python" } else { "r" }
 }
 
+/// What an audit line for a document says besides its code: why it asked, that it did, a
+/// change to a running preview (whose author Corral can't tell, so no agent pane), the
+/// session's grants that let it through or were given with the answer, and a note.
+#[derive(Default)]
+struct Told<'a> {
+    why: &'a [String],
+    asked: bool,
+    changed: bool,
+    allowed: &'a [String],
+    granted: &'a [String],
+    note: Option<&'a str>,
+}
+
 /// One audit line for a preview or a render (its lang): what Quarto may run, and how it
-/// came to (decision: allowed, refused, not approved, blocked). `changed`: a change to a
-/// running preview, whose author Corral can't tell, so no agent pane.
-#[allow(clippy::too_many_arguments)]
-fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, why: &[String], asked: bool, changed: bool, note: Option<&str>) {
+/// came to (decision: allowed, refused, not approved, blocked).
+fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, told: Told) {
+    let Told { why, asked, changed, allowed, granted, note } = told;
     let pane = if changed { Value::Null } else { std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null) };
     let mut e = obj(vec![
         ("decision", decision.into()),
@@ -535,8 +610,10 @@ fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, why: &
         ("file", file.display().to_string().into()),
         ("code", code.into()),
     ]);
-    if !why.is_empty() {
-        e.set("why", Value::Arr(why.iter().map(|w| Value::from(w.as_str())).collect()));
+    for (field, list) in [("why", why), ("allowed", allowed), ("granted", granted)] {
+        if !list.is_empty() {
+            e.set(field, Value::Arr(list.iter().map(|w| Value::from(w.as_str())).collect()));
+        }
     }
     if asked {
         e.set("asked", true.into());
@@ -569,7 +646,7 @@ fn once(reasons: impl Iterator<Item = String>) -> Vec<String> {
 fn agent_may_run(file: &Path, job: Job) {
     let dir = folder_of(file);
     // Why a document asks, and the scripts it runs as they are.
-    let judge = |text: &str| crate::risk::with_scripts_read(|| once(with_imports(runs(file, text)).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir))));
+    let judge = |text: &str| crate::risk::with_scripts_read(|| with_imports(runs(file, text)).iter().flat_map(|(e, c, b)| asking(e, c, b, &dir)).collect::<Vec<_>>());
     // What the agent is told: its rules are off; you refused, with your reason after it;
     // you refused, without one.
     let (off, refused, again) = match job {
@@ -598,21 +675,29 @@ fn agent_may_run(file: &Path, job: Job) {
         }
         let access = access_for(&dir);
         let code = shown_chunks(chunks.iter());
-        let (why, scripts) = judge(&text);
+        let (found, scripts) = judge(&text);
+        let keeper = if access == "balanced" && !found.is_empty() { Keeper::of(file, &chunks) } else { None };
+        let (asks, allowed) = match &keeper {
+            Some(k) => k.still_ask(found),
+            None => (found, Vec::new()),
+        };
+        let (why, allowed) = (texts(&asks), allowed.as_slice());
         match access {
-            "on" => return audit("allowed", job, file, access, &code, &[], false, false, None),
-            "balanced" if why.is_empty() => return audit("allowed", job, file, access, &code, &[], false, false, None),
+            "on" => return audit("allowed", job, file, access, &code, Told::default()),
+            "balanced" if why.is_empty() => return audit("allowed", job, file, access, &code, Told { allowed, ..Told::default() }),
             "off" => {
-                audit("blocked", job, file, access, &code, &[], false, false, None);
+                audit("blocked", job, file, access, &code, Told::default());
                 println!("{off}");
                 std::process::exit(3);
             }
             _ => {}
         }
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, false, job == Job::Render) {
+        let offer = keeper.as_ref().map(|k| k.offer(&asks)).unwrap_or_else(crate::profile::Offer::nothing);
+        let told = Told { why: &why, asked: true, allowed, ..Told::default() };
+        match crate::eval::approve_render(&name, &code, popup_lang(&chunks), &why, &offer, false, job == Job::Render) {
             Ok(crate::eval::Approval::Refused(note)) => {
-                audit("refused", job, file, access, &code, &why, true, false, note.as_deref());
+                audit("refused", job, file, access, &code, Told { note: note.as_deref(), ..told });
                 match &note {
                     Some(n) => {
                         println!("{refused}");
@@ -622,15 +707,17 @@ fn agent_may_run(file: &Path, job: Job) {
                 }
                 std::process::exit(3);
             }
-            Ok(_) => {
+            Ok(answer) => {
+                let given = granted(&answer, &offer, keeper.as_ref());
+                let told = Told { granted: &given, ..told };
                 let now = std::fs::read_to_string(file).unwrap_or_default();
                 if now == text && judge(&now).1 == scripts {
-                    return audit("allowed", job, file, access, &code, &why, true, false, None);
+                    return audit("allowed", job, file, access, &code, told);
                 }
-                audit("allowed", job, file, access, &code, &why, true, false, Some("changed while the popup waited: asked again"));
+                audit("allowed", job, file, access, &code, Told { note: Some("changed while the popup waited: asked again"), ..told });
             }
             Err(e) => {
-                audit("not approved", job, file, access, &code, &why, true, false, None);
+                audit("not approved", job, file, access, &code, told);
                 println!("[corral] {e}");
                 std::process::exit(3);
             }
@@ -660,9 +747,9 @@ impl Gate {
         gate
     }
 
-    fn key(&self, engine: &str, code: &str, before: &str) -> (String, Vec<String>) {
+    fn key(&self, engine: &str, code: &str, before: &str) -> (String, Vec<Reason>) {
         let (asks, scripts) = crate::risk::with_scripts_read(|| asking(engine, code, before, &self.dir));
-        (format!("{engine}\0{code}\0{}\0{}", asks.join("\0"), scripts.join("\0")), asks)
+        (format!("{engine}\0{code}\0{}\0{}", asks.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\0"), scripts.join("\0")), asks)
     }
 
     /// Whether Quarto may render the document as `text` has it: yes when none of its new
@@ -670,7 +757,33 @@ impl Gate {
     /// With your rules on `on`, nothing asks.
     fn allows(&mut self, text: &str) -> Result<(), String> {
         let access = access_for(&self.dir);
-        let Some(New { keys, why, chunks: new }) = self.new_code(text, access) else { return Ok(()) };
+        let Some(new) = self.new_code(text, access) else { return Ok(()) };
+        // What the session allows doesn't ask, as anywhere else.
+        let chunks: Vec<(String, String)> = new.iter().map(|n| n.chunk.clone()).collect();
+        let keeper = if access == "balanced" { Keeper::of(&self.file, &chunks) } else { None };
+        let (mut keys, mut asks, mut chunks, mut allowed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in new {
+            let (left, used) = match &keeper {
+                Some(k) => k.still_ask(n.asks),
+                None => (n.asks, Vec::new()),
+            };
+            if left.is_empty() {
+                audit("allowed", Job::Preview, &self.file, access, &shown_chunks([&n.chunk].into_iter()), Told { changed: true, allowed: &used, ..Told::default() });
+                self.accepted.insert(n.key);
+            } else {
+                keys.push(n.key);
+                asks.extend(left);
+                chunks.push(n.chunk);
+                allowed.extend(used);
+            }
+        }
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        keys.sort();
+        let (why, allowed, new) = (texts(&asks), once(allowed.into_iter()), chunks);
+        let offer = keeper.as_ref().map(|k| k.offer(&asks)).unwrap_or_else(crate::profile::Offer::nothing);
+        let told = Told { why: &why, asked: true, changed: true, allowed: &allowed, ..Told::default() };
         let name = self.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if self.refused.as_ref() == Some(&keys) {
             return Err(trf!("Corral: not rendered, {name} still has the code you refused; change it, or stop the preview and start it again",
@@ -680,53 +793,49 @@ impl Gate {
                               "Corral: {name} tiene código nuevo por el que pregunta tu perfil de seguridad ({}); Quarto lo renderiza cuando lo apruebes en la ventana",
                               why.join("; ")));
         let code = shown_chunks(new.iter());
-        match crate::eval::approve_render(&name, &code, popup_lang(&new), &why, true, false) {
+        match crate::eval::approve_render(&name, &code, popup_lang(&new), &why, &offer, true, false) {
             Ok(crate::eval::Approval::Refused(note)) => {
-                audit("refused", Job::Preview, &self.file, access, &code, &why, true, true, note.as_deref());
+                audit("refused", Job::Preview, &self.file, access, &code, Told { note: note.as_deref(), ..told });
                 self.refused = Some(keys);
                 Err(tr("Corral: not rendered, you refused it; the browser keeps the last render",
                        "Corral: no se renderizó, lo rechazaste; el navegador mantiene el último render").into())
             }
-            Ok(_) => {
-                audit("allowed", Job::Preview, &self.file, access, &code, &why, true, true, None);
+            Ok(answer) => {
+                let given = granted(&answer, &offer, keeper.as_ref());
+                audit("allowed", Job::Preview, &self.file, access, &code, Told { granted: &given, ..told });
                 self.accepted.extend(keys);
                 self.refused = None;
                 Ok(())
             }
             Err(e) => {
-                audit("not approved", Job::Preview, &self.file, access, &code, &why, true, true, None);
+                audit("not approved", Job::Preview, &self.file, access, &code, told);
                 Err(trf!("Corral: not rendered: {e}", "Corral: no se renderizó: {e}"))
             }
         }
     }
 }
 
-/// The code in a document that asks before Quarto runs it: its chunks, their keys in the
-/// gate, and why they ask.
+/// A chunk of a document that asks before Quarto runs it: its key in the gate, and why.
 struct New {
-    keys: Vec<String>,
-    why: Vec<String>,
-    chunks: Vec<(String, String)>,
+    key: String,
+    asks: Vec<Reason>,
+    chunk: (String, String),
 }
 
 impl Gate {
     /// What in `text` asks: its high-risk chunks not accepted yet. Those that don't ask
     /// are accepted on the way. None when nothing asks, as with your rules on `on`.
-    fn new_code(&mut self, text: &str, access: &str) -> Option<New> {
-        let mut new = New { keys: Vec::new(), why: Vec::new(), chunks: Vec::new() };
+    fn new_code(&mut self, text: &str, access: &str) -> Option<Vec<New>> {
+        let mut new = Vec::new();
         for (e, c, b) in with_imports(runs(&self.file, text)) {
             let (key, asks) = self.key(&e, &c, &b);
             if access == "on" || asks.is_empty() || self.accepted.contains(&key) {
                 self.accepted.insert(key);
             } else {
-                new.keys.push(key);
-                new.why.extend(asks);
-                new.chunks.push((e, c));
+                new.push(New { key, asks, chunk: (e, c) });
             }
         }
-        new.keys.sort();
-        new.why = once(new.why.into_iter());
-        (!new.chunks.is_empty()).then_some(new)
+        (!new.is_empty()).then_some(new)
     }
 }
 
@@ -1316,11 +1425,11 @@ mod tests {
         // A chunk that reaches the network asks, every time until it is approved.
         let risky = format!("{more}\n```{{r}}\ndownload.file('https://example.com/x.csv', 'x.csv')\n```\n");
         let new = gate.new_code(&risky, "balanced").expect("the download should ask");
-        assert!(new.why.iter().any(|w| w.contains("download.file")), "{:?}", new.why);
-        assert_eq!(new.chunks.len(), 1);
+        assert!(new[0].asks.iter().any(|r| r.text.contains("download.file")), "{:?}", new[0].asks);
+        assert_eq!(new.len(), 1);
         assert!(gate.new_code(&risky, "balanced").is_some());
         // Approved, it renders again without asking; changed, it asks again.
-        gate.accepted.extend(new.keys);
+        gate.accepted.extend(new.into_iter().map(|n| n.key));
         assert!(gate.new_code(&risky, "balanced").is_none());
         assert!(gate.new_code(&risky.replace("x.csv'", "y.csv'"), "balanced").is_some());
         // With your rules on `on`, nothing asks.
@@ -1335,7 +1444,7 @@ mod tests {
         let mut gate = Gate::new(file, start);
         let fetch = start.replace("x = 1", "urlretrieve('https://example.com/a.csv', 'a.csv')");
         let new = gate.new_code(&fetch, "balanced").expect("the download should ask");
-        assert!(new.why.iter().any(|w| w.contains("urllib.request.urlretrieve")), "{:?}", new.why);
+        assert!(new[0].asks.iter().any(|r| r.text.contains("urllib.request.urlretrieve")), "{:?}", new[0].asks);
         // A script a chunk runs, approved, then changed: what the profile finds in it reads
         // the same, and it asks again.
         let dir = std::env::temp_dir().join(format!("corral-quarto-{}-scripts", std::process::id()));
@@ -1347,7 +1456,7 @@ mod tests {
         assert!(gate.new_code(doc, "balanced").is_none());
         std::fs::write(dir.join("clean.R"), "unlink('data', recursive = TRUE)\n").unwrap();
         let new = gate.new_code(doc, "balanced").expect("the changed script should ask");
-        assert!(new.why.iter().any(|w| w.contains("unlink (clean.R)")), "{:?}", new.why);
+        assert!(new[0].asks.iter().any(|r| r.text.contains("unlink (clean.R)")), "{:?}", new[0].asks);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

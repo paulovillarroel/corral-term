@@ -165,20 +165,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The console of one language, as the gate reads it: its session's folder and meta.json,
-/// when it started and what the user allowed in it for the rest of the session.
+/// and when it started.
 struct Console {
     dir: Option<PathBuf>,
     meta: Option<Value>,
     since: Option<f64>,
-    allows: Vec<String>,
 }
 
 fn console_of(lang: &str, ws: Option<&str>) -> Console {
     let meta = crate::console::session(lang, ws).ok().map(|(_, s)| s);
     let dir = meta.as_ref().and_then(|s| s.get("dir").str()).map(PathBuf::from);
     let since = meta.as_ref().and_then(|s| s.get("started").num());
-    let allows = dir.as_deref().map(crate::profile::session_allows).unwrap_or_default();
-    Console { dir, meta, since, allows }
+    Console { dir, meta, since }
 }
 
 /// The gate's decision on a command that runs R or Python: None lets it run (nothing asks,
@@ -194,8 +192,9 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         Some((d, m)) => crate::profile::session_rules(d, m),
         None => crate::profile::script_rules(here, here),
     };
-    // What asks, each with the console whose `a` would allow it; what grants let through.
-    let mut asking: Vec<(crate::risk::Reason, Option<PathBuf>)> = Vec::new();
+    // What asks, each with the console whose session would allow it and where it runs; what
+    // grants let through.
+    let mut asking: Vec<(crate::risk::Reason, Option<PathBuf>, crate::profile::Runs)> = Vec::new();
     let mut shown: Vec<(String, String)> = Vec::new();
     let mut applied: Vec<String> = Vec::new();
     let mut access = "on";
@@ -207,11 +206,15 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         }
         access = rules.access;
         let j = judge(plan, folder.as_deref(), c.and_then(|c| c.since));
-        let allows = c.map(|c| c.allows.as_slice()).unwrap_or(&[]);
+        // A script is named from where the agent is (shown_name), and reads the credentials
+        // of where the command runs it.
+        let runs_in = plan.dir.as_deref().unwrap_or(here);
+        let runs = crate::profile::Runs::named_from(folder.as_deref().unwrap_or(runs_in), runs_in);
+        let allows = c.and_then(|c| c.dir.as_deref()).map(|d| crate::profile::session_allows_at(d, &runs)).unwrap_or_default();
         for r in &j.asks {
-            let (left, used) = crate::risk::still_asks(r, allows, &[]);
-            if let Some(l) = left.filter(|l| !asking.iter().any(|(x, _)| x.text == l.text)) {
-                asking.push((l, c.and_then(|c| c.dir.clone())));
+            let (left, used) = crate::risk::still_asks(r, &allows, &[]);
+            if let Some(l) = left.filter(|l| !asking.iter().any(|(x, _, _)| x.text == l.text)) {
+                asking.push((l, c.and_then(|c| c.dir.clone()), runs.clone()));
             }
             for u in used {
                 if !applied.contains(&u) {
@@ -260,11 +263,13 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         }
         return None;
     }
-    let why: Vec<String> = asking.iter().map(|(r, _)| r.text.clone()).collect();
+    let why: Vec<String> = asking.iter().map(|(r, _, _)| r.text.clone()).collect();
     // `a` only when all of it can be allowed, in one console's session.
-    let keep_in = asking[0].1.clone().filter(|d| asking.iter().all(|(_, x)| x.as_ref() == Some(d)));
-    let offer: Vec<String> = keep_in.as_ref().and_then(|_| asking.iter().map(|(r, _)| crate::risk::grants(r)).collect::<Option<Vec<_>>>())
-        .map(|g| g.concat()).unwrap_or_default();
+    let keep_in = asking[0].1.clone().filter(|d| asking.iter().all(|(_, x, _)| x.as_ref() == Some(d)));
+    let offer = match &keep_in {
+        Some(d) => crate::profile::Offer::of(d, asking.iter().map(|(r, _, runs)| (r, runs))),
+        None => crate::profile::Offer::nothing(),
+    };
     let mut body = a.command.clone();
     for (file, code) in &shown {
         body += &format!("\n\n── {} ──\n{code}", shown_name(file, folder.as_deref()));
@@ -278,9 +283,9 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         Ok(crate::eval::Approval::RunForSession) => {
             let mut e = entry("approved", &why);
             let since = consoles.iter().find(|(_, c)| c.dir == keep_in).and_then(|(_, c)| c.since);
-            match keep_in.as_deref().map(|d| crate::profile::allow_for_session(d, &offer, since)) {
-                Some(Ok(())) => e.set("granted", Value::Arr(offer.iter().map(|w| Value::from(w.as_str())).collect())),
-                _ => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
+            match offer.allow(since) {
+                Ok(()) => e.set("granted", Value::Arr(offer.named().iter().map(|w| Value::from(w.as_str())).collect())),
+                Err(_) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                  tr("This command runs, but I couldn't save the permission: the next one asks again.",
                                     "Este comando corre, pero no pude guardar la autorización: el próximo vuelve a preguntar.")),
             }

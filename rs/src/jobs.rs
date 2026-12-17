@@ -286,10 +286,9 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     let here: Vec<&Value> = sessions.iter().filter(|s| ws.is_some() && s.get("workspace_id").str() == ws).collect();
     let console = here.iter().find(|s| lang_is(s, asked.lang)).copied();
     let since = console.and_then(|s| s.get("started").num());
-    // A grant names its script from the folder the console works in: elsewhere, the same
-    // name is another script, so nothing is allowed beforehand there, nor offered.
-    let shares = console.filter(|s| crate::profile::live_cwd(s).or_else(|| s.get("cwd").str().map(PathBuf::from))
-        .and_then(|d| std::fs::canonicalize(d).ok()).as_deref() == Some(cwd));
+    // What is allowed is named from the folder it runs in, which can be another than the
+    // console's: a copy of the project, where the same name is another script.
+    let runs = crate::profile::Runs::at(cwd);
 
     // The script as it is now, kept by its SHA-256: the command alone doesn't say what ran.
     // Before it is read to be judged: one that changes after this doesn't run.
@@ -365,7 +364,7 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
     let mut why = Vec::new();
     if rules.access == "balanced" {
-        let allows = shares.map(|s| crate::profile::session_allows(&folder_of(s))).unwrap_or_default();
+        let allows = console.map(|s| crate::profile::session_allows_at(&folder_of(s), &runs)).unwrap_or_default();
         for r in &judged.asks {
             let (left, used) = crate::risk::still_asks(r, &allows, &[]);
             asking.extend(left);
@@ -389,10 +388,9 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     if !why.is_empty() {
         entry.set("why", list(&why));
     }
-    let offer: Vec<String> = if why.len() == asking.len() && shares.is_some() {
-        asking.iter().map(crate::risk::grants).collect::<Option<Vec<_>>>().map(|g| g.concat()).unwrap_or_default()
-    } else {
-        Vec::new()
+    let offer = match console.filter(|_| why.len() == asking.len()) {
+        Some(s) => crate::profile::Offer::of(&folder_of(s), asking.iter().map(|r| (r, &runs))),
+        None => crate::profile::Offer::nothing(),
     };
     let body = match (&named, &judged.shown) {
         (Some(n), Some((_, code))) => format!("{}\n\n── {n} ──\n{code}", asked.command()),
@@ -403,10 +401,9 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     match crate::eval::approve_job(&name, &body, asked.lang, rules.output, &why, &offer, asked.purpose.as_deref()) {
         Ok(crate::eval::Approval::Run) => {}
         Ok(crate::eval::Approval::RunForSession) => {
-            let saved = shares.map(|s| crate::profile::allow_for_session(&folder_of(s), &offer, since));
-            match saved {
-                Some(Ok(())) => entry.set("granted", list(&offer)),
-                _ => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
+            match offer.allow(since) {
+                Ok(()) => entry.set("granted", list(&offer.named())),
+                Err(_) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                  tr("This runs, but I couldn't save the permission: the next one asks again.",
                                     "Esto corre, pero no pude guardar la autorización: el próximo vuelve a preguntar.")),
             }
