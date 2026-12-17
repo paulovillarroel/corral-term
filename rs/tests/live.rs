@@ -6305,6 +6305,31 @@ JSON
     assert_eq!(hook(input(true)), "");
     assert_eq!(reviews(), 1);
 
+    // Antigravity's Stop hook, in its own JSON: the end of a subagent of its leaves the turn
+    // for its own end, and what it continues after the review isn't reviewed again.
+    let agy = |conversation: &str, again: bool| {
+        let mut child = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["_turn-review", "agy"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), format!(
+            r#"{{"conversationId":"{conversation}","rootConversationId":"c1","cwd":"{}","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":{again},"lastUserInput":"And of those over 30?","executionNum":0}}"#,
+            live.dir.join("proj").display()).as_bytes()).unwrap();
+        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).trim().to_string()
+    };
+    next_turn();
+    eval("over30 <- subset(patients, age > 30)");
+    assert_eq!(agy("c2", false), "");
+    assert_eq!(reviews(), 1);
+    let out = agy("c1", false);
+    assert!(out.starts_with(r#"{"decision":"continue","reason":"[corral] "#) && out.contains("it leaves out those aged 18") && !out.contains("systemMessage"), "{out}");
+    assert_eq!(reviews(), 2);
+    let brief = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
+    assert!(brief.contains("And of those over 30?") && brief.contains("over30 <- subset"), "{brief}");
+    next_turn();
+    eval("over30 <- subset(patients, age >= 30)");
+    assert_eq!(agy("c1", true), "");
+    assert_eq!(reviews(), 2);
+    std::fs::remove_file(briefs.join("brief-2.txt")).unwrap();
+
     // Off: no review.
     live.config_reviewed(r#"{"agents":"on","agent_output":"full","update_check":"off","turn_review":"off"}"#);
     next_turn();
