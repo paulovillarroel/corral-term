@@ -2258,6 +2258,42 @@ fn with_gate_hook(cfg: &Value, agent: &str) -> Value {
     out
 }
 
+/// What gives Claude Code its task list on every model. Since 2.1.233 it leaves the list
+/// out on the newer ones unless this is set, so its pane doesn't say what is done and what
+/// is left; Codex, Gemini CLI and opencode have theirs without asking.
+const TASK_LIST: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+
+/// `cfg` with Claude Code's task list on, in its `env`, where it reaches a session however
+/// it starts (herdr resumes them by itself). A value of yours stays: `0` keeps it off.
+fn with_task_list(cfg: &Value, agent: &str) -> Value {
+    let mut out = cfg.clone();
+    let mut vars = match cfg.get("env") {
+        Value::Null => Value::obj(),
+        v @ Value::Obj(_) => v.clone(),
+        _ => return out,
+    };
+    if agent == "Claude Code" && vars.get(TASK_LIST).is_null() {
+        vars.set(TASK_LIST, "1".into());
+        out.set("env", vars);
+    }
+    out
+}
+
+/// `cfg` without what with_task_list added; an `env` left empty goes.
+fn without_task_list(cfg: &Value) -> Value {
+    let mut out = cfg.clone();
+    let mut vars = cfg.get("env").clone();
+    if vars.get(TASK_LIST).str() == Some("1") {
+        vars.remove(TASK_LIST);
+        if matches!(&vars, Value::Obj(items) if items.is_empty()) {
+            out.remove("env");
+        } else {
+            out.set("env", vars);
+        }
+    }
+    out
+}
+
 /// The agents whose files hold Corral's end-of-turn hook, and opencode when Corral's plugin
 /// is linked: where `corral doctor` says the review of a turn runs.
 pub(crate) fn turn_hooked() -> Vec<&'static str> {
@@ -2425,12 +2461,14 @@ pub(crate) fn write_settings(path: &Path, read: Option<&str>, body: &str) -> Res
 /// alone, with the line to add; Codex runs a new hook only once you trust it in /hooks.
 fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     let command = hook_command();
-    // What to add by hand where Corral can't: both hooks.
-    let by_hand = |agent: &str| trf!("a SessionStart hook that runs {command}, a {} hook that runs {}, and a {} hook for {} that runs {}",
+    // What to add by hand where Corral can't: the hooks, and Claude Code's task list.
+    let by_hand = |agent: &str| if agent == "Claude Code" { format!("\"env\": {{\"{TASK_LIST}\": \"1\"}}, ") } else { String::new() } + &trf!("a SessionStart hook that runs {command}, a {} hook that runs {}, and a {} hook for {} that runs {}",
                                      "un hook SessionStart que ejecute {command}, un hook {} que ejecute {}, y un hook {} para {} que ejecute {}",
                                      turn_event(agent), turn_hook_command(agent), gate_event(agent).0, gate_event(agent).1, gate_hook_command(agent));
     let mut placed: Vec<Value> = Vec::new();
     let mut created: Vec<Value> = before.get("hooks_created").arr().to_vec();
+    // Where Corral turned the task list on: uninstalling turns it off only there.
+    let mut task_lists: Vec<Value> = before.get("task_lists").arr().to_vec();
     for (cfg_path, agent) in hook_places() {
         let at = short(&cfg_path);
         if agent == "Codex" && codex_hooks_in_toml() {
@@ -2452,7 +2490,9 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
         };
         // At its start, at the end of each turn (crate::turn), and before each shell
         // command, which asks when it runs R or Python code that asks (crate::gate).
-        let new = with_gate_hook(&with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent), agent);
+        let hooked = with_gate_hook(&with_turn_hook(&with_start_hook(&cfg, &command, agent == "Gemini CLI"), agent), agent);
+        let new = with_task_list(&hooked, agent);
+        let path = Value::from(cfg_path.to_string_lossy().as_ref());
         if new != cfg {
             if exists && !backup(&cfg_path, saved) {
                 step(&trf!("{agent}: left {at} alone, since I couldn't keep a copy of it next to it; add {}", "{agent}: no toqué {at}, porque no pude guardar una copia junto a él; agrega {}", by_hand(agent)), State::Warn);
@@ -2465,12 +2505,14 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
                 step(&format!("{at}: {e}"), State::Warn);
                 continue;
             }
-            let path = Value::from(cfg_path.to_string_lossy().as_ref());
             if !exists && !created.contains(&path) {
-                created.push(path);
+                created.push(path.clone());
+            }
+            if new != hooked && !task_lists.contains(&path) {
+                task_lists.push(path.clone());
             }
         }
-        placed.push(Value::from(cfg_path.to_string_lossy().as_ref()));
+        placed.push(path);
         let told = if agent == "Codex" {
             trf!("Codex: told at its start when Corral is open, each turn reviewed at its end when needed, and asked before R or Python of its own that is high risk (hooks in {at}; trust them once in Codex with /hooks)",
                  "Codex: avisado al arrancar cuando Corral está abierto, cada turno revisado al terminar cuando hace falta, y se te pregunta antes de su propio R o Python de alto riesgo (hooks en {at}; confía en ellos una vez en Codex con /hooks)")
@@ -2488,6 +2530,7 @@ fn agent_hooks(before: &Value, done: &mut Value, saved: &mut Vec<String>) {
     }
     done.set("agent_hooks", Value::Arr(placed));
     done.set("hooks_created", Value::Arr(created));
+    done.set("task_lists", Value::Arr(task_lists));
 }
 
 /// Corral's start hook in opencode: its plugin, linked into opencode's plugins folder.
@@ -2552,7 +2595,10 @@ fn remove_agent_hooks(done: &Value, saved: &mut Vec<String>) {
     for cfg_path in places {
         let Ok(text) = std::fs::read_to_string(&cfg_path) else { continue };
         let Ok(cfg) = json::parse(&text) else { continue };
-        let clean = without_corral_hooks(&cfg);
+        let mut clean = without_corral_hooks(&cfg);
+        if done.get("task_lists").arr().iter().any(|p| p.str().map(Path::new) == Some(cfg_path.as_path())) {
+            clean = without_task_list(&clean);
+        }
         if clean == cfg {
             continue;
         }
@@ -4640,6 +4686,28 @@ mod tests {
             assert!(!is_gate_hook(&json::obj(vec![("command", not_ours.into())])), "{not_ours}");
         }
         assert!(!hooks_shape_ok(&json::parse(r#"{"hooks":{"PreToolUse":{"command":"x"}}}"#).unwrap()));
+    }
+
+    /// Claude Code's task list goes on in its `env`, next to your variables, and only there;
+    /// a value of yours stays, and taking it out gives back exactly your file.
+    #[test]
+    fn the_task_list_goes_on_in_claude_code_unless_you_set_it() {
+        let yours = json::parse(r#"{"model":"opus","env":{"FOO":"bar"}}"#).unwrap();
+        for cfg in [&yours, &Value::obj()] {
+            let on = with_task_list(cfg, "Claude Code");
+            assert_eq!(on.get("env").get(TASK_LIST).str(), Some("1"));
+            assert_eq!(on.get("env").get("FOO"), cfg.get("env").get("FOO"));
+            assert_eq!(with_task_list(&on, "Claude Code"), on, "once");
+            assert_eq!(&without_task_list(&on), cfg);
+        }
+        for kept in [r#"{"env":{"CLAUDE_CODE_ENABLE_TODO_TOOLS":"0"}}"#, r#"{"env":"odd"}"#] {
+            let kept = json::parse(kept).unwrap();
+            assert_eq!(with_task_list(&kept, "Claude Code"), kept);
+            assert_eq!(without_task_list(&kept), kept);
+        }
+        for other in ["Codex", "Gemini CLI"] {
+            assert_eq!(with_task_list(&yours, other), yours, "{other}");
+        }
     }
 
     #[test]

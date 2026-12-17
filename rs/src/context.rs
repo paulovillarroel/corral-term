@@ -171,6 +171,13 @@ fn hook_output(text: &str) -> String {
     obj(vec![("hookSpecificOutput", obj(vec![("hookEventName", "SessionStart".into()), ("additionalContext", text.into())]))]).to_json()
 }
 
+/// What the agent hears about its task list, each agent's own, which it shows in its pane.
+/// Without it Claude Code's newer models don't keep one, even with the tool at hand (none
+/// in seven runs of the same work, against four in four with it). A change sent with the
+/// next call costs no turn of the model's; the last sentence keeps questions without a list.
+const TASKS: &str = "Keep work of several steps in a task list (your tool for it), so the user sees what is done, under way and left: \
+    planned first, in their language, each change sent with the next call; none for a question.";
+
 /// The lines for the agent, from the snapshot: where the user's session is, to run R,
 /// Python and SQL there with `corral eval` (the skill says how), what stays as usual and
 /// the rules. For the agent, so in English, as Corral's skill is. No folders: they arrive
@@ -208,6 +215,7 @@ fn start_text(ctx: &Value) -> String {
              not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
              stay in their session, and Corral's audit log keeps it for them to review. \
              The project's scripts, and what takes minutes, run apart with `corral run scripts/build.R`, not Rscript. \
+             {TASKS} \
              {rules}{data}; `corral context --json` has the details.")
 }
 
@@ -460,11 +468,11 @@ mod tests {
         let waits = obj(vec![("running", false.into()), ("starts_on_request", true.into())]);
         let text = start_text(&ctx(console(true, "sensitive"), waits.clone()));
         for part in ["R console (R 4.6.1)", "corral eval", "corral skill", "Rscript", "audit log",
-                     "corral run", "sensitive profile", "corral eval --lang python", "corral context --json"] {
+                     "corral run", "task list", "sensitive profile", "corral eval --lang python", "corral context --json"] {
             assert!(text.contains(part), "{part} missing in:\n{text}");
         }
         assert!(!text.contains('\n'), "one paragraph: {text}");
-        assert!(text.chars().count() < 1000, "short, it goes in every session: {} characters", text.chars().count());
+        assert!(text.chars().count() < 1150, "short, it goes in every session: {} characters", text.chars().count());
         // No console yet: corral eval starts one, and the rules are those of one starting here.
         let none = start_text(&ctx(console(false, ""), waits));
         assert!(none.contains("no console running yet") && none.contains("standard profile"), "{none}");
