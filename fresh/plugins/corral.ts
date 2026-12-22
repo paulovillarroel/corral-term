@@ -246,6 +246,36 @@ function sqlStatementAt(lines: string[], line: number): [number, number] {
   return [first, last];
 }
 
+// The connection a .sql file runs on: `-- connection: con` among the comments at its top
+// names a DBI connection of the R session, as {sql connection=con} does in a document.
+// "" without that line, and null when the file has another one further down: which
+// database a statement goes to must not be a guess.
+function sqlConnection(text: string): string | null {
+  const piece = /\s+|--(.*)|\/\*[\s\S]*?\*\//y;
+  let con = "";
+  let at = 0;
+  for (let m = piece.exec(text); m && !con; m = piece.exec(text)) {
+    con = /^\s*connection:\s*(\S.*?)\s*$/.exec(m[1] ?? "")?.[1] ?? "";
+    at = piece.lastIndex;
+  }
+  return /^\s*--\s*connection:[ \t]*\S/m.test(text.slice(at)) ? null : con;
+}
+
+// Where a file's code goes, as `corral send` takes it: the console of its language, and
+// for SQL the connection the file names. Null (with the reason in the status bar) when
+// the file names it in the wrong place.
+async function sendArgs(buf: number): Promise<string[] | null> {
+  const lang = langArgs(buf);
+  if (lang[1] !== "sql") return lang;
+  const con = sqlConnection(await editor.getBufferText(buf));
+  if (con === null) {
+    editor.setStatus(tr("Corral: one -- connection: line, above the first statement",
+                        "Corral: una sola línea -- connection:, antes de la primera sentencia"));
+    return null;
+  }
+  return con ? [...lang, "--connection", con] : lang;
+}
+
 // Python: brackets and triple-quoted strings carried from one line to the next.
 function pyScan(raw: string, state: { depth: number; triple: string | null }): void {
   let i = 0;
@@ -577,7 +607,8 @@ registerHandler("corral_run_line", async function () {
     if (!cur) return;
     if (isDocument(editor.getBufferPath(buf) || "")) return await runLineInDocument(buf, cur);
 
-    const lang = langArgs(buf);
+    const lang = await sendArgs(buf);
+    if (!lang) return;
     const python = lang[1] === "python";
     const sql = lang[1] === "sql";
     // In SQL a comment above a statement belongs to it (-- name: x): only empty lines are skipped.
@@ -628,7 +659,8 @@ registerHandler("corral_run_file", async function () {
       return await runChunks(lines, chunks, chunks, path,
         tr("Corral: every chunk sent to the console", "Corral: todos los chunks enviados a la consola"));
     }
-    const lang = langArgs(buf);
+    const lang = await sendArgs(buf);
+    if (!lang) return;
     // A .sql file goes as one corral_sql() call; R and Python files are run as a copy.
     const how = lang[1] === "sql" ? [] : ["--source", "--name", path];
     if (await runCorral(["send", ...lang, ...how, "--", text]))

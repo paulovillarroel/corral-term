@@ -1666,6 +1666,88 @@ fn a_quarto_document_runs_chunk_by_chunk() {
     assert!(r("cat(exists('skipped'))").contains("FALSE"), "F5 ran the chunk with eval: false");
 }
 
+/// A .sql file that names a connection at its top (`-- connection: db`) runs on it, with
+/// Ctrl+R and with F5: its tables, never a data frame of the same name. Without the line,
+/// SQL runs on the session's data frames; with the line below a statement, nothing runs.
+#[test]
+#[ignore]
+fn a_sql_file_runs_on_the_connection_it_names() {
+    let live = Live::start_full("sqlfile", &[], |proj| {
+        std::fs::write(proj.join("db.sql"), concat!(
+            "/* The visits,\n   from the database */\n-- connection: db\n",
+            "-- name: first\nSELECT v FROM t;\n\n",
+            "-- name: second\nSELECT v * 10 AS v FROM t;\n",
+        )).unwrap();
+        std::fs::write(proj.join("frames.sql"), "-- name: framed\nSELECT v FROM t;\n").unwrap();
+        std::fs::write(proj.join("late.sql"), "-- name: late\nSELECT v FROM t;\n-- connection: db\nSELECT 1 AS v;\n").unwrap();
+    });
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::create_dir_all(live.dir.join("config/fresh/plugins")).unwrap();
+    // Only the cursor's line and the messages in the status bar: this pane is too narrow for more.
+    let mut config = std::fs::read_to_string(repo.join("fresh/config.json")).unwrap();
+    let bar = config.find("\"status_bar\": {").unwrap();
+    let end = bar + config[bar..].find("\n    }").unwrap() + "\n    }".len();
+    config.replace_range(bar..end, r#""status_bar": {"left": ["{cursor}", "{messages}"], "right": []}"#);
+    std::fs::write(live.dir.join("config/fresh/config.json"), config).unwrap();
+    std::fs::copy(repo.join("fresh/plugins/corral.ts"), live.dir.join("config/fresh/plugins/corral.ts")).unwrap();
+    let run = live.dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+
+    let r = |code: &str| live.eval(&[code]).1;
+    // A folder of the session's for DuckDB, as in a_quarto_document_runs_chunk_by_chunk.
+    r("options(duckdb.home = file.path(tempdir(), 'duckdb'))");
+    r("db <- DBI::dbConnect(duckdb::duckdb()); invisible(DBI::dbExecute(db, 'CREATE TABLE t AS SELECT 1 AS v')); t <- data.frame(v = 2)");
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let pane = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    let key = |k: &str| live.run("herdr", &["pane", "send-keys", &pane, k]);
+    let edit = |file: &str, shows: &str| {
+        live.run("herdr", &["pane", "run", &pane,
+            &format!("XDG_RUNTIME_DIR={} {} --no-restore --locale en {file}", run.display(), fresh_under_test())]);
+        live.wait_screen(&pane, &[shows, "Ln 1, Col 1"]);
+    };
+    let close = || {
+        key("ctrl+q");
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let until = |what: &str, code: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !r(code).contains("TRUE") {
+            assert!(Instant::now() < end, "{what} wasn't ready after 30s\nconsole:\n{}\neditor:\n{}", live.screen(&live.console), live.screen(&pane));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    // Ctrl+R: the first statement, with the line above it, and the next one, without it.
+    edit("db.sql", "from the database");
+    key("ctrl+r");
+    until("first, from the connection", "cat(exists('first') && first$v == 1)");
+    live.wait_screen(&pane, &["Ln 7, Col 1"]);
+    assert!(r("cat(exists('second'))").contains("FALSE"), "Ctrl+R ran more than the statement");
+    key("ctrl+r");
+    until("second, from the connection", "cat(exists('second') && second$v == 10)");
+    // F5: the whole file, on the same connection.
+    r("rm(first, second)");
+    key("f5");
+    until("both, from the whole file", "cat(exists('first') && exists('second') && first$v == 1 && second$v == 10)");
+    close();
+
+    // Without the line: the session's data frame.
+    edit("frames.sql", "framed");
+    key("ctrl+r");
+    until("framed, from the data frame", "cat(exists('framed') && framed$v == 2)");
+    close();
+
+    // The line below a statement: the status bar says where it goes, and nothing runs.
+    edit("late.sql", "late");
+    for k in ["ctrl+r", "f5"] {
+        key(k);
+        live.wait_screen(&pane, &["Corral: one -- connection: line"]);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(r("cat(exists('late'))").contains("FALSE"), "{k} ran a file with its connection in the wrong place");
+    }
+}
+
 /// An agent's own shell command that runs R or Python code that is high risk waits for
 /// the user, as `corral eval` does (the hook before its shell tool runs `corral
 /// _shell-check`): a script that reads the database password asks, naming the script and
