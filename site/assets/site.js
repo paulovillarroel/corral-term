@@ -235,6 +235,20 @@ function init() {
     if (b) addCopy(b, () => box.querySelector("code").textContent.trim());
   });
 
+  // On a phone, the docs say what the landing says too: people come straight to a docs
+  // page from a post. Its link sends the page they are reading, to go on with it on a
+  // computer. The CSS shows it on phones and tablets only.
+  const intro = document.querySelector(".docs .content .intro");
+  if (intro) {
+    const note = document.createElement("p");
+    note.className = "phone-note";
+    note.innerHTML = 'On a phone? Corral installs on a computer. <a class="share">Send yourself this page</a>';
+    const link = note.querySelector("a");
+    link.dataset.url = location.origin + location.pathname;
+    link.href = "mailto:?subject=Corral&body=" + encodeURIComponent(link.dataset.url);
+    intro.after(note);
+  }
+
   // The phone note's link opens the share sheet where there is one; elsewhere it stays
   // an email to send the link on. If the sheet ends without sharing (closed, failed, or
   // with nowhere to send it: browsers report these alike), the link becomes the email,
@@ -245,7 +259,7 @@ function init() {
     a.addEventListener("click", (e) => {
       if (email) return; // the email link, as without a share sheet
       e.preventDefault();
-      navigator.share({ title: "Corral", text: "Corral: R, Python and SQL in the terminal, with your AI agent. It installs on Linux, macOS or Windows (WSL).", url: "https://corral-term.dev/" })
+      navigator.share({ title: "Corral", text: "Corral: R, Python and SQL in the terminal, with your AI agent. It installs on Linux, macOS or Windows (WSL).", url: a.dataset.url || "https://corral-term.dev/" })
         .catch(() => { email = true; a.textContent = "Email yourself the link"; });
     }, { signal });
   });
