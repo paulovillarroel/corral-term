@@ -84,6 +84,21 @@ GROUP BY ALL;</code></pre>
     <li><code>ATTACH 'project.duckdb' AS project</code> works on a DuckDB database file. DuckDB's extensions attach PostgreSQL, MySQL and SQLite databases the same way; DuckDB downloads an extension the first time it is used.</li>
     </ul>
 
+    <h2 id="connection">A file for your database</h2>
+    <p>A <code>.sql</code> file whose queries are for a database, not for your data frames, says so at its top, with the name of a connection you have open in the R session:</p>
+    <pre><code>-- connection: con
+-- name: visits
+SELECT day, count(*) AS n
+FROM clinic.visits
+GROUP BY day;</code></pre>
+    <ul>
+    <li><kbd>Ctrl</kbd>+<kbd>R</kbd>, a selection and <kbd>F5</kbd> then run in R on that connection, as a <code>{sql connection=con}</code> chunk does: its tables, in its database's own SQL, never a data frame of the same name. The result is a data frame in your session, as always.</li>
+    <li>The name is an R object that holds a DBI connection, such as <code>con &lt;- DBI::dbConnect(RPostgres::Postgres(), …)</code>. The file has no address and no password: they stay where you open the connection.</li>
+    <li>The line goes among the comments above the first statement and holds for the whole file. Further down, Corral runs nothing and says so in the status bar, since a statement could go to another database than the one you meant.</li>
+    <li>The SQL goes as you wrote it. Values that a function of yours fills in before running the file (<code>{days}</code>, with glue) aren't filled in here.</li>
+    <li>Only in R for now: a connection of the Python session (a SQLAlchemy engine, a psycopg connection) can't be named yet.</li>
+    </ul>
+
     <h2 id="results">The result</h2>
     <ul>
     <li>The last query's result goes into <code>sql_result</code>, or into the name a <code>-- name: x</code> line gives it, so it shows in the variables pane and opens with <code>View()</code>.</li>
