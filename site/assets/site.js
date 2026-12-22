@@ -245,7 +245,7 @@ function init() {
     a.addEventListener("click", (e) => {
       if (email) return; // the email link, as without a share sheet
       e.preventDefault();
-      navigator.share({ title: "Corral", text: "Corral: R, Python and SQL in the terminal, with your AI agent. It installs on Linux or Windows (WSL).", url: "https://corral-term.dev/" })
+      navigator.share({ title: "Corral", text: "Corral: R, Python and SQL in the terminal, with your AI agent. It installs on Linux, macOS or Windows (WSL).", url: "https://corral-term.dev/" })
         .catch(() => { email = true; a.textContent = "Email yourself the link"; });
     }, { signal });
   });
