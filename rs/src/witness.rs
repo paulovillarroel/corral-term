@@ -52,7 +52,7 @@ impl Witness {
 /// request's end, told whether it at least recorded that it stopped waiting, and never
 /// returns from here. `release`: a lock of this process the copy must not keep taken.
 /// None when the copy couldn't be made: the request runs all the same.
-pub(crate) fn stay(release: &File, to_the_end: impl FnOnce(bool)) -> Option<Witness> {
+pub(crate) fn stay(release: &File, to_the_end: impl FnOnce(bool) + Send) -> Option<Witness> {
     let (reader, writer) = std::io::pipe().ok()?;
     // SAFETY: fork copies only this thread. The others there can be are the ones left
     // behind listing a folder on a drive that doesn't answer (crate::elsewhere), which are
@@ -73,7 +73,7 @@ pub(crate) fn stay(release: &File, to_the_end: impl FnOnce(bool)) -> Option<Witn
             }
             let_go(release);
             if let Some(gave_up) = left_alone(reader) {
-                to_the_end(gave_up);
+                in_a_new_thread(|| to_the_end(gave_up));
             }
             // SAFETY: ends without running what this process had set to run at its end.
             unsafe { _exit(0) }
@@ -84,6 +84,20 @@ pub(crate) fn stay(release: &File, to_the_end: impl FnOnce(bool)) -> Option<Witn
             Some(Witness(writer))
         }
     }
+}
+
+/// Run `f` in a thread started here, in the copy. On macOS a thread waits for others (a
+/// channel's recv, thread::park) on a semaphore of its own, which the kernel doesn't copy
+/// with the process: once `corral eval` had waited on its own, the copy's first wait on it
+/// ended the copy, and the request's end was never recorded. A new thread makes its own.
+/// Its stack is as large as a main thread's, since `f` was written to run in one.
+fn in_a_new_thread(f: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        // Joined here: a scope left to wait for its threads would wait on that semaphore.
+        if let Ok(t) = std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, f) {
+            let _ = t.join();
+        }
+    });
 }
 
 /// Wait until `corral eval` ends or says it needn't be waited for: None when it recorded the
@@ -164,5 +178,21 @@ mod tests {
         let says = |p: &Path, what: &str| within(Duration::from_secs(10), || std::fs::read_to_string(p).is_ok_and(|t| t == what));
         assert!(says(&gave_up, "gave up") && says(&alone, "alone"));
         assert!(!recorded.exists());
+    }
+
+    /// The copy waits for threads of its own (crate::elsewhere lists folders with some) after
+    /// the process it was copied from did, as `corral eval` does for code that can write.
+    #[test]
+    fn the_copy_can_wait_for_threads_after_a_wait_before_it() {
+        let wait = || crate::elsewhere::in_parallel(vec![1, 2], Instant::now() + Duration::from_secs(5), |n| {
+            std::thread::sleep(Duration::from_millis(50));
+            *n
+        }).into_iter().filter_map(|(_, r)| r).sum::<i32>();
+        assert_eq!(wait(), 3);
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-witness-wait-{}", std::process::id())));
+        let (held, said) = (File::create(dir.0.join("lock")).unwrap(), dir.0.join("said"));
+        let file = said.clone();
+        drop(stay(&held, move |_| { let _ = std::fs::write(&file, wait().to_string()); }));
+        assert!(within(Duration::from_secs(10), || std::fs::read_to_string(&said).is_ok_and(|t| t == "3")), "the copy ended without a word");
     }
 }
