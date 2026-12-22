@@ -2234,6 +2234,58 @@ fn a_job_keeps_to_the_users_rules() {
     }
 }
 
+/// A script can be told what to do by an environment variable, and then a rehearsal and the
+/// real run are the same command and the same code: the popup, the log and `corral jobs`
+/// name those set for it that it reads, or a script it loads does, never a secret's value.
+#[test]
+#[ignore]
+fn a_job_names_the_variables_it_was_given() {
+    let live = Live::start_full("jobvars", &[], |proj| {
+        std::fs::write(proj.join("options.R"), "limit <- Sys.getenv('MOST_ROWS', '10')\n").unwrap();
+        std::fs::write(proj.join("weekly.R"), "source('options.R')\nfirm <- identical(Sys.getenv('REGISTER'), '1')\nn <- nchar(Sys.getenv('DB_PASSWORD'))\ncat(if (firm) 'registered' else 'rehearsal', limit, '\\n')\n").unwrap();
+    });
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let secret = format!("hunter{}", 2);
+    let run = |vars: &[(&str, &str)], args: &[&str], answer: Option<&str>| std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(|| {
+            let tx = tx;
+            let out = live.command("corral").env("HERDR_PANE_ID", &live.agent).envs(vars.iter().copied()).arg("run").args(args).stdin(Stdio::null()).output().unwrap();
+            tx.send(String::from_utf8_lossy(&out.stdout).into_owned()).unwrap()
+        });
+        let request = answer.map(|a| live.answer_popup(&[], a)).unwrap_or_default();
+        let out = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+            live.answer_popup(&[], "refuse");
+            panic!("it asked, and shouldn't have")
+        });
+        (out, request)
+    });
+    let (out, request) = run(&[], &["weekly.R"], Some("run"));
+    assert!(out.starts_with("rehearsal 10") && request.contains(r#""code":"corral run weekly.R\n"#), "{out} {request}");
+    let given = [("REGISTER", "1"), ("MOST_ROWS", "50"), ("DB_PASSWORD", secret.as_str()), ("NOT_READ", "7")];
+    let (out, request) = run(&given, &["weekly.R"], Some("run-session"));
+    assert!(out.starts_with("registered 50"), "{out}");
+    let command = "REGISTER=1 DB_PASSWORD=… MOST_ROWS=50 corral run weekly.R";
+    assert!(request.contains(&format!(r#""code":"{command}\n"#)), "{request}");
+    // Allowed for the session, it doesn't ask again with other values: the log has them.
+    assert!(run(&[("MOST_ROWS", "7")], &["weekly.R"], None).0.starts_with("rehearsal 7"));
+    let (_, request) = run(&[("STEP", "two")], &["-e", "Sys.getenv('STEP'); unlink('gone.txt')"], Some("run"));
+    assert!(request.contains(r##""code":"# set for it: STEP=two\nSys.getenv"##), "{request}");
+    let log = audit_lines(&live);
+    let ran: Vec<&String> = log.iter().filter(|l| l.contains(r#""decision":"ran""#)).collect();
+    assert_eq!(ran.len(), 4, "{log:?}");
+    for (line, has) in ran.iter().zip([r#""code":"corral run weekly.R""#, &format!(r#""code":"{command}""#), r#""code":"MOST_ROWS=7 corral run weekly.R""#, r#""variables":["STEP=two"]"#]) {
+        assert!(line.contains(has), "{has}: {line}");
+    }
+    let listed = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["jobs", "--json"]).stdin(Stdio::null()).output().unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains(command), "{listed}");
+    for text in [&log.join("\n"), &listed.to_string()] {
+        assert!(!text.contains(&secret) && !text.contains("NOT_READ"), "{text}");
+    }
+}
+
 /// Two consoles that run at once see each other's files: both lines say so, and a request
 /// that ran alone doesn't.
 #[test]

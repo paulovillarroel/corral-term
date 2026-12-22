@@ -2156,6 +2156,8 @@ fn paths_of(calls: &Calls, read: &Read, arg: &Arg, python: bool) -> Option<Vec<S
 thread_local! {
     /// The scripts read while judging, kept while with_scripts_read wants them.
     static SCRIPTS_READ: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// The environment variables they name, kept while with_variables_named wants them.
+    static VARIABLES_NAMED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// What `judge` returns, and a mark for each script it read on the way: its name and a
@@ -2181,6 +2183,11 @@ fn read_script(folder: &Path, p: &str, python: bool) -> Option<String> {
                 None => std::fs::metadata(&path).map(|m| format!("{:?} {}", m.modified().ok(), m.len())).unwrap_or_default(),
             };
             list.push(format!("{p} {mark}"));
+        }
+    });
+    VARIABLES_NAMED.with(|v| {
+        if let (Some(list), Some(t)) = (v.borrow_mut().as_mut(), &text) {
+            list.extend(variables_named(t, python));
         }
     });
     text
@@ -2368,13 +2375,36 @@ pub(crate) fn is_secret_name(s: &str) -> bool {
 /// it is `any`, which names none, so a quick yes doesn't keep it.
 fn secret_variables(read: &Read, calls: &[&str], any: &str) -> Vec<String> {
     let (mut out, mut seen): (Vec<String>, std::collections::HashSet<String>) = Default::default();
-    let mut add = |v: String| if seen.insert(v.clone()) { out.push(v) };
+    let mut mentions_one = None;
+    for name in variables_read(read, calls) {
+        let found = match name {
+            Some(n) if !is_secret_name(n) => continue,
+            Some(n) if is_variable(n) => format!("${n}"),
+            Some(_) => any.to_string(),
+            None if *mentions_one.get_or_insert_with(|| read.strings.iter().any(|s| is_secret_name(s))) => any.to_string(),
+            None => continue,
+        };
+        if seen.insert(found.clone()) {
+            out.push(found);
+        }
+    }
+    out
+}
+
+/// How each language reads an environment variable, up to its argument.
+const R_READS_VARIABLE: &[&str] = &["Sys.getenv("];
+const PYTHON_READS_VARIABLE: &[&str] = &["os.getenv(", "os.environ.get(", "os.environ["];
+
+fn is_variable(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The environment variables the code reads, in order: None for one whose name isn't
+/// written there. Reading them all (`Sys.getenv()`) isn't one.
+fn variables_read<'a>(read: &'a Read, calls: &[&str]) -> Vec<Option<&'a str>> {
     let mut arguments: Vec<usize> = calls.iter().flat_map(|call| read.text.match_indices(call).map(|(at, _)| at + call.len())).collect();
     arguments.sort_unstable();
-    if arguments.is_empty() {
-        return out;
-    }
-    let mentions_one = read.strings.iter().any(|s| is_secret_name(s));
+    let mut out = Vec::new();
     // Each string is a "" in the text, in order: how many come before each argument.
     let (mut first, mut counted) = (0, 0);
     for from in arguments {
@@ -2389,16 +2419,39 @@ fn secret_variables(read: &Read, calls: &[&str], any: &str) -> Vec<String> {
         let names = list.matches("\"\"").count();
         let written = names > 0 && (several || names == 1) && list.chars().all(|c| matches!(c, '"' | ',') || c.is_whitespace());
         if written {
-            for name in read.strings.iter().skip(first).take(names).filter(|n| is_secret_name(n)) {
-                let plain = !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                add(if plain { format!("${name}") } else { any.to_string() });
-            }
-        // Sys.getenv() reads them all, and is found on its own.
-        } else if !argument.starts_with(')') && mentions_one {
-            add(any.to_string());
+            out.extend(read.strings.iter().skip(first).take(names).map(|n| Some(n.as_str())));
+        } else if !argument.starts_with(')') {
+            out.push(None);
         }
     }
     out
+}
+
+/// The environment variables the code reads by a name written in it, each once.
+fn variables_named(code: &str, python: bool) -> Vec<String> {
+    let calls = if python { PYTHON_READS_VARIABLE } else { R_READS_VARIABLE };
+    let mut out: Vec<String> = Vec::new();
+    if calls.iter().any(|c| code.contains(c)) {
+        let mut seen = std::collections::HashSet::new();
+        for n in variables_read(&read_code(code, python), calls).into_iter().flatten().filter(|n| is_variable(n)) {
+            if seen.insert(n.to_string()) {
+                out.push(n.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// What `judge` returns, and the environment variables that `code` and the scripts judged
+/// on its way read by their names: what a run can be told by one (`REGISTER=1 corral run
+/// weekly.R`) isn't in its code.
+pub(crate) fn with_variables_named<T>(code: &str, lang: &str, judge: impl FnOnce() -> T) -> (T, Vec<String>) {
+    VARIABLES_NAMED.with(|v| *v.borrow_mut() = Some(variables_named(code, lang == "python")));
+    let out = judge();
+    let mut seen = std::collections::HashSet::new();
+    let mut names = VARIABLES_NAMED.with(|v| v.borrow_mut().take()).unwrap_or_default();
+    names.retain(|n| seen.insert(n.clone()));
+    (out, names)
 }
 
 /// A path to where credentials live: ~/.ssh, ~/.aws, .netrc, .Renviron, .env, .pgpass…
@@ -2534,7 +2587,7 @@ fn r_findings(code: &str) -> Findings {
         }
     }
     // An environment variable whose name says it's a secret, or all of them at once.
-    out.extend(secret_variables(&read, &["Sys.getenv("], "Sys.getenv").into_iter().map(|v| (Kind::Secrets, v)));
+    out.extend(secret_variables(&read, R_READS_VARIABLE, "Sys.getenv").into_iter().map(|v| (Kind::Secrets, v)));
     if read.text.contains("Sys.getenv()") {
         out.push((Kind::Secrets, "Sys.getenv()".into()));
     }
@@ -3005,7 +3058,7 @@ fn python_findings(code: &str) -> Findings {
         }
     }
     // An environment variable whose name says it's a secret, or all of them at once.
-    out.extend(secret_variables(&read, &["os.getenv(", "os.environ.get(", "os.environ["], "os.environ").into_iter().map(|v| (Kind::Secrets, v)));
+    out.extend(secret_variables(&read, PYTHON_READS_VARIABLE, "os.environ").into_iter().map(|v| (Kind::Secrets, v)));
     let whole_env = names(&read.text).iter().any(|(n, call)| n == "os.environ" && !call)
         && read.text.match_indices("os.environ").any(|(i, _)| !read.text[i + "os.environ".len()..].starts_with(['[', '.']));
     if whole_env {
@@ -4718,6 +4771,23 @@ mod tests {
         assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()], &[]).0, Some(del.clone()));
         let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()] };
         assert_eq!(still_asks(&over, &["files".to_string()], &[]), (None, vec!["files".to_string()]));
+    }
+
+    /// The variables a script reads by their names, and those of the scripts it runs: what it
+    /// can be told apart from its code. Not one whose name the code makes up, nor one in a
+    /// comment.
+    #[test]
+    fn the_variables_a_script_and_its_scripts_read_are_named() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-variables-{}", std::process::id())));
+        std::fs::write(dir.join("helpers.R"), "limit <- as.numeric(Sys.getenv('MOST_SECONDS', '300'))\nout <- Sys.getenv(\"OUT\")\n").unwrap();
+        let weekly = "# Sys.getenv('OLD')\nfirm <- identical(Sys.getenv(\"REGISTER\"), \"1\")\nsource('helpers.R')\nx <- Sys.getenv(c('OUT', 'YEAR'))\ny <- Sys.getenv(v)\nall <- Sys.getenv()\n";
+        let judge = |code: &str| with_variables_named(code, "r", || script_reasons("r", code, Place { folder: Some(&*dir), ..Place::default() }, "weekly.R")).1;
+        assert_eq!(judge(weekly), ["REGISTER", "OUT", "YEAR", "MOST_SECONDS"]);
+        assert!(judge("x <- 1").is_empty());
+        let py = "import os\nfirm = os.environ.get('REGISTER') == '1'\nyear = os.environ[\"YEAR\"]\nmode = os.getenv('MODE', 'test')\n";
+        assert_eq!(with_variables_named(py, "python", || ()).1, ["REGISTER", "YEAR", "MODE"]);
+        // Judged without asking for them, nothing is kept for the next one.
+        assert!(VARIABLES_NAMED.with(|v| v.borrow().is_none()));
     }
 
     /// The same credentials are one thing, whichever script reads them: on a real project
