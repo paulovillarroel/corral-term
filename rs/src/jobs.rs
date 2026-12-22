@@ -88,14 +88,52 @@ struct Asked {
     /// What follows the script, or the code: its own arguments.
     args: Vec<String>,
     purpose: Option<String>,
+    /// The environment variables set for it that its code reads, as a shell sets them
+    /// (`REGISTER=1`): what they decide isn't in the code (set_for).
+    variables: Vec<String>,
 }
 
 impl Asked {
-    /// The command for the log, the popup and `corral jobs`.
+    /// The command for the log, the popup and `corral jobs`, with what it was told by
+    /// environment variables: a rehearsal and the real run can differ only in one.
     fn command(&self) -> String {
-        let words = self.script.iter().chain(&self.args).map(|w| env::sh_quote(w)).collect::<Vec<_>>().join(" ");
-        format!("corral run {words}")
+        let words = self.script.iter().chain(&self.args).map(|w| env::sh_quote(w));
+        self.variables.iter().cloned().chain(["corral run".to_string()]).chain(words).collect::<Vec<_>>().join(" ")
     }
+}
+
+/// How long a variable's value is shown, in characters.
+const VALUE_MOST: usize = 100;
+
+/// Whether a variable may hold a secret, and is named without its value. Wider than what
+/// asks (crate::risk::is_secret_name): these values were in no log before, and one hidden
+/// for nothing costs little. By its name; an address with a user in it; or a long run of
+/// letters and digits, as tokens are.
+fn may_be_secret(name: &str, value: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let user_in_it = value.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@')));
+    let token = |run: &str| run.len() >= 20 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
+    crate::risk::is_secret_name(name) || ["PASS", "KEY", "AUTH", "CRED", "DSN", "CONN"].iter().any(|w| upper.contains(w))
+        || user_in_it || value.split(|c: char| !c.is_ascii_alphanumeric()).any(token)
+}
+
+/// Of the variables a script `names`, those `set` for it, as a shell sets them: not what
+/// every process has (your home folder, the language), nor a secret's value.
+fn set_for(names: Vec<String>, set: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    const EVERY_PROCESS: &[&str] = &["HOME", "USER", "LOGNAME", "PATH", "SHELL", "PWD", "OLDPWD", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TMP", "TEMP",
+                                     "HOSTNAME", "DISPLAY"];
+    const THEIRS: &[&str] = &["LC_", "XDG_", "HERDR_", "CORRAL_"];
+    names.into_iter().filter(|n| !EVERY_PROCESS.contains(&n.as_str()) && !THEIRS.iter().any(|p| n.starts_with(p)))
+        .filter_map(|n| set(&n).filter(|v| !v.is_empty()).map(|v| (n, v)))
+        .map(|(n, v)| {
+            if may_be_secret(&n, &v) {
+                return format!("{n}=…");
+            }
+            let v = v.replace(['\n', '\r'], " ");
+            let short: String = v.chars().take(VALUE_MOST).collect();
+            format!("{n}={}", env::sh_quote(&if short.len() < v.len() { format!("{short}…") } else { short }))
+        })
+        .collect()
 }
 
 /// None when it asked for help. What comes after the script is the script's, `--help` too.
@@ -137,7 +175,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
     let lang = crate::verify::lang_of(Path::new(&script)).or(lang)
         .ok_or_else(|| trf!("{script} isn't an R or Python script (.R, .py): say which with --lang, or render a document with corral render",
                             "{script} no es un script de R o Python (.R, .py): di cuál con --lang, o renderiza un documento con corral render"))?;
-    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose }))
+    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new() }))
 }
 
 fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purpose: Option<String>) -> Result<Asked, String> {
@@ -145,7 +183,7 @@ fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purp
     if code.trim().is_empty() {
         return Err(tr("no code to run", "no hay código que ejecutar").into());
     }
-    Ok(Asked { lang: lang.unwrap_or("r"), script: None, code, args, purpose })
+    Ok(Asked { lang: lang.unwrap_or("r"), script: None, code, args, purpose, variables: Vec::new() })
 }
 
 /// The consoles a job has to do with: this workspace's, and the project's in any other.
@@ -200,7 +238,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let mut text = String::new();
         (!std::io::stdin().is_terminal()).then(|| std::io::stdin().read_to_string(&mut text)).and_then(Result::ok).map(|_| text)
     };
-    let Some(asked) = parse(args, stdin)? else {
+    let Some(mut asked) = parse(args, stdin)? else {
         println!("{}", usage());
         return Ok(());
     };
@@ -219,7 +257,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let jdir = dir().join(&id);
     let (entry, output) = if agent {
-        judge(&asked, script.as_deref(), &id, &cwd, &root, ws.as_deref(), &sessions)
+        judge(&mut asked, script.as_deref(), &id, &cwd, &root, ws.as_deref(), &sessions)
     } else {
         // Yours runs as you typed it, and the audit log is of what agents run.
         (Value::Null, "full")
@@ -277,8 +315,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// What the rules say of an agent's job, as `corral eval` and the gate before its own shell
 /// (crate::gate) say it: its line for the audit log, once it may run, and what comes back.
-/// When it may not, the log has it and this process ends here, with 3.
-fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path, ws: Option<&str>, sessions: &[Value]) -> (Value, &'static str) {
+/// When it may not, the log has it and this process ends here, with 3. `asked` leaves with
+/// the variables it was given.
+fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path, ws: Option<&str>, sessions: &[Value]) -> (Value, &'static str) {
     let folder_of = |s: &Value| s.get("dir").str().map(PathBuf::from).unwrap_or_default();
     let rules = rules(script, cwd, root, sessions.iter().map(|s| (folder_of(s), s.clone())));
     // This workspace's console of its language: what you allowed there doesn't ask again.
@@ -304,7 +343,11 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     if let Some(s) = script.filter(|s| crate::risk::is_outside(s, root)) {
         code_outside.insert(0, s.display().to_string());
     }
-    let judged = if rules.access == "off" { crate::gate::Judged::default() } else { crate::gate::judge(&plan, Some(cwd), since) };
+    let judged = if rules.access == "off" { crate::gate::Judged::default() } else {
+        let (judged, names) = crate::risk::with_variables_named(&written, asked.lang, || crate::gate::judge(&plan, Some(cwd), since));
+        asked.variables = set_for(names, |n| std::env::var(n).ok());
+        judged
+    };
     let texts = |v: &[crate::risk::Reason]| v.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
     let list = |v: &[String]| Value::Arr(v.iter().map(|t| t.as_str().into()).collect());
 
@@ -332,6 +375,10 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     }
     if rules.sensitive {
         entry.set("sensitive", true.into());
+    }
+    // A script's are in its command, as its arguments are.
+    if named.is_none() && !asked.variables.is_empty() {
+        entry.set("variables", list(&asked.variables));
     }
     match kept {
         Some(k) => entry.set("scripts", Value::Arr(vec![k])),
@@ -395,7 +442,8 @@ fn judge(asked: &Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path
     let body = match (&named, &judged.shown) {
         (Some(n), Some((_, code))) => format!("{}\n\n── {n} ──\n{code}", asked.command()),
         (Some(_), None) => asked.command(),
-        (None, _) => asked.code.clone(),
+        (None, _) if asked.variables.is_empty() => asked.code.clone(),
+        (None, _) => format!("# {} {}\n{}", tr("set for it:", "definidas para esto:"), asked.variables.join(" "), asked.code),
     };
     let name = named.as_deref().and_then(|n| Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match crate::eval::approve_job(&name, &body, asked.lang, rules.output, &why, &offer, asked.purpose.as_deref()) {
@@ -1148,7 +1196,7 @@ fn list(json: bool) -> Result<(), String> {
         let state = state_of(p, j);
         live |= matches!(state, "running" | "waiting");
         let what = j.get("command").str().unwrap_or("").trim();
-        let what = crate::term::visible(&what.strip_prefix("corral run ").unwrap_or(what).replace('\n', " ⏎ "), false).0;
+        let what = crate::term::visible(&what.replacen("corral run ", "", 1).replace('\n', " ⏎ "), false).0;
         let what: String = if what.chars().count() > 70 { what.chars().take(69).collect::<String>() + "…" } else { what };
         let lang = if j.get("lang").str() == Some("python") { "Python" } else { "R" };
         let files = match j.get("files").num() {
@@ -1298,6 +1346,37 @@ mod tests {
         assert!(shown.starts_with("first\nñandú €\n") && shown.ends_with("ñandú €\nlast"), "{shown}");
         assert!(!shown.contains('\u{fffd}') && !shown.contains("out.log"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What a script is told by environment variables goes before its command, as a shell
+    /// sets them: a rehearsal and the run that registers it are the same script. Not what
+    /// every process has, nor a secret's value.
+    #[test]
+    fn the_variables_a_script_reads_are_in_its_command() {
+        let key = format!("DB_{}", "PASSWORD");
+        let set = |n: &str| match n {
+            "REGISTER" => Some("1".to_string()),
+            "OUT" => Some("results/week 51.rds".into()),
+            "EMPTY" => Some(String::new()),
+            "HOME" | "XDG_CONFIG_HOME" | "LC_TIME" => Some("/home/ana".into()),
+            "WAREHOUSE" => Some(format!("postgres://ana:{}@db.example.org/clinic", "hunter2")),
+            "SITE" => Some("https://example.org/@ana".into()),
+            "LONG" => Some("ñ".repeat(200)),
+            "LINES" => Some("a\nb".into()),
+            "DB_PASS" => Some("hunter2".into()),
+            "SERVICE" => Some(format!("svc_{}", "a1B2".repeat(8))),
+            "BOARD" => Some("results/board_network_2026-12-21_final.RDS".into()),
+            n if n == key => Some("hunter2".into()),
+            _ => None,
+        };
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let vars = set_for(names(&["REGISTER", "DRY_RUN", "EMPTY", "HOME", "XDG_CONFIG_HOME", "LC_TIME", "OUT", "WAREHOUSE", "SITE", "LINES", "DB_PASS", "SERVICE", "BOARD", &key]), set);
+        assert_eq!(vars, ["REGISTER=1".to_string(), "OUT='results/week 51.rds'".into(), "WAREHOUSE=…".into(), "SITE=https://example.org/@ana".into(),
+                          "LINES='a b'".into(), "DB_PASS=…".into(), "SERVICE=…".into(), "BOARD=results/board_network_2026-12-21_final.RDS".into(), format!("{key}=…")]);
+        assert_eq!(set_for(names(&["LONG"]), set), [format!("LONG='{}…'", "ñ".repeat(VALUE_MOST))]);
+        let mut a = asked(&["weekly.R", "2026"]).unwrap().unwrap();
+        a.variables = vars[..2].to_vec();
+        assert_eq!(a.command(), "REGISTER=1 OUT='results/week 51.rds' corral run weekly.R 2026");
     }
 
     /// The script's own arguments are its own, --help and -e among them; code is given with
