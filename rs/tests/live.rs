@@ -8,6 +8,9 @@
 //! Each test starts its own herdr server, with its settings and Corral's state
 //! in a folder under /tmp; your herdr, sessions and settings are not touched.
 //! R's packages and Ark come from your user, as in a normal session.
+//!
+//! They run on Linux. On macOS the workflow runs the ones about what differs most there,
+//! the copy `corral eval` leaves of itself and `corral run`; many of the others read /proc.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -101,9 +104,7 @@ impl Live {
         live.agent = field(&layout, "agent").unwrap_or_default();
         wait_for(Duration::from_secs(60), "the R console", || live.setup_corral(&["eval", "--check"]).status.success());
         // The console in the pane must be the corral under test, not one installed elsewhere.
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", live.kernel_pid())).unwrap();
-        let parent = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().to_string();
-        let console = std::fs::canonicalize(format!("/proc/{parent}/exe")).unwrap();
+        let console = std::fs::canonicalize(program_of(parent_of(live.kernel_pid()))).unwrap();
         assert_eq!(console, std::fs::canonicalize(corral_under_test()).unwrap(), "the pane runs another corral");
         live
     }
@@ -433,6 +434,19 @@ impl Live {
     /// The processes still running with this test's state, and so started by it: their
     /// pids and command lines.
     fn leftovers(&self) -> Vec<(i64, String)> {
+        if !cfg!(target_os = "linux") {
+            // -E puts a process's environment after its command line. macOS doesn't show it
+            // for its own programs (/bin/sleep): one of those left behind isn't seen.
+            let mark = format!(" XDG_STATE_HOME={}/", self.dir.display());
+            return said_by("ps", &["-axEww", "-o", "pid=,stat=,command="]).lines()
+                .filter(|l| l.contains(&mark))
+                .filter_map(|l| {
+                    let (pid, rest) = l.trim_start().split_once(' ')?;
+                    let (stat, command) = rest.trim_start().split_once(' ')?;
+                    (!stat.starts_with('Z')).then_some((pid.parse().ok()?, command.trim().chars().take(120).collect()))
+                })
+                .collect();
+        }
         let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
         procs.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
             .filter(|&pid| alive(pid) && self.ours(pid))
@@ -468,8 +482,35 @@ impl Drop for Live {
     }
 }
 
+/// What a program prints, empty when it fails: `ps` and `lsof`, which say on macOS what
+/// /proc says on Linux.
+fn said_by(program: &str, args: &[&str]) -> String {
+    Command::new(program).args(args).stderr(Stdio::null()).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// The process that started `pid`.
+fn parent_of(pid: i64) -> i64 {
+    let ppid = said_by("ps", &["-o", "ppid=", "-p", &pid.to_string()]);
+    ppid.trim().parse().unwrap_or_else(|_| panic!("no parent for {pid}: {ppid:?}"))
+}
+
+/// The program `pid` runs, by its file.
+fn program_of(pid: i64) -> PathBuf {
+    if cfg!(target_os = "linux") {
+        return format!("/proc/{pid}/exe").into();
+    }
+    // The first of the files mapped as its code is the program itself.
+    let mapped = said_by("lsof", &["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"]);
+    mapped.lines().find_map(|l| l.strip_prefix('n')).unwrap_or_else(|| panic!("no program for {pid}: {mapped:?}")).into()
+}
+
 /// Running, and not a zombie.
 fn alive(pid: i64) -> bool {
+    if !cfg!(target_os = "linux") {
+        let stat = said_by("ps", &["-o", "stat=", "-p", &pid.to_string()]);
+        return !stat.trim().is_empty() && !stat.trim().starts_with('Z');
+    }
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X'])))
 }
