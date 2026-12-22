@@ -248,6 +248,7 @@ footer.foot a:hover { color: var(--fg); }
 .phone-note { display: none; }
 @media (hover: none) and (pointer: coarse) {
   .phone-note { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 14px 0 0; font-size: 14px; line-height: 1.5; color: var(--text); }
+  .content .phone-note { margin: -8px 0 30px; }
   .phone-note .share { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--accent); color: var(--accent); font: 500 13px/1.2 var(--sans); text-decoration: none; }
 }
 /* Where Corral runs: a solid tag with a green dot for each supported system, a
