@@ -258,7 +258,9 @@ function sqlConnection(text: string): string | null {
     con = /^\s*connection:\s*(\S.*?)\s*$/.exec(m[1] ?? "")?.[1] ?? "";
     at = piece.lastIndex;
   }
-  return /^\s*--\s*connection:[ \t]*\S/m.test(text.slice(at)) ? null : con;
+  // The rest without its strings, quoted names and block comments, where such a line is only text.
+  const rest = text.slice(at).replace(/--.*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"/g, (m) => (m.startsWith("--") ? m : " "));
+  return /^\s*--\s*connection:[ \t]*\S/m.test(rest) ? null : con;
 }
 
 // Where a file's code goes, as `corral send` takes it: the console of its language, and

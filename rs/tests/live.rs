@@ -1678,7 +1678,7 @@ fn a_sql_file_runs_on_the_connection_it_names() {
             "-- name: first\nSELECT v FROM t;\n\n",
             "-- name: second\nSELECT v * 10 AS v FROM t;\n",
         )).unwrap();
-        std::fs::write(proj.join("frames.sql"), "-- name: framed\nSELECT v FROM t;\n").unwrap();
+        std::fs::write(proj.join("frames.sql"), "-- name: framed\nSELECT v FROM t;\n/* Before:\n-- connection: db\n*/\n").unwrap();
         std::fs::write(proj.join("late.sql"), "-- name: late\nSELECT v FROM t;\n-- connection: db\nSELECT 1 AS v;\n").unwrap();
     });
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -1732,7 +1732,7 @@ fn a_sql_file_runs_on_the_connection_it_names() {
     until("both, from the whole file", "cat(exists('first') && exists('second') && first$v == 1 && second$v == 10)");
     close();
 
-    // Without the line: the session's data frame.
+    // Without the line, or with it only in a block comment: the session's data frame.
     edit("frames.sql", "framed");
     key("ctrl+r");
     until("framed, from the data frame", "cat(exists('framed') && framed$v == 2)");
