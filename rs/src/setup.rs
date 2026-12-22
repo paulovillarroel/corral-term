@@ -186,14 +186,14 @@ fn tool_detail(name: &str) -> (bool, String) {
 /// Corral, to what its live tests ran with (install.html, "Publish a version").
 pub const TESTED: &[(&str, &str)] = &[
     ("R", "4.6"),
-    ("R: httpgd", "2.1"),
+    ("R: httpgd", "3.0"),
     ("R: jsonlite", "2.0"),
     ("R: nanoparquet", "0.5"),
     ("R: duckdb", "2.0"),
     ("Python", "3.15"),
     ("Python: ipython", "9.19"),
     ("Python: cloudpickle", "3.1"),
-    ("Python: pyarrow", "26.0"),
+    ("Python: pyarrow", "27.0"),
     ("Python: duckdb", "2.0"),
 ];
 
@@ -588,7 +588,7 @@ mod tests {
         // A patch release isn't newer; a minor or major one is; nothing to compare, nothing said.
         assert_eq!(newer_than_tested("R", "4.6.9"), None);
         assert_eq!(newer_than_tested("R", "4.7.0").as_deref(), Some("4.6"));
-        assert_eq!(newer_than_tested("Python: pyarrow", "27.0.0").as_deref(), Some("26.0"));
+        assert_eq!(newer_than_tested("Python: pyarrow", "28.0.0").as_deref(), Some("27.0"));
         assert_eq!(newer_than_tested("R", "4.5.2"), None, "older isn't marked here");
         assert_eq!(newer_than_tested("R", ""), None);
         assert_eq!(newer_than_tested("something else", "9.9"), None);
