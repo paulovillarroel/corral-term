@@ -221,6 +221,20 @@ jobs:
             python -c 'import IPython, cloudpickle, pyarrow, duckdb; print("python console:", IPython.__version__, "pyarrow", pyarrow.__version__, "duckdb", duckdb.__version__)')
           corral install --check
 
+      # On a Mac, with what the installer brought: the copy of itself that every `corral
+      # eval` leaves until its code ends, and `corral run`. They fork, start processes in
+      # sessions of their own and close what they inherit, which each system does its way.
+      - name: corral eval and corral run on a Mac
+        if: runner.os == 'macOS' && matrix.r == 'cran'
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          cargo test --release --locked --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1 --exact \
+            a_request_left_behind_has_its_end_in_the_log \
+            a_job_runs_apart_and_its_files_are_in_the_log \
+            three_jobs_at_a_time_and_the_rest_wait | tee "$RUNNER_TEMP/live-mac.out"
+          # A name that no test has is no error for cargo: all three must have run.
+          grep -q "test result: ok. 3 passed" "$RUNNER_TEMP/live-mac.out"
+
       - name: What R said while installing packages
         if: always()
         run: cat "$HOME/.local/state/corral/install-r.log" || true
