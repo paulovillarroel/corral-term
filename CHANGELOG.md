@@ -2,6 +2,11 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Jobs in the palette, and what one prints in a pane.** `corral run` keeps what takes minutes out of your console, and until now you could only see how it went with `corral jobs` and by opening its log yourself. Now *Jobs* in the palette (`ctrl+b space`) lists what runs, waits and ended in the last day, with what each is for; `Enter` opens one's output in a pane under your agent's, as it comes, and `x` stops it. Closing the pane doesn't stop the job. `corral jobs show ID` prints the same in a terminal, and your agent can open the pane for you (`--split`). A script's output reaches the pane as text and colors only: it can't rename the pane, clear the screen or write to your clipboard.
+- **An agent that waits for the console knows what for.** When a request waited for its turn, the agent heard nothing for up to 320 seconds, and then only that the console was busy. Now, after 5 seconds, `corral eval` says what keeps it busy: another request, with the start of its code and how long it has been running, one that waits for your answer, or something you run. It also says that `corral run` needn't wait, and that only you can interrupt the console. How long it waits hasn't changed.
+
 ## 0.4.12
 
 `corral run` runs a script in an R or Python of its own, by the same rules as `corral eval`, so your console stays free; the audit log keeps the script as it ran, how it ended and the files it wrote in the project and in the folders outside it that its variables name. For an agent's requests in the console, the log now also keeps the files they write outside the project, in folders that your session's variables or their own code name. A `.sql` file that names a DBI connection of your R session at its top runs on it from the editor. Corral finds Antigravity by itself when it is installed. And in the balanced profile, a credential you allow is allowed by its name until the session ends, whichever of the project's scripts reads it.
