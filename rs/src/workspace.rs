@@ -19,7 +19,7 @@ extern "C" {
     fn setsid() -> i32;
 }
 
-const CORRAL_LABELS: [&str; 5] = ["corral:script", "corral:r", "corral:python", "corral:vars", "corral:shell"];
+const CORRAL_LABELS: [&str; 6] = ["corral:script", "corral:r", "corral:python", "corral:vars", "corral:shell", crate::jobs_window::LABEL];
 const SCRATCH_MAX_AGE: u64 = 2 * 86400;
 /// The draft's file name, in English and Spanish, for an R or a Python draft;
 /// Corral and its editor plugin know all four.
