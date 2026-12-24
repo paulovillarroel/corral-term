@@ -187,8 +187,10 @@
 
     <h3 id="corral-jobs">corral jobs</h3>
     <pre><code><span class="p">$ </span>corral jobs
+<span class="p">$ </span>corral jobs show 152130
 <span class="p">$ </span>corral jobs stop 152130</code></pre>
-    <p>What <code>corral run</code> has running and waiting, and what ended in the last day: the id, how it goes, how long it has taken, the command and how many files it wrote. <code>--json</code> is for scripts and agents, with the file that has its output. <code>stop</code> ends one, with everything it started, named by its id or the start of it (with one running, by nothing); the files it had written stay. You can stop any; an agent, only those its pane started.</p>
+    <p>What <code>corral run</code> has running and waiting, and what ended in the last day: the id, how it goes, how long it has taken, the command and how many files it wrote. <code>--json</code> is for scripts and agents, with the file that has its output. <code>show</code> prints what one has printed and goes on as it comes, until it ends and says how; with no id, the last one's. With <code>--split</code> it does so in a pane under your agent's (under the script's in the layout with the code first), one per workspace: <kbd>Ctrl</kbd>+<kbd>C</kbd> there closes the pane and the job goes on. An agent whose output you restrict doesn't get it. <code>stop</code> ends one, with everything it started, named by its id or the start of it (with one running, by nothing); the files it had written stay. You can stop any; an agent, only those its pane started.</p>
+    <p id="jobs-window">From the palette, <em>Jobs</em> opens the same list in a window that keeps up with them: <kbd>↑</kbd> <kbd>↓</kbd> choose one and show what it is for, <kbd>Enter</kbd> opens its output in that pane, <kbd>x</kbd> stops it, after asking.</p>
 
     <h3 id="corral-context">corral context</h3>
     <pre><code><span class="p">$ </span>corral context
