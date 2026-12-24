@@ -370,6 +370,27 @@ pub fn clip(s: &str, width: usize) -> String {
     }
 }
 
+/// Cut to `room` columns, with an ellipsis: `clip` for text that can have characters of two
+/// columns, such as a file's name in Chinese.
+pub fn clip_cells(s: &str, room: usize) -> String {
+    if cells(s) <= room {
+        return s.to_string();
+    }
+    let mut t = String::new();
+    let mut left = room.saturating_sub(1);
+    for (piece, w) in clusters(s) {
+        if w > left {
+            break;
+        }
+        left -= w;
+        t.push_str(piece);
+    }
+    if room > 0 {
+        t.push('…');
+    }
+    t
+}
+
 pub fn width(s: &str) -> usize {
     s.chars().count()
 }
@@ -557,6 +578,14 @@ mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::process::Command;
+
+    #[test]
+    fn a_name_is_cut_by_the_columns_it_takes() {
+        assert_eq!(clip_cells("mapas.R", 7), "mapas.R");
+        assert_eq!(clip_cells("mapas.R", 6), "mapas…");
+        assert_eq!(clip_cells("分析報告.R", 6), "分析…");
+        assert!((0..12).all(|n| cells(&clip_cells("分析報告.R", n)) <= n));
+    }
 
     /// A script's text, colors and progress bars get to the terminal; its title, the
     /// clipboard, moving and clearing the screen don't, however the bytes come cut. What it
