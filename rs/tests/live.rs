@@ -2271,6 +2271,123 @@ fn three_jobs_at_a_time_and_the_rest_wait() {
     assert!(end(&state("f").0).contains(r#""status":"rules changed""#) && !live.dir.join("f.held").exists(), "{log:?}");
 }
 
+/// The palette's window lists the jobs; Enter opens what one prints in a pane under the
+/// agent's, as it comes, without moving the focus or stopping anything when it closes, and
+/// `x` stops one. An agent the rules keep output from doesn't get it here either.
+#[test]
+#[ignore]
+fn a_jobs_output_opens_in_a_pane() {
+    let live = Live::start("jobpane");
+    live.link_plugin();
+    let start = |name: &str| live.command("corral").env("HERDR_PANE_ID", &live.agent)
+        .args(["run", "--why", &format!("Tries {name}"), "-e", &format!("cat('{name} began\\n\\033]0;taken\\007'); {}; cat('{name} went on\\n')", live.hold(name))])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let id_of = |name: &str| {
+        let all = live.run("corral", &["jobs", "--json"]);
+        let one = all.split(r#"{"id":"#).find(|j| j.contains(&format!("Tries {name}"))).unwrap_or_else(|| panic!("{name}: {all}")).to_string();
+        one.split('"').nth(1).unwrap().to_string()
+    };
+    let output_pane = || {
+        let all = live.run("herdr", &["pane", "list", "--workspace", &live.workspace]);
+        all.split('{').find(|p| p.contains(r#""corral:job""#)).and_then(|p| field(&format!("{{{p}"), "pane_id"))
+    };
+    let mut one = start("one");
+    live.wait_held("one");
+    let mut two = start("two");
+    live.wait_held("two");
+
+    // The palette's action opens it in a popup, which takes no typing here: a pane does.
+    assert!(live.run("corral", &["keys", "--list"]).contains("Jobs: what corral run runs apart"));
+    live.run("herdr", &["plugin", "action", "invoke", "jobs", "--plugin", "corral"]);
+    wait_for(Duration::from_secs(20), "the palette's window", || live.running("_jobs") == 1);
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let window = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &window, "corral _jobs"]);
+    live.wait_screen(&window, &["Jobs", "running", "Tries two"]);
+    live.run("herdr", &["pane", "send-keys", &window, "down"]);
+    live.wait_screen(&window, &["Tries one"]);
+    live.run("herdr", &["pane", "send-keys", &window, "enter"]);
+    wait_for(Duration::from_secs(10), "the output's pane", || output_pane().is_some());
+    let pane = output_pane().unwrap();
+    live.wait_screen(&pane, &["Tries one", "Ctrl+C closes this pane", "one began"]);
+    assert!(!live.run("herdr", &["pane", "get", &pane]).contains("taken"), "a script named the pane");
+    live.release("one");
+    live.wait_screen(&pane, &["one went on", "[corral] ended", "Enter closes this pane"]);
+    assert!(one.wait().unwrap().success());
+    live.run("herdr", &["pane", "send-keys", &pane, "enter"]);
+    wait_for(Duration::from_secs(10), "the pane closed", || output_pane().is_none());
+
+    // Closing one that still runs, or opening another's in its place, leaves the job alone.
+    live.run("corral", &["jobs", "show", &id_of("one"), "--split"]);
+    live.wait_screen(&output_pane().unwrap(), &["one went on", "Enter closes this pane"]);
+    live.run("corral", &["jobs", "show", &id_of("two"), "--split"]);
+    live.wait_screen(&output_pane().unwrap(), &["two began"]);
+    assert_eq!(live.run("herdr", &["pane", "list", "--workspace", &live.workspace]).matches(r#""corral:job""#).count(), 1);
+    live.run("herdr", &["pane", "send-keys", &output_pane().unwrap(), "ctrl+c"]);
+    wait_for(Duration::from_secs(10), "the pane closed", || output_pane().is_none());
+    let listed = live.run("corral", &["jobs"]);
+    assert!(listed.contains("running"), "{listed}");
+
+    // What it printed, whole, to who asks for it; not to an agent the rules keep it from.
+    assert_eq!(live.run("corral", &["jobs", "show", &id_of("one")]), "one began\n\u{1b}]0;taken\u{7}one went on\n");
+    live.config(r#"{"agents":"on","agent_output":"structure","update_check":"off"}"#);
+    let (code, out, err) = job(&live, &live.agent, &["-e", "cat('patient', 4711)"]);
+    assert!(code == 0 && !out.contains("4711"), "{code} {out} {err}");
+    live.run("herdr", &["pane", "report-agent", "--source", "corral-test", "--agent", "claude", "--state", "idle", &live.agent]);
+    let last = live.run("corral", &["jobs", "--json"]).split(r#"{"id":"#).last().unwrap().split('"').nth(1).unwrap().to_string();
+    for args in [&["jobs", "show"][..], &["jobs", "show", &last, "--split"], &["_job-output", &last]] {
+        let agents = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(args).stdin(Stdio::null()).output().unwrap();
+        assert!(agents.status.code() == Some(3) && agents.stdout.is_empty() && !String::from_utf8_lossy(&agents.stderr).contains("4711"), "{args:?}: {agents:?}");
+    }
+    assert!(output_pane().is_none());
+
+    // Where Corral's panes aren't open, under the pane you are in.
+    let created = live.run("herdr", &["workspace", "create", "--cwd", live.dir.join("proj").to_str().unwrap()]);
+    let bare = field(&created, "workspace_id").unwrap();
+    let split = live.command("corral").env("HERDR_WORKSPACE_ID", &bare).args(["jobs", "show", &id_of("one"), "--split"]).stdin(Stdio::null()).output().unwrap();
+    assert!(split.status.success(), "{split:?}");
+    let panes = live.run("herdr", &["pane", "list", "--workspace", &bare]);
+    assert!(panes.contains(r#""corral:job""#) && panes.matches(r#""pane_id""#).count() == 2, "{panes}");
+
+    // x asks, and Enter stops it.
+    live.run("herdr", &["pane", "run", &window, "corral _jobs"]);
+    live.wait_screen(&window, &["Tries two", "x stop it"]);
+    live.run("herdr", &["pane", "send-keys", &window, "x"]);
+    live.wait_screen(&window, &["Enter stop it"]);
+    live.run("herdr", &["pane", "send-keys", &window, "enter"]);
+    live.wait_screen(&window, &["stopped; the files"]);
+    assert_eq!(two.wait().unwrap().code(), Some(130));
+}
+
+/// An agent whose request waits hears what for: another request, with its code and for how
+/// long, or something the user runs, whose code it isn't told. One that gives up says the
+/// same, and that corral run needn't wait.
+#[test]
+#[ignore]
+fn a_request_that_waits_says_what_for() {
+    let live = Live::start("busy");
+    let first_code = format!("{}; cat('first\\n')", live.hold("first"));
+    let (first, second) = std::thread::scope(|s| {
+        let first = s.spawn(|| live.eval(&[&first_code]));
+        live.wait_held("first");
+        let second = s.spawn(|| live.eval(&["cat('second\\n')"]));
+        std::thread::sleep(Duration::from_secs(7));
+        live.release("first");
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert!(first.0 == 0 && !first.1.contains("waiting"), "{}", first.1);
+    assert!(second.0 == 0 && second.1.contains("second"), "{}", second.1);
+    assert!(second.1.contains("waiting for its turn: the R console has been running another request for") && second.1.contains("first.held"), "{}", second.1);
+    assert_eq!(second.1.matches("corral run runs it apart").count(), 1, "said once: {}", second.1);
+    // Something of the user's.
+    live.run("herdr", &["pane", "run", &live.console, &live.hold("mine")]);
+    live.wait_held("mine");
+    let (code, text) = live.eval(&["--wait-idle", "1", "cat('third\\n')"]);
+    live.release("mine");
+    assert!(code == 2 && text.contains("the R console is busy with something the user runs") && text.contains("corral run runs it apart"), "{code} {text}");
+    assert!(!text.contains("mine.held") && !text.contains("third\n"), "{text}");
+}
+
 /// The user's rules hold for a job as for a request in the console: high-risk code asks,
 /// with the script's name; what they allow for the session covers both; a sensitive project
 /// always asks and gives back no values; and with agents off nothing runs.
@@ -5152,7 +5269,8 @@ fn requests_that_never_run_are_audited() {
     });
     assert_eq!(first.0, 0, "{}", first.1);
     assert_eq!(second.0, 2, "{}", second.1);
-    assert!(second.1.contains("another request is still running"), "{}", second.1);
+    assert!(second.1.contains("nothing ran, its turn didn't come: the R console has been running another request for")
+            && second.1.contains("first.held") && second.1.contains("corral run"), "{}", second.1);
     let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
     let line = audit.lines().find(|l| l.contains("second")).unwrap_or_else(|| panic!("not in the audit log:\n{audit}"));
     assert!(line.contains(r#""decision":"not run""#) && line.contains(r#""status":"queue timeout""#), "{line}");
