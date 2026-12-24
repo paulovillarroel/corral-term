@@ -335,8 +335,25 @@ const CODE_SHOWN: usize = 80;
 /// What is ahead, from what the requests leave in the session's `eval` folder.
 fn ahead(edir: &Path) -> Ahead {
     let age = |p: &Path| p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs_f64());
-    // Another agent's code, so without what a password's string says.
-    let shown = |code: &str| crate::term::clip(crate::audit::one_line(crate::review::hide_secrets(code, false).trim()).trim(), CODE_SHOWN);
+    // Another agent's code: what a password's string says is left out, and so is what comes
+    // after the first line that names a secret, whose value can be on the next one.
+    let shown = |code: &str| {
+        let code = code.trim();
+        let (mut upto, mut more) = (code.len(), false);
+        let mut at = 0;
+        for line in code.split_inclusive('\n') {
+            at += line.len();
+            if crate::risk::is_secret_name(line) {
+                (upto, more) = (at, at < code.len());
+                break;
+            }
+        }
+        let mut seen = crate::audit::one_line(&crate::review::hide_secrets(code[..upto].trim(), false));
+        if more {
+            seen.push_str(" …");
+        }
+        crate::term::clip(&seen, CODE_SHOWN)
+    };
     let code_of = |rid: &Path| ["R", "py"].iter().find_map(|x| std::fs::read_to_string(rid.with_extension(x)).ok());
     if let Some(out) = eval_running(edir) {
         let code = code_of(&out).unwrap_or_default();
@@ -586,11 +603,13 @@ mod tests {
         write("3-c.review.json", r#"{"text":"patient 4711"}"#);
         assert_eq!(ahead(&base.0), Ahead::Asking("print(patients)".into()));
         std::thread::sleep(Duration::from_millis(20));
-        write("4-d.R", &format!("con <- open(password = 'hunter2')\n{}\u{1b}[2J", "long ".repeat(40)));
+        write("3-c.py", "x = 1\npassword = (\n  'hunter2'\n)\n");
+        assert_eq!(ahead(&base.0), Ahead::Asking("x = 1 password = ( …".into()));
+        write("4-d.R", &format!("con <- open(password = 'hunter2'); {}\u{1b}[2J", "long ".repeat(40)));
         write("4-d.deadline", "0");
         write("4-d.out", "");
         let Ahead::Running(s, code) = ahead(&base.0) else { panic!("{:?}", ahead(&base.0)) };
-        assert!(s < 60.0 && code.starts_with("con <- open(password = '…') long") && code.chars().count() == CODE_SHOWN && code.ends_with('…'), "{s} {code}");
+        assert!(s < 60.0 && code.starts_with("con <- open(password = '…'); long") && code.chars().count() == CODE_SHOWN && code.ends_with('…'), "{s} {code}");
     }
 
     use super::*;
