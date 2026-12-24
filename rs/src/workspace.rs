@@ -722,6 +722,7 @@ pub fn close(args: &[String]) -> Result<(), String> {
         }
     }
     let is_corral = |p: &Value| CORRAL_LABELS.contains(&p.get("label").str().unwrap_or(""));
+    let is_output = |p: &Value| p.get("label").str() == Some(crate::jobs_window::LABEL);
     let mut targets: Vec<String> = all.iter()
         .filter(|p| tab.as_deref().is_none_or(|t| herdr::tab_id(p) == t) && is_corral(p))
         .map(|p| herdr::pane_id(p).to_string()).collect();
@@ -737,6 +738,17 @@ pub fn close(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    // A job's output opens where there is no layout too: with nothing else of Corral's here,
+    // it goes alone, and the layout of another tab stays as it is.
+    if !targets.is_empty() && all.iter().filter(|p| targets.iter().any(|t| t == herdr::pane_id(p))).all(is_output) {
+        for p in &targets {
+            herdr::cli(&["pane", "close", p])?;
+        }
+        let note = tr("the pane with a job's output closed; the job goes on", "se cerró el panel con la salida de un trabajo; el trabajo sigue");
+        env::notify("Corral", note);
+        println!("{note}");
+        return Ok(());
+    }
     layout::remember_open(ws.as_deref()); // the sizes you left, for the next layout
     let (mut saved, key) = layout_state();
     let had_state = !saved.get(&key).is_null();
@@ -745,7 +757,7 @@ pub fn close(args: &[String]) -> Result<(), String> {
     if targets.is_empty() {
         // A preview started without a layout is all of Corral there is in the workspace:
         // it stops. With a layout in another tab, nothing here is Corral's to close.
-        let alone = !all.iter().any(is_corral);
+        let alone = !all.iter().any(|p| is_corral(p) && !is_output(p));
         if alone && ws.as_deref().map(crate::quarto::stop_in).transpose()?.unwrap_or(false) {
             let note = tr("Quarto's preview stopped", "la vista previa de Quarto se detuvo");
             env::notify(tr("Corral closed", "Corral cerrado"), note);
