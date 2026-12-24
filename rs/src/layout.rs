@@ -239,8 +239,8 @@ fn read_open(ws: &str) -> Result<(Vec<Value>, Value), String> {
     Ok((panes, state))
 }
 
-/// The pane that has the left column of the layout open in `ws` to itself, or most of it:
-/// the agent's, or the script's in the layout with the code first. None without a layout.
+/// The tallest pane of the layout open in `ws`, with room for another under it: the agent's,
+/// or the script's in the layout with the code first. None without a layout.
 pub fn tall_pane(ws: &str) -> Result<Option<String>, String> {
     let (panes, state) = read_open(ws)?;
     let Some(open) = open_panes(ws, &panes, &state) else { return Ok(None) };

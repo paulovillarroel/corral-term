@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::jobs;
 use crate::json::Value;
 use crate::layout;
-use crate::term::{clip, out, Screen, TextOnly};
+use crate::term::{clip, clip_cells, out, Screen, TextOnly};
 use crate::vars::Colors;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub const LABEL: &str = "corral:job";
 const KEEPS: f64 = 0.65;
 /// The most a terminal gets of what a job printed before you looked, in bytes: its end.
 const BEFORE_MOST: u64 = 1 << 20;
-/// How much of a job's command its pane is headed with, in characters.
+/// How much of a job's command its pane is headed with, in columns.
 const HEAD_MOST: usize = 160;
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -93,10 +93,10 @@ fn draw(c: &Colors, (cols, height): (usize, usize), rows: &[Row], sel: usize, fo
         // The marks, the state (10), the time (12) and the language (6), with their gaps.
         let room = cols.saturating_sub(38 + files.chars().count());
         f += &format!("\x1b[{y};1H{bg}\x1b[2K {mark} {color}{:<10}{}{took:>12}  {:<6}  {}{}{}{files}{RESET}",
-                      jobs::state_words(r.state), c.muted, jobs::lang_of(&r.job), c.text, clip(&jobs::what_of(&r.job), room), c.muted);
+                      jobs::state_words(r.state), c.muted, jobs::lang_of(&r.job), c.text, clip_cells(&jobs::what_of(&r.job), room), c.muted);
     }
     let Some(r) = rows.get(sel) else { return f };
-    let mut line = |up: usize, color: &str, text: &str| f += &format!("\x1b[{};3H{color}{}{RESET}", height.saturating_sub(up), clip(text, cols.saturating_sub(4)));
+    let mut line = |up: usize, color: &str, text: &str| f += &format!("\x1b[{};3H{color}{}{RESET}", height.saturating_sub(up), clip_cells(text, cols.saturating_sub(4)));
     let hint = match foot {
         Foot::Asking => {
             line(2, &c.text, &trf!("Stop {}?", "¿Detener {}?", jobs::what_of(&r.job)));
@@ -124,6 +124,10 @@ fn draw(c: &Colors, (cols, height): (usize, usize), rows: &[Row], sel: usize, fo
 
 /// `corral _jobs`: the palette's window.
 pub fn popup() -> Result<(), String> {
+    // Yours alone: it stops any job, and an agent stops only the ones its pane started.
+    if crate::theme::agent_caller() {
+        return Err(tr("corral _jobs is the palette's window; an agent runs corral jobs", "corral _jobs es la ventana de la paleta; un agente usa corral jobs").into());
+    }
     let Some(scr) = Screen::enter(false) else { return Err(tr("not a terminal", "no hay una terminal").into()) };
     let c = Colors::load();
     // The one selected, by its id: the list changes under it as jobs start and end.
@@ -204,7 +208,7 @@ pub fn pane(args: &[String]) -> Result<(), String> {
     let job = env::read_json(&jdir.join("job.json"));
     jobs::not_for_agents(&job);
     let c = Colors::load();
-    out(&format!("\x1b[H\x1b[2J{BOLD}{}{}{RESET}{}  {}{RESET}\n", c.text, clip(&jobs::what_of(&job), HEAD_MOST), c.muted, jobs::lang_of(&job)));
+    out(&format!("\x1b[H\x1b[2J{BOLD}{}{}{RESET}{}  {}{RESET}\n", c.text, clip_cells(&jobs::what_of(&job), HEAD_MOST), c.muted, jobs::lang_of(&job)));
     if let Some(p) = job.get("purpose").str() {
         out(&format!("{}{}{RESET}\n", c.muted, crate::audit::one_line(p)));
     }
@@ -238,16 +242,26 @@ fn from_its_end(file: PathBuf, terminal: bool) -> jobs::Tail {
 
 /// What a job prints, as it comes, until it ends; then how it went.
 pub fn follow(jdir: &Path) {
-    let terminal = std::io::stdout().is_terminal();
-    let (mut from_out, mut from_err) = (from_its_end(jdir.join("out.log"), terminal), from_its_end(jdir.join("err.log"), terminal));
+    // Each on its own: `2>errors.log` leaves only the other in the terminal.
+    let (out_seen, err_seen) = (std::io::stdout().is_terminal(), std::io::stderr().is_terminal());
+    let (mut from_out, mut from_err) = (from_its_end(jdir.join("out.log"), out_seen), from_its_end(jdir.join("err.log"), err_seen));
     // A terminal gets text and colors; a file or another program, what the job printed.
     let to = |stream: Box<dyn Write>, terminal: bool| -> Box<dyn Write> { if terminal { Box::new(TextOnly::new(stream)) } else { stream } };
-    let (mut to_out, mut to_err) = (to(Box::new(std::io::stdout()), terminal), to(Box::new(std::io::stderr()), std::io::stderr().is_terminal()));
+    let (mut to_out, mut to_err) = (to(Box::new(std::io::stdout()), out_seen), to(Box::new(std::io::stderr()), err_seen));
     let mut told = false;
     let (job, state) = loop {
         // Looked at before its output is copied: what it wrote last is there then.
-        let job = env::read_json(&jdir.join("job.json"));
-        let state = jobs::state_of(jdir, &job);
+        let read = || {
+            let job = env::read_json(&jdir.join("job.json"));
+            let state = jobs::state_of(jdir, &job);
+            (job, state)
+        };
+        // One that ended between reading its record and asking who watches it looks lost:
+        // its record says how it ended by then.
+        let (job, state) = match read() {
+            (_, "lost") => read(),
+            got => got,
+        };
         let more = goes_on(jdir, &job, state);
         from_out.copy(&mut to_out);
         from_err.copy(&mut to_err);
@@ -267,7 +281,7 @@ pub fn follow(jdir: &Path) {
 fn ending(job: &Value, state: &str) -> String {
     let took = job.get("seconds").num().map(|s| format!(" · {}", jobs::lasted(s))).unwrap_or_default();
     let how = match (state, job.get("exit").num()) {
-        ("not run", _) => return format!("{}: {}", jobs::state_words(state), job.get("why").str().unwrap_or("?")),
+        ("not run", _) => return format!("{}: {}", jobs::state_words(state), crate::audit::one_line(job.get("why").str().unwrap_or("?"))),
         ("lost", _) => return tr("whoever watched this job ended before it did, so how it ended isn't known", "quien vigilaba este trabajo terminó antes que él, así que no se sabe cómo terminó").into(),
         ("error", Some(n)) => trf!("error (exit code {n})", "error (código de salida {n})"),
         _ => jobs::state_words(state).to_string(),
@@ -309,8 +323,11 @@ mod tests {
         assert!(seen(&rows, 1, (90, 20), &Foot::Job).join("\n").contains("the script changed"));
         rows.extend((3..40).map(|n| row(&format!(r#"{{"id":"{n}","lang":"r","command":"corral run {n}-{}.R","files":12}}"#, "long".repeat(40)), "ok")));
         let lines = seen(&rows, 38, (60, 12), &Foot::Job);
-        assert!(lines.iter().all(|l| crate::term::width(l) <= 60), "{lines:#?}");
+        assert!(lines.iter().all(|l| crate::term::cells(l) <= 60), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("39-long")) && !lines.iter().any(|l| l.contains("maps.R")), "{lines:#?}");
+        let wide = [row(&format!(r#"{{"id":"1","lang":"r","command":"corral run {}.R","files":2}}"#, "報".repeat(30)), "ok")];
+        let lines = seen(&wide, 0, (60, 12), &Foot::Job);
+        assert!(lines.iter().all(|l| crate::term::cells(l) <= 60) && lines.iter().any(|l| l.contains("報… · 2 ")), "{lines:#?}");
         assert!(seen(&[], 0, (60, 12), &Foot::Job).join("\n").contains("corral run"));
     }
 
@@ -321,6 +338,7 @@ mod tests {
         assert!(of(r#"{"exit":4,"seconds":12,"files":3}"#, "error").contains("4) · 12 s · 3 "));
         assert!(of(r#"{"exit":0,"seconds":3725}"#, "ok").ends_with(" · 1 h 2 min"));
         assert!(of(r#"{"why":"the script changed"}"#, "not run").ends_with(": the script changed"));
+        assert!(of(r#"{"why":"no \u001b[2J.R"}"#, "not run").ends_with(": no ␛[2J.R"), "a file's name can't write to the terminal");
     }
 
     /// A terminal gets the end of a long log, from the start of a line; anything else, all.
