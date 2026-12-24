@@ -110,6 +110,13 @@ title = "Corral: use this pane as the console"
 contexts = ["pane"]
 command = ["../rs/target/release/corral", "console"]
 
+# What runs apart from the console (corral run): how it goes, its output, a way to stop it.
+[[actions]]
+id = "jobs"
+title = "Corral: jobs that run apart, their output, and stopping one"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "jobs"]
+
 [[actions]]
 id = "close"
 title = "Corral: close (the agent and the terminal tab too, when idle)"
@@ -368,6 +375,16 @@ placement = "popup"
 width = "60%"
 height = "40%"
 command = ["../rs/target/release/corral", "_update", "--check"]
+
+# What corral run has running and waiting, and what ended in the last day; Enter opens the
+# output of one in a pane.
+[[panes]]
+id = "jobs"
+title = "Corral: jobs"
+placement = "popup"
+width = "84%"
+height = "60%"
+command = ["../rs/target/release/corral", "_jobs"]
 
 # Quarto's render of a document (corral render --popup): its messages, until Enter.
 [[panes]]

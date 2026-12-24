@@ -1,5 +1,6 @@
 //! `corral run`: an R or Python script, or code given to the command, in a process of its
-//! own, apart from the consoles; `corral jobs`: the ones there are, and a way to stop one.
+//! own, apart from the consoles; `corral jobs`: the ones there are, what one prints, and a
+//! way to stop one (crate::jobs_window has the palette's window and the pane).
 //!
 //! The session you share with an agent is one, and what takes minutes keeps it busy for
 //! both. A script wants a process of its own anyway: objects left from before can change
@@ -53,7 +54,7 @@ const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
 const LOCK_SH: i32 = 1;
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     env::state_dir().join("jobs")
 }
 
@@ -72,8 +73,10 @@ fn usage() -> &'static str {
 
 fn jobs_usage() -> &'static str {
     tr("usage: corral jobs [--json]   (what corral run has running, waiting, and ended in the last day)\n\
+        \x20      corral jobs show [ID] [--split]   (what one prints, as it comes, the last one by default; --split, in a pane of its own)\n\
         \x20      corral jobs stop [ID]   (an agent, only what it started)",
        "uso: corral jobs [--json]   (lo que corral run tiene en curso, en espera y terminado en el último día)\n\
+        \x20    corral jobs show [ID] [--split]   (lo que imprime uno, a medida que llega; sin ID, el último; --split, en un panel propio)\n\
         \x20    corral jobs stop [ID]   (un agente, solo lo que inició)")
 }
 
@@ -517,13 +520,13 @@ fn pause(start: Instant) {
 }
 
 /// A log that grows, copied from where the last copy ended.
-struct Tail {
-    file: PathBuf,
-    at: u64,
+pub(crate) struct Tail {
+    pub(crate) file: PathBuf,
+    pub(crate) at: u64,
 }
 
 impl Tail {
-    fn copy(&mut self, to: &mut dyn Write) {
+    pub(crate) fn copy(&mut self, to: &mut dyn Write) {
         let Ok(mut f) = File::open(&self.file) else { return };
         if f.seek(SeekFrom::Start(self.at)).is_err() {
             return;
@@ -806,14 +809,14 @@ fn locked(file: &Path) -> Option<File> {
 
 /// Whether somebody watches the job in `jdir`: its watcher holds a lock as long as it lives,
 /// which says it whatever else took its process id.
-fn watched(jdir: &Path) -> bool {
+pub(crate) fn watched(jdir: &Path) -> bool {
     let Ok(f) = File::open(jdir.join("watched")) else { return false };
     // SAFETY: as in locked(); shared, so that two who look don't see each other.
     unsafe { crate::eval::flock(f.as_raw_fd(), LOCK_SH | crate::eval::LOCK_NB) != 0 }
 }
 
 /// The jobs' records in `dir`: each one's folder and job.json, oldest first.
-fn all(dir: &Path) -> Vec<(PathBuf, Value)> {
+pub(crate) fn all(dir: &Path) -> Vec<(PathBuf, Value)> {
     let mut jobs: Vec<(PathBuf, Value)> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .map(|p| { let j = env::read_json(&p.join("job.json")); (p, j) })
         .filter(|(_, j)| !j.get("id").is_null()).collect();
@@ -1111,7 +1114,7 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
 // ---- corral jobs
 
 /// How long, as a person says it.
-fn lasted(seconds: f64) -> String {
+pub(crate) fn lasted(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     match s {
         0..=59 => format!("{s} s"),
@@ -1121,7 +1124,7 @@ fn lasted(seconds: f64) -> String {
 }
 
 /// A job's state for whoever looks: one nobody watches any more has no known end.
-fn state_of(p: &Path, j: &Value) -> &'static str {
+pub(crate) fn state_of(p: &Path, j: &Value) -> &'static str {
     match j.get("state").str() {
         Some("ended") => match j.get("status").str() { Some("ok") => "ok", Some("error") => "error", Some("stopped") => "stopped", _ => "not run" },
         _ if !watched(p) => "lost",
@@ -1131,7 +1134,7 @@ fn state_of(p: &Path, j: &Value) -> &'static str {
     }
 }
 
-fn state_words(state: &str) -> &'static str {
+pub(crate) fn state_words(state: &str) -> &'static str {
     match state {
         "ok" => tr("ended", "terminó"),
         "error" => "error",
@@ -1143,7 +1146,7 @@ fn state_words(state: &str) -> &'static str {
     }
 }
 
-fn seconds_of(j: &Value, state: &str) -> Option<f64> {
+pub(crate) fn seconds_of(j: &Value, state: &str) -> Option<f64> {
     match state {
         "running" => Some(j.get("started").num().map_or(0.0, |t| now() - t)),
         "waiting" => j.get("asked").num().map(|t| now() - t),
@@ -1154,8 +1157,17 @@ fn seconds_of(j: &Value, state: &str) -> Option<f64> {
 pub fn jobs(args: &[String]) -> Result<(), String> {
     remove_old();
     match args.first().map(String::as_str) {
+        // From the palette, nobody reads what it prints: the same list, in a window.
+        None if std::env::var_os("HERDR_PLUGIN_ID").is_some() => crate::vars::open_popup("jobs", &[]),
         None => list(false),
         Some("--json") if args.len() == 1 => list(true),
+        Some("show") => {
+            let (split, ids): (Vec<&String>, Vec<&String>) = args[1..].iter().partition(|a| *a == "--split");
+            match ids.as_slice() {
+                [] | [_] if ids.iter().all(|i| !i.starts_with('-')) => show(ids.first().map(|i| i.as_str()), !split.is_empty()),
+                _ => Err(jobs_usage().into()),
+            }
+        }
         Some("stop") if args.len() <= 2 => stop(args.get(1).map(String::as_str)),
         Some("-h" | "--help") => {
             println!("{}", jobs_usage());
@@ -1163,6 +1175,52 @@ pub fn jobs(args: &[String]) -> Result<(), String> {
         }
         _ => Err(jobs_usage().into()),
     }
+}
+
+/// What a job runs, in a line: its command without `corral run`, or its code.
+pub(crate) fn what_of(j: &Value) -> String {
+    let what = j.get("command").str().unwrap_or("").trim();
+    crate::term::visible(&what.replacen("corral run ", "", 1).replace('\n', " ⏎ "), false).0
+}
+
+pub(crate) fn lang_of(j: &Value) -> &'static str {
+    if j.get("lang").str() == Some("python") { "Python" } else { "R" }
+}
+
+/// How many files it wrote, to go after something else; empty for none.
+pub(crate) fn files_of(j: &Value) -> String {
+    match j.get("files").num() {
+        Some(1.0) => tr(" · 1 file", " · 1 archivo").to_string(),
+        Some(n) if n > 0.0 => trf!(" · {n} files", " · {n} archivos"),
+        _ => String::new(),
+    }
+}
+
+/// Refuse a job's output to an agent whose rules keep it back: it can hold the values they
+/// don't let it see, and an agent can read a pane too.
+pub(crate) fn not_for_agents(job: &Value) {
+    if by_agent() && job.get("output").str() != Some("full") {
+        stopped_here(&[tr("the user's rules keep this job's output from agents: ask them what it printed",
+                          "las reglas del usuario no dejan que los agentes vean la salida de este trabajo: pregúntale qué imprimió")]);
+    }
+}
+
+/// `corral jobs show`: what a job prints, here or in a pane of its own.
+fn show(given: Option<&str>, split: bool) -> Result<(), String> {
+    let jobs = all(&dir());
+    let (jdir, job) = match given {
+        Some(g) if !jobs.iter().any(|(_, j)| j.get("id").str().is_some_and(|i| i.starts_with(g))) => {
+            return Err(trf!("no job of the last day is called {g} (corral jobs)", "ningún trabajo del último día se llama {g} (corral jobs)"));
+        }
+        Some(_) => which(&jobs, given)?,
+        None => jobs.last().ok_or(tr("no jobs in the last day", "no hay trabajos en el último día"))?,
+    };
+    not_for_agents(job);
+    if split {
+        return crate::jobs_window::split(job.get("id").str().unwrap_or(""));
+    }
+    crate::jobs_window::follow(jdir);
+    Ok(())
 }
 
 fn list(json: bool) -> Result<(), String> {
@@ -1195,27 +1253,15 @@ fn list(json: bool) -> Result<(), String> {
     for (p, j) in &jobs {
         let state = state_of(p, j);
         live |= matches!(state, "running" | "waiting");
-        let what = j.get("command").str().unwrap_or("").trim();
-        let what = crate::term::visible(&what.replacen("corral run ", "", 1).replace('\n', " ⏎ "), false).0;
-        let what: String = if what.chars().count() > 70 { what.chars().take(69).collect::<String>() + "…" } else { what };
-        let lang = if j.get("lang").str() == Some("python") { "Python" } else { "R" };
-        let files = match j.get("files").num() {
-            Some(1.0) => tr(" · 1 file", " · 1 archivo").to_string(),
-            Some(n) if n > 0.0 => trf!(" · {n} files", " · {n} archivos"),
-            _ => String::new(),
-        };
-        println!("{}  {:<10} {:>12}  {:<6}  {what}{files}", j.get("id").str().unwrap_or(""), state_words(state),
-                 seconds_of(j, state).map(lasted).unwrap_or_default(), lang);
+        println!("{}  {:<10} {:>12}  {:<6}  {}{}", j.get("id").str().unwrap_or(""), state_words(state),
+                 seconds_of(j, state).map(lasted).unwrap_or_default(), lang_of(j), crate::term::clip(&what_of(j), 70), files_of(j));
         if let Some(why) = j.get("purpose").str() {
             println!("{:15}{}", "", crate::term::visible(why, false).0);
         }
     }
     if live {
-        println!("\n{}", tr("corral jobs stop ID stops one.", "corral jobs stop ID detiene uno."));
-        if !agent {
-            let out = crate::profile::short(&dir().join("ID/out.log"));
-            println!("{}", trf!("What one prints, as it comes: {out}", "Lo que imprime uno, a medida que llega: {out}"));
-        }
+        println!("\n{}", tr("corral jobs show ID gives what one prints, as it comes; corral jobs stop ID stops it.",
+                             "corral jobs show ID muestra lo que imprime uno, a medida que llega; corral jobs stop ID lo detiene."));
     }
     Ok(())
 }
@@ -1264,21 +1310,27 @@ fn stop(given: Option<&str>) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
+    println!("{}", stop_job(&jdir, &job, agent)?);
+    Ok(())
+}
+
+/// Stop a job that runs or waits, and say how it went.
+pub(crate) fn stop_job(jdir: &Path, job: &Value, agent: bool) -> Result<String, String> {
     let id = job.get("id").str().unwrap_or("").to_string();
-    if lost_but_running(&jdir, &job) {
+    if lost_but_running(jdir, job) {
         let group = job.get("group").num().unwrap_or(0.0) as i32;
         env::kill_group(group, SIGTERM);
         let start = Instant::now();
-        while is_its(group, &jdir) && start.elapsed() < STOP_WAIT {
+        while is_its(group, jdir) && start.elapsed() < STOP_WAIT {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if is_its(group, &jdir) {
+        if is_its(group, jdir) {
             env::kill_group(group, SIGKILL);
         }
     } else {
         env::write_private(&jdir.join("stop"), if agent { b"agent" } else { b"user" }).map_err(|e| e.to_string())?;
         let start = Instant::now();
-        while watched(&jdir) {
+        while watched(jdir) {
             if start.elapsed() > STOP_WAIT + Duration::from_secs(15) {
                 return Err(trf!("{id} was asked to stop and hasn't yet (corral jobs)", "se le pidió a {id} que se detenga y todavía no lo hace (corral jobs)"));
             }
@@ -1286,17 +1338,16 @@ fn stop(given: Option<&str>) -> Result<(), String> {
         }
     }
     // It may have ended by itself just before.
-    let how = state_of(&jdir, &env::read_json(&jdir.join("job.json")));
-    println!("{}", match how {
+    let how = state_of(jdir, &env::read_json(&jdir.join("job.json")));
+    Ok(match how {
         "ok" | "error" => trf!("{id} had already ended", "{id} ya había terminado"),
         "not run" => trf!("{id} was waiting: it won't run", "{id} estaba esperando: no va a correr"),
         _ => trf!("{id} stopped; the files it had written stay as they are", "{id} detenido; los archivos que ya había escrito quedan como están"),
-    });
-    Ok(())
+    })
 }
 
 /// Whether a job goes on with nobody watching it (its watcher was killed).
-fn lost_but_running(p: &Path, j: &Value) -> bool {
+pub(crate) fn lost_but_running(p: &Path, j: &Value) -> bool {
     state_of(p, j) == "lost" && j.get("group").num().is_some_and(|g| is_its(g as i32, p))
 }
 

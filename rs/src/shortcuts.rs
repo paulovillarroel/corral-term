@@ -309,6 +309,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("send", Group::Console, "Console: send the selection (R or Python)", "Consola: enviar la selección (R o Python)"),
     ("send-sql", Group::Console, "Console: run the selection as SQL (DuckDB, in the session)", "Consola: ejecutar la selección como SQL (DuckDB, en la sesión)"),
     ("console", Group::Console, "Console: use this pane as the console", "Consola: usar este panel como consola"),
+    ("jobs", Group::Console, "Jobs: what corral run runs apart from the console, its output as it comes, and stopping one",
+     "Trabajos: lo que corral run corre aparte de la consola, su salida a medida que llega, y detener uno"),
     ("vars", Group::Vars, "Variables: open them over the terminal", "Variables: abrirlas sobre la terminal"),
     ("plots", Group::Plots, "Plots: show them", "Gráficos: verlos"),
     ("mirador", Group::Plots, "Mirador: open it in the browser (plots and tables)", "Mirador: abrirlo en el navegador (gráficos y tablas)"),

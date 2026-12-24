@@ -23,8 +23,9 @@ use std::path::Path;
 /// The most of a hook's input read: what Antigravity sends at a session's start is far less.
 const INPUT_MOST: u64 = 1 << 20;
 
-/// The panes Corral's own programs run in: the consoles, the editor and the variables.
-const CORRAL_PROGRAMS: &[&str] = &["corral:r", "corral:python", "corral:script", "corral:vars"];
+/// The panes Corral's own programs run in: the consoles, the editor, the variables and a
+/// job's output.
+const CORRAL_PROGRAMS: &[&str] = &["corral:r", "corral:python", "corral:script", "corral:vars", crate::jobs_window::LABEL];
 
 fn usage() -> &'static str {
     tr("usage: corral context [--json | --agent-start [agy]]", "uso: corral context [--json | --agent-start [agy]]")
@@ -87,7 +88,7 @@ fn in_a_pane() -> bool {
 /// Whether Corral's panes are open among `panes` (a workspace's): its script, consoles,
 /// variables or shell, by their labels, with or without a console running.
 pub(crate) fn has_layout(panes: &[Value]) -> bool {
-    panes.iter().any(|p| p.get("label").str().is_some_and(|l| l.starts_with("corral:")))
+    panes.iter().any(|p| p.get("label").str().is_some_and(|l| l.starts_with("corral:") && l != crate::jobs_window::LABEL))
 }
 
 /// The snapshot, from the workspace and its panes (Err: not in herdr). `layout` says
@@ -485,6 +486,7 @@ mod tests {
         };
         assert!(has_layout(&[pane(None), pane(Some("corral:vars"))]));
         assert!(has_layout(&[pane(Some("corral:script"))]), "an editor with no console running yet is Corral's too");
+        assert!(!has_layout(&[pane(Some("corral:job"))]), "a job's output opens where there is no layout too");
         assert!(!has_layout(&[pane(None), pane(Some("server"))]));
         assert!(!has_layout(&[]));
         let ctx = gather_from(Some("w1".into()), Ok(vec![pane(Some("corral:r"))]), true);

@@ -85,10 +85,19 @@ extern "C" {
     fn tcsetattr(fd: i32, action: i32, t: *const Termios) -> i32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;
     fn poll(fds: *mut PollFd, n: NFds, timeout: i32) -> i32;
+    fn tcflush(fd: i32, queue: i32) -> i32;
 }
 
 const TCSADRAIN: i32 = 1;
 const POLLIN: i16 = 1;
+/// What was typed and nobody read yet.
+const TCIFLUSH: i32 = if cfg!(target_os = "macos") { 1 } else { 0 };
+
+/// Forget what was typed so far: a question asked now is answered by a key pressed now.
+pub fn forget_typed() {
+    // SAFETY: a plain call on stdin; on anything but a terminal it fails, and that is all.
+    unsafe { tcflush(0, TCIFLUSH) };
+}
 
 /// The settings of the terminal on `fd`, or None when it isn't one.
 fn get(fd: i32) -> Option<Termios> {
@@ -455,6 +464,85 @@ pub fn visible(s: &str, drop_color: bool) -> (String, bool) {
     (out, hidden)
 }
 
+/// What a program printed, written to your terminal: its text and colors and the line it
+/// writes over (a progress bar), and nothing else a terminal would do on its word, such as
+/// clearing the screen, changing its title or filling the clipboard. The bytes can come cut
+/// anywhere.
+pub struct TextOnly<W: Write> {
+    to: W,
+    /// The sequence that began and hasn't ended, from its first byte.
+    held: Vec<u8>,
+}
+
+impl<W: Write> TextOnly<W> {
+    pub fn new(to: W) -> TextOnly<W> {
+        TextOnly { to, held: Vec::new() }
+    }
+
+    /// One more byte: into `out` when it is to be seen.
+    fn take(&mut self, b: u8, out: &mut Vec<u8>) {
+        /// The longest color sequence there is any reason to write.
+        const LONGEST: usize = 64;
+        match self.held.as_slice() {
+            [] => match b {
+                // The second starts a character, which can be a control one (U+0080 to U+009F).
+                0x1b | 0xc2 => self.held.push(b),
+                b'\n' | b'\r' | b'\t' | 0x08 => out.push(b),
+                0..=0x1f | 0x7f => {}
+                _ => out.push(b),
+            },
+            [0xc2] => {
+                self.held.clear();
+                if !(0x80..=0x9f).contains(&b) {
+                    out.push(0xc2);
+                    self.take(b, out);
+                }
+            }
+            // A new line ends whatever was left open, so the text after it is seen.
+            _ if b == b'\n' => {
+                self.held.clear();
+                out.push(b);
+            }
+            [0x1b] if b == b'[' || matches!(b, b']' | b'P' | b'X' | b'^' | b'_' | 0x20..=0x2f) => self.held.push(b),
+            [0x1b, b'[', params @ ..] => match b {
+                0x40..=0x7e => {
+                    let plain = params.len() <= LONGEST && params.iter().all(|p| p.is_ascii_digit() || matches!(p, b';' | b':'));
+                    if plain && matches!(b, b'm' | b'K') {
+                        out.extend(&self.held);
+                        out.push(b);
+                    }
+                    self.held.clear();
+                }
+                _ if params.len() <= LONGEST => self.held.push(b),
+                _ => {}
+            },
+            // Text for the terminal itself (its title, the clipboard): up to BEL, or ESC \.
+            [0x1b, b']' | b'P' | b'X' | b'^' | b'_', rest @ ..] => match (rest, b) {
+                (_, 0x07) | ([0x1b], b'\\') => self.held.clear(),
+                (_, 0x1b) => { self.held.truncate(2); self.held.push(b) }
+                _ => self.held.truncate(2),
+            },
+            [0x1b, _, ..] if matches!(b, 0x20..=0x2f) => {}
+            _ => self.held.clear(),
+        }
+    }
+}
+
+impl<W: Write> Write for TextOnly<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut out = Vec::with_capacity(buf.len());
+        for &b in buf {
+            self.take(b, &mut out);
+        }
+        self.to.write_all(&out)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
 /// Cut a line into rows of `width` characters, so nothing goes past the edge.
 pub fn wrap(s: &str, width: usize) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
@@ -469,6 +557,25 @@ mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::process::Command;
+
+    /// A script's text, colors and progress bars get to the terminal; its title, the
+    /// clipboard, moving and clearing the screen don't, however the bytes come cut. What it
+    /// left open hides nothing past its line.
+    #[test]
+    fn only_text_and_colors_get_to_the_terminal() {
+        let printed = "ñandú €\t1\r2\x1b[2K\x1b[1;31mred\x1b[0m\n\
+                       a\x1b[2J\x1b[H\x1b[?25lb\x1b]0;title\x07c\x1b]52;c;aG9sYQ==\x1b\\d\x1bce\x1b(Bf\u{9b}2Jg\x07\x00\x7fh\u{a0}\n\
+                       \x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\\n\x1b]0;never closed\nseen\x1b[31";
+        let seen = "ñandú €\t1\r2\x1b[2K\x1b[1;31mred\x1b[0m\nabcdef2Jgh\u{a0}\nlink\n\nseen";
+        for size in [1, 2, 3, 7, 1000] {
+            let mut to = Vec::new();
+            let mut text = TextOnly::new(&mut to);
+            for piece in printed.as_bytes().chunks(size) {
+                text.write_all(piece).unwrap();
+            }
+            assert_eq!(String::from_utf8(to).unwrap(), seen, "in pieces of {size}");
+        }
+    }
 
     /// A new pseudo-terminal: its main side, kept open, and the terminal itself.
     fn pty() -> (File, File) {
