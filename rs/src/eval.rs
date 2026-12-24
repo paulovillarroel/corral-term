@@ -697,7 +697,7 @@ pub(crate) fn review(edir: &Path, rid: &str, text: &str, lang: &str, plots: usiz
     ask_user(edir, rid, "review", request).unwrap_or(false)
 }
 
-const APPROVAL_SECS: u64 = 300;
+pub(crate) const APPROVAL_SECS: u64 = 300;
 
 /// Restricted output: whether it worked, the error's first line, how many warnings,
 /// and the shape of the session's objects. No printed output, no values, no plots.
@@ -868,14 +868,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     // One request at a time per console: several agents queue instead of interleaving.
     let lock = File::create(edir.join(".lock")).map_err(|e| e.to_string())?;
-    let give_up = Instant::now() + Duration::from_secs_f64(o.wait_idle + o.timeout);
+    let queued = Instant::now();
+    let give_up = queued + Duration::from_secs_f64(o.wait_idle + o.timeout);
+    let mut told = false;
     // SAFETY: flock on a file we keep open; released when the process ends.
     while unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
         if Instant::now() > give_up {
             // The request ahead may have made the session sensitive while this one waited.
             o.sensitive |= crate::profile::session_rules(&sdir, &session).sensitive;
+            if !told {
+                eprintln!("{}", tr(console::MEANWHILE.0, console::MEANWHILE.1));
+            }
             not_run(&o, &code, access, "-", "queue timeout", 2,
-                    tr("another request is still running in this console", "otra petición sigue corriendo en esta consola"));
+                    &trf!("nothing ran, its turn didn't come: {}", "no se ejecutó nada, no le tocó el turno: {}", console::busy_with(&o.lang, &edir)));
+        }
+        if !told && queued.elapsed() > console::TELL_AFTER {
+            told = true;
+            eprintln!("[corral] {}\n{}", trf!("waiting for its turn: {}", "esperando su turno: {}", console::busy_with(&o.lang, &edir)),
+                      tr(console::MEANWHILE.0, console::MEANWHILE.1));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
