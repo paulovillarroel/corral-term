@@ -305,18 +305,84 @@ pub fn last_line(pane: &str) -> String {
     text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string()
 }
 
-/// Is an earlier `corral eval` request still running? Its output file is there, its outcome is not yet.
-fn eval_running(edir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(edir) else { return false };
-    let newest = entries.flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "out"))
-        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    newest.is_some_and(|e| !e.path().with_extension("json").exists())
+/// The newest file in `edir` whose name ends in one of `ends`.
+fn newest(edir: &Path, ends: &[&str]) -> Option<PathBuf> {
+    std::fs::read_dir(edir).ok()?.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| ends.iter().any(|x| n.ends_with(x))))
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()).map(|e| e.path())
 }
 
+/// The output of an earlier `corral eval` request still running: its file is there, its
+/// outcome is not yet.
+fn eval_running(edir: &Path) -> Option<PathBuf> {
+    newest(edir, &[".out"]).filter(|out| !out.with_extension("json").exists())
+}
+
+/// What an agent waits for before its request runs.
+#[derive(Debug, PartialEq)]
+enum Ahead {
+    /// Another request, running for so many seconds, and its code.
+    Running(f64, String),
+    /// One that waits for the user's answer in a popup.
+    Asking(String),
+    /// Something else: what the user runs or typed there, or a request about to start.
+    Other,
+}
+
+/// How much of a request's code the notice shows, in characters.
+const CODE_SHOWN: usize = 80;
+
+/// What is ahead, from what the requests leave in the session's `eval` folder.
+fn ahead(edir: &Path) -> Ahead {
+    let age = |p: &Path| p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs_f64());
+    // Another agent's code, so without what a password's string says.
+    let shown = |code: &str| crate::term::clip(crate::audit::one_line(crate::review::hide_secrets(code, false).trim()).trim(), CODE_SHOWN);
+    let code_of = |rid: &Path| ["R", "py"].iter().find_map(|x| std::fs::read_to_string(rid.with_extension(x)).ok());
+    if let Some(out) = eval_running(edir) {
+        let code = code_of(&out).unwrap_or_default();
+        // Written just before the code is typed in the console.
+        return Ahead::Running(age(&out.with_extension("deadline")).unwrap_or(0.0), shown(&code));
+    }
+    let asks = newest(edir, &[".approve.json", ".review.json"])
+        .filter(|p| !p.with_extension("decision").exists() && age(p).is_some_and(|s| s < crate::eval::APPROVAL_SECS as f64));
+    match asks {
+        // Its code only: a review's file has the result the user hasn't shared yet.
+        Some(p) => Ahead::Asking(shown(&code_of(&p.with_extension("")).or_else(|| env::read_json(&p).get("code").str().map(String::from)).unwrap_or_default())),
+        None => Ahead::Other,
+    }
+}
+
+/// Why a request of an agent's waits, or didn't run: what the console of `lang` is busy
+/// with, and since when.
+pub fn busy_with(lang: &str, edir: &Path) -> String {
+    let name = lang_name(lang);
+    match ahead(edir) {
+        Ahead::Running(s, code) => {
+            let took = crate::jobs::lasted(s);
+            trf!("the {name} console has been running another request for {took}: {code}", "la consola de {name} lleva {took} corriendo otra petición: {code}")
+        }
+        Ahead::Asking(code) => trf!("another request has the {name} console's turn and waits for the user's answer: {code}",
+                                    "otra petición tiene el turno en la consola de {name} y espera la respuesta del usuario: {code}"),
+        Ahead::Other => trf!("the {name} console is busy with something the user runs or typed there, or with a request about to start",
+                             "la consola de {name} está ocupada con algo que el usuario corre o escribió ahí, o con una petición a punto de partir"),
+    }
+}
+
+/// What an agent can do meanwhile.
+pub const MEANWHILE: (&str, &str) = (
+    "[corral] what can start from files needn't wait: corral run runs it apart. Only the user can interrupt the console (Ctrl+C in it).",
+    "[corral] lo que puede partir de archivos no tiene que esperar: corral run lo corre aparte. Solo el usuario puede interrumpir la consola (Ctrl+C en ella).",
+);
+
+/// How long an agent's request waits before it says what for: most waits are over sooner.
+pub const TELL_AFTER: Duration = Duration::from_secs(5);
+
 /// Wait for an empty prompt (R's `>`, or `In [n]:` in IPython and Ark); refuse half-typed input.
+/// With `edir`, the session's folder of requests, it says what it waits for.
 pub fn wait_for_prompt(pane: &str, timeout: f64, lang: &str, edir: Option<&Path>) -> Result<(), String> {
-    let end = Instant::now() + Duration::from_secs_f64(timeout);
+    let start = Instant::now();
+    let end = start + Duration::from_secs_f64(timeout);
+    let mut told = false;
     loop {
         let line = last_line(pane);
         let (idle, half) = if let Some(rest) = line.strip_prefix("In [").and_then(|r| r.split_once("]:")).map(|(_, r)| r) {
@@ -330,16 +396,23 @@ pub fn wait_for_prompt(pane: &str, timeout: f64, lang: &str, edir: Option<&Path>
             return Ok(());
         }
         // An earlier request still running echoes its code like typed input: busy, not half-typed.
-        let half = half && !edir.is_some_and(eval_running);
+        let half = half && edir.is_none_or(|d| eval_running(d).is_none());
         if Instant::now() > end {
             let name = lang_name(lang);
-            return Err(if half {
-                tr("the console has a half-typed line; finish it or delete it and try again",
-                   "la consola tiene una línea a medio escribir; termínala o bórrala y vuelve a intentar").into()
-            } else {
-                trf!("the {name} console is busy; wait for it to finish or use --wait-idle",
-                     "la consola de {name} está ocupada; espera a que termine o usa --wait-idle")
+            if !half && !told && edir.is_some() {
+                eprintln!("{}", tr(MEANWHILE.0, MEANWHILE.1));
+            }
+            return Err(match edir {
+                _ if half => tr("the console has a half-typed line; finish it or delete it and try again",
+                                "la consola tiene una línea a medio escribir; termínala o bórrala y vuelve a intentar").into(),
+                Some(d) => trf!("nothing ran (--wait-idle waits longer): {}", "no se ejecutó nada (--wait-idle espera más): {}", busy_with(lang, d)),
+                None => trf!("the {name} console is busy; wait for it to finish or use --wait-idle",
+                             "la consola de {name} está ocupada; espera a que termine o usa --wait-idle"),
             });
+        }
+        if let Some(d) = edir.filter(|_| !told && !half && start.elapsed() > TELL_AFTER) {
+            told = true;
+            eprintln!("[corral] {}\n{}", trf!("waiting: {}", "esperando: {}", busy_with(lang, d)), tr(MEANWHILE.0, MEANWHILE.1));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -491,6 +564,35 @@ pub fn ready(lang: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// What a request waits for is read from what the others leave: one that runs, with its
+    /// code in a line and since when; one whose popup nobody answered yet, never with the
+    /// result it shows; else something of the user's.
+    #[test]
+    fn what_is_ahead_of_a_request() {
+        use super::*;
+        let base = crate::testdir::Gone(std::env::temp_dir().join(format!("corral-ahead-{}", std::process::id())));
+        std::fs::create_dir_all(&base.0).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(base.0.join(name), text).unwrap();
+        assert_eq!(ahead(&base.0), Ahead::Other);
+        write("1-a.R", "x <- 1\n");
+        write("1-a.out", "");
+        write("1-a.json", "{}");
+        assert_eq!(ahead(&base.0), Ahead::Other, "it ended");
+        write("2-b.approve.json", r#"{"code":"unlink('a.csv')"}"#);
+        assert_eq!(ahead(&base.0), Ahead::Asking("unlink('a.csv')".into()));
+        write("2-b.approve.decision", "run");
+        assert_eq!(ahead(&base.0), Ahead::Other, "answered");
+        write("3-c.py", "print(patients)\n");
+        write("3-c.review.json", r#"{"text":"patient 4711"}"#);
+        assert_eq!(ahead(&base.0), Ahead::Asking("print(patients)".into()));
+        std::thread::sleep(Duration::from_millis(20));
+        write("4-d.R", &format!("con <- open(password = 'hunter2')\n{}\u{1b}[2J", "long ".repeat(40)));
+        write("4-d.deadline", "0");
+        write("4-d.out", "");
+        let Ahead::Running(s, code) = ahead(&base.0) else { panic!("{:?}", ahead(&base.0)) };
+        assert!(s < 60.0 && code.starts_with("con <- open(password = '…') long") && code.chars().count() == CODE_SHOWN && code.ends_with('…'), "{s} {code}");
+    }
+
     use super::*;
 
     #[test]
