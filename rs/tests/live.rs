@@ -2339,7 +2339,21 @@ fn a_jobs_output_opens_in_a_pane() {
         let agents = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(args).stdin(Stdio::null()).output().unwrap();
         assert!(agents.status.code() == Some(3) && agents.stdout.is_empty() && !String::from_utf8_lossy(&agents.stderr).contains("4711"), "{args:?}: {agents:?}");
     }
+    let window_of_yours = live.command("corral").env("HERDR_PANE_ID", &live.agent).arg("_jobs").stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&window_of_yours.stderr).contains("an agent runs corral jobs"), "{window_of_yours:?}");
     assert!(output_pane().is_none());
+
+    // Alone in a tab, closing Corral there closes it, and the layout of the other tab stays.
+    let tab = live.run("herdr", &["tab", "create", "--workspace", &live.workspace]);
+    let (tab, alone) = (field(&tab, "tab_id").unwrap(), field(&tab, "pane_id").unwrap());
+    live.run("herdr", &["pane", "rename", &alone, "corral:job"]);
+    let layouts = || std::fs::read_to_string(live.dir.join("state/corral/layout.json")).unwrap();
+    let before = layouts();
+    let closed = live.command("corral").env("HERDR_TAB_ID", &tab).arg("close").stdin(Stdio::null()).output().unwrap();
+    assert!(closed.status.success() && String::from_utf8_lossy(&closed.stdout).contains("the job goes on"), "{closed:?}");
+    let left = live.run("herdr", &["pane", "list", "--workspace", &live.workspace]);
+    assert!(output_pane().is_none() && [&live.agent, &live.console, &live.vars].iter().all(|p| left.contains(&format!("\"{p}\""))), "{left}");
+    assert_eq!(before, layouts());
 
     // Where Corral's panes aren't open, under the pane you are in.
     let created = live.run("herdr", &["workspace", "create", "--cwd", live.dir.join("proj").to_str().unwrap()]);
