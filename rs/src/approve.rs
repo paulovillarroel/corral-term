@@ -67,8 +67,9 @@ fn note_layout(w: usize) -> (&'static str, &'static str, usize) {
 /// The last row's choices, (key, words) each, and what follows them, in the widest form
 /// that fits `w`: the words get shorter, then go, and what follows goes too. The key that
 /// stops it asking names what about while it fits (the same things the reason above
-/// lists): `a`, or Enter when `yes_keeps`, with 1 for this once only. Enter's words stay to
-/// the end then, so that a yes never allows more than the popup says.
+/// lists): `a`, or Enter when `yes_keeps`, with 1 for this once only. How long that holds
+/// goes only after the other keys' words are at their shortest. Enter's words stay to the
+/// end then, so that a yes never allows more than the popup says.
 /// `lasts`: that yes is for the project, not only for this session.
 #[allow(clippy::too_many_arguments)]
 fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps: bool, lasts: bool, noting: bool, more: &str) -> (Vec<(String, String)>, String) {
@@ -92,9 +93,9 @@ fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps:
         trf!("run it, and don't ask again about {what} this session", "ejecutarlo y no volver a preguntar por {what} en esta sesión")
     });
     let unnamed = || allow.map(|_| if lasts {
-        tr("run it, and don't ask again in this project", "ejecutarlo y no volver a preguntar en este proyecto")
+        tr("run it, don't ask again in this project", "ejecutar y no preguntar más en este proyecto")
     } else {
-        tr("run it, and don't ask again this session", "ejecutarlo y no volver a preguntar en esta sesión")
+        tr("run it, don't ask again this session", "ejecutar y no preguntar más en esta sesión")
     }.to_string());
     let short = || allow.map(|_| if yes_keeps { tr("run it, don't ask again", "ejecutar y no preguntar más") } else { tr("don't ask again", "no volver a preguntar") }.to_string());
     // Only the first `said` keys with their words.
@@ -104,7 +105,8 @@ fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps:
     let forms: Vec<(Vec<(String, String)>, String)> = vec![
         (keys(named, why_long, false), more.to_string()),
         (keys(unnamed(), why_long, false), more.to_string()),
-        (keys(short(), why_short, false), more.to_string()),
+        (keys(unnamed(), why_short, true), more.to_string()),
+        (keys(short(), why_short, true), more.to_string()),
         (keys(short(), why_short, true), String::new()),
         (only(2, keys(short(), why_short, true)), String::new()),
         (only(usize::from(yes_keeps), keys(least().or_else(short), why_short, true)), String::new()),
@@ -664,9 +666,10 @@ mod tests {
             assert!(k[0].1.contains(tr("don't ask again", "no volver a preguntar")) || k[0].1.contains(tr("don't ask again", "no preguntar más")), "{w}: {k:?}");
         }
         // One for the project says so, while there is room for it.
-        let lasts = |w: usize| choices_layout(w, "run it", "refuse", Some("$DB_PASSWORD"), true, true, true, "").0[0].1.clone();
+        let lasts = |w: usize| choices_layout(w, tr("run it", "ejecutarlo"), tr("refuse", "rechazarlo"), Some("$DB_PASSWORD"), true, true, true, "").0[0].1.clone();
         assert!(lasts(200).contains("$DB_PASSWORD") && lasts(200).contains(tr("in this project", "en este proyecto")), "{}", lasts(200));
         assert!(!lasts(110).contains("$DB_PASSWORD") && lasts(110).contains(tr("in this project", "en este proyecto")), "{}", lasts(110));
+        assert!((95..200).all(|w| lasts(w).contains(tr("in this project", "en este proyecto"))), "{}", lasts(95));
         assert!((KEEPS_WIDTH..200).all(|w| !lasts(w).contains(tr("this session", "esta sesión"))));
         // `a` names what it allows while it fits, then says only that it stops asking.
         let wide = choices_layout(200, "run it", "refuse", Some("sys.source (functions/canal.R)"), false, false, true, "").0;
