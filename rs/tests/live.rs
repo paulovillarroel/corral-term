@@ -6467,8 +6467,11 @@ fn an_approval_holds_the_files_it_was_given() {
     assert!(out.status.success() && said(&out).contains("analysis.R: approved") && said(&out).contains("by you, at an agent's request; it still holds"), "{}", said(&out));
     assert!(!said(&out).contains("versions it was verified with"), "{}", said(&out));
     // A decision kept later isn't part of the analysis: no code here names its file.
-    std::fs::write(proj.join("DECISIONS.md"), "- 2026-12-25: three patients are enough for this test\n").unwrap();
-    assert!(live.corral(&["approve", "--status"]).status.success(), "{}", said(&live.corral(&["approve", "--status"])));
+    for decided in ["- 2026-12-25: three patients are enough\n", "- 2026-12-25: three patients are enough\n- 2026-12-26: four are better\n"] {
+        std::fs::write(proj.join("DECISIONS.md"), decided).unwrap();
+        let out = live.corral(&["approve", "--status"]);
+        assert!(out.status.success() && said(&out).contains("it still holds"), "{}", said(&out));
+    }
     let json = said(&live.corral(&["approve", "--status", "--json"]));
     assert!(json.contains("\"packages_changed\": []"), "compared with the R installed now: {json}");
     // Verified with another R than the one installed now: it still holds, and says so.
