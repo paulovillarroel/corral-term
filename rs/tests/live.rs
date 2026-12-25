@@ -6716,6 +6716,61 @@ fn an_agent_hears_at_its_start_that_corral_is_open() {
     assert_eq!(start(live.command("corral").env("HERDR_ENV", "1")), "");
 }
 
+/// What the user decided: an agent asks, the popup shows the line as it would be kept, and
+/// only a yes writes it. From then on the review of a turn gets it, with no concern raised
+/// before and none of its checks, and an approval doesn't fall for it.
+#[test]
+#[ignore]
+fn a_decision_you_confirm_reaches_the_reviews_from_then_on() {
+    let live = Live::start_full("decide", &[], |proj| {
+        std::fs::write(proj.join("patients.csv"), "age,hypertension\n17,0\n18,1\n19,0\n40,1\n").unwrap();
+    });
+    live.link_plugin();
+    live.config_reviewed(r#"{"agents":"balanced","agent_output":"full","update_check":"off"}"#);
+    let brief = live.dir.join("brief.txt");
+    std::fs::write(live.dir.join("reviewer.sh"), format!(r#"cat > {}
+echo '{{"decisions":[{{"decision":"age >= 18","verdict":"holds","why":"decided"}}],"summary":"fine"}}'
+"#, brief.display())).unwrap();
+    let file = live.dir.join("proj/DECISIONS.md");
+    let decide = |text: &str, answer: &str| {
+        // As an agent: a shell with no terminal (the agent's pane here is a plain one).
+        let mut cmd = live.command("corral");
+        cmd.args(["decide", text]).stdin(Stdio::null());
+        let asking = std::thread::spawn(move || cmd.output().unwrap());
+        let request = live.answer_popup(&[], answer);
+        let out = asking.join().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr), request)
+    };
+
+    // Refused, with why: nothing is written, and the agent hears it.
+    let (code, said, _) = decide("adults are over 18", "refuse\n18 and over");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("didn't confirm it") && said.contains("\"18 and over\"") && !file.exists(), "{said}");
+    // Confirmed: the line the popup showed is the one kept.
+    let (code, said, request) = decide("adults are 18\nand over", "run");
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(field(&request, "code").as_deref(), Some("adults are 18 and over"), "{request}");
+    assert!(field(&request, "decide").as_deref() == Some("proj"), "{request}");
+    assert!(said.contains("the user confirmed it") && std::fs::read_to_string(&file).unwrap().ends_with(": adults are 18 and over\n"), "{said}");
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    for d in ["refused", "kept"] {
+        assert!(audit.lines().any(|l| l.contains("\"lang\":\"decide\"") && l.contains(&format!("\"decision\":\"{d}\""))), "{audit}");
+    }
+
+    // The next turn's review gets it.
+    let out = live.command("corral").env("HERDR_PANE_ID", &live.agent)
+        .args(["eval", "adults <- subset(read.csv('patients.csv'), age >= 18); mean(adults$hypertension)"]).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut child = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["_turn-review", "claude"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(),
+        format!(r#"{{"session_id":"s1","cwd":"{}","stop_hook_active":false}}"#, live.dir.join("proj").display()).as_bytes()).unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let brief = std::fs::read_to_string(&brief).expect("the turn wasn't reviewed");
+    assert!(brief.contains("# What the user decided in this project") && brief.contains(": adults are 18 and over\n```"), "{brief}");
+    assert!(!brief.contains("# Raised before in this project"), "{brief}");
+}
+
 /// An agent's turn, from the chat: the blocks its pane ran with corral eval since its last
 /// turn ended, reviewed at its end (the agent's Stop hook runs corral _turn-review) when
 /// one did more than look. The concerns go back to the agent once; a turn that only
