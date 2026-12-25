@@ -89,9 +89,11 @@ fn draw(c: &Colors, (cols, height): (usize, usize), rows: &[Row], sel: usize, fo
         let (bg, mark) = if n == sel { (c.sel_bg.as_str(), format!("{}▸{RESET}{}", c.accent, c.sel_bg)) } else { ("", " ".into()) };
         let color = match r.state { "running" => &c.accent, "waiting" => &c.blue, "error" | "lost" => &c.violet, _ => &c.muted };
         let took = jobs::seconds_of(&r.job, r.state).map(jobs::lasted).unwrap_or_default();
-        let files = jobs::files_of(&r.job) + &crate::kept::after(&r.dir, &r.job);
         // The marks, the state (10), the time (12) and the language (6), with their gaps.
-        let room = cols.saturating_sub(38 + files.chars().count());
+        // What it wrote and kept takes half of the rest at most: what it ran comes first.
+        let room = cols.saturating_sub(38);
+        let files = clip_cells(&(jobs::files_of(&r.job) + &crate::kept::after(&r.dir, &r.job)), room / 2);
+        let room = room.saturating_sub(crate::term::cells(&files));
         f += &format!("\x1b[{y};1H{bg}\x1b[2K {mark} {color}{:<10}{}{took:>12}  {:<6}  {}{}{}{files}{RESET}",
                       jobs::state_words(r.state), c.muted, jobs::lang_of(&r.job), c.text, clip_cells(&jobs::what_of(&r.job), room), c.muted);
     }
@@ -328,6 +330,18 @@ mod tests {
         let wide = [row(&format!(r#"{{"id":"1","lang":"r","command":"corral run {}.R","files":2}}"#, "報".repeat(30)), "ok")];
         let lines = seen(&wide, 0, (60, 12), &Foot::Job);
         assert!(lines.iter().all(|l| crate::term::cells(l) <= 60) && lines.iter().any(|l| l.contains("報… · 2 ")), "{lines:#?}");
+        // With a name as long as they come, in letters two cells wide.
+        let kept = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-jobs-kept-{}", std::process::id())));
+        std::fs::create_dir_all(crate::kept::folder(&kept.0)).unwrap();
+        for name in ["fit".to_string(), "報".repeat(40)] {
+            let json = format!(r#"{{"id":"1","lang":"r","command":"corral run scripts/a_long_name_for_it.R","files":2,"kept":[{{"name":"{name}"}}]}}"#);
+            for cols in [30, 60, 100] {
+                let lines = seen(&[Row { dir: kept.0.clone(), ..row(&json, "ok") }], 0, (cols, 12), &Foot::Job);
+                assert!(lines.iter().filter(|l| l.contains("R  ")).all(|l| crate::term::cells(l) <= cols.max(38)), "{cols}: {lines:#?}");
+                assert!(cols < 60 || lines.iter().any(|l| l.contains("scripts/a")), "{cols}: {lines:#?}");
+                assert!(cols < 100 || name != "fit" || lines.iter().any(|l| l.ends_with(" fit")), "{cols}: {lines:#?}");
+            }
+        }
         assert!(seen(&[], 0, (60, 12), &Foot::Job).join("\n").contains("corral run"));
     }
 

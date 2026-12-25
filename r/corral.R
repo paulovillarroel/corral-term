@@ -860,15 +860,16 @@ local({
       if (nzchar(timing)) cat(sprintf("%.3f\n", 1000 * as.numeric(Sys.time() - t0, units = "secs")), file = timing, append = TRUE)
       TRUE
     }, name = "corral")
-    # R closed on purpose: the session and its checkpoint go (a crash skips this).
-    # What jobs kept for this console too (rs/src/kept.rs), when there is any.
-    reg.finalizer(env, function(e) {
-      try(if (length(Sys.glob(file.path(state_dir, "jobs", "*", "kept")))) {
-        start_corral(c("_kept", "closed", "r", session_id, shQuote(started_in)))
-      }, silent = TRUE)
-      unlink(c(session_dir, checkpoint_dir), recursive = TRUE)
-    }, onexit = TRUE)
   }
+  # R closed on purpose: the session and its checkpoint go (a crash skips this), and then
+  # what jobs kept for this console (rs/src/kept.rs), when there is any. In that order: of
+  # two consoles that close at once, the last one to look sees no other open.
+  reg.finalizer(env, function(e) {
+    unlink(c(session_dir, checkpoint_dir), recursive = TRUE)
+    try(if (length(Sys.glob(file.path(state_dir, "jobs", "*", "kept")))) {
+      start_corral(c("_kept", "closed", "r", session_id, shQuote(started_in)))
+    }, silent = TRUE)
+  }, onexit = TRUE)
   # Started again after a crash: Corral's console waits for the notice before it runs
   # anything typed meanwhile, so it is written even when there was nothing to bring back.
   local({
