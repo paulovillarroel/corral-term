@@ -2271,6 +2271,102 @@ fn three_jobs_at_a_time_and_the_rest_wait() {
     assert!(end(&state("f").0).contains(r#""status":"rules changed""#) && !live.dir.join("f.held").exists(), "{log:?}");
 }
 
+/// `corral run --keep` saves what it names as the job ends, and corral_kept() brings it to
+/// the console of its language: a value as it was, and what can't be brought said, an
+/// earlier object never given in the place of a later one. It outlives a crash, stays out of
+/// a session that isn't sensitive when its job was, and goes when the console closes.
+#[test]
+#[ignore]
+fn what_a_job_keeps_comes_to_the_console() {
+    let live = Live::start("jobkeep");
+    live.link_plugin();
+    let run = |args: &[&str]| job(&live, &live.agent, args);
+    let kept_files = |ext: &str| std::fs::read_dir(live.dir.join("state/corral/jobs")).unwrap().flatten()
+        .flat_map(|j| std::fs::read_dir(j.path().join("kept")).into_iter().flatten().flatten())
+        .filter(|f| f.path().extension().is_some_and(|e| e == ext)).count();
+
+    let code = "cne <- data.frame(id = 1:3, name = c('a', 'ñ', NA)); fit <- lm(mpg ~ wt, mtcars); con <- file('x.txt')";
+    let (exit, _, err) = run(&["--keep", "cne,fit", "--keep", "con", "--keep", "nothing", "-e", code]);
+    assert_eq!(exit, 0, "what isn't kept doesn't change the exit code: {err}");
+    for part in ["kept: cne (data.frame, 3 × 2), fit (lm); corral_kept(\"cne\") brings cne to the R console", "not kept: con: a connection", "not kept: nothing: the code left no object"] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    let (exit, text) = live.eval(&["cne <- corral_kept('cne'); cat(identical(cne, data.frame(id = 1:3, name = c('a', 'ñ', NA))), round(coef(corral_kept('fit')), 1), '\\n')"]);
+    assert!(exit == 0 && text.contains("TRUE 37.3 -5.3") && text.contains("[corral] cne: from job "), "{text}");
+    let (_, text) = live.eval(&["n <- corral_kept(); print(n)"]);
+    assert!(text.contains(r#""cne" "fit""#) && text.contains("cne (data.frame, 3 × 2)"), "{text}");
+    let log = audit_lines(&live);
+    assert!(log.iter().any(|l| l.contains(r#""kept":["cne","fit"]"#) && l.contains(r#""not_kept":["con","nothing"]"#)), "{log:?}");
+    assert!(log.iter().any(|l| l.contains(r#""keep":["cne","fit","con","nothing"]"#)), "{log:?}");
+
+    // A later job that didn't get to it: said, with the way to the earlier one, which works.
+    let (exit, _, err) = run(&["--keep", "cne,half", "-e", "half <- 1:2; stop('no more'); cne <- 1"]);
+    assert!(exit == 1 && err.contains("kept: half (integer)") && err.contains("ended in an error: what it kept") && err.contains("not kept: cne"), "{err}");
+    let (exit, text) = live.eval(&["x <- corral_kept('cne')"]);
+    let earlier = text.split("job = \"").nth(1).and_then(|t| t.split('"').next()).unwrap_or_else(|| panic!("{text}")).to_string();
+    assert!(exit != 0 && text.contains("the last job asked to keep cne"), "{text}");
+    let (exit, text) = live.eval(&[&format!("cat(nrow(corral_kept('cne', job = '{earlier}')), corral_kept('half'), '\\n')")]);
+    assert!(exit == 0 && text.contains("3 1 2") && text.contains("the job that kept half ended in an error"), "{text}");
+    std::thread::scope(|s| {
+        s.spawn(|| run(&["--keep", "half", "-e", &format!("{}; half <- 0", live.hold("late"))]));
+        live.wait_held("late");
+        let text = live.eval(&["corral_kept('half')"]).1;
+        live.release("late");
+        assert!(text.contains("hasn't ended"), "{text}");
+    });
+
+    // Python: a function and a class of the code's own too. Each language, its console.
+    let code = "import pyarrow as pa\nt = pa.table({'a': [1, 2]})\nclass Dose:\n    mg = 5\ndose = Dose()\ndef twice(x):\n    assert x > 0\n    return 2 * x\ngen = (i for i in range(3))\n";
+    let (exit, _, err) = run(&["--lang", "python", "--keep", "t,dose,twice,gen", "-e", code]);
+    assert!(exit == 0 && err.contains("kept: t (Table") && err.contains("brings t to the Python console") && err.contains("not kept: gen: it couldn't be saved: TypeError"), "{err}");
+    let (exit, text) = live.eval(&["--lang", "python", "print(corral_kept('t').num_rows, corral_kept('dose').mg, corral_kept('twice')(21))"]);
+    assert!(exit == 0 && text.contains("2 5 42"), "{text}");
+    let text = live.eval(&["--lang", "python", "corral_kept('cne')"]).1;
+    assert!(text.contains("cne is in R"), "{text}");
+
+    // R crashes: nothing was closed, so it is there for the next one.
+    std::thread::sleep(Duration::from_secs(5)); // older than 5 s: the console starts R again by itself
+    let old = live.kernel_pid();
+    crash(old);
+    wait_for(Duration::from_secs(60), "a new R session", || live.session("r").is_some_and(|(p, _)| p != old));
+    let (exit, text) = live.eval(&["cat(names(corral_kept('fit')$model), '\\n')"]);
+    assert!(exit == 0 && text.contains("mpg wt"), "{text}");
+
+    // From a job while the session was sensitive: not into one that isn't.
+    assert_eq!(live.eval(&["corral_sensitive()"]).0, 0);
+    let (exit, out, err) = std::thread::scope(|s| {
+        let asking = s.spawn(|| run(&["--keep", "ids", "-e", "ids <- 4711:4712"]));
+        let request = live.answer_popup(&[], "run");
+        assert!(request.contains("# --keep ids"), "{request}");
+        asking.join().unwrap()
+    });
+    assert!(exit == 0 && err.contains("kept: ids (integer)") && !format!("{out}{err}").contains("4711"), "{out}{err}");
+    live.run("herdr", &["pane", "run", &live.console, "corral_sensitive(FALSE)"]);
+    live.wait_screen(&live.console, &["no longer marked sensitive"]);
+    let (exit, text) = live.eval(&["print(corral_kept('ids'))"]);
+    assert!(exit != 0 && text.contains("corral_sensitive()") && !text.contains("4711"), "{text}");
+
+    // Closed on purpose: R's go with R, Python's with Python.
+    assert!(kept_files("rds") > 0 && kept_files("pkl") == 3);
+    live.run("herdr", &["pane", "send-text", &live.console, "q('no')"]);
+    live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
+    wait_for(Duration::from_secs(10), "what jobs kept for R to go", || kept_files("rds") == 0);
+    assert_eq!(kept_files("pkl"), 3);
+    let (_, text) = live.eval(&["corral_kept('fit')"]);
+    assert!(text.contains("was deleted when the R console closed"), "{text}");
+    let (_, python) = live.session("python").unwrap();
+    live.run("herdr", &["pane", "send-text", &python, "exit()"]);
+    live.run("herdr", &["pane", "send-keys", &python, "enter"]);
+    wait_for(Duration::from_secs(10), "what jobs kept for Python to go", || kept_files("pkl") == 0);
+    // And with the whole layout, which ends the consoles without their own way out.
+    let (_, _, err) = run(&["--keep", "x", "-e", "x <- 1"]);
+    assert!(err.contains("kept: x (numeric)") && kept_files("rds") == 1, "{err}");
+    let script = live.run("corral", &["audit", "--script"]);
+    assert!(script.contains("kept for the console (corral_kept): x"), "{script}");
+    live.run("corral", &["close"]);
+    wait_for(Duration::from_secs(10), "what jobs kept to go with the layout", || kept_files("rds") == 0);
+}
+
 /// The palette's window lists the jobs; Enter opens what one prints in a pane under the
 /// agent's, as it comes, without moving the focus or stopping anything when it closes, and
 /// `x` stops one. An agent the rules keep output from doesn't get it here either.
