@@ -51,6 +51,14 @@ jobs:
       - name: Tests
         run: cargo test --locked --manifest-path rs/Cargo.toml
 
+      # What Corral says in Spanish is longer, and must fit too: the same unit tests, already
+      # built, in about 2 seconds.
+      - name: Unit tests in Spanish
+        if: runner.os == 'Linux'
+        env:
+          CORRAL_LANG: es
+        run: cargo test --locked --manifest-path rs/Cargo.toml --bin corral
+
       # The site's install and use counter (api/), with Node, which the runners carry.
       - name: Counter tests
         if: runner.os == 'Linux'
