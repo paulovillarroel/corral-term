@@ -974,10 +974,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let now = crate::risk::session_functions(&sdir);
         if now != functions {
             let place = crate::risk::Place { functions: Some(&now), ..place };
-            let allows = crate::profile::session_allows_at(&sdir, &runs);
-            let loaded = crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref());
             let mut asking: Vec<crate::risk::Reason> = Vec::new();
             let judged = crate::risk::reasons_in(&written, &written_lang, place);
+            let allows = if judged.iter().any(|r| r.asks) { crate::profile::session_allows_at(&sdir, &runs) } else { Vec::new() };
+            let loaded = crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref());
             writes |= crate::elsewhere::may_write(&judged);
             for r in judged.iter().filter(|r| r.asks) {
                 // In the log as found, with what the session's grants let through.

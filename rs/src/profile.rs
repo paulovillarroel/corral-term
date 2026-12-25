@@ -253,6 +253,7 @@ fn lasting_project(cfg: &Value, dir: &Path, meta: &Value, runs: &Runs) -> Option
 }
 
 /// What you allowed of code that runs at `runs`, in the session or for its project, as grants.
+/// Only for a request that has something to ask: it reads the scripts you allowed.
 pub(crate) fn session_allows_at(dir: &Path, runs: &Runs) -> Vec<String> {
     let meta = env::read_json(&dir.join("meta.json"));
     allows_at(&env::config(), dir, &meta, runs)
@@ -263,11 +264,8 @@ fn allows_at(cfg: &Value, dir: &Path, meta: &Value, runs: &Runs) -> Vec<String> 
     let here = |grant: &str, place: &Option<PathBuf>| place.is_none() || *place == runs.place(grant, started_in.as_deref());
     let mut out: Vec<String> = allowed(dir, meta).into_iter().filter(|a| here(&a.grant, &a.place)).map(|a| a.grant).collect();
     if let Some(project) = lasting_project(cfg, dir, meta, runs) {
-        for l in crate::lasting::holding(&project) {
-            if here(&l.grant, &l.place) && !out.contains(&l.grant) {
-                out.push(l.grant);
-            }
-        }
+        let more = crate::lasting::holding_of(&project, |l| here(&l.grant, &l.place) && !out.contains(&l.grant));
+        out.extend(more.into_iter().map(|l| l.grant));
     }
     out
 }
