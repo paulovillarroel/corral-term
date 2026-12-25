@@ -641,7 +641,7 @@ fn follow(jdir: &Path, request: &Value, mut watcher: std::process::ChildStdin) -
         std::thread::sleep(Duration::from_millis(5));
     }
     let noted: Vec<String> = request.get("entry").get("noted").arr().iter().filter_map(|n| n.str().map(String::from)).collect();
-    for line in crate::eval::agent_notes(&noted, None, &end, kept).into_iter().chain(crate::kept::lines(&job, kept)) {
+    for line in crate::eval::agent_notes(&noted, None, &end, kept).into_iter().chain(crate::kept::lines(&job, mode != "full")) {
         eprintln!("{line}");
     }
     if job.get("status").str() == Some("stopped") {

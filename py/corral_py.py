@@ -1301,7 +1301,10 @@ class Session:
         # Python closed on purpose: the session and its checkpoint go (a crash skips this).
         self.plots.close()
         self.checkpoints.close()
-        # What jobs kept for this console too (rs/src/kept.rs), when there is any.
+        shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        # Then what jobs kept for this console (rs/src/kept.rs), when there is any: of two
+        # consoles that close at once, the last one to look sees no other open.
         corral = corral_bin()
         if corral and any(STATE_DIR.glob("jobs/*/kept")):
             try:
@@ -1309,8 +1312,6 @@ class Session:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             except OSError:
                 pass
-        shutil.rmtree(self.dir, ignore_errors=True)
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- what the user and agents call

@@ -167,8 +167,10 @@ fn let_go_in(dir: &Path, lang: &str, project: &Path, others: &[PathBuf]) {
     for (jdir, job) in jobs::all(dir) {
         let its = job.get("lang").str() == Some(lang) && job.get("root").str().map(Path::new)
             .is_some_and(|root| jobs::near(root, project) && !others.iter().any(|o| jobs::near(root, o)));
-        // One that still runs keeps its objects later, for whoever comes back to them.
-        if its && folder(&jdir).is_dir() && !jobs::watched(&jdir) {
+        // One that still runs keeps its objects later, for whoever comes back to them. One
+        // that ended can be watched yet, while you look at its output.
+        let ended = job.get("state").str() == Some("ended") || !jobs::watched(&jdir);
+        if its && ended && folder(&jdir).is_dir() {
             let _ = std::fs::remove_dir_all(folder(&jdir));
         }
     }
@@ -234,7 +236,8 @@ impl Console<'_> {
         }
         let Some(kept) = item(job, "kept") else {
             let why = match item(job, "not_kept") {
-                Some(o) => why_not(&o, self.restricted),
+                // R's own words can hold a value: not from a job whose output is kept back.
+                Some(o) => why_not(&o, self.restricted || job.get("sensitive") == &Value::Bool(true) || job.get("output").str() != Some("full")),
                 None if state == "lost" => tr("whoever watched it ended before it did", "quien lo vigilaba terminó antes que él").into(),
                 None => trf!("the job {}", "el trabajo: {}", jobs::state_words(state)),
             };
@@ -380,7 +383,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("job.json"), format!(r#"{{"id":"{id}","asked":{asked},"ended":{asked},"root":"{root}","command":"corral run fit.R",{more}}}"#)).unwrap();
             let f = std::fs::File::create(d.join("watched")).unwrap();
-            if more.contains(r#""state":"running""#) {
+            if more.contains(r#""state":"running""#) || more.contains(r#""watched":true"#) {
                 // SAFETY: flock on a file this test keeps open.
                 assert_eq!(unsafe { crate::eval::flock(f.as_raw_fd(), crate::eval::LOCK_EX | crate::eval::LOCK_NB) }, 0);
                 self.1.push(f);
@@ -432,6 +435,20 @@ mod tests {
         }
     }
 
+    /// Why a job couldn't save one is told without R's own words, which can hold a value,
+    /// when the job's output, or the console's, is kept from agents.
+    #[test]
+    fn an_error_from_a_restricted_job_has_no_values() {
+        let failed = r#""lang":"r","state":"ended","status":"ok","keep":["fit"],"not_kept":[{"name":"fit","why":"error","error":"bad level: 4711"}]"#;
+        for (more, restricted, told) in [(r#""output":"full""#, false, true), (r#""output":"full""#, true, false), (r#""output":"structure""#, false, false),
+                                         (r#""output":"review""#, false, false), (r#""output":"full","sensitive":true"#, false, false)] {
+            let mut jobs = Jobs::new("error");
+            jobs.add("1-a", 1, "/p/a", &format!("{failed},{more}"), &[]);
+            let said = Console { lang: "r", project: Path::new("/p/a"), sensitive: false, restricted }.find(jobs.dir(), "fit", None).unwrap_err();
+            assert_eq!(said.contains("4711"), told, "{more} {restricted}: {said}");
+        }
+    }
+
     /// What a job in a sensitive project made enters only a session with the same mark.
     #[test]
     fn a_sensitive_jobs_objects_stay_in_sensitive_sessions() {
@@ -467,9 +484,11 @@ mod tests {
         jobs.add("3-py", 3, "/p/a", &FIT.replace(r#""r""#, r#""python""#), &["1.pkl"]);
         jobs.add("4-other", 4, "/p/other", FIT, &["1.rds"]);
         jobs.add("5-runs", 5, "/p/a", r#""lang":"r","state":"running","keep":["fit"]"#, &["1.rds"]);
+        // Ended, with its output still in front of you to share or keep.
+        jobs.add("6-looked-at", 6, "/p/a", &format!(r#"{FIT},"watched":true"#), &["1.rds"]);
         let there = || jobs::all(jobs.dir()).iter().filter(|(p, _)| folder(p).is_dir()).map(|(p, _)| p.file_name().unwrap().to_string_lossy()[..1].to_string()).collect::<String>();
         let_go_in(jobs.dir(), "r", Path::new("/p/a"), &[PathBuf::from("/p/a")]);
-        assert_eq!(there(), "12345", "another R console is open there");
+        assert_eq!(there(), "123456", "another R console is open there");
         let_go_in(jobs.dir(), "r", Path::new("/p/a"), &[PathBuf::from("/p/other")]);
         assert_eq!(there(), "345");
     }
