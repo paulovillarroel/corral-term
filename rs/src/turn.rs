@@ -1113,7 +1113,7 @@ that names a secret (a password, a token), or a string on a line that names one,
             }
         }
         b += "\nFor each decision of this turn that one of them is about, set raised_before to true. It is settled when what the user said \
-or decided for the project decides it, when a check recorded since holds and tests the fact the concern was about, or when a check whose label records the user's \
+or decided for the project decides it and this turn's code does what they chose, when a check recorded since holds and tests the fact the concern was about, or when a check whose label records the user's \
 decision on it holds and tests that the code does what they chose: then the decision holds, and why says what settled it. A check that a \
 computation does what was meant, with no decision of the user's in its label, doesn't settle whether it was the right choice. One still \
 open keeps its verdict.\n";

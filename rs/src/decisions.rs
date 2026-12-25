@@ -54,11 +54,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return list(&root);
     };
     let text = line_of(text)?;
-    let file = file_of(&root);
+    let file = file_of(&root)?;
     let shown = crate::profile::short(&file);
     let agent = crate::theme::agent_caller();
     let mark = if agent { "[corral] " } else { "" };
-    if holds(&std::fs::read_to_string(&file).unwrap_or_default(), &text) {
+    if last_is(&std::fs::read_to_string(&file).unwrap_or_default(), &text) {
         println!("{mark}{}", trf!("{shown} already has it.", "{shown} ya la tiene."));
         return Ok(());
     }
@@ -68,8 +68,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let note = match crate::eval::approve_decision(&name, &text) {
             Ok(crate::eval::Approval::Refused(note)) => note,
             Ok(_) => {
-                keep(&file, &text)?;
-                audit_line("kept", &root, &text, "agent", None);
+                keep_and_log(&file, &root, &text, "agent")?;
                 println!("{mark}{}", trf!("the user confirmed it: it is in {shown}, and every review of this project reads it.",
                                           "el usuario la confirmó: quedó en {shown}, y cada revisión de este proyecto la lee."));
                 return Ok(());
@@ -87,8 +86,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         std::process::exit(3);
     }
-    keep(&file, &text)?;
-    audit_line("kept", &root, &text, "you", None);
+    keep_and_log(&file, &root, &text, "you")?;
     println!("{}", trf!("Kept in {shown}: every review of this project reads it.", "Guardada en {shown}: cada revisión de este proyecto la lee."));
     Ok(())
 }
@@ -120,11 +118,18 @@ fn project(given: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// The file that keeps `root`'s decisions: the closest one from there up to the folder that
-/// marks the project (a console can start in a folder inside it), else one in `root`.
-fn file_of(root: &Path) -> PathBuf {
+/// marks the project (a console can start in a folder inside it), else a new one in that
+/// folder, where the reviews of any part of the project find it. Never through a link: a
+/// repository you cloned could point it at a file of yours, which would go to the reviewer.
+fn file_of(root: &Path) -> Result<PathBuf, String> {
     let top = crate::verify::marked_folder(root).unwrap_or_else(|| root.to_path_buf());
-    root.ancestors().take_while(|d| d.starts_with(&top)).map(|d| d.join(FILE)).find(|f| f.is_file())
-        .unwrap_or_else(|| root.join(FILE))
+    let file = root.ancestors().take_while(|d| d.starts_with(&top)).map(|d| d.join(FILE)).find(|f| f.is_file() || f.is_symlink())
+        .unwrap_or_else(|| top.join(FILE));
+    if file.is_symlink() {
+        return Err(trf!("{} is a link, and Corral doesn't follow it: keep the decisions in a file of the project's own",
+                        "{} es un enlace, y Corral no lo sigue: guarda las decisiones en un archivo propio del proyecto", file.display()));
+    }
+    Ok(file)
 }
 
 /// A decision as its line keeps it: one line, with nothing hidden in it.
@@ -140,9 +145,22 @@ fn line_of(text: &str) -> Result<String, String> {
     }
 }
 
-/// Whether the file has this decision already, on any date.
-fn holds(file: &str, text: &str) -> bool {
-    file.lines().any(|l| l.trim().strip_prefix("- ").is_some_and(|l| l == text || l.split_once(": ").is_some_and(|(_, t)| t == text)))
+/// Whether the file's latest decision is this one, on any date. An earlier one said again
+/// goes in again: a later one may have gone against it, and the last holds.
+fn last_is(file: &str, text: &str) -> bool {
+    file.lines().rev().find_map(|l| l.trim().strip_prefix("- "))
+        .is_some_and(|l| l == text || l.split_once(": ").is_some_and(|(_, t)| t == text))
+}
+
+/// Keeps a decision, and says in the audit log that it was kept, or that it couldn't be:
+/// the yes was given either way.
+fn keep_and_log(file: &Path, root: &Path, text: &str, asked_by: &str) -> Result<(), String> {
+    let done = keep(file, text);
+    match &done {
+        Ok(()) => audit_line("kept", root, text, asked_by, None),
+        Err(e) => audit_line("not kept", root, text, asked_by, Some(e)),
+    }
+    done
 }
 
 /// Adds a decision at the end of the file, with today's date. In one write, so that two at
@@ -172,7 +190,7 @@ fn keep(file: &Path, text: &str) -> Result<(), String> {
 }
 
 fn list(root: &Path) -> Result<(), String> {
-    let file = file_of(root);
+    let file = file_of(root)?;
     match std::fs::read_to_string(&file) {
         // Another's text, a teammate's say: nothing in it acts on the terminal.
         Ok(t) => {
@@ -183,13 +201,14 @@ fn list(root: &Path) -> Result<(), String> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("{}", trf!(
             "No decisions kept in {} yet: corral decide \"what you decided, and why\" keeps the first.",
-            "Todavía no hay decisiones guardadas en {}: corral decide \"lo que decidiste, y por qué\" guarda la primera.", crate::profile::short(root))),
+            "Todavía no hay decisiones guardadas en {}: corral decide \"lo que decidiste, y por qué\" guarda la primera.", crate::profile::short(file.parent().unwrap_or(root)))),
         Err(e) => return Err(format!("{}: {e}", file.display())),
     }
     Ok(())
 }
 
-/// The decisions in the audit log: one kept, refused, or that couldn't be asked about.
+/// The decisions in the audit log: one kept, refused, that couldn't be asked about, or that
+/// couldn't be written.
 fn audit_line(decision: &str, root: &Path, text: &str, asked_by: &str, note: Option<&str>) {
     let mut e = obj(vec![
         ("decision", decision.into()),
@@ -207,10 +226,10 @@ fn audit_line(decision: &str, root: &Path, text: &str, asked_by: &str, note: Opt
 }
 
 /// The project's decisions as a reviewer's brief holds them: the file's text, its latest
-/// lines when it is long. None without a file, or with an empty one.
+/// lines when it is long. None without a file, with an empty one, or with a link.
 pub(crate) fn for_brief(root: &Path) -> Option<String> {
     let root = std::fs::canonicalize(root).ok()?;
-    let text = std::fs::read(file_of(&root)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())?;
+    let text = std::fs::read(file_of(&root).ok()?).ok().map(|b| String::from_utf8_lossy(&b).into_owned())?;
     // Its title would read as one of the brief's, and a fence would end the one it goes in.
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.trim_start().starts_with("```")).collect();
     let (mut left, mut from) = (MAX_BRIEF_BYTES, lines.len());
@@ -261,7 +280,9 @@ mod tests {
         assert_eq!(last[1], "- by hand, no date");
         assert!(last[2].ends_with(": adults are 18 and over"));
         assert_eq!(text.matches("# Deci").count(), 1, "{text}");
-        assert!(holds(&text, "adults are 18 and over") && holds(&text, "by hand, no date") && !holds(&text, "adults"), "{text}");
+        // The same as the latest is there already; an earlier one said again isn't: the last holds.
+        assert!(last_is(&text, "the trend uses the 10 fixed services") && !last_is(&text, "the trend"), "{text}");
+        assert!(!last_is(&text, "adults are 18 and over") && last_is("- by hand, no date\n\n", "by hand, no date") && !last_is("", "x"));
     }
 
     /// One line, whatever it came as; empty and too long are said, not cut.
@@ -283,11 +304,29 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(project.join("study.Rproj"), "").unwrap();
         std::fs::write(top.join(FILE), "- someone else's\n").unwrap();
-        assert_eq!(file_of(&inside), inside.join(FILE), "none yet: one here");
+        assert_eq!(file_of(&inside).unwrap(), project.join(FILE), "none yet: one in the project's folder");
         assert_eq!(for_brief(&inside), None);
         std::fs::write(project.join(FILE), "# Decisions\n\n- 2026-12-13: the coverage runs on the whole series\n").unwrap();
-        assert_eq!(file_of(&inside), project.join(FILE));
+        assert_eq!(file_of(&inside).unwrap(), project.join(FILE));
         assert_eq!(for_brief(&inside).as_deref(), Some("- 2026-12-13: the coverage runs on the whole series"));
+    }
+
+    /// A link isn't followed, to read or to write: a cloned repository's could point at a file
+    /// of yours. One that points nowhere yet neither: writing through it would make the file.
+    #[test]
+    fn a_link_isnt_followed() {
+        let dir = project_dir("link");
+        let top = std::fs::canonicalize(&dir.0).unwrap();
+        let project = top.join("study");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("study.Rproj"), "").unwrap();
+        for target in ["secrets", "not-there"] {
+            std::fs::write(top.join("secrets"), "TOKEN=abc\n").unwrap();
+            std::os::unix::fs::symlink(top.join(target), project.join(FILE)).unwrap();
+            assert!(file_of(&project).is_err_and(|e| e.contains(FILE)), "{target}");
+            assert_eq!(for_brief(&project), None, "{target}");
+            std::fs::remove_file(project.join(FILE)).unwrap();
+        }
     }
 
     /// A brief gets them whatever their age, without the titles and fences that would break
