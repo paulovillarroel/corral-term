@@ -60,10 +60,16 @@ fn what_you_decide_goes_in_the_project_s_file() {
     let kept = std::fs::read_to_string(home.file()).unwrap();
     assert!(kept.starts_with("# Decisions\n") && kept.ends_with(": adults are 18 and over: the law's age\n"), "{kept}");
 
-    // Once: the same again changes nothing.
+    // Once: the latest again changes nothing.
     let out = home.decide(true, "study", &["adults are 18 and over: the law's age"]);
     assert!(out.status.success() && text(&out).contains("already has it"), "{}", text(&out));
     assert_eq!(std::fs::read_to_string(home.file()).unwrap(), kept);
+    // Back to it after another: it goes in again, since the last one holds.
+    for text in ["adults are 20 and over", "adults are 18 and over: the law's age"] {
+        assert!(home.decide(true, "study", &[text]).status.success());
+    }
+    let kept = std::fs::read_to_string(home.file()).unwrap();
+    assert!(kept.matches("the law's age").count() == 2 && kept.ends_with(": adults are 18 and over: the law's age\n"), "{kept}");
 
     let out = home.decide(true, "study", &[]);
     assert!(text(&out).contains("~/study/DECISIONS.md") && text(&out).contains("the law's age"), "{}", text(&out));
@@ -79,6 +85,17 @@ fn an_agent_writes_nothing_when_you_cant_be_asked() {
     assert!(text(&out).contains("[corral] couldn't ask the user") && text(&out).contains("wasn't kept"), "{}", text(&out));
     assert!(!home.file().exists());
     assert!(log(&home.0).contains("\"decision\":\"not asked\""), "{}", log(&home.0));
+}
+
+/// A yes that couldn't be written is in the log as such.
+#[test]
+fn a_decision_that_couldnt_be_written_is_logged() {
+    let home = Home::new("unwritable");
+    std::fs::write(home.file(), [0xff, 0xfe, b'\n']).unwrap();
+    let out = home.decide(true, "study", &["adults are 18 and over"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let log = log(&home.0);
+    assert!(log.contains("\"decision\":\"not kept\"") && !log.contains("\"decision\":\"kept\""), "{log}");
 }
 
 #[test]

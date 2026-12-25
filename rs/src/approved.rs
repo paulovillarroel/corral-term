@@ -9,8 +9,8 @@
 //! voids it too. Files that change on their own without being part of the analysis (R's
 //! history and saved workspace, which a script run from scratch doesn't load, the
 //! system's folder files, editors' lock files) aren't held, nor tools' folders (renv,
-//! .venv, .git), nor the project's decisions (crate::decisions), which no script reads and
-//! a review before the approval can add to. A link in the project is held by where it
+//! .venv, .git), nor the project's decisions (crate::decisions), which a review before the
+//! approval can add to, unless the project's code names their file. A link in the project is held by where it
 //! points and, when it points to a file, by that file's content; what is inside a linked
 //! folder isn't.
 //!
@@ -36,12 +36,11 @@ fn usage() -> &'static str {
 
 /// Files that change without being part of the analysis, never held by an approval:
 /// R's history and saved workspace (Rscript doesn't load .RData), the system's folder
-/// files, editors' lock and swap files, and what you decided (crate::decisions).
+/// files, and editors' lock and swap files.
 fn noise(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     matches!(name, ".Rhistory" | ".RData" | ".DS_Store" | "Thumbs.db" | "desktop.ini")
         || name.starts_with(".~lock.") || name.starts_with("~$")
-        || path == crate::decisions::FILE
         || name.ends_with(".swp") || name.ends_with(".swo") || name.ends_with('~')
 }
 
@@ -232,7 +231,7 @@ pub(crate) fn approvable(receipt: &Value, root: &Path, show_why: bool) -> Result
     }
     let then = receipt_listing(receipt);
     let now = held(project_files(root)?);
-    let mut changed = differences(&then, &now, |_, _| false);
+    let mut changed = that_count(differences(&then, &now, |_, _| false), root, &now);
     changed.extend(link_differences(receipt.get("project_links"), &project_links(root), |_| false));
     if !changed.is_empty() {
         let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
@@ -265,6 +264,29 @@ fn differences(then: &Listing, now: &Listing, same: impl Fn(&str, &(u64, u128)) 
     out.extend(then.keys().filter(|p| !now.contains_key(*p)).map(|p| (p.clone(), "removed")));
     out.sort();
     out
+}
+
+/// Whether code of the project names the file of its decisions, as a report that includes it
+/// does: then the results can depend on it. So does code that can't be read, or that is too
+/// long to look in.
+fn names_decisions(root: &Path, files: &Listing) -> bool {
+    const CODE: &[&str] = &["R", "r", "qmd", "Rmd", "rmd", "ipynb", "py", "sql", "sh", "yml", "yaml", "Rprofile"];
+    const MAX_BYTES: u64 = 20_000_000;
+    let name = crate::decisions::FILE.to_lowercase();
+    files.iter().filter(|(p, _)| p.rsplit('/').next().and_then(|n| n.rsplit_once('.')).is_some_and(|(_, ext)| CODE.contains(&ext)))
+        .any(|(p, (size, _))| *size > MAX_BYTES
+            || std::fs::read(root.join(p)).map_or(true, |b| String::from_utf8_lossy(&b).to_lowercase().contains(&name)))
+}
+
+/// The differences since a verification that count: a decision kept meanwhile isn't one
+/// (the review before an approval is what asks for it), unless the project's code names
+/// the file.
+fn that_count(mut changed: Vec<(String, &'static str)>, root: &Path, now: &Listing) -> Vec<(String, &'static str)> {
+    let decided = |p: &str| p == crate::decisions::FILE;
+    if changed.iter().any(|(p, _)| decided(p)) && !names_decisions(root, now) {
+        changed.retain(|(p, _)| !decided(p));
+    }
+    changed
 }
 
 fn shown_list(paths: &[&str]) -> String {
@@ -330,15 +352,19 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
         return Err(trf!("{rel}: it was verified again meanwhile: approve that verification (corral approve {rel})",
                         "{rel}: se volvió a verificar mientras tanto: aprueba esa verificación (corral approve {rel})"));
     }
-    let listing = held(project_files(root)?);
+    let mut listing = held(project_files(root)?);
     let links = project_links(root);
     // What it holds is what was verified: the files as the run found them.
-    let mut changed = differences(&receipt_listing(receipt), &listing, |_, _| false);
+    let mut changed = that_count(differences(&receipt_listing(receipt), &listing, |_, _| false), root, &listing);
     changed.extend(link_differences(receipt.get("project_links"), &links, |_| false));
     if !changed.is_empty() {
         let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
         return Err(trf!("{rel}: the project changed since its verification ({}): verify it again",
                         "{rel}: el proyecto cambió desde su verificación ({}): vuelve a verificarlo", shown_list(&paths)));
+    }
+    let holds_decisions = names_decisions(root, &listing);
+    if !holds_decisions {
+        listing.remove(crate::decisions::FILE);
     }
     // About 400 MB a second: a large project takes a while, and says so.
     let bytes: u64 = listing.values().map(|(s, _)| s).sum();
@@ -356,7 +382,11 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
         None => Value::Null,
     }).collect();
     // A file saved while it was being read isn't what was hashed: read the listing again.
-    if held(project_files(root)?) != listing || project_links(root) != links {
+    let mut again = held(project_files(root)?);
+    if !holds_decisions {
+        again.remove(crate::decisions::FILE);
+    }
+    if again != listing || project_links(root) != links {
         return Err(trf!("{rel}: the project changed while its files were read: approve it again",
                         "{rel}: el proyecto cambió mientras se leían sus archivos: apruébalo de nuevo"));
     }
@@ -377,6 +407,7 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
         ("asked_by", asked_by.into()),
         ("user", std::env::var("USER").ok().map(Value::from).unwrap_or(Value::Null)),
         ("approval_file", file.display().to_string().into()),
+        ("holds_decisions", holds_decisions.into()),
         ("files", obj(vec![
             ("path", Value::Arr(listing.keys().map(|p| Value::from(p.as_str())).collect())),
             ("size", Value::Arr(listing.values().map(|(s, _)| Value::from(*s as f64)).collect())),
@@ -562,8 +593,6 @@ fn check(approval: Value) -> Status {
             sha.insert(p.to_string(), h.to_string());
         }
     }
-    // One made before decisions weren't held may list them.
-    let then = held(then);
     let links = approval.get("links");
     let link_sha: std::collections::HashMap<&str, &str> = links.get("path").arr().iter().zip(links.get("sha256").arr())
         .filter_map(|(p, h)| Some((p.str()?, h.str()?))).collect();
@@ -573,7 +602,12 @@ fn check(approval: Value) -> Status {
     let changed = match crate::verify::list_whole(&root) {
         Ok(now) => {
             let same = |p: &str, _: &(u64, u128)| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str);
-            let mut c = differences(&then, &held(now.files), same);
+            let mut now = held(now.files);
+            // One made before it said so holds them, as it listed every file.
+            if approval.get("holds_decisions") == &Value::Bool(false) {
+                now.remove(crate::decisions::FILE);
+            }
+            let mut c = differences(&then, &now, same);
             c.extend(link_differences(links, &project_links(&root), |p| files::sha256_file(&root.join(p)).as_deref() == link_sha.get(p).copied()));
             c.sort();
             c
@@ -699,12 +733,30 @@ mod tests {
     /// Files that change without being part of the analysis aren't held.
     #[test]
     fn noise_isnt_held() {
-        for p in [".Rhistory", "sub/.RData", ".DS_Store", "~$book.xlsx", "notes.txt~", ".~lock.data.csv#", "a.R.swp", "DECISIONS.md"] {
+        for p in [".Rhistory", "sub/.RData", ".DS_Store", "~$book.xlsx", "notes.txt~", ".~lock.data.csv#", "a.R.swp"] {
             assert!(noise(p), "{p}");
         }
-        for p in ["data/raw.csv", "analysis.R", "results/table1.csv", "renv.lock", "data/DECISIONS.md"] {
+        for p in ["data/raw.csv", "analysis.R", "results/table1.csv", "renv.lock", "DECISIONS.md"] {
             assert!(!noise(p), "{p}");
         }
+    }
+
+    /// A decision kept since the verification doesn't count, unless code of the project names
+    /// the file: a report that includes it. Notes that name it aren't code.
+    #[test]
+    fn a_decision_counts_only_when_the_code_names_its_file() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-approved-decided-{}", std::process::id())));
+        let write = |p: &str, t: &str| std::fs::write(dir.0.join(p), t).unwrap();
+        write("analysis.R", "x <- 1\n");
+        write("README.md", "See DECISIONS.md\n");
+        let now = |files: &[&str]| -> Listing { files.iter().map(|p| (p.to_string(), (1, 1))).collect() };
+        let changed = || vec![("DECISIONS.md".to_string(), "changed"), ("data.csv".to_string(), "changed")];
+        let files = now(&["analysis.R", "README.md", "DECISIONS.md"]);
+        assert_eq!(that_count(changed(), &dir.0, &files), [("data.csv".to_string(), "changed")]);
+        write("report.qmd", "{{< include DECISIONS.md >}}\n");
+        assert_eq!(that_count(changed(), &dir.0, &now(&["analysis.R", "report.qmd", "DECISIONS.md"])), changed());
+        // Code that is listed and can't be read could name it.
+        assert!(names_decisions(&dir.0, &now(&["gone.py"])) && !names_decisions(&dir.0, &now(&["gone.csv"])));
     }
 
     /// New, removed and changed files are told apart; a file touched with the same content
