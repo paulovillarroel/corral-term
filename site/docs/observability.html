@@ -123,7 +123,7 @@
     <tbody>
     <tr><td>Docker</td><td>Docker Desktop on macOS; Docker Engine or Docker Desktop on Linux and in WSL.</td></tr>
     <tr><td>Disk</td><td>About 1 GB to download the first time, 3.8 GB on disk for the image. Then what it stores, in the volume <code>corral-grafana</code>.</td></tr>
-    <tr><td>Memory and processor</td><td>About 630 to 670 MB of memory and 2% of one core while it runs and you aren't looking at it, measured on Linux (Corral's workspace alone, with its consoles: about 155 MB).</td></tr>
+    <tr><td>Memory and processor</td><td>About 630 to 670 MB of memory and 2% of one core while it runs and you aren't looking at it, measured on Linux (Corral's workspace alone, with its consoles: about 174 MB).</td></tr>
     <tr><td>When it runs</td><td>Always, from the <code>docker run</code> on: Docker starts it again each time Docker starts (<code>--restart unless-stopped</code>), so it is there when your agents work. <code>docker stop corral-grafana</code> stops it until <code>docker start corral-grafana</code>; while it is stopped, the copies of the lines fail (<code>corral doctor</code> shows it), and the log on your disk still has them.</td></tr>
     </tbody>
     </table>

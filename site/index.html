@@ -9,13 +9,13 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Corral: the agentic Data Science IDE for R, Python and SQL</title>
-<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.">
+<meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about half a second, with controls built for sensitive data. Open source.">
 <link rel="canonical" href="https://corral-term.dev/">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Corral: the agentic Data Science IDE for R, Python and SQL">
-<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.">
+<meta property="og:description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about half a second, with controls built for sensitive data. Open source.">
 <meta property="og:url" content="https://corral-term.dev/">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -39,7 +39,7 @@
    "name": "Corral",
    "alternateName": "corral-term",
    "url": "https://corral-term.dev/",
-   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in under half a second, with controls built for sensitive data. Open source.",
+   "description": "An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about half a second, with controls built for sensitive data. Open source.",
    "applicationCategory": "DeveloperApplication",
    "applicationSubCategory": "Data science IDE",
    "operatingSystem": "Linux, macOS, Windows (WSL)",
@@ -145,12 +145,12 @@
 
 <section class="stats-band" aria-label="Measured against Positron on the same machine">
   <div class="wrap stats">
-    <div><b>0.45 s<span class="sr-only">: </span></b><span>From launch to R ready</span><small><span class="sr-only"> · </span>Positron: 13.3 s</small></div>
-    <div><b>155 MB<span class="sr-only">: </span></b><span>Memory in use</span><small><span class="sr-only"> · </span>Positron: 3.2 GB · with herdr: 200 MB</small></div>
-    <div><b>0.36%<span class="sr-only">: </span></b><span>CPU at rest, one core</span><small><span class="sr-only"> · </span>Positron: 13.9% · with herdr: 0.76%</small></div>
+    <div><b>0.51 s<span class="sr-only">: </span></b><span>From launch to R ready</span><small><span class="sr-only"> · </span>Positron: 13.3 s</small></div>
+    <div><b>174 MB<span class="sr-only">: </span></b><span>Memory in use</span><small><span class="sr-only"> · </span>Positron: 3.2 GB · with herdr: 199 MB</small></div>
+    <div><b>0.46%<span class="sr-only">: </span></b><span>CPU at rest, one core</span><small><span class="sr-only"> · </span>Positron: 13.9% · with herdr: 0.76%</small></div>
     <div><b>~5 ms<span class="sr-only">: </span></b><span>Ctrl+R to result</span><small><span class="sr-only"> · </span>in your live console · the first, ~25 ms</small></div>
   </div>
-  <p class="wrap stats-note">Measured on one Windows laptop with WSL (Ubuntu 24.04), R 4.6.1 and Positron 2026.11.1 connected to WSL, in November 2026; CPU is the share of one core at rest, and Corral's figures leave out herdr and the terminal app. <a href="docs/performance.html">How it was measured</a></p>
+  <p class="wrap stats-note">Measured on one Windows laptop with WSL (Ubuntu 24.04), R 4.6.1 and Positron 2026.11.1 connected to WSL: Positron in November 2026, Corral in December; CPU is the share of one core at rest, and Corral's figures leave out herdr and the terminal app. <a href="docs/performance.html">How it was measured</a></p>
 </section>
 
 <div class="wrap">
@@ -401,13 +401,13 @@ Grafana, Datadog or the backend you use.</span></pre>
   <article class="feature">
     <div class="n">01</div>
     <div><h3><a href="docs/performance.html">A small Rust core.</a></h3>
-      <p>Corral is one small Rust binary with no third-party dependencies: the layout, the consoles, the variables pane, the table viewer, the shortcut palette, Mirador's server and the installer; thin R, Python and editor pieces connect it to your sessions. The engines it drives are Rust too: herdr for the panes, Fresh for the script editor, Ark for R, and Air, Ruff, ty and uv. That's why a whole workspace, editor and language server included, is ready in under half a second.</p></div>
+      <p>Corral is one small Rust binary with no third-party dependencies: the layout, the consoles, the variables pane, the table viewer, the shortcut palette, Mirador's server and the installer; thin R, Python and editor pieces connect it to your sessions. The engines it drives are Rust too: herdr for the panes, Fresh for the script editor, Ark for R, and Air, Ruff, ty and uv. That's why a whole workspace, editor and language server included, is ready in about half a second.</p></div>
     <div class="card">
-      <div class="row"><span>layout created</span><span>31 ms</span></div>
-      <div class="row"><span>R console ready</span><span>0.39–0.45 s</span></div>
+      <div class="row"><span>layout created</span><span>27 ms</span></div>
+      <div class="row"><span>R console ready</span><span>0.38–0.51 s</span></div>
       <div class="row"><span>each corral process</span><span>2–3 MB</span></div>
-      <div class="row"><span>whole workspace</span><span>155 MB</span></div>
-      <div class="row"><span>with herdr</span><span>200 MB</span></div>
+      <div class="row"><span>whole workspace</span><span>174 MB</span></div>
+      <div class="row"><span>with herdr</span><span>199 MB</span></div>
     </div>
   </article>
 
@@ -465,7 +465,7 @@ Grafana, Datadog or the backend you use.</span></pre>
       <p>Any agent (Claude Code, Codex, Gemini, opencode…) runs R, Python and SQL in your console with <code>corral eval</code> and gets back what it printed, plots included. Corral's skill follows the open Agent Skills standard, so agents know how to use it. Objects stay in your session, where you can see them, instead of in a throwaway script.</p></div>
     <div class="card">
       <div class="row"><span>$ corral eval 'nrow(sales)'</span><span></span></div>
-      <div class="row"><span>[1] 1204</span><span>20–40 ms</span></div>
+      <div class="row"><span>[1] 1204</span><span>~8 ms</span></div>
       <div class="row"><span><span class="dot" style="background:var(--busy)"></span>one request at a time</span><span>agents queue</span></div>
     </div>
   </article>
@@ -567,10 +567,10 @@ Grafana, Datadog or the backend you use.</span></pre>
 
   <section class="compare">
     <h2>Measured, not promised.</h2>
-    <p>Same machine, same project, R in WSL. Positron and Cursor are capable editors; Corral gives you the same everyday loop (write, run, look at your data and plots) without the weight of a desktop application. Measured on one Windows machine with WSL. Corral's figures leave out the terminal app, and Positron's and Cursor's include their window; herdr is counted apart against Positron (200 MB with it) and included against Cursor. <a href="docs/performance.html">How it was measured →</a></p>
+    <p>Same machine, same project, R in WSL. Positron and Cursor are capable editors; Corral gives you the same everyday loop (write, run, look at your data and plots) without the weight of a desktop application. Measured on one Windows machine with WSL. Corral's figures leave out the terminal app, and Positron's and Cursor's include their window; herdr is counted apart against Positron (199 MB with it) and included against Cursor. <a href="docs/performance.html">How it was measured →</a></p>
     <picture data-themed>
       <source srcset="assets/charts/vs-editors-dark.svg" media="all">
-      <img src="assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.45 s, 13.3 s and 12.9 s; 155 MB, 3.2 GB and 2.5 GB of memory; 0.36%, 13.9% and 8.9% of one core at rest">
+      <img src="assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.51 s, 13.3 s and 12.9 s; 174 MB, 3.2 GB and 2.5 GB of memory; 0.46%, 13.9% and 8.9% of one core at rest">
     </picture>
     <div class="section-label day-label"><span>Over a day's work</span><span>measured in long sessions</span></div>
     <div class="stats day-stats">
