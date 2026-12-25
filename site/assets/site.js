@@ -195,6 +195,77 @@ function paintSwitch() {
   });
 }
 
+// ---------------------------------------------------------------- the measured figures
+
+// The landing's cards are drawn finished; here each plays once, when half of it is on
+// screen, and again on Replay. The start runs in real time and the agent's requests 20
+// times slower. With reduced motion nothing moves, and the page stays as drawn.
+function playMeasured() {
+  const section = document.getElementById("measured");
+  if (!section || !("IntersectionObserver" in window) || !Element.prototype.animate) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  section.classList.add("live");
+
+  const players = new Map();
+  section.querySelectorAll(".measured article").forEach((card) => {
+    const drawing = card.querySelector(".drawing");
+    const pages = drawing.classList.contains("pages");
+    const clock = drawing.querySelector(".clock");
+    let moving = [], timer = 0, frame = 0;
+
+    const run = (el, keyframes, duration) =>
+      moving.push(el.animate(keyframes, { duration, fill: "backwards" }));
+    const appear = (el, after) => run(el, [{ opacity: 0 }, { opacity: 0 }], after);
+
+    players.set(card, () => {
+      moving.forEach((a) => a.cancel());
+      moving = [];
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      drawing.classList.remove("wait");
+
+      let longest = 0;
+      drawing.querySelectorAll(".lane").forEach((lane) => {
+        const bar = lane.querySelector(".bar i");
+        const ms = parseFloat(bar.style.getPropertyValue("--ms")) * drawing.dataset.slow;
+        run(bar, [{ transform: "scaleX(0)" }, { transform: "none" }], ms);
+        appear(lane.querySelector("b"), ms);
+        longest = Math.max(longest, ms);
+      });
+      drawing.querySelectorAll(".squares i").forEach((s, i) => appear(s, 120 + i * 45));
+
+      if (pages) {
+        drawing.classList.add("at-top");
+        // The jump to the middle takes what it takes in Corral: 51 ms.
+        timer = setTimeout(() => drawing.classList.remove("at-top"), 1800 + 51);
+      }
+      if (clock) {
+        const start = performance.now();
+        const tick = () => {
+          const now = Math.min(performance.now() - start, longest);
+          const text = (now / 1000).toFixed(1) + " s";
+          if (clock.textContent !== text) clock.textContent = text;
+          if (now < longest && clock.isConnected) frame = requestAnimationFrame(tick);
+        };
+        tick();
+      }
+    });
+    drawing.classList.add(pages ? "at-top" : "wait");
+  });
+
+  const seen = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    seen.unobserve(e.target);
+    players.get(e.target)();
+  }), { threshold: 0.5 });
+  players.forEach((play, card) => seen.observe(card));
+
+  section.querySelector(".replay").addEventListener("click", () => players.forEach((play, card) => {
+    seen.unobserve(card);
+    play();
+  }));
+}
+
 // ---------------------------------------------------------------- copy
 
 function addCopy(button, text) {
@@ -229,6 +300,8 @@ function init() {
     });
   });
   paintSwitch();
+
+  playMeasured();
 
   document.querySelectorAll(".install").forEach((box) => {
     const b = box.querySelector(".copy");

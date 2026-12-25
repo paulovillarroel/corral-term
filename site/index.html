@@ -565,13 +565,72 @@ Grafana, Datadog or the backend you use.</span></pre>
     </div>
   </section>
 
-  <section class="compare">
-    <h2>Measured, not promised.</h2>
-    <p>Same machine, same project, R in WSL. Positron and Cursor are capable editors; Corral gives you the same everyday loop (write, run, look at your data and plots) without the weight of a desktop application. Measured on one Windows machine with WSL. Corral's figures leave out the terminal app, and Positron's and Cursor's include their window; herdr is counted apart against Positron (199 MB with it) and included against Cursor. <a href="docs/performance.html">How it was measured →</a></p>
-    <picture data-themed>
-      <source srcset="assets/charts/vs-editors-dark.svg" media="all">
-      <img src="assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.51 s, 13.3 s and 12.9 s; 174 MB, 3.2 GB and 2.5 GB of memory; 0.46%, 13.9% and 8.9% of one core at rest">
-    </picture>
+  <section class="compare" id="measured">
+    <div class="measured-head">
+      <h2>Measured, not promised.</h2>
+      <button type="button" class="btn moves replay">Replay</button>
+    </div>
+    <p>Same machine, same project, R in WSL. Positron and Cursor are capable editors; Corral gives you the same everyday loop (write, run, look at your data and plots) without the weight of a desktop application. The start and the memory set their best runs, from November 2026, against Corral's worst, from December. Corral's memory counts herdr here and leaves out the terminal app; Positron's includes its window. <a href="docs/performance.html">How it was measured →</a></p>
+    <!-- Drawn finished: site.js only plays it, once each card is on screen. Bars are as long
+         as their --ms, and take that long to fill (the agent's, 20 times as long). -->
+    <div class="measured">
+      <article>
+        <h3>Start</h3>
+        <div class="figure">0.51 <small>s</small></div>
+        <p>From opening the layout to R ready</p>
+        <div class="drawing race" data-slow="1">
+          <div class="lane"><span>Corral</span><span class="bar"><i class="mine" style="--ms: 506"></i></span><b>0.51 s</b></div>
+          <div class="lane"><span>Cursor, no R</span><span class="bar"><i style="--ms: 12900"></i></span><b>12.9 s</b></div>
+          <div class="lane"><span>Positron</span><span class="bar"><i style="--ms: 13300"></i></span><b>13.3 s</b></div>
+          <div class="under moves" aria-hidden="true"><span>In real time</span><span class="clock">13.3 s</span></div>
+        </div>
+      </article>
+      <article>
+        <h3>Memory</h3>
+        <div class="figure">199 <small>MB</small></div>
+        <p>The editor, R, the variables pane and herdr</p>
+        <div class="drawing">
+          <div class="squares" aria-hidden="true"><i class="mine"></i><i class="mine"></i><i class="mine"></i><i class="mine"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="under"><span><span class="c-acc">Corral 199 MB</span> · Positron 3.2 GB</span><span>one square, 50 MB</span></div>
+        </div>
+      </article>
+      <article>
+        <h3>Large tables</h3>
+        <div class="figure">51 <small>ms</small></div>
+        <p>A page from the middle of 100 million rows in <code>View()</code></p>
+        <div class="drawing pages" aria-hidden="true">
+          <div class="rows first">
+            <div><span>1</span><span>East</span><span>Headset</span><span>15,110.15</span></div>
+            <div><span>2</span><span>North</span><span>Headset</span><span>5,898.48</span></div>
+            <div><span>3</span><span>South</span><span>Mouse</span><span>2,529.56</span></div>
+            <div><span>4</span><span>West</span><span>Tablet</span><span>4,025.73</span></div>
+            <div><span>5</span><span>North</span><span>Tablet</span><span>3,129.60</span></div>
+            <div><span>6</span><span>North</span><span>Tablet</span><span>536.51</span></div>
+          </div>
+          <div class="rows middle">
+            <div><span>50,000,001</span><span>East</span><span>Webcam</span><span>5,289.20</span></div>
+            <div><span>50,000,002</span><span>West</span><span>Laptop</span><span>1,099.66</span></div>
+            <div><span>50,000,003</span><span>South</span><span>Keyboard</span><span>8,660.58</span></div>
+            <div><span>50,000,004</span><span>East</span><span>Mouse</span><span>5,402.08</span></div>
+            <div><span>50,000,005</span><span>East</span><span>Tablet</span><span>1,839.32</span></div>
+            <div><span>50,000,006</span><span>West</span><span>Headset</span><span>1,384.27</span></div>
+          </div>
+          <div class="scrollbar"><i></i></div>
+        </div>
+      </article>
+      <article>
+        <h3>Your agent</h3>
+        <div class="figure">8 <small>ms</small></div>
+        <p>A request to your live R, there and back</p>
+        <div class="drawing asks" data-slow="20">
+          <div class="lane"><span>One line</span><span class="bar"><i class="mine" style="--ms: 8.2"></i></span><b>8 ms</b></div>
+          <div class="lane"><span>60 lines</span><span class="bar"><i class="mine" style="--ms: 50"></i></span><b>50 ms</b></div>
+          <div class="lane"><span>plot()</span><span class="bar"><i class="mine" style="--ms: 75.4"></i></span><b>75 ms</b></div>
+          <div class="lane"><span>ggplot</span><span class="bar"><i class="mine" style="--ms: 133.4"></i></span><b>133 ms</b></div>
+          <div class="under moves" aria-hidden="true"><span>Slowed down 20 times</span></div>
+        </div>
+      </article>
+    </div>
     <div class="section-label day-label"><span>Over a day's work</span><span>measured in long sessions</span></div>
     <div class="stats day-stats">
       <div><b>1.1 s<span class="sr-only">: </span></b><span>10 million rows in View()</span><small><span class="sr-only"> · </span>then 10 to 30 ms a screen · DuckDB closes when idle</small></div>
