@@ -253,8 +253,9 @@ function playMeasured() {
     drawing.classList.add(pages ? "at-top" : "wait");
   });
 
+  // The ratio, not isIntersecting: that one can be true from the card's first pixel.
   const seen = new IntersectionObserver((entries) => entries.forEach((e) => {
-    if (!e.isIntersecting) return;
+    if (e.intersectionRatio < 0.5) return;
     seen.unobserve(e.target);
     players.get(e.target)();
   }), { threshold: 0.5 });
