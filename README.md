@@ -25,7 +25,7 @@ Built for sensitive data. Written in Rust. DuckDB for your data.</p>
 - **Supervise from the record.** The agent does the work and you direct it from evidence, not from its account: every request that reaches your session is in a local audit log, with its project, the code, what Corral found risky, whether it asked you and what you answered, and, at the end of each turn, what the agent did on its own, outside Corral, with R, Python, DuckDB or your data files. `corral config audit_forward otlp` also sends each line to your OpenTelemetry collector, for Grafana, Datadog or the backend you use, and with Claude Code's tracing on (in beta) each request through `corral eval` sits under the tool call that ran it ([Observability](https://corral-term.dev/docs/observability.html)).
 - **Built for sensitive data.** In a sensitive project your agent learns whether its code worked and the shape of your objects, not their values, and each request waits for you to read its code, since an error's first line could still carry one. On a shared server, other users can't read your sessions; turning checkpoints off deletes the copies of your objects; everything the installer downloads is checked before it is used ([Security](#security), [threat model](https://corral-term.dev/docs/threats.html)).
 - **Your work survives a crash.** If R or Python crashes, the next console gets back the objects, the packages and the newest 30 plots, and says why R ended and what was running ([what survives what](https://corral-term.dev/docs/consoles.html#survives)).
-- **Light.** R ready in 0.45 s and 155 MB in use (200 MB counting herdr), against 13.3 s and 3.2 GB for Positron ([how it was measured](https://corral-term.dev/docs/performance.html)).
+- **Light.** R ready in 0.51 s and 174 MB in use (199 MB counting herdr), against 13.3 s and 3.2 GB for Positron ([how it was measured](https://corral-term.dev/docs/performance.html)).
 
 ## Install
 
@@ -64,7 +64,7 @@ In a project folder, type `corral`: herdr opens with your agent, the script, the
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/charts/vs-editors-dark.svg">
-  <img alt="Corral, Positron and Cursor: ready in 0.45 s, 13.3 s and 12.9 s; 155 MB, 3.2 GB and 2.5 GB of memory; 0.36%, 13.9% and 8.9% of one core at rest" src="site/assets/charts/vs-editors-light.svg" width="760">
+  <img alt="Corral, Positron and Cursor: ready in 0.51 s, 13.3 s and 12.9 s; 174 MB, 3.2 GB and 2.5 GB of memory; 0.46%, 13.9% and 8.9% of one core at rest" src="site/assets/charts/vs-editors-light.svg" width="760">
 </picture>
 
 Same machine and project, R in WSL: Positron as a full desktop IDE (two runs) and Cursor without an R extension (five starts), their best runs against Corral's worst. <kbd>Ctrl</kbd>+<kbd>R</kbd> to the result in your console takes about 5 ms. Method and the numbers for each piece: [Performance](https://corral-term.dev/docs/performance.html).

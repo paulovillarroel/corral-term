@@ -54,17 +54,17 @@
 
   <main class="content">
     <h1>Performance</h1>
-    <p class="intro">A full Corral layout has R ready in about 400 milliseconds and uses about 155 MB, or about 200 MB counting herdr. These are the measurements against Positron and Cursor, how long <code>View()</code> takes with a big table and SQL runs in the session, and the gains of each piece of Corral since it became one Rust binary.</p>
+    <p class="intro">A full Corral layout has R ready in about 420 milliseconds and uses about 174 MB, or 199 MB counting herdr. These are the measurements against Positron and Cursor, how long <code>View()</code> takes with a big table and SQL runs in the session, and the gains of each piece of Corral since it became one Rust binary.</p>
 
     <h2>Corral and Positron</h2>
-    <picture data-themed><source srcset="../assets/charts/vs-editors-dark.svg" media="all"><img src="../assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.45 s, 13.3 s and 12.9 s; 155 MB, 3.2 GB and 2.5 GB of memory; 0.36%, 13.9% and 8.9% of one core at rest"></picture>
+    <picture data-themed><source srcset="../assets/charts/vs-editors-dark.svg" media="all"><img src="../assets/charts/vs-editors-light.svg" width="760" alt="Corral, Positron and Cursor: ready in 0.51 s, 13.3 s and 12.9 s; 174 MB, 3.2 GB and 2.5 GB of memory; 0.46%, 13.9% and 8.9% of one core at rest"></picture>
 
     <h3>How it was measured</h3>
     <ul>
     <li>November 22, 2026, on the same machine: Windows with WSL (Ubuntu 24.04), a test project folder, R 4.6.1, two runs each.</li>
     <li>Positron is version 2026.11.1, on Windows, connected to WSL.</li>
     <li>Corral is a full layout: the editor, the Ark console, the variables pane and the language server. herdr isn't in this column, because it is open anyway for the agent; it is measured on its own <a href="#herdr">below</a>. The terminal app isn't counted at all: it depends on which one you use, while Positron's figures include its own window.</li>
-    <li>The chart sets Positron's best run, and Cursor's (<a href="#cursor">below</a>), against Corral's worst.</li>
+    <li>The chart sets Positron's best run, and Cursor's (<a href="#cursor">below</a>), against the slowest of Corral's sixteen starts, and its highest memory and CPU, when it was <a href="#december">measured again in December</a>. The tables that follow are November's.</li>
     </ul>
 
     <h3>Results</h3>
@@ -117,6 +117,22 @@
     </table>
     <p>With herdr, Corral uses about 200 MB and 0.76% of one core at rest. herdr grows with what it holds: in a day-to-day session with 10 workspaces and 16 panes, its server used 47 MB and its client 17 MB.</p>
 
+    <h3 id="december">Corral measured again</h3>
+    <p>On December 25, 2026, on the same machine and with R 4.6.1: 0.4.12 and the code of that day, measured in turns, with no difference beyond the spread between runs. The start is the median of eight, with the fastest and the slowest in brackets; the memory was taken 15 seconds after opening, one layout at a time, twice; the CPU at rest is over 45 seconds.</p>
+    <table>
+    <thead><tr><th>What</th><th>0.4.12</th><th>December 25</th></tr></thead>
+    <tbody>
+    <tr><td>The layout created</td><td>27 ms (22–134 ms)</td><td>27 ms (25–29 ms)</td></tr>
+    <tr><td>The editor ready, with Corral's buttons</td><td>329 ms (301–429 ms)</td><td>323 ms (314–369 ms)</td></tr>
+    <tr><td>R ready</td><td>435 ms (402–506 ms)</td><td>416 ms (378–464 ms)</td></tr>
+    <tr><td>Memory in use</td><td>173–174 MB</td><td>174 MB</td></tr>
+    <tr><td>With herdr</td><td>198 MB</td><td>198–199 MB</td></tr>
+    <tr><td>CPU at rest</td><td>0.44%</td><td>0.45–0.46%</td></tr>
+    <tr><td>With herdr</td><td>0.72%</td><td>0.75–0.76%</td></tr>
+    </tbody>
+    </table>
+    <p>It uses more than in November. Of the 174 MB, R takes 114–115, Fresh 49, the panes' shells 6 and Corral's own processes 5. About 11 of R's are the copy that keeps your objects through a crash (<a href="#checkpoints">Checkpoints</a>): with checkpoints off, the layout uses 163 MB.</p>
+
     <h2 id="cursor">Corral and Cursor</h2>
     <p>Cursor is the editor many developers already have open, so it was measured the same way as Positron. Here it has no R extension: its figures are Cursor alone, and R would add to them.</p>
 
@@ -166,6 +182,23 @@
     <p>Both versions measured on December 9, 2026 with <code>bench/view.R</code>, one after the other (for 2.0.1 with ten million rows, the run in the table). With ten million rows from nanoparquet, the first screen takes 28 ms against 14 with 1.5.6, a page from the middle 9 ms against 7 and a sort 33 ms against 25; from arrow, 35 ms against 14, 17 against 14 and 36 against 30; from CSV, about the same. With thirty million rows from nanoparquet, 31 ms against 17, 15 against 14 and 72 against 60; with a hundred million, 55 ms against 48 for the first screen, 51 against 37 for a page, and a sort of every row in 0.2–0.4 s. DuckDB 2.0.1 also uses more memory while the table is open: about 55 MB for the first screen against 35, and up to about 245 MB after sorting ten million rows against 80 (about 290 MB against 95 with thirty million), until it closes, 30 seconds after the last query.</p>
     <p><code>View()</code> uses nanoparquet when it is installed, and arrow when it isn't or for a column nanoparquet can't write, such as <code>POSIXlt</code>. With other tables (<code>bench/writers.R</code>, ten runs each, each one after <code>gc()</code>), nanoparquet was faster: 0.82 s against 1.31 s for 2 million rows of 50 numeric columns, 1.30 s against 4.29 s for 5 million rows of text, and 0.30 s against 0.39 s for 5 million rows of factors, dates and missing values.</p>
 
+    <h3 id="view-hundred-million">A hundred million rows in the session</h3>
+    <p>Measured on December 25, 2026, on the same machine (10 cores and 19 GB of memory for WSL), with a table of 7 columns made for it, a 1.7 GB Parquet file. Medians, with the same results in 0.4.12.</p>
+    <table>
+    <thead><tr><th>What</th><th>It takes</th></tr></thead>
+    <tbody>
+    <tr><td>Loading it in R</td><td>6.1 s; R then uses 4.5 GB</td></tr>
+    <tr><td>A SQL query on the file, without loading it</td><td>0.25 s</td></tr>
+    <tr><td>The same query over the data frame</td><td>0.56 s</td></tr>
+    <tr><td><code>View()</code>, until the table is on screen</td><td>13.8 s (12.6–13.9 s), almost all of it saving</td></tr>
+    <tr><td>The viewer's first screen, on its own</td><td>55 ms (53–73 ms)</td></tr>
+    <tr><td>A page from the middle</td><td>51 ms (48–56 ms)</td></tr>
+    <tr><td>Sorting every row by a column</td><td>0.26 s (0.24–0.33 s)</td></tr>
+    <tr><td>An agent's one-line request, with the table loaded</td><td>8 ms, as in an empty session</td></tr>
+    </tbody>
+    </table>
+    <p>After three <code>View()</code> in a row, R used 6.4 GB. With the table loaded and nothing running, the whole layout, herdr included, used 0.72% of one core.</p>
+
     <h3 id="view-long-session">In a long session</h3>
     <p>Corral is meant for a day's work, so what counts is that <code>View()</code> behaves the same the twentieth time as the first. <code>bench/repeat.R</code> writes the ten million rows 20 times in one session that also holds 5 million other strings, one R process for each package:</p>
     <table>
@@ -193,7 +226,9 @@
     <p>Every request an agent makes goes through <code>corral eval</code>, and in the <a href="profiles.html#balanced">balanced profile</a> Corral reads its code first to decide whether it asks. Measured with Corral 0.3.2, before the balanced profile, and with the code of 0.3.4 on, alternating two rounds of each on the same machine, so a difference would show above the machine's noise.</p>
     <ul>
     <li>November 30, 2026, the same machine, R 4.6.1, a live R console in a herdr workspace, run by <code>latency_cost_report</code> (<code>cargo test --release --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1 --nocapture latency_cost_report</code>, with <code>CORRAL_BENCH_BIN</code> naming another version's binary).</li>
-    <li><code>corral eval</code> of a one-line command, round trip, median of 30: 7.7–7.8 ms with 0.3.2 and 7.4–7.6 ms now with agents on; 7.8–8.3 ms in the balanced profile. A 60-line analysis (models, aggregates): 95.5–95.8 ms with 0.3.2, 94.1–95.8 ms now, 95.3–101.6 ms balanced; most of it is R running the code.</li>
+    <li><code>corral eval</code> of a one-line command, round trip, median of 30: 7.7–7.8 ms with 0.3.2 and 7.4–7.6 ms now with agents on; 7.8–8.3 ms in the balanced profile. A 60-line analysis (models, aggregates): 95.5–95.8 ms with 0.3.2, 94.1–95.8 ms now, 95.3–101.6 ms balanced, one request right after another.</li>
+    <li>Where that analysis's time goes (December 25, 2026, 40 requests): the same 100 ms one right after another, and 50 ms (45–76 ms) with 0.7 s between them, as an agent sends them. Of those 50, R alone takes 11, and Corral's work after the code, which makes 60 objects, about 31.</li>
+    <li>A plot, from the request until the agent has its image (December 25, 2026): 75 ms for <code>plot()</code> of 1,000 points, the median of 16, and 133 ms for the same in ggplot2, the median of 12. The slowest of each took 196 and 163 ms.</li>
     <li><code>corral send</code>, what <kbd>Ctrl</kbd>+<kbd>R</kbd> runs: 1.7–2.0 ms for the command, and 4.0–4.5 ms until its result shows, read through herdr, the same in both.</li>
     <li>The variables pane at rest: no measurable CPU over 20 seconds, 3.3–3.5 MB, the same in both.</li>
     <li>Reading a request's code for the balanced profile, on its own (<code>reasons_cost_report</code>): 0.01 ms for 10 lines, 0.08–0.09 ms for 100, about 0.9 ms for 1,000 and about 4.3 ms for 5,000, in R and in Python, growing in step with the length.</li>
