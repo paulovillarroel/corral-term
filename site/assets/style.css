@@ -223,6 +223,48 @@ code, kbd, pre, .mono, .card, .install, .stats, .meta { font-variant-ligatures: 
 .compare h2, .cta h2 { margin: 0 0 14px; color: var(--fg); font-size: 34px; font-weight: 800; letter-spacing: -0.04em; line-height: 1.1; }
 .compare p { max-width: 720px; }
 .compare picture img { display: block; margin-top: 26px; border: 1px solid var(--line); }
+/* The measured figures, drawn finished here; site.js plays them (.wait: not yet on screen,
+   .live: the reader's settings allow motion). */
+.measured-head { display: flex; justify-content: space-between; align-items: start; gap: 20px; }
+.replay { flex: none; background: none; cursor: pointer; font: 500 12px/1.4 var(--mono); }
+.measured { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin-top: 34px; border: 1px solid var(--line); background: var(--line); }
+.measured article { display: flex; flex-direction: column; min-width: 0; padding: 30px 32px 28px; background: var(--bg); }
+.measured h3 { margin: 0; font: 500 11px/1.4 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+.measured .figure { margin: 12px 0 4px; color: var(--fg); font-size: 46px; font-weight: 800; letter-spacing: -0.04em; line-height: 1.1; }
+.measured .figure small { color: var(--muted); font-size: 20px; font-weight: 500; letter-spacing: 0; }
+.measured p { margin: 0; }
+.measured .drawing { margin-top: auto; padding-top: 30px; font: 12px/1.5 var(--mono); color: var(--muted); }
+.measured .under { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; margin-top: 12px; }
+.measured .lane { display: grid; grid-template-columns: 92px minmax(0, 1fr) 56px; gap: 12px; align-items: center; height: 27px; }
+.measured .lane b { color: var(--fg); font-weight: 500; text-align: right; }
+.measured .bar { height: 12px; background: var(--raised); }
+.measured .bar i { display: block; width: calc(100% * var(--ms) / var(--full)); height: 100%; background: var(--dim); transform-origin: left; }
+.measured .race { --full: 15000; }
+.measured .asks { --full: 150; }
+.measured .squares { display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px; }
+.measured .squares i { height: 24px; background: var(--dim); }
+.measured .mine, .measured .bar i.mine, .measured .squares i.mine { background: var(--accent); }
+.measured .pages { display: grid; grid-template-columns: minmax(0, 1fr) 6px; gap: 14px; }
+.measured .rows { grid-area: 1 / 1; }
+.measured .rows div { display: grid; grid-template-columns: 74px 0.8fr 1fr 1fr; gap: 20px; height: 23px; white-space: nowrap; }
+.measured .rows span:first-child, .measured .rows span:last-child { text-align: right; }
+.measured .rows span:last-child { color: var(--fg); }
+.measured .scrollbar { grid-area: 1 / 2; position: relative; background: var(--raised); }
+.measured .scrollbar i { position: absolute; left: 0; right: 0; top: calc(50% - 9px); height: 18px; background: var(--accent); }
+.measured .rows.first, .measured .at-top .rows.middle { visibility: hidden; }
+.measured .at-top .rows.first { visibility: visible; }
+.measured .at-top .scrollbar i { top: 0; }
+.compare:not(.live) .moves { display: none; }
+@media screen {
+  .measured .wait .bar i { transform: scaleX(0); }
+  .measured .wait .lane b, .measured .wait .squares i { opacity: 0; }
+}
+@media (max-width: 860px) {
+  .measured { grid-template-columns: minmax(0, 1fr); }
+  .measured article { padding: 24px 18px 22px; }
+  .measured .squares i { height: 16px; }
+  .measured .rows div { gap: 12px; }
+}
 .compare .day-label { margin: 56px 0 0; }
 .day-stats { margin-top: 18px; border-top: 1px solid var(--line); }
 .day-stats div { padding: 32px 28px 8px; }
