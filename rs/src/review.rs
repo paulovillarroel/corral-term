@@ -498,7 +498,7 @@ pub(crate) fn review(script: &Path, root: &Path, lang: &str, receipt: &Value, as
     let code = std::fs::read_to_string(script).unwrap_or_default();
     let place = crate::risk::Place { folder: Some(root), since: None, functions: None };
     let (reasons, read) = crate::risk::with_scripts_read(|| crate::risk::chunk_reasons(lang, &code, place));
-    let brief = brief(&code, lang, receipt, &reasons, &sourced(&read, root), restricted);
+    let brief = brief(&code, lang, receipt, &reasons, &sourced(&read, root), restricted, crate::decisions::for_brief(root).as_deref());
     let mut record = obj(vec![
         ("review", 1.0.into()),
         ("id", id.as_str().into()),
@@ -840,7 +840,7 @@ pub(crate) fn numbered_without(code: &str, unused: &[crate::risk::Unused]) -> (S
 /// What the reviewer is given: the script, what Corral found in it, what the run measured,
 /// and what to do. `restricted`: your rules keep values from agents, so no warnings' or
 /// checks' messages, which can hold them.
-pub(crate) fn brief(code: &str, lang: &str, receipt: &Value, reasons: &[crate::risk::Reason], sourced: &[(String, String)], restricted: bool) -> String {
+pub(crate) fn brief(code: &str, lang: &str, receipt: &Value, reasons: &[crate::risk::Reason], sourced: &[(String, String)], restricted: bool, decided: Option<&str>) -> String {
     let language = if lang == "r" { "R" } else { "Python" };
     let name = receipt.get("script").str().unwrap_or("");
     let mut b = String::new();
@@ -858,6 +858,9 @@ pub(crate) fn brief(code: &str, lang: &str, receipt: &Value, reasons: &[crate::r
     b += &format!("\n# The script, with its line numbers\n\n```{}\n{}```\n", lang, numbered(code));
     for (path, text) in sourced {
         b += &format!("\nIt runs {path}, which says:\n\n```{lang}\n{}```\n", numbered(text));
+    }
+    if let Some(d) = decided {
+        b += &crate::decisions::section(d, "the script says it answers another question");
     }
     b += "\n# Decisions Corral found in it\n\n";
     // Writing its results isn't a decision to judge: they are listed above. Changing a file
@@ -1765,13 +1768,17 @@ mod tests {
                        {"name":"m","class":"matrix","dim":[2,3]},{"name":"l","class":"list","length":4}]}"#).unwrap();
         let reasons = crate::risk::reasons("d <- na.omit(d)\nfit <- lm(age ~ id, d)", "r");
         let code = "d <- na.omit(d)\nfit <- lm(age ~ id, d)\n";
-        let open = brief(code, "r", &receipt, &reasons, &[], false);
+        let open = brief(code, "r", &receipt, &reasons, &[], false, None);
         assert!(open.contains("   1 | d <- na.omit(d)") && open.contains("na.omit (line 1)") && open.contains("lm (line 2)"), "{open}");
         assert!(open.contains("7 rows of patient 0042") && open.contains("NAs introduced"), "{open}");
         assert!(open.contains("d: data.frame, 7 rows × 2 columns: id integer, age numeric") && open.contains("m: matrix, 2 × 3") && open.contains("l: list, length 4"), "{open}");
         assert!(open.contains("no seed set") && open.contains("out/t.csv (2 KB)") && open.contains("dplyr 1.1.4"), "{open}");
-        let kept = brief(code, "r", &receipt, &reasons, &[], true);
+        let kept = brief(code, "r", &receipt, &reasons, &[], true, None);
         assert!(!kept.contains("patient 0042") && !kept.contains("12.5") && kept.contains("1 warning(s)") && kept.contains("nrow(d) == 3 failed"), "{kept}");
+        // What the user decided about the project, when there is any.
+        assert!(!open.contains("decided in this project"), "{open}");
+        let decided = brief(code, "r", &receipt, &reasons, &[], false, Some("- 2026-12-13: rows without an age stay out"));
+        assert!(decided.contains("# What the user decided in this project") && decided.contains("- 2026-12-13: rows without an age stay out\n```\n"), "{decided}");
     }
 
     #[test]

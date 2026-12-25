@@ -348,7 +348,7 @@ fn ask_user_for(edir: &Path, rid: &str, entrypoint: &str, mut request: Value) ->
     let job = if request.get("render") == &Value::Bool(true) {
         Some("render")
     } else {
-        ["preview", "release", "verify", "shell", "job"].into_iter().find(|k| request.get(k).str().is_some())
+        ["preview", "release", "verify", "shell", "job", "decide"].into_iter().find(|k| request.get(k).str().is_some())
     };
     let notice = waiting_notice(entrypoint, request.get("lang").str(), job);
     let path = edir.join(format!("{rid}.{entrypoint}.json"));
@@ -498,6 +498,8 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, job: Option<&str>) -> (S
                         "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
         _ if job == Some("release") => tr("It asks you to approve a verified script's results to go out. Answer in herdr.",
                                           "Te pide aprobar que salgan los resultados de un script verificado. Responde en herdr.").to_string(),
+        _ if job == Some("decide") => tr("It asks you to confirm a decision of yours about the analysis. Answer in herdr.",
+                                         "Te pide confirmar una decisión tuya sobre el análisis. Responde en herdr.").to_string(),
         _ if job == Some("verify") => tr("It wants to rerun a script from scratch, in a copy of the project. Answer in herdr.",
                                          "Quiere volver a correr un script desde cero, en una copia del proyecto. Responde en herdr.").to_string(),
         _ if job == Some("shell") => tr("It wants to run R or Python in its own shell, outside your consoles. Answer in herdr.",
@@ -695,6 +697,24 @@ pub(crate) fn approve_release(name: &str, summary: &str, lang: &str) -> Result<A
     let rid = format!("{}-{}", now() as u64, env::random_hex(3));
     let request = obj(vec![("code", summary.into()), ("lang", lang.into()), ("release", name.into())]);
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
+}
+
+/// The popup for `corral decide` from an agent (crate::decisions): whether `text` is what the
+/// user decided about `project`, as its DECISIONS.md would keep it.
+pub(crate) fn approve_decision(project: &str, text: &str) -> Result<Approval, String> {
+    let dir = env::state_dir().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    env::remove_old(&dir, "json", 86400);
+    env::remove_old(&dir, "decision", 86400);
+    let rid = format!("{}-{}", now() as u64, env::random_hex(3));
+    let request = obj(vec![("code", text.into()), ("decide", project.into())]);
+    ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(|e| match e {
+        NoAnswer::Busy => tr("another Corral window stayed open in herdr, so the user couldn't be asked; the decision wasn't kept",
+                             "otra ventana de Corral siguió abierta en herdr, así que no pude preguntarle al usuario; la decisión no se guardó").into(),
+        NoAnswer::Failed(e) => trf!("couldn't ask the user ({e}); the decision wasn't kept", "no pude preguntarle al usuario ({e}); la decisión no se guardó"),
+        NoAnswer::Timeout => trf!("the user didn't answer within {APPROVAL_SECS} s; the decision wasn't kept",
+                                  "el usuario no respondió en {APPROVAL_SECS} s; la decisión no se guardó"),
+    })
 }
 
 /// Review mode: show the user the result before the agent gets it; true to share it.
@@ -2046,6 +2066,7 @@ by coercion", "", "{long}"],
         assert!(waiting_notice("review", Some("r"), None).1.contains(&p("review", "revisión")));
         assert!(waiting_notice("setting", None, None).1.contains(&p("rules", "reglas")));
         assert!(waiting_notice("approve", Some("r"), Some("release")).1.contains(&p("approve a verified script", "aprobar que salgan")));
+        assert!(waiting_notice("approve", None, Some("decide")).1.contains(&p("a decision of yours", "una decisión tuya")));
         assert!(waiting_notice("approve", Some("r"), Some("verify")).1.contains(&p("rerun a script", "volver a correr")));
     }
 
