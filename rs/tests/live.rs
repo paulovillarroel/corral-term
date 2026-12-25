@@ -5637,6 +5637,86 @@ fn a_yes_holds_for_the_session_when_its_name_is_exact() {
     assert!(wide.contains(r#""allow":"Sys.getenv""#) && wide.contains(r#""yes_keeps":false"#), "{wide}");
 }
 
+/// A yes to what is named exactly is for the project: a new session of it doesn't ask. A
+/// script that changed does, and so does one told something by a variable; `corral profile`
+/// lists what you allowed and `--forget` asks again.
+#[test]
+#[ignore]
+fn an_exact_yes_outlives_the_session() {
+    let live = Live::start_full("yesproject", &[], |proj| {
+        std::fs::write(proj.join("keys.R"), "k <- nchar(Sys.getenv('DB_PASSWORD'))\n").unwrap();
+        std::fs::write(proj.join("tool.R"), "v <- system2('echo', 'tool one', stdout = TRUE); cat(v, Sys.getenv('REGISTER'), '\\n')\n").unwrap();
+    });
+    let proj = live.dir.join("proj");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    // A request that asks, answered with `word`, and one that must not.
+    let asked = |word: &str, run: &(dyn Fn() -> (i32, String) + Sync)| {
+        std::thread::scope(|s| {
+            let asking = s.spawn(run);
+            let request = live.answer_popup(&[], word);
+            (asking.join().unwrap(), request)
+        })
+    };
+    let unasked = |run: &(dyn Fn() -> (i32, String) + Sync)| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| done_tx.send(run()).unwrap());
+            done_rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+                live.answer_popup(&[], "refuse");
+                panic!("this asked, and shouldn't have")
+            })
+        })
+    };
+    let job = |register: bool| {
+        let mut c = live.command("corral");
+        c.env("HERDR_ENV", "1").env("HERDR_PANE_ID", &live.agent).args(["run", "tool.R"]).stdin(Stdio::null());
+        if register {
+            c.env("REGISTER", "yes");
+        }
+        let out = c.output().unwrap();
+        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let ((status, text), request) = asked("run-session", &|| live.eval(&["source('keys.R')"]));
+    assert!(status == 0 && request.contains(r#""lasts":true"#), "{request}\n{text}");
+    let ((status, text), request) = asked("run-session", &|| live.eval(&["source('tool.R')"]));
+    assert!(status == 0 && request.contains(r#""lasts":true"#) && request.contains("system2 (tool.R)"), "{request}\n{text}");
+    // One that covers more than its name stays in the session.
+    let ((status, text), request) = asked("run", &|| live.eval(&["v <- paste('a', 'token'); cat(nchar(Sys.getenv(v)))"]));
+    assert!(status == 0 && request.contains(r#""lasts":false"#), "{request}\n{text}");
+
+    // Another R session in the same console.
+    std::thread::sleep(Duration::from_secs(6)); // a kernel that crashes on starting isn't started again
+    let old = live.kernel_pid();
+    Command::new("kill").args(["-9", &old.to_string()]).status().unwrap();
+    wait_for(Duration::from_secs(30), "a new R session", || live.session("r").is_some_and(|(p, _)| p != old));
+    let profile = live.run("corral", &["profile", "--json"]);
+    assert!(profile.contains(r#""session_allows":[]"#) && profile.contains(r#""project_allows":["secrets: $DB_PASSWORD","system: system2 (tool.R)"]"#), "{profile}");
+    let (status, text) = unasked(&|| live.eval(&["source('keys.R'); source('tool.R')"]));
+    assert!(status == 0 && text.contains("tool one"), "{text}");
+    let (status, text) = unasked(&|| job(false));
+    assert!(status == 0 && text.contains("tool one"), "{text}");
+    // The same script told to do something else asks, and that yes is this session's.
+    let ((status, text), request) = asked("run-session", &|| job(true));
+    assert!(status == 0 && text.contains("tool one yes") && request.contains(r#""lasts":false"#), "{request}\n{text}");
+    // Changed, it isn't the one you allowed: a yes to it is for the project again.
+    live.run("corral", &["profile", "--forget"]);
+    let ((status, text), _) = asked("run-session", &|| live.eval(&["source('tool.R')"]));
+    assert_eq!(status, 0, "{text}");
+    let session = live.session_id("r");
+    std::fs::remove_file(live.dir.join(format!("state/corral/sessions/{session}/allowed.json"))).unwrap();
+    assert_eq!(unasked(&|| live.eval(&["source('tool.R')"])).0, 0);
+    std::fs::write(proj.join("tool.R"), "v <- system2('echo', 'tool two', stdout = TRUE); cat(v, '\\n')\n").unwrap();
+    let ((status, text), request) = asked("refuse", &|| live.eval(&["source('tool.R')"]));
+    assert!(status == 3 && request.contains("system2 (tool.R)"), "{request}\n{text}");
+    // The log says which were for the project, and the file is yours alone.
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert_eq!(audit.lines().filter(|l| l.contains(r#""granted_for":"project""#)).count(), 3, "{audit}");
+    assert!(live.run("corral", &["audit", "--summary"]).contains("You allowed for the project"));
+    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(live.dir.join("state/corral/allowed-projects.json")).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 /// What an agent's requests changed in the data, request by request: the rows a filter
 /// dropped and a column added in R, a table filtered and one removed in Python. A request
 /// that changed no data isn't listed, and the script carries the same lines as comments.
