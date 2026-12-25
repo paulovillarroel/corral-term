@@ -553,17 +553,18 @@ impl Keeper {
 
 /// What you answered a popup about a document with, and what it allows from now on: the
 /// grants kept, for the audit log. A grant that can't be saved is said, and asks again.
-fn granted(answer: &crate::eval::Approval, offer: &crate::profile::Offer, keeper: Option<&Keeper>) -> Vec<String> {
+/// And whether they are for the project too.
+fn granted(answer: &crate::eval::Approval, offer: &crate::profile::Offer, keeper: Option<&Keeper>) -> (Vec<String>, bool) {
     if !matches!(answer, crate::eval::Approval::RunForSession) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     match offer.allow(keeper.and_then(|k| k.since)) {
-        Ok(()) => offer.named(),
+        Ok(lasts) => (offer.named(), lasts),
         Err(_) => {
             env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                         tr("The document renders, but I couldn't save the permission: the next time asks again.",
                            "El documento se renderiza, pero no pude guardar la autorización: la próxima vez vuelve a preguntar."));
-            Vec::new()
+            (Vec::new(), false)
         }
     }
 }
@@ -593,13 +594,14 @@ struct Told<'a> {
     changed: bool,
     allowed: &'a [String],
     granted: &'a [String],
+    lasts: bool,
     note: Option<&'a str>,
 }
 
 /// One audit line for a preview or a render (its lang): what Quarto may run, and how it
 /// came to (decision: allowed, refused, not approved, blocked).
 fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, told: Told) {
-    let Told { why, asked, changed, allowed, granted, note } = told;
+    let Told { why, asked, changed, allowed, granted, lasts, note } = told;
     let pane = if changed { Value::Null } else { std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null) };
     let mut e = obj(vec![
         ("decision", decision.into()),
@@ -614,6 +616,9 @@ fn audit(decision: &str, job: Job, file: &Path, access: &str, code: &str, told: 
         if !list.is_empty() {
             e.set(field, Value::Arr(list.iter().map(|w| Value::from(w.as_str())).collect()));
         }
+    }
+    if lasts {
+        e.set("granted_for", "project".into());
     }
     if asked {
         e.set("asked", true.into());
@@ -708,8 +713,8 @@ fn agent_may_run(file: &Path, job: Job) {
                 std::process::exit(3);
             }
             Ok(answer) => {
-                let given = granted(&answer, &offer, keeper.as_ref());
-                let told = Told { granted: &given, ..told };
+                let (given, lasts) = granted(&answer, &offer, keeper.as_ref());
+                let told = Told { granted: &given, lasts, ..told };
                 let now = std::fs::read_to_string(file).unwrap_or_default();
                 if now == text && judge(&now).1 == scripts {
                     return audit("allowed", job, file, access, &code, told);
@@ -801,8 +806,8 @@ impl Gate {
                        "Corral: no se renderizó, lo rechazaste; el navegador mantiene el último render").into())
             }
             Ok(answer) => {
-                let given = granted(&answer, &offer, keeper.as_ref());
-                audit("allowed", Job::Preview, &self.file, access, &code, Told { granted: &given, ..told });
+                let (given, lasts) = granted(&answer, &offer, keeper.as_ref());
+                audit("allowed", Job::Preview, &self.file, access, &code, Told { granted: &given, lasts, ..told });
                 self.accepted.extend(keys);
                 self.refused = None;
                 Ok(())

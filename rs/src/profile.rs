@@ -144,7 +144,8 @@ pub(crate) fn session_rules_seen(dir: &Path, meta: &Value, seen: Option<&Path>) 
 /// that stop asking in the balanced profile. They live in the session's folder, tied to
 /// when that session started (its meta.json): a new session asks again, even one that
 /// reuses an old folder's name (the same pane and a reused process id). `corral profile
-/// --forget` asks again sooner.
+/// --forget` asks again sooner. When all that a request asks about is named exactly, your
+/// yes is for the project too, and the next session doesn't ask (crate::lasting).
 ///
 /// A session's grants also serve what runs beside its console: a job (crate::jobs), a
 /// command of the agent's shell (crate::gate), a document Quarto renders (crate::quarto).
@@ -163,6 +164,8 @@ struct Allowed {
 pub(crate) struct Runs {
     named_from: PathBuf,
     folder: PathBuf,
+    /// Whether what you allowed for the project counts here (told).
+    lasting: bool,
 }
 
 impl Runs {
@@ -172,7 +175,14 @@ impl Runs {
 
     pub(crate) fn named_from(named_from: &Path, folder: &Path) -> Runs {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        Runs { named_from: real(named_from), folder: real(folder) }
+        Runs { named_from: real(named_from), folder: real(folder), lasting: true }
+    }
+
+    /// The same, for code that is told something by a variable of its environment
+    /// (`REGISTER=1 corral run weekly.R`) when `told`: the script is the same and what it
+    /// does isn't, so only a yes of this session counts, and it is for this session.
+    pub(crate) fn told(self, told: bool) -> Runs {
+        Runs { lasting: self.lasting && !told, ..self }
     }
 
     /// The folder a grant's name is read from here. `started_in`: the console's.
@@ -223,11 +233,72 @@ fn allowed(dir: &Path, meta: &Value) -> Vec<Allowed> {
     out
 }
 
-/// What the session allows of code that runs at `runs`, as grants.
+/// The project whose lasting grants count for a session's code that runs at `runs`, and
+/// that a yes there can be for. None where nothing marks one off from everything else (your
+/// home folder, `/`), and where the rules, the session's or the folder's, aren't the
+/// balanced profile's: one that asks for every request, or a sensitive project, keeps none.
+fn lasting_project(cfg: &Value, dir: &Path, meta: &Value, runs: &Runs) -> Option<PathBuf> {
+    if !runs.lasting {
+        return None;
+    }
+    let project = project(&runs.folder, folders(meta).0.as_deref());
+    let home = std::fs::canonicalize(env::home()).unwrap_or_else(|_| env::home());
+    if project == home || project.parent().is_none() {
+        return None;
+    }
+    let mut paths: Vec<PathBuf> = [meta.get("started_in").str(), meta.get("cwd").str()].into_iter().flatten().map(PathBuf::from).collect();
+    paths.extend(live_cwd(meta));
+    paths.extend([runs.folder.clone(), project.clone()]);
+    (combine(cfg, &paths, dir.join("sensitive").exists()).access == "balanced").then_some(project)
+}
+
+/// What you allowed of code that runs at `runs`, in the session or for its project, as grants.
 pub(crate) fn session_allows_at(dir: &Path, runs: &Runs) -> Vec<String> {
     let meta = env::read_json(&dir.join("meta.json"));
-    let (started_in, _) = folders(&meta);
-    allowed(dir, &meta).into_iter().filter(|a| a.place.is_none() || a.place == runs.place(&a.grant, started_in.as_deref())).map(|a| a.grant).collect()
+    allows_at(&env::config(), dir, &meta, runs)
+}
+
+fn allows_at(cfg: &Value, dir: &Path, meta: &Value, runs: &Runs) -> Vec<String> {
+    let (started_in, _) = folders(meta);
+    let here = |grant: &str, place: &Option<PathBuf>| place.is_none() || *place == runs.place(grant, started_in.as_deref());
+    let mut out: Vec<String> = allowed(dir, meta).into_iter().filter(|a| here(&a.grant, &a.place)).map(|a| a.grant).collect();
+    if let Some(project) = lasting_project(cfg, dir, meta, runs) {
+        for l in crate::lasting::holding(&project) {
+            if here(&l.grant, &l.place) && !out.contains(&l.grant) {
+                out.push(l.grant);
+            }
+        }
+    }
+    out
+}
+
+/// What you allowed for the project the console in session `dir` works in, as grants.
+pub(crate) fn project_allows(dir: &Path) -> Vec<String> {
+    let meta = env::read_json(&dir.join("meta.json"));
+    let Some(at) = live_cwd(&meta).or_else(|| folders(&meta).1).or_else(|| folders(&meta).0) else { return Vec::new() };
+    lasting_project(&env::config(), dir, &meta, &Runs::at(&at)).map(|p| lasting_names(&p)).unwrap_or_default()
+}
+
+/// What holds for `project`, as grants: one named from another folder of it with that folder.
+fn lasting_names(project: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in crate::lasting::holding(project) {
+        let name = match l.place.as_ref().filter(|p| *p != project) {
+            Some(p) => format!("{} [{}]", l.grant, short_end(p)),
+            None => l.grant,
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// All the console in session `dir` doesn't ask about: allowed in it, or for its project.
+pub(crate) fn all_allowed(dir: &Path) -> Vec<String> {
+    let mut out = session_allows(dir);
+    out.extend(project_allows(dir).into_iter().filter(|g| !out.contains(g)).collect::<Vec<_>>());
+    out
 }
 
 /// Everything the session allows, to show it: as grants, those that hold in another folder
@@ -259,33 +330,55 @@ pub(crate) struct Offer {
     dir: PathBuf,
     meta: Value,
     kept: Vec<Allowed>,
+    /// The same for its project, when all of it can last: else the popup would say "in this
+    /// project" of something that asks again in the next session.
+    lasting: Vec<(PathBuf, crate::lasting::Lasting)>,
 }
 
 impl Offer {
     /// Nothing: what asks can't be allowed, or there is no session to keep it.
     pub(crate) fn nothing() -> Offer {
-        Offer { dir: PathBuf::new(), meta: Value::Null, kept: Vec::new() }
+        Offer { dir: PathBuf::new(), meta: Value::Null, kept: Vec::new(), lasting: Vec::new() }
     }
 
     /// For the session in `dir`.
     pub(crate) fn to(dir: &Path) -> Offer {
-        Offer { dir: dir.to_path_buf(), meta: env::read_json(&dir.join("meta.json")), kept: Vec::new() }
+        Offer { dir: dir.to_path_buf(), meta: env::read_json(&dir.join("meta.json")), kept: Vec::new(), lasting: Vec::new() }
     }
 
     /// All that `asking` asks about, run at `runs`; nothing when some of it can't be allowed.
     pub(crate) fn of<'a>(dir: &Path, asking: impl IntoIterator<Item = (&'a crate::risk::Reason, &'a Runs)>) -> Offer {
+        Offer::with(&env::config(), dir, asking)
+    }
+
+    fn with<'a>(cfg: &Value, dir: &Path, asking: impl IntoIterator<Item = (&'a crate::risk::Reason, &'a Runs)>) -> Offer {
         let mut offer = Offer::to(dir);
         let (started_in, _) = folders(&offer.meta);
+        let mut all_last = crate::lasting::file().is_some();
         for (reason, runs) in asking {
             let Some(grants) = crate::risk::grants(reason) else { return Offer::to(dir) };
+            let project = lasting_project(cfg, dir, &offer.meta, runs);
             for grant in grants {
                 let a = Allowed { place: runs.place(&grant, started_in.as_deref()), grant };
-                if !offer.kept.contains(&a) {
-                    offer.kept.push(a);
+                if offer.kept.contains(&a) {
+                    continue;
                 }
+                match project.clone().zip(crate::lasting::Lasting::of(&a.grant, a.place.as_deref())) {
+                    Some(l) => offer.lasting.push(l),
+                    None => all_last = false,
+                }
+                offer.kept.push(a);
             }
         }
+        if !all_last {
+            offer.lasting.clear();
+        }
         offer
+    }
+
+    /// Whether a yes is for the project, past this session.
+    pub(crate) fn lasts(&self) -> bool {
+        !self.lasting.is_empty()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -303,8 +396,9 @@ impl Offer {
 
     /// Add it to what the session allows; the error when it can't be saved. `started_at`:
     /// when the session the request was for started, so a grant answered after a new session
-    /// took the folder's name isn't given to that one.
-    pub(crate) fn allow(&self, started_at: Option<f64>) -> std::io::Result<()> {
+    /// took the folder's name isn't given to that one. Then for its project, when it lasts:
+    /// whether that was saved. When it wasn't, you hear that it holds for this session only.
+    pub(crate) fn allow(&self, started_at: Option<f64>) -> std::io::Result<bool> {
         let meta = env::read_json(&self.dir.join("meta.json"));
         let mut all = allowed(&self.dir, &meta);
         for a in self.kept.iter().filter(|a| crate::risk::grant_words(&a.grant).is_some()) {
@@ -326,7 +420,19 @@ impl Offer {
             None => a.grant.as_str().into(),
         }).collect();
         let body = obj(vec![("kinds", Value::Arr(kinds)), ("started", started)]).to_json();
-        env::write_private(&self.dir.join("allowed.json"), body.as_bytes())
+        env::write_private(&self.dir.join("allowed.json"), body.as_bytes())?;
+        if !self.lasts() {
+            return Ok(false);
+        }
+        Ok(match crate::lasting::keep(&self.lasting) {
+            Ok(()) => true,
+            Err(e) => {
+                env::notify(tr("Allowed for this session only", "Autorizado solo en esta sesión"),
+                            &trf!("I couldn't save it for the project ({e}): the next session asks again.",
+                                  "No pude guardarlo para el proyecto ({e}): la próxima sesión vuelve a preguntar."));
+                false
+            }
+        })
     }
 }
 
@@ -335,25 +441,49 @@ pub(crate) fn allows_words(grants: &[String]) -> String {
     grants.iter().filter_map(|g| crate::risk::grant_words(g)).collect::<Vec<_>>().join(", ")
 }
 
-/// `corral profile --forget`: the console in view asks again for everything it allowed.
-fn forget() -> Result<(), String> {
-    let s = console_here().ok_or(tr("no Corral console here", "aquí no hay una consola de Corral"))?;
-    let dir = PathBuf::from(s.get("dir").str().unwrap_or(""));
-    let had = session_allows(&dir);
-    // Gone already is fine; one that stays would keep allowing, so that is an error.
-    match std::fs::remove_file(dir.join("allowed.json")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(trf!("couldn't forget what this session allowed ({e}); it still allows {}",
-                            "no pude olvidar lo que permitió esta sesión ({e}); sigue permitiendo {}", allows_words(&had)));
+/// `corral profile --forget`: the console in view asks again for everything you allowed in
+/// it and for its project; with a folder, or with no console here, for that project alone.
+fn forget(folder: Option<&String>) -> Result<(), String> {
+    let console = console_here().filter(|_| folder.is_none());
+    let dir = console.as_ref().map(|s| PathBuf::from(s.get("dir").str().unwrap_or("")));
+    let mut projects: Vec<PathBuf> = Vec::new();
+    match (&console, &dir) {
+        (Some(meta), Some(dir)) => {
+            let (started_in, cwd) = folders(meta);
+            // Those of the copies and other projects it allowed something in, too.
+            let elsewhere = allowed(dir, meta).into_iter().filter_map(|a| a.place);
+            for at in live_cwd(meta).into_iter().chain(cwd).chain(started_in.clone()).chain(elsewhere) {
+                let p = project(&at, started_in.as_deref());
+                if !projects.contains(&p) {
+                    projects.push(p);
+                }
+            }
         }
-        _ => {}
+        _ => {
+            let at = project_folder(folder)?;
+            projects.push(project(&std::fs::canonicalize(&at).unwrap_or(at), None));
+        }
+    }
+    let mut had = dir.as_deref().map(session_allows).unwrap_or_default();
+    for g in projects.iter().flat_map(|p| lasting_names(p)) {
+        if !had.contains(&g) {
+            had.push(g);
+        }
+    }
+    // Gone already is fine; one that stays would keep allowing, so that is an error.
+    let gone = dir.map(|d| std::fs::remove_file(d.join("allowed.json"))).unwrap_or(Ok(()));
+    let gone = gone.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        .and_then(|_| projects.iter().try_for_each(|p| crate::lasting::forget(p)));
+    if let Err(e) = gone {
+        return Err(trf!("couldn't forget all of what you allowed ({e}); some of it may still run without asking: {}",
+                        "no pude olvidar todo lo que permitiste ({e}); algo de esto puede seguir corriendo sin preguntar: {}", allows_words(&had)));
     }
     if had.is_empty() {
         env::notify(tr("Nothing to forget", "Nada que olvidar"),
-                    tr("This session didn't allow anything for the rest of it.", "Esta sesión no permitió nada por el resto de ella."));
+                    tr("Nothing is allowed here without asking, in the session or for the project.", "Aquí no hay nada permitido sin preguntar, ni en la sesión ni para el proyecto."));
     } else {
         env::notify(tr("Asks again", "Vuelve a preguntar"),
-                    &trf!("This session asks again about {}.", "Esta sesión vuelve a preguntar por {}.", allows_words(&had)));
+                    &trf!("Corral asks again about {}.", "Corral vuelve a preguntar por {}.", allows_words(&had)));
     }
     Ok(())
 }
@@ -591,8 +721,8 @@ fn project_folder(given: Option<&String>) -> Result<PathBuf, String> {
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral profile [open|balanced|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --forget | --json",
-       "uso: corral profile [open|balanced|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --forget | --json")
+    tr("usage: corral profile [open|balanced|standard|sensitive] [--project [FOLDER]] | corral profile --project --clear [FOLDER] | --forget [FOLDER] | --json",
+       "uso: corral profile [open|balanced|standard|sensitive] [--project [CARPETA]] | corral profile --project --clear [CARPETA] | --forget [CARPETA] | --json")
 }
 
 /// What a profile means, for the notice and the approval popup.
@@ -620,7 +750,12 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
     let clear = args.iter().any(|a| a == "--clear");
     let json = args.iter().any(|a| a == "--json");
     if args.iter().any(|a| a == "--forget") {
-        return if args.len() == 1 { forget() } else { Err(usage().into()) };
+        let rest: Vec<&String> = args.iter().filter(|a| *a != "--forget").collect();
+        return match rest.as_slice() {
+            [] => forget(None),
+            [folder] if !folder.starts_with("--") => forget(Some(folder)),
+            _ => Err(usage().into()),
+        };
     }
     let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let name = rest.first().map(|s| s.as_str()).filter(|n| PROFILES.iter().any(|(p, _, _)| p == n));
@@ -727,6 +862,10 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
     let allows = console_here().filter(|_| folder.is_none())
         .filter(|s| session_rules(Path::new(s.get("dir").str().unwrap_or("")), s).access == "balanced")
         .map(|s| session_allows(Path::new(s.get("dir").str().unwrap_or("")))).unwrap_or_default();
+    // And what any session of this project does.
+    let lasting = if rules.access != "balanced" { Vec::new() } else {
+        lasting_names(&project(&std::fs::canonicalize(&here).unwrap_or_else(|_| here.clone()), None))
+    };
     if json {
         println!("{}", obj(vec![
             ("global", global.profile.into()),
@@ -735,6 +874,7 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
             ("profile", rules.profile.into()), ("access", rules.access.into()), ("output", rules.output.into()), ("sensitive", rules.sensitive.into()),
             ("projects", Value::Arr(projects)),
             ("session_allows", Value::Arr(allows.iter().map(|k| Value::from(k.as_str())).collect())),
+            ("project_allows", Value::Arr(lasting.iter().map(|k| Value::from(k.as_str())).collect())),
         ]).to_json());
         return Ok(());
     }
@@ -744,6 +884,11 @@ fn show(json: bool, folder: Option<&String>) -> Result<(), String> {
         None => println!("{}", trf!("This project ({}): no profile of its own", "Este proyecto ({}): sin perfil propio", short(&here))),
     }
     println!("{}", trf!("Here: {} · {}", "Aquí: {} · {}", shown(rules.profile), meaning(rules.profile)));
+    if !lasting.is_empty() {
+        println!("{}", trf!("You allowed for this project, without asking: {} (corral profile --forget asks again)",
+                            "Permitiste para este proyecto, sin preguntar: {} (corral profile --forget vuelve a preguntar)", allows_words(&lasting)));
+    }
+    let allows: Vec<String> = allows.into_iter().filter(|g| !lasting.contains(g)).collect();
     if !allows.is_empty() {
         println!("{}", trf!("This session also allows, without asking: {} (corral profile --forget asks again)",
                             "Esta sesión además permite, sin preguntar: {} (corral profile --forget vuelve a preguntar)", allows_words(&allows)));
@@ -849,6 +994,71 @@ mod tests {
         assert_eq!(project(&top.join("loose/sub"), Some(&top.join("loose"))), top.join("loose"));
         assert_eq!(project(&top.join("loose/sub"), Some(&clinic)), top.join("loose/sub"));
         assert_eq!(project(&clinic.join("reports"), Some(&top)), clinic);
+    }
+
+    /// A yes to what is named exactly is for the project: the next session doesn't ask, in
+    /// that project only, and only while the rules there are the balanced profile's.
+    #[test]
+    fn an_exact_yes_is_for_the_project() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-grant-lasts-{}", std::process::id())));
+        let top = std::fs::canonicalize(&*dir).unwrap();
+        crate::lasting::FILE.with(|f| *f.borrow_mut() = Some(top.join("allowed-projects.json")));
+        for d in ["one", "two", "clinic/.git", "clinic/reports", "copy/.git"] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+        }
+        let (clinic, copy) = (top.join("clinic"), top.join("copy"));
+        for d in [&clinic, &copy] {
+            std::fs::write(d.join("load.R"), "source(f)\n").unwrap();
+        }
+        let session = |name: &str, started: f64| {
+            let d = top.join(name);
+            std::fs::write(d.join("meta.json"), obj(vec![("started", started.into()), ("started_in", clinic.display().to_string().into())]).to_json()).unwrap();
+            d
+        };
+        let (one, two) = (session("one", 1.0), session("two", 2.0));
+        let balanced = cfg(r#"{"agents":"balanced"}"#);
+        let at = |rules: &Value, dir: &Path, runs: &Runs| allows_at(rules, dir, &env::read_json(&dir.join("meta.json")), runs);
+        let offered = |rules: &Value, dir: &Path, what: &[(&'static str, &str)], runs: &Runs| {
+            let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()] }).collect();
+            Offer::with(rules, dir, asking.iter().map(|r| (r, runs)))
+        };
+        let var = format!("$DB_{}", "PASSWORD");
+        let (variable, here) = (format!("secrets: {var}"), Runs::at(&clinic));
+        let exact = [("secrets", format!("{var} (load.R)")), ("dynamic", "source (load.R)".to_string())];
+        let exact: Vec<(&'static str, &str)> = exact.iter().map(|(k, w)| (*k, w.as_str())).collect();
+        let o = offered(&balanced, &one, &exact, &here);
+        assert!(o.lasts() && o.yes_keeps());
+        assert!(o.allow(Some(1.0)).unwrap());
+        // The next session: the same there, the credential in a folder of the project too, and
+        // nothing in a copy of it.
+        assert_eq!(at(&balanced, &two, &here), [variable.as_str(), "dynamic: source (load.R)"]);
+        assert_eq!(at(&balanced, &two, &Runs::at(&clinic.join("reports"))), [variable.as_str()]);
+        assert!(at(&balanced, &two, &Runs::at(&copy)).is_empty());
+        // A script that changed asks again, in the session that allowed it not.
+        std::fs::write(clinic.join("load.R"), "source(g)\n").unwrap();
+        assert_eq!(at(&balanced, &two, &here), [variable.as_str()]);
+        assert_eq!(at(&balanced, &one, &here).len(), 2);
+        // Told something by a variable, the same script does something else: it asks once in
+        // each session, and that yes is the session's.
+        assert!(at(&balanced, &two, &here.clone().told(true)).is_empty());
+        assert!(!offered(&balanced, &two, &exact, &here.clone().told(true)).lasts());
+        // Where every request asks, and in a sensitive project or session, none counts or is kept.
+        let clinical = cfg(&format!(r#"{{"agents":"balanced","projects":{{"{}":"sensitive"}}}}"#, clinic.display()));
+        for rules in [&cfg(r#"{"agents":"ask"}"#), &clinical] {
+            assert!(at(rules, &two, &here).is_empty() && !offered(rules, &two, &exact, &here).lasts());
+        }
+        std::fs::write(two.join("sensitive"), "1\n").unwrap();
+        assert!(at(&balanced, &two, &here).is_empty() && !offered(&balanced, &two, &exact, &here).lasts());
+        std::fs::remove_file(two.join("sensitive")).unwrap();
+        // One that covers more than its name, or can't last, makes the whole yes the session's.
+        for wide in [("files", "saveRDS → a.rds"), ("dynamic", "source (connect())"), ("secrets", ".env"), ("dynamic", "source (gone.R)")] {
+            let o = offered(&balanced, &two, &[exact[0], wide], &here);
+            assert!(!o.is_empty() && !o.lasts(), "{wide:?}");
+        }
+        assert!(offered(&balanced, &two, &[exact[0], ("deletes", "unlink (load.R)")], &here).is_empty());
+        // Your home folder is no project.
+        assert!(!offered(&balanced, &two, &[("network", "https://example.org/a.csv")], &Runs::at(&env::home())).lasts());
+        crate::lasting::FILE.with(|f| *f.borrow_mut() = None);
     }
 
     #[test]

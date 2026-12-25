@@ -630,6 +630,9 @@ pub(crate) struct Planned {
     /// into the script earlier in the same command line (`cat > a.R <<'EOF'`). None for a
     /// script to read as it is now.
     pub code: Option<String>,
+    /// Whether the command sets a variable for it (`REGISTER=1 Rscript weekly.R`, an
+    /// `export` before it): what it does isn't all in its code.
+    pub told: bool,
 }
 
 /// How deep `sh -c '…'` inside `sh -c '…'` is followed by planned().
@@ -650,6 +653,8 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
     let mut scopes: std::collections::HashMap<Vec<u32>, Shell> = std::collections::HashMap::new();
     // What the command line wrote into a file from a here-document, by its whole path.
     let mut written: Vec<(String, String)> = Vec::new();
+    // The shells that exported a variable, which what they run then gets.
+    let mut exported: Vec<Vec<u32>> = Vec::new();
     for (part, inner) in split(&text) {
         let words = env::shell_words(&spaced_operators(&part));
         // The here-documents this part reads, in order.
@@ -680,6 +685,7 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
                 continue;
             }
             "export" => {
+                exported.push(inner.clone());
                 for (name, value) in w[1..].iter().filter_map(|x| x.split_once('=').filter(|_| is_assignment(x))) {
                     let value = expand(value, vars);
                     vars.push((name.to_string(), value));
@@ -690,10 +696,11 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
             _ => {}
         }
         let named: Vec<String> = w.iter().map(|x| expand(x, vars)).collect();
+        let told = exported.iter().any(|s| inner.starts_with(s)) || words[..words.len() - w.len()].iter().any(|x| is_assignment(x));
         if is_shell(program) {
             let script = named.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c')).and_then(|i| named.get(i + 1));
             if let Some(s) = script.filter(|_| depth < PLANNED_DEPTH) {
-                out.extend(planned_in(s, dir.clone(), depth + 1));
+                out.extend(planned_in(s, dir.clone(), depth + 1).into_iter().map(|p| Planned { told: p.told || told, ..p }));
                 continue;
             }
         }
@@ -746,7 +753,7 @@ fn planned_in(cmd: &str, cwd: Option<PathBuf>, depth: usize) -> Vec<Planned> {
             continue;
         }
         let inline = inline_code(command, lang);
-        let plan = |file: Option<String>, code: Option<String>| Planned { program: ran.clone(), lang, dir: dir.clone(), file, code };
+        let plan = |file: Option<String>, code: Option<String>| Planned { program: ran.clone(), lang, dir: dir.clone(), file, code, told };
         if let Some(code) = inline {
             out.push(plan(None, Some(code)));
         } else if let Some(f) = script {
@@ -1634,6 +1641,13 @@ mod tests {
         assert_eq!((got[0].program.as_str(), got[0].lang), ("uv run python", "python"));
         assert!(got[0].code.as_deref().unwrap().contains("rmtree"));
         assert_eq!(p("bash -lc 'cd sub && Rscript a.R'")[0].file.as_deref(), Some("/p/sub/a.R"));
+        // Whether a variable set for it tells it something its code doesn't.
+        for told in ["REGISTER=1 Rscript a.R", "export REGISTER=1; Rscript a.R", "env REGISTER=1 timeout 60 python3 a.py", "REGISTER=1 bash -c 'Rscript a.R'"] {
+            assert!(p(told)[0].told, "{told}");
+        }
+        for not in ["cd sub && timeout 60 Rscript a.R x=1", "S=scripts; Rscript $S/a.R", "(export REGISTER=1; Rscript b.R); Rscript a.R"] {
+            assert!(!p(not).last().unwrap().told, "{not}");
+        }
         // A module, a script reading data on its input, a version, nothing to read.
         assert!(p("python3 -m pytest -q").is_empty());
         assert_eq!(p("python3 load.py <<EOF\n1,2\nEOF")[0].code, None, "the here-document is its data");

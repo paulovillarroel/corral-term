@@ -410,7 +410,7 @@ pub(crate) fn lock(name: &str) -> Option<std::fs::File> {
 
 /// An exclusive flock(2) on an open file, waiting for it, and waiting again when a signal
 /// interrupts the wait; whether it was taken. Released when the file closes.
-fn lock_fd(fd: i32) -> bool {
+pub(crate) fn lock_fd(fd: i32) -> bool {
     loop {
         // SAFETY: flock on a descriptor the caller keeps open.
         if unsafe { crate::eval::flock(fd, crate::eval::LOCK_EX) } == 0 {
@@ -2010,8 +2010,7 @@ fn script_text(entries: &[Value], lang: &str, about: &str) -> String {
             else { trf!("approved by you: it {}", "aprobada por ti: {}", why.join("; ")) }
         } else if !e.get("allowed").arr().is_empty() {
             let kinds: Vec<String> = e.get("allowed").arr().iter().filter_map(|k| k.str().map(String::from)).collect();
-            trf!("ran without asking: you allowed {} for the session", "corrió sin preguntar: permitiste {} en la sesión",
-                 crate::profile::allows_words(&kinds))
+            trf!("ran without asking: you had allowed {}", "corrió sin preguntar: ya habías permitido {}", crate::profile::allows_words(&kinds))
         } else {
             tr("ran without asking", "corrió sin preguntar").to_string()
         };
@@ -2439,27 +2438,39 @@ fn digest(title: &str, entries: &[&Value]) -> String {
         out += &trf!("{fitted} fitted a model or ran a statistical test ({}): corral audit --noted\n",
                      "{fitted} ajustaron un modelo o hicieron una prueba estadística ({}): corral audit --noted\n", list.join(", "));
     }
-    // What you allowed for the rest of the session, and what ran because of it.
-    let granted: Vec<(String, Vec<String>)> = entries.iter()
-        .filter(|e| !e.get("granted").arr().is_empty())
-        .map(|e| (time(e), e.get("granted").arr().iter().filter_map(|k| k.str().map(String::from)).collect()))
-        .collect();
+    // What you allowed, for the rest of the session or for the project, and what ran
+    // because of it.
+    let names = |e: &Value, field: &str| e.get(field).arr().iter().filter_map(|k| k.str().map(String::from)).collect::<Vec<_>>();
     // Only those that ran without asking: one that asked for another reason, or was
     // refused, didn't run because of the allowance.
-    let by_allowance = entries.iter().filter(|e| !was_asked(e) && decision(e) == "ran" && !e.get("allowed").arr().is_empty()).count();
-    if !granted.is_empty() {
-        out += &format!("\n{}\n", tr("You allowed for the rest of the session", "Permitiste por el resto de la sesión"));
-        for (t, kinds) in &granted {
-            out += &format!("  {t}  {}\n", crate::profile::allows_words(kinds));
+    let by_allowance: Vec<&Value> = entries.iter().filter(|e| !was_asked(e) && decision(e) == "ran" && !e.get("allowed").arr().is_empty()).copied().collect();
+    let mut given: Vec<String> = Vec::new();
+    for (project, title) in [(false, tr("You allowed for the rest of the session", "Permitiste por el resto de la sesión")),
+                             (true, tr("You allowed for the project", "Permitiste para el proyecto"))] {
+        let these: Vec<&Value> = entries.iter().filter(|e| !e.get("granted").arr().is_empty() && (e.get("granted_for").str() == Some("project")) == project).copied().collect();
+        if !these.is_empty() {
+            out += &format!("\n{title}\n");
         }
-        if by_allowance > 0 {
-            out += &trf!("  {by_allowance} request(s) ran without asking because of it\n",
-                         "  {by_allowance} petición(es) corrieron sin preguntar por eso\n");
+        for e in these {
+            let kinds = names(e, "granted");
+            out += &format!("  {}  {}\n", time(e), crate::profile::allows_words(&kinds));
+            given.extend(kinds);
         }
+    }
+    // Allowed before this period (yesterday, or in another session of the project), used in it.
+    let mut earlier: Vec<String> = Vec::new();
+    for g in by_allowance.iter().flat_map(|e| names(e, "allowed")) {
+        if !given.contains(&g) && !earlier.contains(&g) {
+            earlier.push(g);
+        }
+    }
+    let by_allowance = by_allowance.len();
+    if by_allowance > 0 && earlier.is_empty() {
+        out += &trf!("  {by_allowance} request(s) ran without asking because of it\n",
+                     "  {by_allowance} petición(es) corrieron sin preguntar por eso\n");
     } else if by_allowance > 0 {
-        // Allowed before this period (yesterday, say), used in it.
-        out += &trf!("\n{by_allowance} request(s) ran without asking because overwriting files was allowed for the session earlier\n",
-                     "\n{by_allowance} petición(es) corrieron sin preguntar porque antes se autorizó sobrescribir archivos en la sesión\n");
+        out += &trf!("\n{by_allowance} request(s) ran without asking because of what you allowed; from before: {}\n",
+                     "\n{by_allowance} petición(es) corrieron sin preguntar por lo que permitiste; de antes: {}\n", crate::profile::allows_words(&earlier));
     }
     // Your decisions, the latest ones, each with why it asked and its code's first line.
     const SHOWN: usize = 12;
@@ -3081,6 +3092,18 @@ mod tests {
         assert!(d.contains(&p("14:48  approved, error every request asks", "14:48  aprobada, con error cada petición pregunta")), "{d}");
         assert!(!d.contains("summary(fit)"), "requests that ran without asking aren't listed: {d}");
         assert!(digest("Empty", &[]).contains(&p("No agent requests.", "No hay peticiones de agentes.")));
+        // For the project: under its own title, and what ran because of a yes from before
+        // this period names it.
+        let lines = [
+            r#"{"decision":"ran","access":"balanced","allowed":["secrets: $API_TOKEN"],"code":"load()","time":"2026-12-25 09:02:00"}"#,
+            r#"{"decision":"ran","access":"balanced","asked":true,"why":["x"],"granted":["network: https://example.org/a.csv"],"granted_for":"project","code":"b","time":"2026-12-25 09:10:00"}"#,
+        ];
+        let entries: Vec<Value> = lines.iter().map(|l| json::parse(l).unwrap()).collect();
+        let d = digest("Session", &entries.iter().collect::<Vec<_>>());
+        assert!(d.contains(&p("You allowed for the project\n  09:10  https://example.org/a.csv", "Permitiste para el proyecto\n  09:10  https://example.org/a.csv"))
+                && !d.contains(&p("rest of the session", "resto de la sesión")), "{d}");
+        assert!(d.contains(&p("1 request(s) ran without asking because of what you allowed; from before: $API_TOKEN",
+                              "1 petición(es) corrieron sin preguntar por lo que permitiste; de antes: $API_TOKEN")), "{d}");
         // An agent's control characters show written out, never reach the terminal.
         let sneaky = json::parse(r#"{"decision":"refused","asked":true,"why":["deletes files: unlink"],"code":"unlink('x') # \u001b[2J\u001b[1A","time":"2026-11-29 15:00:00"}"#).unwrap();
         let d = digest("Session", &[&sneaky]);

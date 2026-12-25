@@ -321,7 +321,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("audit-changes", Group::Security, "Audit: what agents changed in the data and files", "Auditoría: lo que los agentes cambiaron en los datos y archivos"),
     ("audit-noted", Group::Security, "Audit: what agents did without asking", "Auditoría: lo que los agentes hicieron sin preguntar"),
     ("audit-checks", Group::Security, "Audit: what agents checked", "Auditoría: lo que comprobaron los agentes"),
-    ("profile-forget", Group::Security, "Requests: ask again for what this session allowed", "Peticiones: volver a preguntar por lo que esta sesión permitió"),
+    ("profile-forget", Group::Security, "Requests: ask again for what you allowed here", "Peticiones: volver a preguntar por lo que permitiste aquí"),
     ("context", Group::Security, "What your agent sees (consoles, SQL, its rules)", "Lo que ve tu agente (consolas, SQL, sus reglas)"),
     ("update", Group::Settings, "Update: install the latest version of Corral", "Actualizar: instalar la última versión de Corral"),
     ("update-previous", Group::Settings, "Update: back to the previous version", "Actualizar: volver a la versión anterior"),
@@ -568,7 +568,7 @@ fn mark_in_effect(list: &mut Vec<Entry>) {
     };
     let notice = env::config().get("approval_notice").str() != Some("off");
     let allows = crate::profile::console_here()
-        .map(|s| crate::profile::session_allows(std::path::Path::new(s.get("dir").str().unwrap_or(""))))
+        .map(|s| crate::profile::all_allowed(std::path::Path::new(s.get("dir").str().unwrap_or(""))))
         .unwrap_or_default();
     let previous = crate::install::previous_version();
     mark(list, &crate::profile::in_effect(), crate::audit::keep_days(), &agent, notice, &allows, previous.as_deref());
@@ -737,14 +737,15 @@ fn mark(list: &mut Vec<Entry>, now: &crate::profile::InEffect, audit: Option<i64
                     };
                 }
             }
-            // Only with something to forget: what the console in view allowed for its session.
+            // Only with something to forget: what you allowed in the console in view, or for
+            // its project.
             "profile-forget" => {
                 if allows.is_empty() {
                     continue;
                 }
                 let what = crate::profile::allows_words(allows);
-                e.desc = trf!("Requests: ask again about {what} (allowed for this session)",
-                              "Peticiones: volver a preguntar por {what} (permitido en esta sesión)");
+                e.desc = trf!("Requests: ask again about {what} (you allowed it here)",
+                              "Peticiones: volver a preguntar por {what} (lo permitiste aquí)");
             }
             // Only after an update: the version it replaced, by name.
             "update-previous" => {

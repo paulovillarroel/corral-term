@@ -58,10 +58,13 @@ struct Opts {
     /// The scripts it runs from outside the console's folder (source, runpy, %run, or
     /// itself given with --file): code no file of the project keeps.
     code_outside: Vec<String>,
-    /// Kinds of risk it didn't ask about, because the user allowed them for the session.
+    /// What it didn't ask about, because the user had allowed it, in the session or for the
+    /// project.
     allowed: Vec<String>,
-    /// What the user allowed for the rest of the session on this request.
+    /// What the user allowed for the rest of the session on this request, and whether it
+    /// was for the project too.
     granted: Vec<String>,
+    lasts: bool,
     /// Whether the approval popup asked the user about it, and why (the reasons it showed
     /// in the balanced profile).
     asked: bool,
@@ -88,7 +91,7 @@ fn usage() -> &'static str {
 fn parse(args: &[String]) -> Opts {
     let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(), code_outside: Vec::new(),
-                       allowed: Vec::new(), granted: Vec::new(), asked: false, why: Vec::new(), purpose: None, session: None,
+                       allowed: Vec::new(), granted: Vec::new(), lasts: false, asked: false, why: Vec::new(), purpose: None, session: None,
                        session_started: None, project: None, sensitive: false };
     let mut it = args.iter();
     let mut rest = false;
@@ -297,6 +300,9 @@ fn audit_fields(o: &Opts, code: &str, access: &str, output: &str, decision: &str
     }
     if !o.granted.is_empty() {
         e.set("granted", list(&o.granted));
+    }
+    if o.lasts {
+        e.set("granted_for", "project".into());
     }
     if o.asked {
         e.set("asked", true.into());
@@ -570,13 +576,14 @@ fn approval_from(answer: &str, offered: bool) -> Approval {
     }
 }
 
-/// What the popup can allow for the rest of the session, in its request: in words, and
-/// whether a plain yes does (crate::profile::Offer).
+/// What the popup can allow for the rest of the session, in its request: in words, whether
+/// a plain yes does, and whether it is for the project too (crate::profile::Offer).
 fn offered(request: &mut Value, offer: &Offer) {
     let words = crate::profile::allows_words(&offer.named());
     if !words.is_empty() {
         request.set("allow", words.into());
         request.set("yes_keeps", offer.yes_keeps().into());
+        request.set("lasts", offer.lasts().into());
     }
 }
 
@@ -763,7 +770,10 @@ fn decide(o: &mut Opts, edir: &Path, rid: &str, code: &str, access: &str, output
         Ok(Approval::Run) => {}
         Ok(Approval::RunForSession) => match offer.allow(o.session_started) {
             // The request runs either way (the user said yes); only a saved grant is recorded.
-            Ok(()) => o.granted.extend(offer.named()),
+            Ok(lasts) => {
+                o.granted.extend(offer.named());
+                o.lasts |= lasts;
+            }
             Err(e) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                   &trf!("This request runs, but I couldn't save the permission ({e}): the next one asks again.",
                                         "Esta petición corre, pero no pude guardar la autorización ({e}): la próxima vuelve a preguntar.")),
@@ -899,7 +909,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let rid = format!("{:02}{:02}{:02}-{}", secs / 3600 % 24, secs / 60 % 60, secs % 60, env::random_hex(3));
     // balanced: only what is high risk waits for approval, with the reasons on the popup
     // and in the log; everyday steps are only noted. Not what the user allowed for the
-    // rest of this session (the popup's `a`). Judged where the console is (a script it
+    // rest of this session or for its project. Judged where the console is (a script it
     // runs, a file it changes) and since its session started (a file older than that was
     // there before).
     let cwd = crate::profile::live_cwd(&session).or_else(|| session.get("cwd").str().map(PathBuf::from));
@@ -930,9 +940,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let found = if access == "balanced" { judged } else { Vec::new() };
     // Where the console is now, for the names of what it allows.
     let runs = crate::profile::Runs::at(cwd.as_deref().unwrap_or(Path::new("")));
-    let allows = if access == "balanced" { crate::profile::session_allows_at(&sdir, &runs) } else { Vec::new() };
     let (risky, noted): (Vec<&crate::risk::Reason>, Vec<&crate::risk::Reason>) = found.iter().partition(|r| r.asks);
-    // What the session allows stops asking; what is new still does, and the popup names only it.
+    // What you allowed stops asking; what is new still does, and the popup names only it.
+    let allows = if risky.is_empty() { Vec::new() } else { crate::profile::session_allows_at(&sdir, &runs) };
     let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
     let loaded = if risky.is_empty() { Vec::new() } else { crate::risk::grants_in_functions(&allows, &sdir, &written_lang, cwd.as_deref()) };
     for r in &risky {
