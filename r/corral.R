@@ -861,7 +861,13 @@ local({
       TRUE
     }, name = "corral")
     # R closed on purpose: the session and its checkpoint go (a crash skips this).
-    reg.finalizer(env, function(e) unlink(c(session_dir, checkpoint_dir), recursive = TRUE), onexit = TRUE)
+    # What jobs kept for this console too (rs/src/kept.rs), when there is any.
+    reg.finalizer(env, function(e) {
+      try(if (length(Sys.glob(file.path(state_dir, "jobs", "*", "kept")))) {
+        start_corral(c("_kept", "closed", "r", session_id, shQuote(started_in)))
+      }, silent = TRUE)
+      unlink(c(session_dir, checkpoint_dir), recursive = TRUE)
+    }, onexit = TRUE)
   }
   # Started again after a crash: Corral's console waits for the notice before it runs
   # anything typed meanwhile, so it is written even when there was nothing to bring back.
@@ -1057,6 +1063,29 @@ local({
   env$View <- function(x, title, mirador = FALSE) {
     if (missing(title)) title <- paste(deparse(substitute(x)), collapse = " ")
     env$corral_view(x, title, mirador = mirador)
+  }
+
+  # ---- what a job kept
+
+  # An object that `corral run --keep` saved as its job ended, a new copy each time. corral
+  # says which job's it is and where, or why there is none (rs/src/kept.rs), so R and
+  # Python answer the same.
+  env$corral_kept <- function(name = NULL, job = NULL) {
+    if (!is.null(name) && !(is.character(name) && length(name) == 1L && !is.na(name))) {
+      stop(tr("corral_kept() takes the name of an object, as text: corral_kept(\"fit\")",
+              "corral_kept() lleva el nombre de un objeto, como texto: corral_kept(\"modelo\")"), call. = FALSE)
+    }
+    if (is.null(name)) job <- NULL
+    said <- suppressWarnings(system2(env$corral_bin(), shQuote(c("_kept", "r", session_id, name, job)), stdout = TRUE))
+    Encoding(said) <- "UTF-8"
+    of <- function(what) substring(said[startsWith(said, paste0(what, "\t"))], nchar(what) + 2L)
+    if (length(of("error"))) stop(of("error")[[1L]], call. = FALSE)
+    for (m in of("note")) message(m)
+    if (is.null(name)) return(invisible(of("name")))
+    if (length(of("file")) != 1L) stop(tr("corral didn't answer", "corral no respondi\u00f3"), call. = FALSE)
+    x <- readRDS(of("file"))
+    for (w in of("warn")) warning(w, call. = FALSE)
+    x
   }
 
   # ---- SQL

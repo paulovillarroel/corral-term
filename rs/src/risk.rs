@@ -4572,6 +4572,9 @@ mod tests {
         assert!(kinds("rows <- corral_sql(\"SELECT * FROM sales\"); note <- \"USING SAMPLE in the demo\"", "r").is_empty());
         assert_eq!(kinds("corral_sql(\"SELECT * FROM sales TABLESAMPLE 5%\")", "python"), [Kind::Bias]);
         assert!(kinds("corral_sql(\"SELECT * FROM sales\")", "python").is_empty());
+        // What a job kept, brought to the console: nothing to ask or note.
+        assert!(kinds("fit <- corral_kept(\"fit\"); corral_kept()", "r").is_empty());
+        assert!(kinds("fit = corral_kept(\"fit\", job=\"152130\")", "python").is_empty());
         // None as the destination returns text; a tuple keeps the dropped rows.
         assert!(kinds("s = df.to_csv(None)", "python").is_empty());
         assert!(kinds("s = df.to_json(path_or_buf=None)", "python").is_empty());

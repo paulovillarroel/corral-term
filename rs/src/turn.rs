@@ -1020,6 +1020,10 @@ Each block's lines are numbered.\n", shown.len());
         } else {
             b += "Its code is past what the brief holds: you have only what Corral found and recorded of it.\n";
         }
+        let kept = crate::kept::names_in(e.get("kept"));
+        if !kept.is_empty() {
+            b += &format!("As it ended, Corral saved these of its objects for the console, where `corral_kept(\"NAME\")` loads one as it was: {}.\n", kept.join(", "));
+        }
         // What it did to the data and the files is below, as recorded.
         let found = named_decisions(e, here);
         if !found.is_empty() {

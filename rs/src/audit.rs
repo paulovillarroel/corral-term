@@ -2051,6 +2051,11 @@ fn job_block(e: &Value) -> String {
     lines.extend(measured_lines(e).into_iter().map(|l| format!("  {l}")));
     lines.extend(e.get("scripts").arr().iter().filter_map(crate::outside::kept_copy)
         .map(|c| trf!("  its script as it ran: {}", "  su script como corrió: {}", crate::profile::short(&c))));
+    // What the console went on with: corral_kept("fit") in a later request is this one's.
+    let kept = crate::kept::names_in(e.get("kept"));
+    if !kept.is_empty() {
+        lines.push(trf!("  kept for the console (corral_kept): {}", "  guardó para la consola (corral_kept): {}", kept.join(", ")));
+    }
     let code = e.get("code").str().unwrap_or("").trim_end();
     let mut out = String::from("\n");
     for l in lines.iter().map(String::as_str).chain(code.lines()) {

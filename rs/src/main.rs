@@ -22,6 +22,7 @@ mod install;
 mod jobs;
 mod jobs_window;
 mod json;
+mod kept;
 mod lazygit;
 mod layout;
 mod lsp;
@@ -186,6 +187,7 @@ fn main() {
         Some("jobs") => jobs::jobs(rest),
         Some("_job") => jobs::watch(rest),
         Some("_jobs") => jobs_window::popup(),
+        Some("_kept") => kept::run(rest),
         Some("_job-output") => jobs_window::pane(rest),
         Some("_approve") => approve::run(rest),
         Some("audit") => audit::run(rest, false),
