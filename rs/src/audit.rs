@@ -2195,14 +2195,15 @@ fn was_asked(e: &Value) -> bool {
 }
 
 /// The log's entries that aren't code for a console, by their kind: a script rerun from
-/// scratch (verify), results approved to go out (approve), a second agent's review, an
-/// agent's change to a setting. The digest counts them apart from the requests: they
+/// scratch (verify), results approved to go out (approve), a decision to keep (decide), a
+/// second agent's review, an agent's change to a setting. The digest counts them apart from the requests: they
 /// neither ran in a console nor were kept from it.
 fn other_kind(e: &Value) -> Option<&'static str> {
     match e.get("lang").str() {
         Some("verify") => Some("verify"),
         Some("approve") => Some("approve"),
         Some("review") => Some("review"),
+        Some("decide") => Some("decide"),
         Some("setting") => Some("setting"),
         Some("turn") => Some("turn"),
         Some("gate") => Some("gate"),
@@ -2214,7 +2215,7 @@ fn other_kind(e: &Value) -> Option<&'static str> {
 fn others_line(entries: &[&Value]) -> String {
     let count = |kind: &str| entries.iter().filter(|e| other_kind(e) == Some(kind)).count();
     let mut parts = Vec::new();
-    for (kind, n) in ["verify", "approve", "review", "turn", "gate", "setting"].map(|k| (k, count(k))) {
+    for (kind, n) in ["verify", "approve", "review", "turn", "decide", "gate", "setting"].map(|k| (k, count(k))) {
         if n == 0 {
             continue;
         }
@@ -2222,6 +2223,7 @@ fn others_line(entries: &[&Value]) -> String {
             "verify" => trf!("{n} requests to rerun a script from scratch (corral verify)", "{n} pedidos de volver a correr un script desde cero (corral verify)"),
             "approve" => trf!("{n} approvals of results to go out (corral approve)", "{n} aprobaciones de resultados para salir (corral approve)"),
             "review" => trf!("{n} reviews by a second agent (corral review)", "{n} revisiones de un segundo agente (corral review)"),
+            "decide" => trf!("{n} decisions of yours to keep in the project (corral decide)", "{n} decisiones tuyas para guardar en el proyecto (corral decide)"),
             "gate" => trf!("{n} shell commands of an agent's own with high-risk R or Python: you were asked, or had allowed it",
                            "{n} comandos de la propia terminal de un agente con R o Python de alto riesgo: se te preguntó, o lo habías autorizado"),
             "turn" => {
@@ -2764,7 +2766,9 @@ mod tests {
         let approve = e(r#"{"decision":"approved","lang":"approve","time":"2026-12-09 00:24:43"}"#);
         let review = e(r#"{"decision":"reviewed","lang":"review","outcome":"concerns","time":"2026-12-09 11:28:23"}"#);
         let turn = e(r#"{"decision":"reviewed","lang":"turn","outcome":"no concerns","agent_pane":"w1:p2","time":"2026-12-09 21:51:00"}"#);
-        let d = digest("t", &[&verify, &unanswered, &approve, &review, &ran, &turn]);
+        let kept = e(r#"{"decision":"kept","lang":"decide","code":"adults are 18 and over","agent_pane":"w1:p2","time":"2026-12-09 21:52:00"}"#);
+        let d = digest("t", &[&verify, &unanswered, &approve, &review, &ran, &turn, &kept]);
+        assert!(d.contains(&p("1 decisions of yours to keep in the project", "1 decisiones tuyas para guardar en el proyecto")), "{d}");
         assert!(d.contains(&p("1 requests, at 21:50: 1 ran without asking, 0 approved by you\n",
                               "1 peticiones, a las 21:50: 1 sin preguntar, 0 aprobadas por ti\n")), "{d}");
         assert!(d.contains(&p("Besides: 2 requests to rerun a script from scratch (corral verify), 1 approvals of results to go out (corral approve), 1 reviews by a second agent (corral review), 1 reviews of an agent's turn",

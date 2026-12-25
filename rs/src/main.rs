@@ -10,6 +10,7 @@ mod audit;
 mod console;
 mod contain;
 mod context;
+mod decisions;
 mod duckdb;
 mod editor;
 mod elsewhere;
@@ -97,6 +98,7 @@ Code and data
   verify       reruns a script from scratch in a copy of the project, with a receipt
   review       a second agent, with clean context, reviews a verified script's decisions
   approve      approves a verified script's results to go out (--status: whether it still holds)
+  decide       keeps what you decided about the analysis in the project's DECISIONS.md, for every review
 
 Setup
   settings     the settings window: agents, security, who reviews, audit, layout, theme (ctrl+b space → Settings)
@@ -144,6 +146,7 @@ Código y datos
   verify       vuelve a correr un script desde cero en una copia del proyecto, con un recibo
   review       un segundo agente, con contexto limpio, revisa las decisiones de un script verificado
   approve      aprueba que salgan los resultados de un script verificado (--status: si sigue valiendo)
+  decide       guarda lo que decidiste sobre el análisis en el DECISIONS.md del proyecto, para cada revisión
 
 Instalación y ajustes
   settings     la ventana de ajustes: agentes, seguridad, quién revisa, auditoría, layout, tema (ctrl+b space → Ajustes)
@@ -230,6 +233,7 @@ fn main() {
         Some("render") => quarto::render(rest),
         Some("verify") => verify::run(rest),
         Some("approve") => approved::run(rest),
+        Some("decide") => decisions::run(rest),
         Some("review") => review::run(rest),
         Some("_verify") => verify::popup(rest),
         Some("_review") => review::popup(rest),

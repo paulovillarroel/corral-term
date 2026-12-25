@@ -17,6 +17,9 @@
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
 //!   gets only its structure.
 //!
+//! - decide: a choice about the analysis an agent asks you to confirm as yours, as the
+//!   project's DECISIONS.md would keep it (crate::decisions). Enter or y keeps it; r says
+//!   what isn't so.
 //! - setting: an agent asks to loosen the harness, with `corral config agents on`
 //!   for instance. Enter or y allows it.
 //!
@@ -285,6 +288,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // An agent asking you to approve a verified script's results to go out (crate::approved):
     // the body is what the verification found, not code.
     let release = r.get("release").str().map(|name| crate::term::visible(name, false).0);
+    // A decision of yours an agent asks you to confirm (crate::decisions): its project.
+    let decide = r.get("decide").str().map(|name| crate::term::visible(name, false).0);
     // A shell command of the agent's own about to run R or Python code (crate::gate).
     let shell = r.get("shell").str().is_some();
     // A script or code an agent wants run apart from your consoles (crate::jobs): its
@@ -336,7 +341,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // its text without its colors.
     let lines: Vec<(String, bool)> = body.lines().map(|l| visible(l, reviewing)).collect();
     let hidden = lines.iter().any(|(_, h)| *h);
-    let numbered = !(reviewing || changing || release.is_some());
+    let numbered = !(reviewing || changing || release.is_some() || decide.is_some());
     let numw = lines.len().to_string().len();
     // The lines cut to the popup's width, with each line's number on its first row.
     let mut rows_for: (usize, Vec<(Option<usize>, String)>) = (usize::MAX, Vec::new());
@@ -384,7 +389,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
         let text_w = w.saturating_sub(if numbered { numw + 2 } else { 0 }).max(1);
         if rows_for.0 != text_w {
             rows_for = (text_w, lines.iter().enumerate()
-                .flat_map(|(n, (l, _))| wrap(l, text_w).into_iter().enumerate().map(move |(k, r)| ((k == 0).then_some(n + 1), r)))
+                .flat_map(|(n, (l, _))| if decide.is_some() { words_in_rows(l, text_w, usize::MAX) } else { wrap(l, text_w) }.into_iter().enumerate().map(move |(k, r)| ((k == 0).then_some(n + 1), r)))
                 .collect());
         }
         let shown = &rows_for.1;
@@ -411,6 +416,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             });
             let title = match (reviewing, lang) {
                 _ if apart.is_some() => apart.as_deref().unwrap_or(""),
+                _ if decide.is_some() => tr("An agent asks: is this what you decided?", "Un agente pregunta: ¿esto es lo que decidiste?"),
                 _ if releasing.is_some() => releasing.as_deref().unwrap_or(""),
                 _ if verifying.is_some() => verifying.as_deref().unwrap_or(""),
                 _ if shell => tr("An agent wants to run this in its own shell", "Un agente quiere ejecutar esto en su propia terminal"),
@@ -423,6 +429,9 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             let sub = if release.is_some() {
                 trf!("from {agent} · what Corral found when it reran the script from scratch; the decision is yours",
                      "desde {agent} · lo que Corral encontró al volver a correr el script desde cero; la decisión es tuya")
+            } else if let Some(project) = &decide {
+                trf!("from {agent} · a yes keeps it in {project}/{}, for every review",
+                     "desde {agent} · un sí la guarda en {project}/{}, para cada revisión", crate::decisions::FILE)
             } else if job.is_some() {
                 trf!("from {agent} · apart from your consoles; corral jobs stop ends it · {output}",
                      "desde {agent} · aparte de tus consolas; corral jobs stop lo detiene · {output}")
@@ -490,6 +499,8 @@ pub fn run(_args: &[String]) -> Result<(), String> {
             };
             let (yes, no) = if release.is_some() {
                 (tr("approve it", "aprobarlo"), tr("not yet", "todavía no"))
+            } else if decide.is_some() {
+                (tr("yes, keep it", "sí, guardarla"), tr("no", "no"))
             } else if changing {
                 (tr("allow it", "permitirlo"), tr("refuse", "rechazarlo"))
             } else if reviewing {

@@ -808,9 +808,11 @@ fn cut(text: &str, max: usize) -> String {
 /// concerns earlier reviews of turns in this project raised in the last day, and the checks
 /// the project's sessions recorded since the first of those. With them, a choice the user
 /// made, or a concern a check settled, isn't raised again; one still open is marked as
-/// raised before.
+/// raised before. What the user decided about the project (crate::decisions) comes whatever
+/// its age: a day after a concern, its checks no longer do.
 #[derive(Default)]
 pub(crate) struct Earlier {
+    pub decided: Option<String>,
     pub words: Vec<String>,
     pub concerns: Vec<String>,
     pub checks: Vec<String>,
@@ -826,7 +828,7 @@ impl Earlier {
         let words = transcript.map(earlier_words).unwrap_or_default();
         let (concerns, first) = earlier_concerns(reviews, root, &since, &until, restricted);
         let checks = first.map(|t| checks_since(log, &crate::audit::project_of(root), &t, &until, blocks)).unwrap_or_default();
-        Earlier { words, concerns, checks }
+        Earlier { decided: crate::decisions::for_brief(root), words, concerns, checks }
     }
 }
 
@@ -991,6 +993,9 @@ this turn's code makes (a filter, a threshold, a period, a reading): a choice th
             b += &format!("- {w}\n");
         }
     }
+    if let Some(d) = &earlier.decided {
+        b += &crate::decisions::section(d, "what the user asked or said here chooses something else");
+    }
     let shown = shown_blocks(blocks);
     let fits = code_fits(&shown);
     if blocks.is_empty() {
@@ -1108,7 +1113,7 @@ that names a secret (a password, a token), or a string on a line that names one,
             }
         }
         b += "\nFor each decision of this turn that one of them is about, set raised_before to true. It is settled when what the user said \
-decides it, when a check recorded since holds and tests the fact the concern was about, or when a check whose label records the user's \
+or decided for the project decides it, when a check recorded since holds and tests the fact the concern was about, or when a check whose label records the user's \
 decision on it holds and tests that the code does what they chose: then the decision holds, and why says what settled it. A check that a \
 computation does what was meant, with no decision of the user's in its label, doesn't settle whether it was the right choice. One still \
 open keeps its verdict.\n";
@@ -1273,7 +1278,7 @@ fn review_turn(blocks: &[Value], shells: &[Shell], folders: Folders, request: Op
         ("reviewed_for", Value::Arr(review_reasons(blocks, here).into_iter().chain(shell_reasons(shells)).map(Value::from).collect())),
         ("restricted", restricted.into()),
         ("earlier", obj(vec![("words", (earlier.words.len() as f64).into()), ("concerns", (earlier.concerns.len() as f64).into()),
-                             ("checks", (earlier.checks.len() as f64).into())])),
+                             ("checks", (earlier.checks.len() as f64).into()), ("decided", earlier.decided.is_some().into())])),
         ("loaded", Value::Arr(loaded.iter().filter(|l| l.code.is_some()).map(|l| l.name.as_str().into()).collect())),
         ("review_file", file.display().to_string().into()),
         ("brief", brief.as_str().into()),
@@ -1421,10 +1426,10 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
                 reason += &trf!(" {repeats} of them came up in an earlier review too and are still open: rather than explain one again, ask the user to decide it, saying in a line what it changes.",
                                 " {repeats} ya salieron en una revisión anterior y siguen abiertos: en vez de explicar uno de nuevo, pídele al usuario que lo decida, diciendo en una línea qué cambia.");
             }
-            // What the user decides goes in Corral's record as a check, where the next reviews,
-            // of this conversation or another in the project, read it.
-            reason += tr(" When the user decides one, back their decision with a check in the session (stopifnot or assert) whose label says it is theirs and what they chose, so that the next reviews read it in Corral's record.",
-                         " Cuando el usuario decida uno, respalda su decisión con una comprobación en la sesión (stopifnot o assert) cuya etiqueta diga que es suya y qué eligió, para que las próximas revisiones la lean en el registro de Corral.");
+            // What the user decides goes in the project's DECISIONS.md, which every review reads
+            // from then on, in this conversation or another.
+            reason += tr(" When the user decides one, run corral decide \"what they chose, and why\": they confirm it in a popup, and every later review of this project reads it.",
+                         " Cuando el usuario decida uno, ejecuta corral decide \"lo que eligió, y por qué\": lo confirma en una ventana, y cada revisión posterior de este proyecto lo lee.");
             reason += &unseen;
             let again = match repeats {
                 0 => String::new(),
@@ -1852,7 +1857,7 @@ mod tests {
 
         // The brief has the user's earlier words, what was raised and the checks, and asks
         // for raised_before; a brief with nothing from before is the one it was.
-        let earlier = Earlier { words: vec!["keep the 30% cutoff".into()], concerns, checks };
+        let earlier = Earlier { decided: None, words: vec!["keep the 30% cutoff".into()], concerns, checks };
         let b = brief(Some("now the recall"), std::slice::from_ref(&block), &[], Some(root), false, &earlier, &[]);
         let (asked, words, ran_at, raised, todo) = (b.find("# What the user asked").unwrap(), b.find("# What the user said before").unwrap(),
             b.find("# What the agent ran").unwrap(), b.find("# Raised before in this project").unwrap(), b.find("# What to do").unwrap());
@@ -1862,6 +1867,25 @@ mod tests {
         let plain = brief(Some("now the recall"), std::slice::from_ref(&block), &[], Some(root), false, &Earlier::default(), &[]);
         assert!(!plain.contains("said before") && !plain.contains("Raised before") && !plain.contains("raised_before"), "{plain}");
         assert!(plain.ends_with("can be told to the user as it is.\n"), "{plain}");
+    }
+
+    /// What the user decided about the project reaches the reviewer whatever its age, with no
+    /// concern raised in the last day, and before the code it is judged by.
+    #[test]
+    fn a_brief_has_the_project_s_decisions_whatever_their_age() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-turn-decided-{}", std::process::id())));
+        let root = std::fs::canonicalize(&dir.0).unwrap();
+        let block = crate::json::parse(r#"{"time":"2026-12-15 13:33:00","decision":"ran","lang":"r","agent_pane":"w1:p1","code":"d <- d[d$pool, ]"}"#).unwrap();
+        let of = || Earlier::of(std::slice::from_ref(&block), &root, None, "", &root.join("reviews"), false);
+        let without = brief(Some("the coverage"), std::slice::from_ref(&block), &[], Some(&root), false, &of(), &[]);
+        assert!(!without.contains("decided in this project"), "{without}");
+        std::fs::write(root.join(crate::decisions::FILE), "# Decisions\n\n- 2025-03-01: the coverage runs on the whole series\n").unwrap();
+        let earlier = of();
+        assert!(earlier.concerns.is_empty() && earlier.checks.is_empty());
+        let b = brief(Some("the coverage"), std::slice::from_ref(&block), &[], Some(&root), false, &earlier, &[]);
+        let (asked, decided, ran) = (b.find("# What the user asked").unwrap(), b.find("# What the user decided in this project").unwrap(), b.find("# What the agent ran").unwrap());
+        assert!(asked < decided && decided < ran && b.contains("```md\n- 2025-03-01: the coverage runs on the whole series\n```\n"), "{b}");
+        assert!(b.contains("is wrong, and why names the decision, unless what the user asked"), "{b}");
     }
 
     /// A turn that wrote more than the first step after the user's message (plots in its tool
@@ -2091,7 +2115,7 @@ q <- read_query(\"sql/b.sql\", dias = 7)\nsource(\"config/credentials.R\")\nsour
         let reason = again.get("reason").str().unwrap();
         assert!(reason.contains(tr("✗ wrong, raised before: fn = 0 for M. Norte", "✗ equivocado, planteado antes: fn = 0 for M. Norte")), "{reason}");
         assert!(reason.contains(tr("ask the user to decide it", "pídele al usuario que lo decida")), "{reason}");
-        assert!(reason.contains(tr("whose label says it is theirs", "cuya etiqueta diga que es suya")), "{reason}");
+        assert!(reason.contains(tr("run corral decide", "ejecuta corral decide")), "{reason}");
         assert!(again.get("systemMessage").str().unwrap().contains(tr("(1 raised before)", "(1 planteados antes)")));
         let failed = answer_for_agent(&crate::json::parse(r#"{"outcome":"couldn't review","why":"the reviewer didn't answer"}"#).unwrap());
         assert!(failed.get("decision").is_null() && failed.get("systemMessage").str().is_some_and(|m| m.contains("didn't answer")));

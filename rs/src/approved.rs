@@ -9,8 +9,10 @@
 //! voids it too. Files that change on their own without being part of the analysis (R's
 //! history and saved workspace, which a script run from scratch doesn't load, the
 //! system's folder files, editors' lock files) aren't held, nor tools' folders (renv,
-//! .venv, .git). A link in the project is held by where it points and, when it points to
-//! a file, by that file's content; what is inside a linked folder isn't.
+//! .venv, .git), nor the project's decisions (crate::decisions), which no script reads and
+//! a review before the approval can add to. A link in the project is held by where it
+//! points and, when it points to a file, by that file's content; what is inside a linked
+//! folder isn't.
 //!
 //! You approve: in a terminal, `corral approve SCRIPT`; in the palette, at the end of a
 //! verification that can be approved, or of a review. An agent can only ask: its `corral
@@ -34,11 +36,12 @@ fn usage() -> &'static str {
 
 /// Files that change without being part of the analysis, never held by an approval:
 /// R's history and saved workspace (Rscript doesn't load .RData), the system's folder
-/// files, and editors' lock and swap files.
+/// files, editors' lock and swap files, and what you decided (crate::decisions).
 fn noise(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     matches!(name, ".Rhistory" | ".RData" | ".DS_Store" | "Thumbs.db" | "desktop.ini")
         || name.starts_with(".~lock.") || name.starts_with("~$")
+        || path == crate::decisions::FILE
         || name.ends_with(".swp") || name.ends_with(".swo") || name.ends_with('~')
 }
 
@@ -559,6 +562,8 @@ fn check(approval: Value) -> Status {
             sha.insert(p.to_string(), h.to_string());
         }
     }
+    // One made before decisions weren't held may list them.
+    let then = held(then);
     let links = approval.get("links");
     let link_sha: std::collections::HashMap<&str, &str> = links.get("path").arr().iter().zip(links.get("sha256").arr())
         .filter_map(|(p, h)| Some((p.str()?, h.str()?))).collect();
@@ -694,10 +699,10 @@ mod tests {
     /// Files that change without being part of the analysis aren't held.
     #[test]
     fn noise_isnt_held() {
-        for p in [".Rhistory", "sub/.RData", ".DS_Store", "~$book.xlsx", "notes.txt~", ".~lock.data.csv#", "a.R.swp"] {
+        for p in [".Rhistory", "sub/.RData", ".DS_Store", "~$book.xlsx", "notes.txt~", ".~lock.data.csv#", "a.R.swp", "DECISIONS.md"] {
             assert!(noise(p), "{p}");
         }
-        for p in ["data/raw.csv", "analysis.R", "results/table1.csv", "renv.lock"] {
+        for p in ["data/raw.csv", "analysis.R", "results/table1.csv", "renv.lock", "data/DECISIONS.md"] {
             assert!(!noise(p), "{p}");
         }
     }
