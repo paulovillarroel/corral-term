@@ -25,7 +25,8 @@
 //!
 //! At most AT_ONCE run at the same time, in the order they were asked for. Each has a
 //! folder in state_dir/jobs for a day: request.json (what was asked), job.json (how it
-//! goes), run/ (the copy of the script), out.log and err.log, result.json (what R or Python noted) and end.json.
+//! goes), run/ (the copy of the script), out.log and err.log, result.json (what R or
+//! Python noted), end.json and kept/ (the objects --keep names, crate::kept).
 
 use crate::env;
 use crate::i18n::tr;
@@ -58,17 +59,19 @@ pub(crate) fn dir() -> PathBuf {
     env::state_dir().join("jobs")
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 fn usage() -> &'static str {
-    tr("usage: corral run [--why TEXT] SCRIPT [ARGS…]   (an .R or .py file, as Rscript or python runs it)\n\
-        \x20      corral run [--why TEXT] [--lang r|python] -e CODE [-e CODE…] [ARGS…]   (or the code on stdin)\n\
-        In a process of its own, apart from your console; corral jobs lists them and stops one.",
-       "uso: corral run [--why TEXTO] SCRIPT [ARGUMENTOS…]   (un archivo .R o .py, como lo corre Rscript o python)\n\
-        \x20    corral run [--why TEXTO] [--lang r|python] -e CÓDIGO [-e CÓDIGO…] [ARGUMENTOS…]   (o el código por stdin)\n\
-        En un proceso propio, aparte de tu consola; corral jobs los muestra y detiene uno.")
+    tr("usage: corral run [--why TEXT] [--keep NAME…] SCRIPT [ARGS…]   (an .R or .py file, as Rscript or python runs it)\n\
+        \x20      corral run [--why TEXT] [--keep NAME…] [--lang r|python] -e CODE [-e CODE…] [ARGS…]   (or the code on stdin)\n\
+        In a process of its own, apart from your console; corral jobs lists them and stops one.\n\
+        --keep fit,sales saves those objects as it ends; corral_kept(\"fit\") brings one to the console.",
+       "uso: corral run [--why TEXTO] [--keep NOMBRE…] SCRIPT [ARGUMENTOS…]   (un archivo .R o .py, como lo corre Rscript o python)\n\
+        \x20    corral run [--why TEXTO] [--keep NOMBRE…] [--lang r|python] -e CÓDIGO [-e CÓDIGO…] [ARGUMENTOS…]   (o el código por stdin)\n\
+        En un proceso propio, aparte de tu consola; corral jobs los muestra y detiene uno.\n\
+        --keep modelo,ventas guarda esos objetos al terminar; corral_kept(\"modelo\") trae uno a la consola.")
 }
 
 fn jobs_usage() -> &'static str {
@@ -94,6 +97,8 @@ struct Asked {
     /// The environment variables set for it that its code reads, as a shell sets them
     /// (`REGISTER=1`): what they decide isn't in the code (set_for).
     variables: Vec<String>,
+    /// The objects to save for the console as it ends (crate::kept).
+    keep: Vec<String>,
 }
 
 impl Asked {
@@ -101,7 +106,11 @@ impl Asked {
     /// environment variables: a rehearsal and the real run can differ only in one.
     fn command(&self) -> String {
         let words = self.script.iter().chain(&self.args).map(|w| env::sh_quote(w));
-        self.variables.iter().cloned().chain(["corral run".to_string()]).chain(words).collect::<Vec<_>>().join(" ")
+        self.variables.iter().cloned().chain(["corral run".to_string()]).chain(self.keeps()).chain(words).collect::<Vec<_>>().join(" ")
+    }
+
+    fn keeps(&self) -> Option<String> {
+        (!self.keep.is_empty()).then(|| format!("--keep {}", self.keep.join(",")))
     }
 }
 
@@ -141,7 +150,7 @@ fn set_for(names: Vec<String>, set: impl Fn(&str) -> Option<String>) -> Vec<Stri
 
 /// None when it asked for help. What comes after the script is the script's, `--help` too.
 fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Option<Asked>, String> {
-    let (mut lang, mut purpose, mut code, mut rest) = (None, None, Vec::new(), Vec::new());
+    let (mut lang, mut purpose, mut keep, mut code, mut rest) = (None, None, Vec::new(), Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| trf!("{a} needs a value\n{}", "falta el valor de {a}\n{}", usage()));
@@ -149,6 +158,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
             "-h" | "--help" => return Ok(None),
             "--lang" => lang = Some(match value()?.as_str() { "r" | "R" => "r", "python" => "python", _ => return Err(usage().into()) }),
             "--why" => purpose = crate::eval::purpose_line(&value()?),
+            "--keep" => keep.push(value()?),
             "-e" | "-c" | "--expr" => code.push(value()?),
             "--" => {
                 rest.extend(it.by_ref().cloned());
@@ -156,7 +166,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
             "-" if code.is_empty() => {
                 code.push(stdin().unwrap_or_default());
                 rest.extend(it.by_ref().cloned());
-                return inline(lang, code, rest, purpose).map(Some);
+                return inline(lang, code, rest, purpose, &keep).map(Some);
             }
             o if o.starts_with('-') && rest.is_empty() => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
             _ => {
@@ -169,7 +179,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
         code.extend(stdin());
     }
     if !code.is_empty() {
-        return inline(lang, code, rest, purpose).map(Some);
+        return inline(lang, code, rest, purpose, &keep).map(Some);
     }
     if rest.is_empty() {
         return Err(usage().into());
@@ -178,15 +188,17 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
     let lang = crate::verify::lang_of(Path::new(&script)).or(lang)
         .ok_or_else(|| trf!("{script} isn't an R or Python script (.R, .py): say which with --lang, or render a document with corral render",
                             "{script} no es un script de R o Python (.R, .py): di cuál con --lang, o renderiza un documento con corral render"))?;
-    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new() }))
+    let keep = crate::kept::names(&keep, lang)?;
+    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new(), keep }))
 }
 
-fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purpose: Option<String>) -> Result<Asked, String> {
+fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purpose: Option<String>, keep: &[String]) -> Result<Asked, String> {
     let code = code.join("\n");
     if code.trim().is_empty() {
         return Err(tr("no code to run", "no hay código que ejecutar").into());
     }
-    Ok(Asked { lang: lang.unwrap_or("r"), script: None, code, args, purpose, variables: Vec::new() })
+    let lang = lang.unwrap_or("r");
+    Ok(Asked { lang, script: None, code, args, purpose, variables: Vec::new(), keep: crate::kept::names(keep, lang)? })
 }
 
 /// The consoles a job has to do with: this workspace's, and the project's in any other.
@@ -198,7 +210,7 @@ fn consoles(ws: Option<&str>, root: &Path) -> Vec<Value> {
 }
 
 /// Whether two folders are of the same project: one holds the other, or they are one.
-fn near(a: &Path, b: &Path) -> bool {
+pub(crate) fn near(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
@@ -259,11 +271,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         format!("{h:02}{m:02}{s:02}-{}", env::random_hex(3))
     };
     let jdir = dir().join(&id);
-    let (entry, output) = if agent {
-        judge(&mut asked, script.as_deref(), &id, &cwd, &root, ws.as_deref(), &sessions)
+    let (entry, output, sensitive) = if agent {
+        let (entry, output) = judge(&mut asked, script.as_deref(), &id, &cwd, &root, ws.as_deref(), &sessions);
+        let sensitive = entry.get("sensitive") == &Value::Bool(true);
+        (entry, output, sensitive)
     } else {
-        // Yours runs as you typed it, and the audit log is of what agents run.
-        (Value::Null, "full")
+        // Yours runs as you typed it, and the audit log is of what agents run. What it
+        // keeps goes to a console an agent can use, so where it ran counts then.
+        let sensitive = !asked.keep.is_empty() && rules(script.as_deref(), &cwd, &root, sessions.iter().map(|s| (folder_of(s), s.clone()))).sensitive;
+        (Value::Null, "full", sensitive)
     };
     let sha = entry.get("scripts").arr().first().map(|s| s.get("sha256").clone()).unwrap_or(Value::Null);
 
@@ -293,6 +309,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ("sessions", Value::Arr(sessions.iter().filter_map(|s| s.get("dir").str().map(Value::from)).collect())),
         ("sha256", sha),
         ("output", output.into()),
+        ("sensitive", sensitive.into()),
+        ("keep", Value::Arr(asked.keep.iter().map(|n| n.as_str().into()).collect())),
         ("together", together.into()),
         ("logs", Value::Arr(logs)),
         ("agent", agent.into()),
@@ -316,12 +334,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::process::exit(follow(&jdir, &request, watcher))
 }
 
+/// The folder of a console's session.
+fn folder_of(session: &Value) -> PathBuf {
+    session.get("dir").str().map(PathBuf::from).unwrap_or_default()
+}
+
 /// What the rules say of an agent's job, as `corral eval` and the gate before its own shell
 /// (crate::gate) say it: its line for the audit log, once it may run, and what comes back.
 /// When it may not, the log has it and this process ends here, with 3. `asked` leaves with
 /// the variables it was given.
 fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &Path, ws: Option<&str>, sessions: &[Value]) -> (Value, &'static str) {
-    let folder_of = |s: &Value| s.get("dir").str().map(PathBuf::from).unwrap_or_default();
     let rules = rules(script, cwd, root, sessions.iter().map(|s| (folder_of(s), s.clone())));
     // This workspace's console of its language: what you allowed there doesn't ask again.
     let lang_is = |s: &Value, l: &str| s.get("lang").str().unwrap_or("r") == l;
@@ -382,6 +404,9 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     // A script's are in its command, as its arguments are.
     if named.is_none() && !asked.variables.is_empty() {
         entry.set("variables", list(&asked.variables));
+    }
+    if named.is_none() && !asked.keep.is_empty() {
+        entry.set("keep", list(&asked.keep));
     }
     match kept {
         Some(k) => entry.set("scripts", Value::Arr(vec![k])),
@@ -445,8 +470,11 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     let body = match (&named, &judged.shown) {
         (Some(n), Some((_, code))) => format!("{}\n\n── {n} ──\n{code}", asked.command()),
         (Some(_), None) => asked.command(),
-        (None, _) if asked.variables.is_empty() => asked.code.clone(),
-        (None, _) => format!("# {} {}\n{}", tr("set for it:", "definidas para esto:"), asked.variables.join(" "), asked.code),
+        (None, _) => {
+            let set = (!asked.variables.is_empty()).then(|| format!("# {} {}\n", tr("set for it:", "definidas para esto:"), asked.variables.join(" ")));
+            let keeps = asked.keeps().map(|k| format!("# {k}\n"));
+            format!("{}{}{}", set.unwrap_or_default(), keeps.unwrap_or_default(), asked.code)
+        }
     };
     let name = named.as_deref().and_then(|n| Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match crate::eval::approve_job(&name, &body, asked.lang, rules.output, &why, &offer, asked.purpose.as_deref()) {
@@ -613,7 +641,7 @@ fn follow(jdir: &Path, request: &Value, mut watcher: std::process::ChildStdin) -
         std::thread::sleep(Duration::from_millis(5));
     }
     let noted: Vec<String> = request.get("entry").get("noted").arr().iter().filter_map(|n| n.str().map(String::from)).collect();
-    for line in crate::eval::agent_notes(&noted, None, &end, kept) {
+    for line in crate::eval::agent_notes(&noted, None, &end, kept).into_iter().chain(crate::kept::lines(&job, kept)) {
         eprintln!("{line}");
     }
     if job.get("status").str() == Some("stopped") {
@@ -832,7 +860,7 @@ fn first_in_line(dir: &Path, id: &str, asked: f64) -> bool {
 }
 
 /// Jobs that ended more than a day ago, let go.
-fn remove_old() {
+pub(crate) fn remove_old() {
     for p in std::fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
         let old = p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > KEPT_SECONDS);
         if old && !watched(&p) {
@@ -892,7 +920,7 @@ pub fn watch(args: &[String]) -> Result<(), String> {
         // as its input, and no other way.
         .and_then(|fd| fd.try_clone().ok());
     let caller = Caller::listen();
-    let state = ["id", "lang", "command", "purpose", "cwd", "root", "output", "agent", "agent_pane", "asked"].iter()
+    let state = ["id", "lang", "command", "purpose", "cwd", "root", "output", "sensitive", "keep", "agent", "agent_pane", "asked"].iter()
         .fold(Value::obj(), |mut s, k| { s.set(k, request.get(k).clone()); s });
     let mut job = Job { dir: jdir, request, state };
     job.say(vec![("state", "waiting".into())]);
@@ -949,6 +977,10 @@ fn command(request: &Value, copy: Option<&Path>, result: &Path) -> Result<Comman
         }
     }
     c.env("VERIFY_RESULT", result).env("VERIFY_PATHS", "1").current_dir(&cwd);
+    let keep = crate::kept::names_in(request.get("keep"));
+    if !keep.is_empty() {
+        c.env("VERIFY_KEEP", keep.join(","));
+    }
     Ok(c)
 }
 
@@ -997,6 +1029,10 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
     }
 
     let result = job.dir.join("result.json");
+    let keep: Vec<String> = crate::kept::names_in(job.request.get("keep")).into_iter().map(String::from).collect();
+    if !keep.is_empty() {
+        env::make_private(&crate::kept::folder(&job.dir));
+    }
     let files = || -> std::io::Result<(File, File)> {
         let out = env::append_private(&job.dir.join("out.log"))?;
         let err = if job.request.get("together") == &Value::Bool(true) { out.try_clone()? } else { env::append_private(&job.dir.join("err.log"))? };
@@ -1093,6 +1129,13 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
     for (k, v) in facts.into_iter().chain(crate::eval::runtime_facts(&outcome)) {
         end.set(k, v);
     }
+    let (kept, not_kept) = crate::kept::of(&outcome, &keep, &lang, stopped.is_some());
+    if kept.is_empty() {
+        let _ = std::fs::remove_dir_all(crate::kept::folder(&job.dir));
+    }
+    for (k, list) in [("kept", &kept), ("not_kept", &not_kept)].into_iter().filter(|(_, l)| !l.is_empty()) {
+        end.set(k, Value::Arr(list.iter().map(|o| o.get("name").clone()).collect()));
+    }
     let printed: u64 = ["out.log", "err.log"].iter().filter_map(|f| std::fs::metadata(job.dir.join(f)).ok()).map(|m| m.len()).sum();
     end.set("printed_chars", (printed as f64).into());
     let _ = env::write_private(&job.dir.join("end.json"), end.to_json().as_bytes());
@@ -1101,6 +1144,7 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
         ("exit", end.get("exit").clone()), ("seconds", end.get("seconds").clone()),
         ("files", ((wrote.len() as f64) + end.get("files_more").num().unwrap_or(0.0) + end.get("outside_more").num().unwrap_or(0.0)).into()),
         ("objects", Value::Arr(crate::verify::objects(&outcome))),
+        ("kept", Value::Arr(kept)), ("not_kept", Value::Arr(not_kept)),
     ]);
     if job.text("output") == "review" {
         while !caller.gone() && caller.shared().is_none() {
@@ -1177,10 +1221,12 @@ pub fn jobs(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// What a job runs, in a line: its command without `corral run`, or its code.
+/// What a job runs, in a line: its command without `corral run` and what it keeps, which
+/// is said apart, or its code.
 pub(crate) fn what_of(j: &Value) -> String {
     let what = j.get("command").str().unwrap_or("").trim();
-    crate::term::visible(&what.replacen("corral run ", "", 1).replace('\n', " ⏎ "), false).0
+    let keep = format!("corral run --keep {} ", crate::kept::names_in(j.get("keep")).join(","));
+    crate::term::visible(&what.replacen(&keep, "", 1).replacen("corral run ", "", 1).replace('\n', " ⏎ "), false).0
 }
 
 pub(crate) fn lang_of(j: &Value) -> &'static str {
@@ -1236,6 +1282,9 @@ fn list(json: bool) -> Result<(), String> {
                 v.set("seconds", ((s * 10.0).round() / 10.0).into());
             }
             v.set("mine", is_mine(j, agent).into());
+            if crate::kept::folder(p).is_dir() && !j.get("kept").arr().is_empty() {
+                v.set("kept", Value::Arr(crate::kept::names_in(j.get("kept")).into_iter().map(Value::from).collect()));
+            }
             // Its output can hold the values the rules keep from an agent.
             if !agent || j.get("output").str() == Some("full") {
                 v.set("output", p.join("out.log").display().to_string().into());
@@ -1253,8 +1302,8 @@ fn list(json: bool) -> Result<(), String> {
     for (p, j) in &jobs {
         let state = state_of(p, j);
         live |= matches!(state, "running" | "waiting");
-        println!("{}  {:<10} {:>12}  {:<6}  {}{}", j.get("id").str().unwrap_or(""), state_words(state),
-                 seconds_of(j, state).map(lasted).unwrap_or_default(), lang_of(j), crate::term::clip(&what_of(j), 70), files_of(j));
+        println!("{}  {:<10} {:>12}  {:<6}  {}{}{}", j.get("id").str().unwrap_or(""), state_words(state),
+                 seconds_of(j, state).map(lasted).unwrap_or_default(), lang_of(j), crate::term::clip(&what_of(j), 70), files_of(j), crate::kept::after(p, j));
         if let Some(why) = j.get("purpose").str() {
             println!("{:15}{}", "", crate::term::visible(why, false).0);
         }
@@ -1445,8 +1494,12 @@ mod tests {
         let a = asked(&["--lang", "python", "-", "one"]).unwrap().unwrap();
         assert_eq!((a.lang, a.code.as_str(), a.args), ("python", "1 + 1\n", vec!["one".to_string()]));
         assert_eq!(asked(&[]).unwrap().unwrap().code, "1 + 1\n");
+        // Before the script, what to keep is Corral's; after it, the script's.
+        let a = asked(&["--keep", "fit,sales", "--keep", "fit", "fit.R", "--keep", "x"]).unwrap().unwrap();
+        assert_eq!((a.keep.join(" ").as_str(), a.command().as_str()), ("fit sales", "corral run --keep fit,sales fit.R --keep x"));
+        assert_eq!(asked(&["--lang", "python", "--keep", "df", "-e", "df = 1"]).unwrap().unwrap().keep, ["df"]);
         assert_eq!(asked(&["--help"]), Ok(None));
-        for wrong in [&["report.qmd"][..], &["--lang", "sql", "a.R"], &["--bogus", "a.R"], &["-e"], &["-e", "  "]] {
+        for wrong in [&["report.qmd"][..], &["--lang", "sql", "a.R"], &["--bogus", "a.R"], &["-e"], &["-e", "  "], &["--keep", "a/b", "a.R"], &["--keep", "a.b", "a.py"], &["--keep"]] {
             assert!(asked(wrong).is_err(), "{wrong:?}");
         }
     }

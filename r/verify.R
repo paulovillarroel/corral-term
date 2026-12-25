@@ -20,7 +20,9 @@
 #   - the shape of the objects the script leaves: each one's class, a data frame's rows,
 #     columns and their types, an array's dimensions, a list's length; no values;
 #   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral
-#     looks for what it wrote outside the project.
+#     looks for what it wrote outside the project;
+#   - with VERIFY_KEEP (corral run --keep), the objects it names, saved in the kept folder
+#     next to the result, for the console's corral_kept().
 # R reads a script as it runs it, so one edited meanwhile would go on with its new lines:
 # corral run gives R a copy, and VERIFY_SCRIPT is the script's own path, which commandArgs()
 # then gives, as with Rscript.
@@ -36,8 +38,9 @@ invisible(local({
   profile <- Sys.getenv("VERIFY_PROFILE")
   checks_dir <- Sys.getenv("VERIFY_CHECKS")
   want_paths <- nzchar(Sys.getenv("VERIFY_PATHS"))
+  keep <- strsplit(Sys.getenv("VERIFY_KEEP"), ",", fixed = TRUE)[[1L]]
   script <- Sys.getenv("VERIFY_SCRIPT")
-  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "VERIFY_SCRIPT", "R_PROFILE_USER"))
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "VERIFY_KEEP", "VERIFY_SCRIPT", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
   if (nzchar(script)) local({
@@ -125,26 +128,61 @@ invisible(local({
   }
   arr <- function(x) paste0("[", paste(x, collapse = ","), "]")
   num <- function(x) if (length(x) == 1L && is.numeric(x) && is.finite(x)) format(x, scientific = FALSE) else "null"
-  # The objects the script leaves, by their shape alone: the first 50, 60 columns each.
+  # An object by its shape alone, 60 columns of a data frame's.
+  shape <- function(n) {
+    f <- sprintf("\"name\":%s", str(n))
+    tryCatch({
+      x <- get(n, envir = globalenv())
+      f <- c(f, sprintf("\"class\":%s", str(class(x)[1L])))
+      f <- c(f, if (is.data.frame(x)) {
+        cols <- utils::head(names(x), 60L)
+        types <- vapply(cols, function(k) class(x[[k]])[1L], "")
+        c(sprintf("\"rows\":%s", num(nrow(x))), sprintf("\"cols\":%s", num(ncol(x))),
+          sprintf("\"columns\":%s", arr(sprintf("{\"name\":%s,\"type\":%s}", str(cols), str(types)))))
+      } else if (!is.null(dim(x))) {
+        sprintf("\"dim\":%s", arr(vapply(dim(x), num, "")))
+      } else {
+        sprintf("\"length\":%s", num(length(x)))
+      })
+    }, error = function(e) NULL)
+    paste0("{", paste(f, collapse = ","), "}")
+  }
+  # The objects the script leaves: the first 50.
   shapes <- function() {
     env <- globalenv()
     names <- Filter(function(n) !is.function(get(n, envir = env)), sort(ls(env)))
-    one <- function(n) {
-      x <- get(n, envir = env)
-      f <- c(sprintf("\"name\":%s", str(n)), sprintf("\"class\":%s", str(class(x)[1L])))
-      if (is.data.frame(x)) {
-        cols <- utils::head(names(x), 60L)
-        types <- vapply(cols, function(k) class(x[[k]])[1L], "")
-        f <- c(f, sprintf("\"rows\":%s", num(nrow(x))), sprintf("\"cols\":%s", num(ncol(x))),
-               sprintf("\"columns\":%s", arr(sprintf("{\"name\":%s,\"type\":%s}", str(cols), str(types)))))
-      } else if (!is.null(dim(x))) {
-        f <- c(f, sprintf("\"dim\":%s", arr(vapply(dim(x), num, ""))))
-      } else {
-        f <- c(f, sprintf("\"length\":%s", num(length(x))))
-      }
-      paste0("{", paste(f, collapse = ","), "}")
+    arr(vapply(utils::head(names, 50L), shape, ""))
+  }
+  # The objects corral run --keep names, each in a file of its own, kept/<n>.rds, written
+  # whole or not at all: its shape, or why it isn't there. One with an external pointer is
+  # saved and marked: a model of lme4's has one and comes back whole, an Arrow table not. A
+  # data.table's own (a pointer, with another inside) is no reason to mark it.
+  save_kept <- function() {
+    own <- if ("data.table" %in% loadedNamespaces()) attr(data.table::data.table(), ".internal.selfref")
+    one <- function(i) {
+      n <- keep[[i]]
+      if (!exists(n, envir = globalenv(), inherits = FALSE)) return("{\"why\":\"missing\"}")
+      file <- file.path(dirname(result), "kept", paste0(i, ".rds"))
+      tmp <- paste0(file, ".tmp")
+      tryCatch({
+        x <- get(n, envir = globalenv())
+        if (inherits(x, "DBIConnection") || inherits(x, "connection") || typeof(x) == "externalptr") return("{\"why\":\"connection\"}")
+        pointer <- FALSE
+        inside <- FALSE
+        saveRDS(x, tmp, compress = FALSE, refhook = function(r) {
+          if (typeof(r) == "externalptr") {
+            if (!is.null(own) && identical(r, own)) inside <<- TRUE else if (inside) inside <<- FALSE else pointer <<- TRUE
+          }
+          NULL
+        })
+        if (!file.rename(tmp, file)) stop("file.rename")
+        if (pointer) sub("}$", ",\"pointer\":true}", shape(n)) else shape(n)
+      }, error = function(e) {
+        unlink(tmp)
+        sprintf("{\"why\":\"error\",\"error\":%s}", str(conditionMessage(e)))
+      })
     }
-    arr(vapply(utils::head(names, 50L), function(n) tryCatch(one(n), error = function(e) sprintf("{\"name\":%s}", str(n))), ""))
+    arr(vapply(seq_along(keep), one, ""))
   }
   # The whole paths the script's variables hold, each a single string, as corral.R gives
   # them for a session's (vars.json), and here the hidden ones (.x) too.
@@ -207,6 +245,7 @@ invisible(local({
       named <- tryCatch(paths(), error = function(e) character())
       if (length(named)) fields <- c(fields, sprintf("\"paths\":%s", arr(str(named))))
     }
+    if (length(keep)) fields <- c(fields, sprintf("\"kept\":%s", save_kept()))
     if (!is.null(reviewed)) fields <- c(fields, sprintf("\"review_checks\":%s", reviewed))
     tmp <- paste0(result, ".tmp")
     writeLines(paste0("{", paste(fields, collapse = ","), "}"), tmp, useBytes = TRUE)

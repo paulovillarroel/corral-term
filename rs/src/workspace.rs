@@ -773,8 +773,12 @@ pub fn close(args: &[String]) -> Result<(), String> {
     for p in &targets {
         let _ = herdr::cli(&["pane", "close", p]);
     }
+    let ids: Vec<&str> = closed.iter().filter_map(|s| s.get("id").str()).collect();
     for s in &closed {
         env::close_checkpoint(s);
+        if let Some(project) = s.get("started_in").str().or(s.get("cwd").str()) {
+            crate::kept::let_go(s.get("lang").str().unwrap_or("r"), std::path::Path::new(project), &ids);
+        }
     }
     if had_state {
         saved.remove(&key);

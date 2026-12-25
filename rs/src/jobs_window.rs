@@ -89,7 +89,7 @@ fn draw(c: &Colors, (cols, height): (usize, usize), rows: &[Row], sel: usize, fo
         let (bg, mark) = if n == sel { (c.sel_bg.as_str(), format!("{}▸{RESET}{}", c.accent, c.sel_bg)) } else { ("", " ".into()) };
         let color = match r.state { "running" => &c.accent, "waiting" => &c.blue, "error" | "lost" => &c.violet, _ => &c.muted };
         let took = jobs::seconds_of(&r.job, r.state).map(jobs::lasted).unwrap_or_default();
-        let files = jobs::files_of(&r.job);
+        let files = jobs::files_of(&r.job) + &crate::kept::after(&r.dir, &r.job);
         // The marks, the state (10), the time (12) and the language (6), with their gaps.
         let room = cols.saturating_sub(38 + files.chars().count());
         f += &format!("\x1b[{y};1H{bg}\x1b[2K {mark} {color}{:<10}{}{took:>12}  {:<6}  {}{}{}{files}{RESET}",
@@ -274,7 +274,7 @@ pub fn follow(jdir: &Path) {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    eprintln!("[corral] {}", ending(&job, state));
+    eprintln!("[corral] {}{}", ending(&job, state), crate::kept::after(jdir, &job));
 }
 
 /// How a job went, in a line.

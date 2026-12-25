@@ -18,7 +18,9 @@ and sys.argv[0] is -c. Meanwhile it records what corral eval records about an ag
   - the shape of the objects the script leaves: each one's type, a data frame's rows,
     columns and their types, an array's shape, a collection's length; no values;
   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral looks
-    for what it wrote outside the project.
+    for what it wrote outside the project;
+  - with VERIFY_KEEP (corral run --keep), the objects it names, saved in the kept folder
+    next to the result, for the console's corral_kept().
 With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
 runs after the script, on its own, in a process forked for it, so what one changes no
 other sees: whether it held (no exception), and its message if not.
@@ -54,8 +56,51 @@ def loaded() -> dict:
     return {"name": names, "version": versions}
 
 
+def shape(name: str, v) -> dict:
+    """An object by its shape alone, 60 columns of a data frame's."""
+    item = {"name": name, "class": type(v).__name__}
+    try:
+        size = getattr(v, "shape", None)
+        schema = getattr(v, "schema", None)
+        if hasattr(v, "columns") and hasattr(v, "dtypes") and isinstance(size, tuple) and len(size) == 2:
+            cols = list(v.columns)[:60]
+            kinds = dict(schema) if isinstance(schema, dict) or hasattr(schema, "items") else None
+            item["rows"], item["cols"] = int(size[0]), int(size[1])
+            item["columns"] = [{"name": str(c), "type": str(kinds[c] if kinds is not None else v.dtypes[c])} for c in cols]
+        elif isinstance(size, tuple):
+            item["dim"] = [int(d) for d in size]
+        elif hasattr(v, "__len__"):
+            item["length"] = len(v)
+    except Exception:
+        pass
+    return item
+
+
+def save_kept(names: list, folder: str, namespace: dict) -> list:
+    """The objects corral run --keep names, each in a file of its own, kept/<n>.pkl,
+    written whole or not at all: its shape, or why it isn't there."""
+    out = []
+    for i, name in enumerate(names, 1):
+        if name not in namespace:
+            out.append({"why": "missing"})
+            continue
+        path = os.path.join(folder, f"{i}.pkl")
+        try:
+            with open(path + ".tmp", "wb") as f:
+                corral_py._pickler.dump(namespace[name], f, protocol=5)
+            os.replace(path + ".tmp", path)
+            out.append(shape(name, namespace[name]))
+        except Exception as e:  # noqa: BLE001 - what it can't save is what it reports
+            try:
+                os.remove(path + ".tmp")
+            except OSError:
+                pass
+            out.append({"why": "error", "error": f"{type(e).__name__}: {e}"})
+    return out
+
+
 def shapes(namespace: dict) -> list:
-    """The objects the script leaves, by their shape alone: the first 50, 60 columns each."""
+    """The objects the script leaves: the first 50."""
     out = []
     for name in sorted(namespace):
         v = namespace[name]
@@ -63,22 +108,7 @@ def shapes(namespace: dict) -> list:
             continue
         if len(out) >= 50:
             break
-        item = {"name": name, "class": type(v).__name__}
-        try:
-            shape = getattr(v, "shape", None)
-            schema = getattr(v, "schema", None)
-            if hasattr(v, "columns") and hasattr(v, "dtypes") and isinstance(shape, tuple) and len(shape) == 2:
-                cols = list(v.columns)[:60]
-                kinds = dict(schema) if isinstance(schema, dict) or hasattr(schema, "items") else None
-                item["rows"], item["cols"] = int(shape[0]), int(shape[1])
-                item["columns"] = [{"name": str(c), "type": str(kinds[c] if kinds is not None else v.dtypes[c])} for c in cols]
-            elif isinstance(shape, tuple):
-                item["dim"] = [int(d) for d in shape]
-            elif hasattr(v, "__len__"):
-                item["length"] = len(v)
-        except Exception:
-            pass
-        out.append(item)
+        out.append(shape(name, v))
     return out
 
 
@@ -145,6 +175,7 @@ def main() -> int:
     script, result = sys.argv[1], sys.argv[2]
     checks_dir = os.environ.pop("VERIFY_CHECKS", "")
     want_paths = bool(os.environ.pop("VERIFY_PATHS", ""))
+    keep = [n for n in os.environ.pop("VERIFY_KEEP", "").split(",") if n]
     inline = bool(os.environ.pop("VERIFY_INLINE", ""))
     # The copy corral run checked: the script may have been edited since.
     copy = os.environ.pop("VERIFY_SOURCE", "")
@@ -234,6 +265,8 @@ def main() -> int:
                 status["paths"] = paths(main_module.__dict__)
             except Exception:
                 pass
+        if keep:
+            status["kept"] = save_kept(keep, os.path.join(os.path.dirname(result), "kept"), main_module.__dict__)
         # A reviewer's checks are recorded apart from the script's own.
         if status["status"] == "ok" and checks_dir and os.path.isdir(checks_dir):
             status["review_checks"] = run_checks(checks_dir, main_module.__dict__)

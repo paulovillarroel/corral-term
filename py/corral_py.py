@@ -1301,6 +1301,14 @@ class Session:
         # Python closed on purpose: the session and its checkpoint go (a crash skips this).
         self.plots.close()
         self.checkpoints.close()
+        # What jobs kept for this console too (rs/src/kept.rs), when there is any.
+        corral = corral_bin()
+        if corral and any(STATE_DIR.glob("jobs/*/kept")):
+            try:
+                subprocess.Popen([corral, "_kept", "closed", "python", self.id, self.started_in], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                pass
         shutil.rmtree(self.dir, ignore_errors=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -1327,6 +1335,42 @@ def corral_sensitive(on: bool = True) -> None:
         flag.unlink(missing_ok=True)
         mark.unlink(missing_ok=True)
         print(tr("This session is no longer marked sensitive.", "Esta sesión ya no está marcada como sensible."))
+
+
+def corral_kept(name: str | None = None, job: str | None = None):
+    """An object that `corral run --keep` saved as its job ended, a new copy each time;
+    with no name, what there is. corral says which job's it is and where, or why there is
+    none (rs/src/kept.rs), so R and Python answer the same."""
+    __tracebackhide__ = True
+    session = _require()
+    if name is not None and not isinstance(name, str):
+        raise TypeError(tr('corral_kept() takes the name of an object, as text: corral_kept("fit")',
+                           'corral_kept() lleva el nombre de un objeto, como texto: corral_kept("modelo")'))
+    corral = corral_bin()
+    if not corral:
+        raise RuntimeError(tr("`corral` is not on the PATH", "`corral` no está en el PATH"))
+    words = [w for w in (name, job if name is not None else None) if w is not None]
+    run = subprocess.run([corral, "_kept", "python", session.id, *words], stdin=subprocess.DEVNULL, capture_output=True)
+    said = [line.split("\t", 1) for line in run.stdout.decode("utf-8", "replace").splitlines() if "\t" in line]
+
+    def of(what: str) -> list:
+        return [text for k, text in said if k == what]
+
+    if of("error"):
+        raise LookupError(of("error")[0])
+    for note in of("note"):
+        print(note)
+    if name is None:
+        return None
+    if len(of("file")) != 1:
+        raise RuntimeError(tr("corral didn't answer", "corral no respondió"))
+    with open(of("file")[0], "rb") as f:
+        x = _pickler.load(f)
+    if of("warn"):
+        import warnings
+        for text in of("warn"):
+            warnings.warn(text, stacklevel=2)
+    return x
 
 
 # --------------------------------------------------------------------------- SQL
@@ -1778,7 +1822,7 @@ def activate(shell=None) -> None:
     except Exception:
         pass
 
-    helpers = {"View": View, "corral_sensitive": corral_sensitive, "corral_sql": corral_sql,
+    helpers = {"View": View, "corral_sensitive": corral_sensitive, "corral_sql": corral_sql, "corral_kept": corral_kept,
                "_corral_eval": corral_eval, "_corral_show": show_plot}
     shell.user_ns.update(helpers)
     shell.user_ns_hidden.update(helpers)
