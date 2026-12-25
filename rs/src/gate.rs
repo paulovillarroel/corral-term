@@ -10,7 +10,7 @@
 //! each script it names, the code given with -e or -c, a here-document on its input, a
 //! script the same command writes first. It judges that code as the balanced profile
 //! judges a request (crate::risk), from the folder the command runs in. Only what asks
-//! counts, and what the console's session allows (the popup's `a`) doesn't ask again:
+//! counts, and what you allowed in the console's session or for its project doesn't ask again:
 //! the same rules, wherever the agent runs it. When something asks, the user decides in
 //! Corral's popup, which says why; a refusal stops the command, and the agent hears why.
 //!
@@ -209,7 +209,7 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         // A script is named from where the agent is (shown_name), and reads the credentials
         // of where the command runs it.
         let runs_in = plan.dir.as_deref().unwrap_or(here);
-        let runs = crate::profile::Runs::named_from(folder.as_deref().unwrap_or(runs_in), runs_in);
+        let runs = crate::profile::Runs::named_from(folder.as_deref().unwrap_or(runs_in), runs_in).told(plan.told);
         let allows = c.and_then(|c| c.dir.as_deref()).map(|d| crate::profile::session_allows_at(d, &runs)).unwrap_or_default();
         for r in &j.asks {
             let (left, used) = crate::risk::still_asks(r, &allows, &[]);
@@ -284,7 +284,12 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
             let mut e = entry("approved", &why);
             let since = consoles.iter().find(|(_, c)| c.dir == keep_in).and_then(|(_, c)| c.since);
             match offer.allow(since) {
-                Ok(()) => e.set("granted", Value::Arr(offer.named().iter().map(|w| Value::from(w.as_str())).collect())),
+                Ok(lasts) => {
+                    e.set("granted", Value::Arr(offer.named().iter().map(|w| Value::from(w.as_str())).collect()));
+                    if lasts {
+                        e.set("granted_for", "project".into());
+                    }
+                }
                 Err(_) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                  tr("This command runs, but I couldn't save the permission: the next one asks again.",
                                     "Este comando corre, pero no pude guardar la autorización: el próximo vuelve a preguntar.")),

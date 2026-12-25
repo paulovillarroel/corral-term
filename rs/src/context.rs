@@ -111,8 +111,9 @@ fn gather_from(ws: Option<String>, panes: Result<Vec<Value>, String>, own: bool)
             Ok((pane, s)) => {
                 let dir = Path::new(s.get("dir").str().unwrap_or(""));
                 let rules = crate::profile::session_rules(dir, &s);
-                // What the user allowed for the rest of this session (balanced only).
-                let allows = if rules.access == "balanced" { crate::profile::session_allows(dir) } else { Vec::new() };
+                // What the user allowed for the rest of this session or for its project
+                // (balanced only).
+                let allows = if rules.access == "balanced" { crate::profile::all_allowed(dir) } else { Vec::new() };
                 let (sensitive, acc, out) = (rules.sensitive, rules.access, rules.output);
                 let version = s.get(if lang == "python" { "python_version" } else { "r_version" }).clone();
                 obj(vec![("running", true.into()), ("pane", pane.into()), ("session", s.get("id").clone()),
@@ -314,7 +315,7 @@ fn words(ctx: &Value) -> String {
             });
             let allows: Vec<String> = c.get("allowed").arr().iter().filter_map(|k| k.str().map(String::from)).collect();
             if !allows.is_empty() {
-                parts.push(trf!("allowed this session: {}", "permitido en esta sesión: {}", crate::profile::allows_words(&allows)));
+                parts.push(trf!("allowed without asking: {}", "permitido sin preguntar: {}", crate::profile::allows_words(&allows)));
             }
             if c.get("sensitive") == &Value::Bool(true) {
                 parts.push(trf!("sensitive: agents {}, {}", "sensible: los agentes {}, {}",

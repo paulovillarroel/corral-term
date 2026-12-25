@@ -222,10 +222,10 @@ title = "Corral: what agents checked"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "audit", "--checks"]
 
-# What the approval popup's `a` allowed for the rest of the session, asked again.
+# What you allowed on the approval popup, in the session or for its project, asked again.
 [[actions]]
 id = "profile-forget"
-title = "Corral: ask again for what this session allowed"
+title = "Corral: ask again for what you allowed here"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "profile", "--forget"]
 

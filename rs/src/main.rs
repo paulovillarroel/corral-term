@@ -23,6 +23,7 @@ mod jobs;
 mod jobs_window;
 mod json;
 mod kept;
+mod lasting;
 mod lazygit;
 mod layout;
 mod lsp;

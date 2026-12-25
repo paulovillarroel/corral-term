@@ -10,7 +10,8 @@
 //!   asks about can be allowed for the rest of the session (crate::risk::grants), a yes
 //!   can stop the same from asking until the session ends: Enter itself when each thing
 //!   is named exactly (crate::risk::yes_keeps: a call in its script, a credentials file,
-//!   an address), and then 1 runs it this once only; a when the name covers more
+//!   an address), and then 1 runs it this once only, and it is for the project too, past
+//!   the session, when all of it can last (crate::lasting); a when the name covers more
 //!   (overwriting files, any variable of the environment), and then Enter is for this once.
 //! - review (after, `corral config agent_output review`): the result exactly as the
 //!   agent would get it. Enter or y shares it; n, Esc or q keeps it, and the agent
@@ -68,7 +69,9 @@ fn note_layout(w: usize) -> (&'static str, &'static str, usize) {
 /// stops it asking names what about while it fits (the same things the reason above
 /// lists): `a`, or Enter when `yes_keeps`, with 1 for this once only. Enter's words stay to
 /// the end then, so that a yes never allows more than the popup says.
-fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps: bool, noting: bool, more: &str) -> (Vec<(String, String)>, String) {
+/// `lasts`: that yes is for the project, not only for this session.
+#[allow(clippy::too_many_arguments)]
+fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps: bool, lasts: bool, noting: bool, more: &str) -> (Vec<(String, String)>, String) {
     let once = |short: bool| if short { tr("once", "una vez") } else { tr("only this once", "solo esta vez") };
     let keys = |a: Option<String>, r: &str, short: bool| -> Vec<(String, String)> {
         let (enter, second) = match a {
@@ -83,9 +86,16 @@ fn choices_layout(w: usize, yes: &str, no: &str, allow: Option<&str>, yes_keeps:
         ].into_iter().flatten().collect()
     };
     let (why_long, why_short) = (tr("refuse, saying why", "rechazar diciendo por qué"), tr("say why", "decir por qué"));
-    let named = allow.map(|what| trf!("run it, and don't ask again about {what} this session",
-                                      "ejecutarlo y no volver a preguntar por {what} en esta sesión"));
-    let unnamed = || allow.map(|_| tr("run it, and don't ask again this session", "ejecutarlo y no volver a preguntar en esta sesión").to_string());
+    let named = allow.map(|what| if lasts {
+        trf!("run it, and don't ask again about {what} in this project", "ejecutarlo y no volver a preguntar por {what} en este proyecto")
+    } else {
+        trf!("run it, and don't ask again about {what} this session", "ejecutarlo y no volver a preguntar por {what} en esta sesión")
+    });
+    let unnamed = || allow.map(|_| if lasts {
+        tr("run it, and don't ask again in this project", "ejecutarlo y no volver a preguntar en este proyecto")
+    } else {
+        tr("run it, and don't ask again this session", "ejecutarlo y no volver a preguntar en esta sesión")
+    }.to_string());
     let short = || allow.map(|_| if yes_keeps { tr("run it, don't ask again", "ejecutar y no preguntar más") } else { tr("don't ask again", "no volver a preguntar") }.to_string());
     // Only the first `said` keys with their words.
     let only = |said: usize, k: Vec<(String, String)>| k.into_iter().enumerate().map(|(i, (k, x))| (k, if i < said { x } else { String::new() })).collect();
@@ -310,6 +320,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
     // whether a plain one does.
     let allow = r.get("allow").str().filter(|_| !(reviewing || changing)).map(String::from);
     let yes_keeps = allow.is_some() && r.get("yes_keeps") == &Value::Bool(true);
+    let lasts = allow.is_some() && r.get("lasts") == &Value::Bool(true);
     let plots = r.get("plots").num().unwrap_or(0.0) as usize;
     if reviewing && plots > 0 {
         body += &format!("\n\n{}", trf!("+ {plots} new plot(s), shared as PNG if you share this", "+ {plots} gráfico(s) nuevo(s), que se comparten como PNG si compartes esto"));
@@ -498,7 +509,7 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                 f += &format!("\x1b[{};3H{}{BOLD}{ask}{RESET}{}{tail}{}▏{RESET}{}{keys}{RESET}", rows.saturating_sub(1),
                               c.accent, c.text, c.accent, c.muted);
             } else {
-                let (keys, tail) = choices_layout(w, yes, no, allow.as_deref(), yes_keeps, noting, &more);
+                let (keys, tail) = choices_layout(w, yes, no, allow.as_deref(), yes_keeps, lasts, noting, &more);
                 let mut line = String::new();
                 for (i, (key, words)) in keys.iter().enumerate() {
                     let gap = if i > 0 { "   " } else { "" };
@@ -633,7 +644,7 @@ mod tests {
     #[test]
     fn the_last_row_fits_a_narrow_popup() {
         let row = |w: usize, keeps: bool| {
-            let (keys, tail) = choices_layout(w, "run it", "refuse", Some("overwriting files"), keeps, true, " · ↓ 3 more below");
+            let (keys, tail) = choices_layout(w, "run it", "refuse", Some("overwriting files"), keeps, false, true, " · ↓ 3 more below");
             keys.iter().map(|(k, x)| if x.is_empty() { k.clone() } else { format!("{k} {x}") }).collect::<Vec<_>>().join("   ") + &tail
         };
         for w in [120, 80, 60, 40, KEEPS_WIDTH, 30, 20] {
@@ -646,21 +657,26 @@ mod tests {
         }
         assert!(row(120, false).contains("refuse, saying why") || crate::i18n::es());
         // A yes that also stops it asking says so, for as long as the row has words.
-        let keeps = |w: usize| choices_layout(w, "run it", "refuse", Some("Sys.getenv (functions/common.R)"), true, true, "").0;
+        let keeps = |w: usize| choices_layout(w, "run it", "refuse", Some("Sys.getenv (functions/common.R)"), true, false, true, "").0;
         assert!(keeps(200)[0].1.contains("Sys.getenv (functions/common.R)") && keeps(200)[1] == ("1".to_string(), tr("only this once", "solo esta vez").to_string()), "{:?}", keeps(200));
         for w in KEEPS_WIDTH..200 {
             let k = keeps(w);
             assert!(k[0].1.contains(tr("don't ask again", "no volver a preguntar")) || k[0].1.contains(tr("don't ask again", "no preguntar más")), "{w}: {k:?}");
         }
+        // One for the project says so, while there is room for it.
+        let lasts = |w: usize| choices_layout(w, "run it", "refuse", Some("$DB_PASSWORD"), true, true, true, "").0[0].1.clone();
+        assert!(lasts(200).contains("$DB_PASSWORD") && lasts(200).contains(tr("in this project", "en este proyecto")), "{}", lasts(200));
+        assert!(!lasts(110).contains("$DB_PASSWORD") && lasts(110).contains(tr("in this project", "en este proyecto")), "{}", lasts(110));
+        assert!((KEEPS_WIDTH..200).all(|w| !lasts(w).contains(tr("this session", "esta sesión"))));
         // `a` names what it allows while it fits, then says only that it stops asking.
-        let wide = choices_layout(200, "run it", "refuse", Some("sys.source (functions/canal.R)"), false, true, "").0;
+        let wide = choices_layout(200, "run it", "refuse", Some("sys.source (functions/canal.R)"), false, false, true, "").0;
         assert!(wide[1].1.contains("sys.source (functions/canal.R)"), "{wide:?}");
-        let mid = choices_layout(100, "run it", "refuse", Some("Sys.getenv (functions/common.R), .env (functions/common.R)"), false, true, "").0;
+        let mid = choices_layout(100, "run it", "refuse", Some("Sys.getenv (functions/common.R), .env (functions/common.R)"), false, false, true, "").0;
         assert_eq!(mid[1].0, "a");
         assert!(!mid[1].1.contains("Sys.getenv") && !mid[1].1.is_empty(), "{mid:?}");
         // Measured in cells: a name of wide characters that fits by count but not on screen.
         let wide_name = format!("sys.source (functions/{}.R)", "漢".repeat(30));
-        let (keys, tail) = choices_layout(140, "run it", "refuse", Some(&wide_name), false, true, "");
+        let (keys, tail) = choices_layout(140, "run it", "refuse", Some(&wide_name), false, false, true, "");
         let row = keys.iter().map(|(k, x)| if x.is_empty() { k.clone() } else { format!("{k} {x}") }).collect::<Vec<_>>().join("   ") + &tail;
         assert!(cells(&row) <= 140, "{row}");
         for w in [100, 60, 40, 25, 12] {

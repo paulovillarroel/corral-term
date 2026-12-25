@@ -352,7 +352,7 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     let since = console.and_then(|s| s.get("started").num());
     // What is allowed is named from the folder it runs in, which can be another than the
     // console's: a copy of the project, where the same name is another script.
-    let runs = crate::profile::Runs::at(cwd);
+    let mut runs = crate::profile::Runs::at(cwd);
 
     // The script as it is now, kept by its SHA-256: the command alone doesn't say what ran.
     // Before it is read to be judged: one that changes after this doesn't run.
@@ -360,7 +360,7 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     let named = asked.script.clone();
     let plan = crate::outside::Planned {
         program: "corral run".into(), lang: asked.lang, dir: Some(cwd.to_path_buf()),
-        file: script.map(|s| s.display().to_string()), code: script.is_none().then(|| asked.code.clone()),
+        file: script.map(|s| s.display().to_string()), code: script.is_none().then(|| asked.code.clone()), told: false,
     };
     // Code no file of the project keeps, as corral eval notes it.
     let written = script.map(|s| std::fs::read_to_string(s).unwrap_or_default()).unwrap_or_else(|| asked.code.clone());
@@ -371,6 +371,7 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     let judged = if rules.access == "off" { crate::gate::Judged::default() } else {
         let (judged, names) = crate::risk::with_variables_named(&written, asked.lang, || crate::gate::judge(&plan, Some(cwd), since));
         asked.variables = set_for(names, |n| std::env::var(n).ok());
+        runs = runs.clone().told(!asked.variables.is_empty());
         judged
     };
     let texts = |v: &[crate::risk::Reason]| v.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
@@ -481,7 +482,12 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
         Ok(crate::eval::Approval::Run) => {}
         Ok(crate::eval::Approval::RunForSession) => {
             match offer.allow(since) {
-                Ok(()) => entry.set("granted", list(&offer.named())),
+                Ok(lasts) => {
+                    entry.set("granted", list(&offer.named()));
+                    if lasts {
+                        entry.set("granted_for", "project".into());
+                    }
+                }
                 Err(_) => env::notify(tr("Not allowed for the session", "No se autorizó para la sesión"),
                                  tr("This runs, but I couldn't save the permission: the next one asks again.",
                                     "Esto corre, pero no pude guardar la autorización: el próximo vuelve a preguntar.")),

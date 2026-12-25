@@ -296,6 +296,35 @@ pub fn yes_keeps(grants: &[String]) -> bool {
     })
 }
 
+/// Whether what a grant allows can last past its session, for the project (crate::lasting).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lasts<'a> {
+    No,
+    /// Its name says all of it: a variable, a credentials file scripts read, an address.
+    ByName,
+    /// A call in the script named, which says what it does only while the script is the same.
+    WithScript(&'a str),
+}
+
+/// A yes for a project outlives what you saw on the popup, so it is only for what that said
+/// exactly (yes_keeps), and of that, not a function of the console's, which another session
+/// can define otherwise, nor a request that names a credentials file itself, which can
+/// print all it holds.
+pub(crate) fn lasts(grant: &str) -> Lasts<'_> {
+    let Some((kind, what)) = grant.split_once(": ") else { return Lasts::No };
+    if !yes_keeps(&[grant.to_string()]) {
+        return Lasts::No;
+    }
+    match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+        _ if kind == "secrets" && what.starts_with('$') => Lasts::ByName,
+        Some((_, ANY_SCRIPT)) => Lasts::ByName,
+        Some((_, code)) if code.ends_with("()") => Lasts::No,
+        Some((_, script)) => Lasts::WithScript(script),
+        None if kind == "secrets" => Lasts::No,
+        None => Lasts::ByName,
+    }
+}
+
 /// What a grant allows, in words: "overwriting files", or the thing found ("sys.source
 /// (functions/canal.R)"). None for one that can't be given (a file edited by hand, or
 /// left by an older Corral), which then allows nothing.
@@ -4733,6 +4762,24 @@ mod tests {
             assert_eq!(grant_words(g), None, "{g}");
         }
         assert_eq!(grant_words("dynamic: sys.source (functions/canal.R)").as_deref(), Some("sys.source (functions/canal.R)"));
+    }
+
+    /// What can last past the session: only what a yes keeps, and of that, not a function of
+    /// the console's nor a credentials file a request names itself.
+    #[test]
+    fn what_lasts_is_named_exactly() {
+        let var = format!("secrets: $DB_{}", "PASSWORD");
+        for g in [var.as_str(), "secrets: .env (any script)", "network: https://example.org/a.csv", "system: cat(\"|gzip > a.gz\")"] {
+            assert_eq!(lasts(g), Lasts::ByName, "{g}");
+        }
+        for (g, script) in [("dynamic: sys.source (functions/canal.R)", "functions/canal.R"), ("system: system2 (/srv/x.R)", "/srv/x.R"),
+                            ("network: https://example.org/a.csv (load.R)", "load.R"), ("secrets: Sys.getenv (load.R)", "load.R")] {
+            assert_eq!(lasts(g), Lasts::WithScript(script), "{g}");
+        }
+        for g in ["files", "secrets: Sys.getenv", "secrets: .env", "secrets: Sys.getenv (connect())", "dynamic: source", "dynamic: source (load())",
+                  "database: UPDATE (etl.R)", "database: DELETE (etl.R)", "deletes: unlink (a.R)", "packages: install.packages (a.R)", "system: make", ""] {
+            assert_eq!(lasts(g), Lasts::No, "{g}");
+        }
     }
 
     /// A plain yes keeps what is named exactly, and only when all of it is.
