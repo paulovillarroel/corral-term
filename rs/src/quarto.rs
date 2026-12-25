@@ -536,6 +536,9 @@ impl Keeper {
 
     /// What of `asks` still does, and the grants that let the rest through.
     fn still_ask(&self, asks: Vec<Reason>) -> (Vec<Reason>, Vec<String>) {
+        if asks.is_empty() {
+            return (asks, Vec::new());
+        }
         let allows = crate::profile::session_allows_at(&self.dir, &self.runs);
         let (mut left, mut applied) = (Vec::new(), Vec::new());
         for r in asks {

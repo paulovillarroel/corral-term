@@ -440,7 +440,7 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
     let (mut asking, mut applied): (Vec<crate::risk::Reason>, Vec<String>) = (Vec::new(), Vec::new());
     let mut why = Vec::new();
     if rules.access == "balanced" {
-        let allows = console.map(|s| crate::profile::session_allows_at(&folder_of(s), &runs)).unwrap_or_default();
+        let allows = console.filter(|_| !judged.asks.is_empty()).map(|s| crate::profile::session_allows_at(&folder_of(s), &runs)).unwrap_or_default();
         for r in &judged.asks {
             let (left, used) = crate::risk::still_asks(r, &allows, &[]);
             asking.extend(left);

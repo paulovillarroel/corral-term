@@ -206,6 +206,10 @@ fn decide(agent: &str, a: &Asked, plans: &[crate::outside::Planned], ws: Option<
         }
         access = rules.access;
         let j = judge(plan, folder.as_deref(), c.and_then(|c| c.since));
+        if j.asks.is_empty() {
+            shown.extend(j.shown.filter(|s| !shown.contains(s)));
+            continue;
+        }
         // A script is named from where the agent is (shown_name), and reads the credentials
         // of where the command runs it.
         let runs_in = plan.dir.as_deref().unwrap_or(here);

@@ -127,10 +127,15 @@ fn change(edit: impl FnOnce(&mut Vec<(String, Vec<Lasting>)>)) -> io::Result<()>
 
 /// What you allowed for `project` that still holds, in the order you did.
 pub(crate) fn holding(project: &Path) -> Vec<Lasting> {
+    holding_of(project, |_| true)
+}
+
+/// The same, of those `wanted`: only their scripts are read, to see if they changed.
+pub(crate) fn holding_of(project: &Path, wanted: impl Fn(&Lasting) -> bool) -> Vec<Lasting> {
     let Some(file) = file() else { return Vec::new() };
     let key = project.display().to_string();
     all(&file).into_iter().find(|(k, _)| *k == key).map(|(_, l)| l).unwrap_or_default()
-        .into_iter().filter(Lasting::holds).collect()
+        .into_iter().filter(|l| wanted(l) && l.holds()).collect()
 }
 
 /// Keep `these`, each with its project. One allowed again takes the place of the one from
