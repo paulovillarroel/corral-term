@@ -166,6 +166,7 @@
   .dbside select, .dbside .search { margin: 8px 8px 0; }
   .dbside .search { padding: 4px 9px; }
   .dblist { flex: 1; overflow-y: auto; padding: 6px 0 12px; font: 12px/1.5 var(--mono); }
+  #filist .sc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dblist .sc { color: var(--dim); padding: 8px 12px 2px; }
   .dblist button { display: flex; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 2px 12px 2px 20px; color: var(--muted); }
   .dblist button span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -486,7 +487,8 @@ const S = {
   // The Database tab: its connections, the one in use, its tables and the view on screen.
   db: { conns: null, conn: "", tables: null, error: null, table: null, loading: null, seq: 0 },
   // The Files tab: the project's data files, the one open, its sheets and its table.
-  files: { list: null, root: "", whole: true, error: "", path: "", sheets: [], table: null },
+  // `own`: of the session you chose here, not of where the palette opened it.
+  files: { list: null, own: false, root: "", whole: true, error: "", path: "", sheets: [], table: null },
 };
 
 // ------------------------------------------------------------------ helpers
@@ -597,6 +599,7 @@ async function onState(d) {
   else if ((db.seq || 0) !== S.db.seq) {
     // corral mirador --database or --files, from the palette: this project's.
     S.db.seq = db.seq;
+    S.files.own = false;
     if (db.tab === "files") openFiles(); else openDatabase(true);
   }
   if (S.tab.startsWith("table:") && !tables.some((x) => "table:" + x.id === S.tab)) switchTab("plots");
@@ -1303,9 +1306,12 @@ async function toggleSummary() {
   if (!T) return;
   T.showSummary = !T.showSummary;
   $("#tsum").classList.toggle("on", T.showSummary);
-  const drawer = $("#drawer");
-  drawer.classList.toggle("hidden", !T.showSummary);
+  $("#drawer").classList.toggle("hidden", !T.showSummary);
+  await askSummary(T);
+}
+async function askSummary(T) {
   if (!T.showSummary) return;
+  const drawer = $("#drawer");
   if (!T.summary) {
     drawer.innerHTML = `<div class="loadmore">${t("Calculating…")}</div>`;
     try {
@@ -1448,7 +1454,7 @@ let filesAsked = 0;
 async function loadFiles() {
   const F = S.files, mine = ++filesAsked;
   try {
-    const r = await api(`/api/files?session=${enc(S.session)}`);
+    const r = await api(`/api/files?session=${enc(S.session)}${F.own ? "&own=1" : ""}`);
     if (mine !== filesAsked) return;
     if (F.root !== r.root) Object.assign(F, { path: "", sheets: [], table: null }); // another project
     Object.assign(F, { list: r.files, root: r.root, whole: r.whole, error: "" });
@@ -1461,12 +1467,17 @@ async function loadFiles() {
   renderFiles();
   const T = F.table, now = T && F.list.find((f) => f.path === T.file.path);
   if (now && T.id && now.changed !== T.changed) {
-    T.changed = now.changed;
-    try { await readFile(T); } catch (err) {
+    // Until it is read, it stays as changed: the next time you come back, again.
+    try { F.sheets = (await readFile(T)).sheets; } catch (err) {
       if (S.table === T) showTableError({ error: err.message });
       return;
     }
-    if (S.table === T) refresh();
+    T.changed = now.changed;
+    if (S.table !== T) return;
+    renderFiles();
+    $("#ttitle").textContent = T.title;
+    refresh();
+    askSummary(T);
   }
 }
 function renderFiles() {
@@ -1490,13 +1501,13 @@ function renderFiles() {
   });
   const list = $("#filist"), top = list.scrollTop;
   const at = list.contains(document.activeElement) ? document.activeElement.dataset : null;
-  list.innerHTML = [...folders].map(([folder, files]) => `<div class="sc">${esc(folder)}</div>` + files.map(([f, i, name]) => {
+  list.innerHTML = (F.root ? `<div class="sc" title="${esc(F.root)}">${esc(F.root.split("/").pop())}</div>` : "") + [...folders].map(([folder, files]) => `<div class="sc">${esc(folder)}</div>` + files.map(([f, i, name]) => {
     const on = f.path === F.path, several = on && F.sheets.length > 1;
     const when = new Date(f.changed * 1000).toLocaleString(LANG === "es" ? "es-CL" : "en-US", { dateStyle: "medium", timeStyle: "short" });
     return `<button data-i="${i}" class="${on ? "on" : ""}" title="${esc(`${f.name}\n${when}`)}"><span>${esc(name)}</span><span class="n">${esc(f.size)}</span></button>`
       + (several ? F.sheets.map((s, n) => `<button data-i="${i}" data-s="${n}" class="sheet ${s === F.table?.file.sheet ? "on" : ""}" title="${esc(s)}"><span>${esc(s)}</span></button>`).join("") : "");
   }).join("")).join("")
-    || (F.list?.length ? `<div class="sc">${t("No file matches.")}</div>` : "");
+    + (F.list?.length && !folders.size ? `<div class="sc">${t("No file matches.")}</div>` : "");
   if (F.list?.length && !F.whole) list.insertAdjacentHTML("beforeend", `<div class="sc">${t("The project is large: not all its files are here.")}</div>`);
   list.scrollTop = top;
   if (at) list.querySelector(at.s === undefined ? `[data-i="${+at.i}"]` : `[data-i="${+at.i}"][data-s="${+at.s}"]`)?.focus();
@@ -1504,7 +1515,7 @@ function renderFiles() {
 // Have Mirador read a file (a workbook's sheet, as a table), and know it by its id.
 async function readFile(T) {
   const r = await api("/api/files/open", T.file);
-  Object.assign(T, { id: r.id, title: r.title });
+  Object.assign(T, { id: r.id, title: r.title, summary: null });
   T.file.sheet = r.sheet || "";
   return r;
 }
@@ -2053,6 +2064,7 @@ function renderStatus() {
 }
 $("#session").addEventListener("change", (e) => {
   S.session = e.target.value;
+  S.files.own = true; // the one you chose, over the one the palette opened
   store.set("session", S.session);
   S.varsRev = null;
   if (S.tab === "database") renderDbSend();

@@ -5,9 +5,12 @@
 //! are, and gives no rows for a sheet with a title over its table. The sheet becomes a
 //! Parquet file in Corral's private folder, which the viewer reads as any other table.
 //!
-//! What it takes as the table: the header is the first row filled in more than half of the
-//! sheet's widest one, so a title or a note over the table stays out; a column has a type
-//! when all its cells share it, and is text otherwise; an error (#N/A) is a missing value.
+//! What it takes as the table: the header is the first row filled in more than half of what
+//! the sheet's rows usually are, so a title or a note over the table stays out (and how many
+//! rows did is told); a column has a type when all its cells share it, and is text
+//! otherwise; an error (#N/A) is a missing value.
+//!
+//! A workbook comes from anyone: what it unzips to, its columns and its table have a limit.
 
 use crate::env;
 use crate::i18n::tr;
@@ -23,6 +26,9 @@ const MOST: usize = 1 << 30;
 /// The sheets kept as tables: the newest ones, for a day.
 const KEPT: usize = 20;
 const KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
+/// The most columns Excel has, and the most cells a table of Corral's takes from it.
+const COLUMNS: usize = 16_384;
+const CELLS: usize = 200_000_000;
 /// The rows looked at to find the header.
 const LOOKED_AT: usize = 50;
 
@@ -126,7 +132,7 @@ fn plain(text: &str) -> Cow<'_, str> {
         rest = &rest[i..];
         let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
         let (found, len) = if rest.starts_with('&') {
-            let end = rest.find(';').unwrap_or(0);
+            let end = rest.bytes().take(12).position(|b| b == b';').unwrap_or(0);
             let c = match rest.get(1..end.max(1)).unwrap_or("") {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -141,7 +147,8 @@ fn plain(text: &str) -> Cow<'_, str> {
         };
         match found {
             Some(c) => {
-                out.push(c);
+                // Nothing after it takes a NUL: DuckDB's CLI ends the line there.
+                out.push(if c == '\0' { '\u{fffd}' } else { c });
                 rest = &rest[len..];
             }
             None => {
@@ -185,6 +192,11 @@ struct Book {
     from_1904: bool,
 }
 
+fn text_of(mut bytes: Vec<u8>) -> String {
+    bytes.iter_mut().filter(|b| **b == 0).for_each(|b| *b = b' ');
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 impl Book {
     fn open(path: &Path) -> Result<Book, String> {
         let bad = |e: String| trf!("{}: {e}", "{}: {e}", path.display());
@@ -200,7 +212,7 @@ impl Book {
             return Err(bad(tr("it has a password, or it is an old .xls: save it as .xlsx without one", "tiene contraseña o es un .xls antiguo: guárdalo como .xlsx sin ella").into()));
         }
         let part = |name: &str| -> Result<Option<String>, String> {
-            Ok(crate::zip::member(&zip, name, MOST).map_err(bad)?.map(|b| String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())))
+            Ok(crate::zip::member(&zip, name, MOST).map_err(bad)?.map(text_of))
         };
         let targets = |rels: &str, base: &str| -> HashMap<String, (String, String)> {
             xml(rels).filter_map(|e| match e {
@@ -241,7 +253,7 @@ impl Book {
 
     fn sheet(&self, part: &str) -> Result<String, String> {
         let bytes = crate::zip::member(&self.zip, part, MOST)?.ok_or(tr("the sheet isn't in the workbook", "la hoja no está en el libro"))?;
-        Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        Ok(text_of(bytes))
     }
 
     /// Each row of a sheet that has something, in order: its cells, by their column.
@@ -274,7 +286,7 @@ impl Book {
                 Event::Text(t) if taking => value.push_str(&plain(t)),
                 Event::Close("c") => {
                     let cell = self.cell(&kind, shown, &value);
-                    if cell != Cell::Empty {
+                    if cell != Cell::Empty && col < COLUMNS {
                         cells.push((col, cell));
                     }
                 }
@@ -285,14 +297,17 @@ impl Book {
     }
 
     fn cell(&self, kind: &str, shown: Shown, value: &str) -> Cell {
-        let text = |t: &str| if t.trim().is_empty() { Cell::Empty } else { Cell::Text(t.to_string()) };
+        let text = |t: &str| if t.trim().is_empty() { Cell::Empty } else {
+            // Windows' line breaks, or a \r alone, as everyone's.
+            Cell::Text(if t.contains('\r') { t.replace("\r\n", "\n").replace('\r', "\n") } else { t.to_string() })
+        };
         match kind {
             "s" => value.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)).map_or(Cell::Empty, |t| text(t)),
             "str" | "inlineStr" => text(value),
             "b" => Cell::Bool(value.trim() == "1" || value.trim() == "true"),
             "d" => {
                 let when = value.trim().trim_end_matches('Z').replace('T', " ");
-                Cell::When(if when.len() > 10 { Shown::DateTime } else { Shown::Date }, when)
+                iso(&when).map_or_else(|| text(value), |s| Cell::When(s, when))
             }
             "n" => match value.trim().parse::<f64>() {
                 Ok(n) if shown == Shown::Number => Cell::Num(n),
@@ -301,6 +316,27 @@ impl Book {
             },
             _ => Cell::Empty, // an error, or nothing
         }
+    }
+}
+
+/// Whether a text is a date, a time or both, written as ISO does.
+fn iso(s: &str) -> Option<Shown> {
+    let digits = |t: &str, n: usize| (t.len() == n && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse::<i64>().ok()).flatten();
+    let date = |t: &str| {
+        let mut p = t.splitn(3, '-');
+        let (y, m, d) = (digits(p.next()?, 4)?, digits(p.next()?, 2)?, digits(p.next()?, 2)?);
+        let real = (1..=12).contains(&m) && (1..=31).contains(&d) && crate::verify::civil_from_days(crate::audit::days_from_civil(y, m, d)) == (y, m, d);
+        real.then_some(())
+    };
+    let time = |t: &str| {
+        let (t, part) = t.split_once('.').unwrap_or((t, "0"));
+        let mut p = t.splitn(3, ':');
+        let (h, m, s) = (digits(p.next()?, 2)?, digits(p.next()?, 2)?, p.next().map_or(Some(0), |s| digits(s, 2))?);
+        (h < 24 && m < 60 && s < 60 && (1..=9).contains(&part.len()) && digits(part, part.len()).is_some()).then_some(())
+    };
+    match s.split_once(' ') {
+        Some((d, t)) => date(d).and(time(t)).map(|_| Shown::DateTime),
+        None => date(s).map(|_| Shown::Date).or_else(|| time(s).map(|_| Shown::Time)),
     }
 }
 
@@ -468,26 +504,36 @@ impl Kinds {
 struct Table {
     columns: Vec<(usize, String, &'static str)>,
     csv: String,
+    /// The rows with something that are over the header, left out.
+    over: usize,
 }
 
-fn table_of(book: &Book, sheet: &str) -> Option<Table> {
-    // The header: the first row filled in more than half of the widest one.
+fn table_of(book: &Book, sheet: &str) -> Result<Option<Table>, String> {
+    // The header: the first row filled in more than half of what a row usually is (three in
+    // four aren't fuller), so neither a title nor a row with notes at its side is taken for it.
     let mut first: Vec<Vec<(usize, Cell)>> = Vec::new();
     book.rows(sheet, |r| {
         first.push(r.to_vec());
         first.len() < LOOKED_AT
     });
-    let widest = first.iter().map(Vec::len).max()?;
-    let at = first.iter().position(|r| r.len() * 2 > widest)?;
-    let header = first.swap_remove(at);
-    // Only numbers: the data starts there, and the columns go by their letters.
-    let named = header.iter().any(|(_, c)| matches!(c, Cell::Text(_)));
+    let mut filled: Vec<usize> = first.iter().map(Vec::len).collect();
+    filled.sort_unstable();
+    let Some(&usual) = filled.get(filled.len() * 3 / 4) else { return Ok(None) };
+    let Some(mut at) = first.iter().position(|r| r.len() * 2 > usual) else { return Ok(None) };
+    let named = first[at].iter().any(|(_, c)| matches!(c, Cell::Text(_)));
+    if !named {
+        // No header: the data starts at the first row that isn't only text, and the columns
+        // go by their letters.
+        at = first.iter().position(|r| r.iter().any(|(_, c)| !matches!(c, Cell::Text(_)))).unwrap_or(at);
+    }
+    let header: HashMap<usize, Cell> = first.swap_remove(at).into_iter().collect();
     let from = at + usize::from(named);
 
     let mut kinds: Vec<Kinds> = Vec::new();
-    let mut n = 0;
+    let (mut n, mut rows) = (0, 0);
     book.rows(sheet, |r| {
         n += 1;
+        rows += usize::from(n > from);
         if n > from {
             for (col, cell) in r {
                 if kinds.len() <= *col {
@@ -500,10 +546,11 @@ fn table_of(book: &Book, sheet: &str) -> Option<Table> {
     });
     let has = |k: &Kinds| k.whole || k.decimal || k.logical || k.date || k.datetime || k.time || k.text;
     let mut names: HashSet<String> = HashSet::new();
-    let width = kinds.len().max(if named { header.last().map_or(0, |(c, _)| c + 1) } else { 0 });
+    let mut last: HashMap<String, usize> = HashMap::new();
+    let width = kinds.len().max(if named { header.keys().max().map_or(0, |c| c + 1) } else { 0 });
     let mut columns = Vec::new();
     for col in 0..width {
-        let name = header.iter().find(|(c, _)| named && *c == col).map(|(_, c)| shown(c).split_whitespace().collect::<Vec<_>>().join(" "));
+        let name = header.get(&col).filter(|_| named).map(|c| shown(c).split_whitespace().collect::<Vec<_>>().join(" "));
         let kind = kinds.get(col).filter(|k| has(k));
         if name.is_none() && kind.is_none() {
             continue;
@@ -511,15 +558,18 @@ fn table_of(book: &Book, sheet: &str) -> Option<Table> {
         let name = name.unwrap_or_else(|| letters(col));
         // Two columns with one name: DuckDB takes neither, and doesn't tell case apart.
         let mut own = name.clone();
-        for i in 2.. {
-            if names.insert(own.to_lowercase()) {
-                break;
-            }
+        let i = last.entry(name.to_lowercase()).or_insert(1);
+        while !names.insert(own.to_lowercase()) {
+            *i += 1;
             own = format!("{name}_{i}");
         }
         columns.push((col, own, kind.map_or("VARCHAR", Kinds::sql)));
     }
 
+    let large = || tr("the sheet is too large to open here", "la hoja es demasiado grande para abrirla aquí").to_string();
+    if rows.saturating_mul(columns.len()) > CELLS {
+        return Err(large());
+    }
     let (mut csv, mut n) = (String::new(), 0);
     book.rows(sheet, |r| {
         n += 1;
@@ -549,9 +599,12 @@ fn table_of(book: &Book, sheet: &str) -> Option<Table> {
             }
         }
         csv.push('\n');
-        true
+        csv.len() <= MOST // the same long text in many cells adds up
     });
-    Some(Table { columns, csv })
+    if csv.len() > MOST {
+        return Err(large());
+    }
+    Ok(Some(Table { columns, csv, over: at }))
 }
 
 fn shown(cell: &Cell) -> String {
@@ -568,9 +621,10 @@ pub(crate) fn sheets(path: &Path) -> Result<Vec<String>, String> {
     Ok(Book::open(path)?.sheets.into_iter().map(|(n, _)| n).collect())
 }
 
-/// A workbook's sheet as a Parquet file, and the sheet's name: the one asked for, by its
-/// name or its number, or the first one that has something.
-pub(crate) fn as_table(path: &Path, wanted: Option<&str>) -> Result<(PathBuf, String), String> {
+/// A workbook's sheet as a Parquet file, the sheet's name, and how many rows over its header
+/// were left out: the one asked for, by its name or its number, or the first one that has
+/// something.
+pub(crate) fn as_table(path: &Path, wanted: Option<&str>) -> Result<(PathBuf, String, usize), String> {
     let book = Book::open(path)?;
     let named = |w: &str| book.sheets.iter().find(|(n, _)| n == w).or_else(|| book.sheets.iter().find(|(n, _)| n.to_lowercase() == w.to_lowercase()))
         .or_else(|| w.parse::<usize>().ok().and_then(|i| book.sheets.get(i.checked_sub(1)?)));
@@ -587,16 +641,21 @@ pub(crate) fn as_table(path: &Path, wanted: Option<&str>) -> Result<(PathBuf, St
     let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     for (name, part) in asked {
         let id = crate::mirador::fnv(format!("{}|{changed}|{}|{name}", path.display(), book.zip.len()).as_bytes());
-        let file = dir.join(format!("{id:016x}.parquet"));
-        if file.is_file() {
+        // The rows left out go in the copy's name: 0123456789abcdef-3.parquet.
+        let kept = std::fs::read_dir(&dir).into_iter().flatten().flatten().find_map(|e| {
+            let over = e.file_name().to_str()?.strip_prefix(&format!("{id:016x}-"))?.strip_suffix(".parquet")?.parse().ok()?;
+            Some((e.path(), over))
+        });
+        if let Some((file, over)) = kept {
             // Used again: it is the last one to go.
             let _ = std::fs::File::options().append(true).open(&file).and_then(|f| f.set_modified(SystemTime::now()));
-            return Ok((file, name.clone()));
+            return Ok((file, name.clone(), over));
         }
-        let Some(table) = table_of(&book, &book.sheet(part)?) else { continue };
+        let Some(table) = table_of(&book, &book.sheet(part)?)? else { continue };
+        let file = dir.join(format!("{id:016x}-{}.parquet", table.over));
         tidy(&dir);
         save(&table, &file)?;
-        return Ok((file, name.clone()));
+        return Ok((file, name.clone(), table.over));
     }
     Err(match wanted {
         Some(w) => trf!("the sheet {w} is empty", "la hoja {w} está vacía"),
@@ -669,14 +728,14 @@ mod tests {
             <row r="3"><c r="B3" t="s"><v>1</v></c><c r="C3" t="s"><v>2</v></c><c r="D3" t="s"><v>3</v></c><c r="E3" t="s"><v>4</v></c><c r="G3" s="0"/></row>
             <row r="4"><c r="B4"><v>1</v></c><c r="C4" s="1"><v>45351</v></c><c r="D4" t="s"><v>5</v></c><c r="E4"><v>7</v></c><c r="F4" t="b"><v>1</v></c></row>
             <row r="5"/><row r="6"><c r="B6"><v>2.5</v></c><c r="D6" t="e"><v>#N/A</v></c><c r="E6" t="s"><v>6</v></c></row></x:sheetData></x:worksheet>"#;
-        let t = table_of(&b, sheet).unwrap();
+        let t = table_of(&b, sheet).unwrap().unwrap();
         let columns: Vec<(usize, &str, &str)> = t.columns.iter().map(|(c, n, ty)| (*c, n.as_str(), *ty)).collect();
         assert_eq!(columns, [(1, "id", "DOUBLE"), (2, "Fecha", "DATE"), (3, "nota", "VARCHAR"), (4, "Nota_2", "VARCHAR"), (5, "F", "BOOLEAN")]);
         assert_eq!(t.csv, "1,2024-02-29,\"a, \"\"b\"\"\",7,true\n2.5,,,\"s/i\",\n");
         // Numbers alone have no header, and cells may not say where they are.
-        let t = table_of(&b, &format!("<row>{}{}</row><row>{}{}</row>", cell("1"), cell("2"), cell("3"), cell("4"))).unwrap();
+        let t = table_of(&b, &format!("<row>{}{}</row><row>{}{}</row>", cell("1"), cell("2"), cell("3"), cell("4"))).unwrap().unwrap();
         assert_eq!((t.columns[0].1.as_str(), t.columns[1].1.as_str(), t.csv.as_str()), ("A", "B", "1,2\n3,4\n"));
-        assert!(table_of(&b, "<sheetData/>").is_none());
+        assert!(table_of(&b, "<sheetData/>").unwrap().is_none());
     }
 
     #[test]
@@ -726,7 +785,7 @@ mod tests {
         assert!(is_book(&file) && !is_book(Path::new("a.xls")));
         let book = Book::open(&file).unwrap();
         assert_eq!(book.sheets, [("A & B".to_string(), "xl/worksheets/2.xml".to_string())]);
-        let table = table_of(&book, &book.sheet("xl/worksheets/2.xml").unwrap()).unwrap();
+        let table = table_of(&book, &book.sheet("xl/worksheets/2.xml").unwrap()).unwrap().unwrap();
         let parquet = dir.0.join("one.parquet");
         save(&table, &parquet).unwrap();
         let rows = duck(&format!("SELECT name, n, typeof(n) AS ty FROM read_parquet({})", sql_lit(&parquet.to_string_lossy()))).unwrap();
@@ -734,5 +793,40 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2, "only the book and its table are left");
         std::fs::write(&file, b"\xd0\xcf\x11\xe0old").unwrap();
         assert!(Book::open(&file).is_err_and(|e| e.contains(".xls")));
+    }
+
+    /// What a review found: rows lost, sheets that didn't open, and workbooks made to harm.
+    #[test]
+    fn a_workbook_as_people_and_others_make_them() {
+        let b = book(&["id", "name", "x", "note", "Informe", "a_x0000_b\r\nc"].map(|s| plain(s).into_owned()).each_ref().map(|s| s.as_str()), &[]);
+        let s = |i: usize| format!("<c t=\"s\"><v>{i}</v></c>");
+        let row = |cells: &[String]| format!("<row>{}</row>", cells.concat());
+        let read = |rows: &[String]| table_of(&b, &rows.concat()).unwrap().unwrap();
+        let names = |t: &Table| t.columns.iter().map(|(_, n, _)| n.clone()).collect::<Vec<_>>();
+        // A row with notes at its side isn't the header, and what is left out over it is told.
+        let data = |n: &str| row(&[cell(n), s(2)]);
+        let t = read(&[row(&[s(4)]), row(&[s(0), s(1)]), data("1"), data("2"), row(&[cell("3"), s(2), s(2), s(3)]), data("4"), data("5")]);
+        assert_eq!((names(&t), t.csv.lines().count(), t.over), (["id", "name", "C", "D"].map(String::from).to_vec(), 5, 1));
+        // Without a header, no row of numbers is lost.
+        let t = read(&(1..=5).map(|n| row(&vec![cell("1"); n])).collect::<Vec<_>>());
+        assert_eq!((t.csv.lines().count(), t.over), (5, 0));
+        // Excel's NUL and Windows' line breaks.
+        assert_eq!(b.cell("s", Shown::Number, "5"), Cell::Text("a\u{fffd}b\nc".into()));
+        assert_eq!(text_of(b"a\0b".to_vec()), "a b");
+        // ISO dates, and what only looks like one.
+        let d = |v: &str| b.cell("d", Shown::Number, v);
+        assert_eq!(d("10:30:00"), Cell::When(Shown::Time, "10:30:00".into()));
+        assert_eq!(d("2024-02-29T10:30:00.5Z"), Cell::When(Shown::DateTime, "2024-02-29 10:30:00.5".into()));
+        assert_eq!((d("2024-02-29"), d("2023-02-29"), d("1,2")), (Cell::When(Shown::Date, "2024-02-29".into()), Cell::Text("2023-02-29".into()), Cell::Text("1,2".into())));
+        // Beyond Excel's last column there is nothing, and what grows with the square of a text doesn't.
+        assert_eq!(names(&read(&[format!("<row><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"ZZZZ1\" t=\"s\"><v>1</v></c></row>")])), ["id"]);
+        let start = std::time::Instant::now();
+        assert_eq!(plain(&"&".repeat(2_000_000)).len(), 2_000_000);
+        let t = read(&[row(&vec![s(0); COLUMNS]), row(&[cell("1")])]);
+        assert_eq!((t.columns.len(), t.columns[COLUMNS - 1].1.as_str()), (COLUMNS, "id_16384"));
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        // The same text in many cells: refused before it fills the memory.
+        let large = book(&["t", &"x".repeat(1 << 20)], &[]);
+        assert!(table_of(&large, &format!("{}{}", row(&[s(0)]), row(&[s(1)]).repeat(1100))).is_err());
     }
 }

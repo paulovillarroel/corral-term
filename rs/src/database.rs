@@ -218,9 +218,9 @@ pub(crate) fn page_seen() {
 }
 
 /// The folder whose project the page shows: the one the palette opened it from, else the
-/// session's.
-pub(crate) fn asked_dir(session: &str) -> Option<PathBuf> {
-    let asked = lock(&OPENED).0.clone();
+/// session's. `own`: the session's anyway, once you choose one in the page.
+pub(crate) fn asked_dir(session: &str, own: bool) -> Option<PathBuf> {
+    let asked = lock(&OPENED).0.clone().filter(|_| !own);
     asked.or_else(|| session_dir(session).ok().and_then(|d| env::read_json(&d.join("meta.json")).get("cwd").str().map(PathBuf::from)))
 }
 
@@ -971,7 +971,7 @@ pub(crate) fn get(path: &str, q: &Query, open: Open) -> Result<Value, Value> {
     let arg = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match path {
         "connections" => {
-            let dir = asked_dir(arg("session"));
+            let dir = asked_dir(arg("session"), false);
             let found = dir.as_deref().map(connections).unwrap_or_default();
             let mut known = lock(&KNOWN);
             known.retain(|k| !found.iter().any(|c| c.id == k.id));

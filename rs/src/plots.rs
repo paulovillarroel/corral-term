@@ -1212,8 +1212,9 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
     if let (table, title, Some(name)) = crate::data_files::table_of(&path, sheet.as_deref())? {
         let all = crate::excel::sheets(&path)?;
         if sheet.is_none() && all.len() > 1 {
-            eprintln!("[corral] {}", trf!("sheet {name}; it also has: {} (--sheet NAME opens one)", "hoja {name}; también tiene: {} (--sheet HOJA abre una)",
-                                          all.iter().filter(|s| **s != name).cloned().collect::<Vec<_>>().join(", ")));
+            let said = trf!("sheet {name}; it also has: {} (--sheet NAME opens one)", "hoja {name}; también tiene: {} (--sheet HOJA abre una)",
+                            all.iter().filter(|s| **s != name).cloned().collect::<Vec<_>>().join(", "));
+            eprintln!("[corral] {}", crate::term::visible(&said, true).0); // the names are the workbook's
         }
         own = title;
         path = table;

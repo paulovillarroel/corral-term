@@ -206,12 +206,17 @@ fn choose(l: &List, q: &mut String, sel: &mut usize, said: &mut String) -> Resul
 /// What the viewers read for a file, its title and, of a workbook, the sheet: itself, or
 /// that sheet as a table.
 pub(crate) fn table_of(file: &Path, sheet: Option<&str>) -> Result<(PathBuf, String, Option<String>), String> {
-    let title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let title = visible(&file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), true).0;
     if !excel::is_book(file) {
         return Ok((file.to_path_buf(), title, None));
     }
-    let (table, name) = excel::as_table(file, sheet)?;
-    Ok((table, format!("{title} · {name}"), Some(name)))
+    let (table, name, over) = excel::as_table(file, sheet)?;
+    let out = match over {
+        0 => String::new(),
+        1 => tr(" (1 row above the header left out)", " (1 fila sobre el encabezado queda fuera)").into(),
+        n => trf!(" ({n} rows above the header left out)", " ({n} filas sobre el encabezado quedan fuera)"),
+    };
+    Ok((table, format!("{title} · {}{out}", visible(&name, true).0), Some(name)))
 }
 
 /// The data files of the project `dir` is in, for Mirador's Files tab.
