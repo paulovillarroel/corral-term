@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Going back a version takes the open Mirador with it.** `corral update --previous` left the Mirador already running as the newer version, over the older one's files. Now it starts again as the version you went back to, at the same address, as an update has done since 0.5.1.
+
 ## 0.5.1
 
 An update reaches the Mirador you left open: it starts again as the new version, so the tabs that are new in it work at once.
