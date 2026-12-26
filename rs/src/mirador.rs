@@ -528,7 +528,7 @@ pub(crate) fn table_source(path: &str) -> String {
     let low = path.to_lowercase();
     if low.ends_with(".parquet") {
         format!("read_parquet({})", sql_lit(path))
-    } else if low.ends_with(".json") || low.ends_with(".ndjson") {
+    } else if [".json", ".jsonl", ".ndjson"].iter().any(|e| low.ends_with(e)) {
         format!("read_json_auto({})", sql_lit(path))
     } else {
         format!("read_csv_auto({})", sql_lit(path))
