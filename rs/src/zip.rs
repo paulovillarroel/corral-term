@@ -72,8 +72,11 @@ fn huffman(lengths: &[u8]) -> Huffman {
     h
 }
 
-fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman) -> Result<(), String> {
+fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman, size: usize) -> Result<(), String> {
     loop {
+        if out.len() > size {
+            return Err(longer());
+        }
         let sym = s.decode(lencode)?;
         if sym < 256 {
             out.push(sym as u8);
@@ -102,9 +105,15 @@ fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman)
     }
 }
 
-pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
+fn longer() -> String {
+    tr("zip: a file holds more than it says", "zip: un archivo trae más de lo que dice").into()
+}
+
+/// `size`: what it says it holds; past that it stops, so a small file that lies can't fill
+/// the memory.
+pub fn inflate(data: &[u8], size: usize) -> Result<Vec<u8>, String> {
     let mut s = Bits { data, pos: 0, buf: 0, cnt: 0 };
-    let mut out = Vec::with_capacity(size_hint);
+    let mut out = Vec::with_capacity(size.min(data.len().saturating_mul(1032)));
     loop {
         let last = s.bits(1)?;
         match s.bits(2)? {
@@ -127,7 +136,7 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
                 lengths[144..256].fill(9);
                 lengths[256..280].fill(7);
                 lengths[280..].fill(8);
-                codes(&mut s, &mut out, &huffman(&lengths), &huffman(&[5u8; 30]))?;
+                codes(&mut s, &mut out, &huffman(&lengths), &huffman(&[5u8; 30]), size)?;
             }
             2 => {
                 let nlen = s.bits(5)? as usize + 257;
@@ -165,9 +174,12 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
                 }
                 let lencode = huffman(&lengths[..nlen]);
                 let distcode = huffman(&lengths[nlen..nlen + ndist]);
-                codes(&mut s, &mut out, &lencode, &distcode)?;
+                codes(&mut s, &mut out, &lencode, &distcode, size)?;
             }
             _ => return Err(tr("zip: invalid block type", "zip: tipo de bloque inválido").into()),
+        }
+        if out.len() > size {
+            return Err(longer());
         }
         if last == 1 {
             return Ok(out);
@@ -195,50 +207,97 @@ fn u32_at(d: &[u8], i: usize) -> usize {
     d.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).unwrap_or(0)
 }
 
-/// Extract every file of the zip into `target` (never outside it). Returns the names.
-pub fn extract(zip: &[u8], target: &Path) -> Result<Vec<String>, String> {
+/// A file in a zip, as its index says.
+struct Entry {
+    name: String,
+    method: usize,
+    crc: u32,
+    csize: usize,
+    size: usize,
+    local: usize,
+}
+
+fn index(zip: &[u8]) -> Result<Vec<Entry>, String> {
     let eocd = (0..zip.len().saturating_sub(21)).rev().take(70_000)
         .find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or_else(|| tr("zip: couldn't find the index", "zip: no encontré el índice"))?;
-    let entries = u16_at(zip, eocd + 10);
     let mut p = u32_at(zip, eocd + 16);
-    let mut names = Vec::new();
-    for _ in 0..entries {
+    let mut out = Vec::new();
+    for _ in 0..u16_at(zip, eocd + 10) {
         if zip.get(p..p + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
             return Err(tr("zip: damaged index", "zip: índice dañado").into());
         }
-        let method = u16_at(zip, p + 10);
-        let crc = u32_at(zip, p + 16) as u32;
-        let (csize, usize_) = (u32_at(zip, p + 20), u32_at(zip, p + 24));
         let (nlen, elen, clen) = (u16_at(zip, p + 28), u16_at(zip, p + 30), u16_at(zip, p + 32));
-        let local = u32_at(zip, p + 42);
-        let name = String::from_utf8_lossy(zip.get(p + 46..p + 46 + nlen).ok_or_else(|| tr("zip: damaged name", "zip: nombre dañado"))?).into_owned();
+        out.push(Entry {
+            name: String::from_utf8_lossy(zip.get(p + 46..p + 46 + nlen).ok_or_else(|| tr("zip: damaged name", "zip: nombre dañado"))?).into_owned(),
+            method: u16_at(zip, p + 10), crc: u32_at(zip, p + 16) as u32, csize: u32_at(zip, p + 20), size: u32_at(zip, p + 24), local: u32_at(zip, p + 42),
+        });
         p += 46 + nlen + elen + clen;
-        let rel = Path::new(&name);
+    }
+    Ok(out)
+}
+
+fn content(zip: &[u8], e: &Entry) -> Result<Vec<u8>, String> {
+    let data_at = e.local + 30 + u16_at(zip, e.local + 26) + u16_at(zip, e.local + 28);
+    let raw = zip.get(data_at..data_at + e.csize).ok_or_else(|| tr("zip: incomplete file", "zip: archivo incompleto"))?;
+    let bytes = match e.method {
+        0 => raw.to_vec(),
+        8 => inflate(raw, e.size)?,
+        m => return Err(trf!("zip: compression method {m} isn't supported", "zip: método de compresión {m} no soportado")),
+    };
+    if bytes.len() != e.size || crc32(&bytes) != e.crc {
+        return Err(trf!("zip: {} arrived damaged (CRC)", "zip: {} llegó dañado (CRC)", e.name));
+    }
+    Ok(bytes)
+}
+
+/// One file of the zip, by its name (in any case), if it has it and it weighs `most` at most.
+pub fn member(zip: &[u8], name: &str, most: usize) -> Result<Option<Vec<u8>>, String> {
+    match index(zip)?.iter().find(|e| e.name.eq_ignore_ascii_case(name)) {
+        Some(e) if e.size > most => Err(trf!("zip: {name} is too large", "zip: {name} es demasiado grande")),
+        Some(e) => content(zip, e).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Extract every file of the zip into `target` (never outside it). Returns the names.
+pub fn extract(zip: &[u8], target: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for e in index(zip)? {
+        let rel = Path::new(&e.name);
         if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
             continue; // absolute paths or "..": never outside the target
         }
         let out_path = target.join(rel);
-        if name.ends_with('/') {
+        if e.name.ends_with('/') {
             std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             continue;
         }
-        let data_at = local + 30 + u16_at(zip, local + 26) + u16_at(zip, local + 28);
-        let raw = zip.get(data_at..data_at + csize).ok_or_else(|| tr("zip: incomplete file", "zip: archivo incompleto"))?;
-        let bytes = match method {
-            0 => raw.to_vec(),
-            8 => inflate(raw, usize_)?,
-            m => return Err(trf!("zip: compression method {m} isn't supported", "zip: método de compresión {m} no soportado")),
-        };
-        if bytes.len() != usize_ || crc32(&bytes) != crc {
-            return Err(trf!("zip: {name} arrived damaged (CRC)", "zip: {name} llegó dañado (CRC)"));
-        }
+        let bytes = content(zip, &e)?;
         if let Some(d) = out_path.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         std::fs::write(&out_path, bytes).map_err(|e| format!("{}: {e}", out_path.display()))?;
-        names.push(name);
+        names.push(e.name);
     }
     Ok(names)
+}
+
+/// A zip of these files, stored, for the tests that read one.
+#[cfg(test)]
+pub(crate) fn stored(files: &[(&str, &str)]) -> Vec<u8> {
+    let (mut out, mut index) = (Vec::new(), Vec::new());
+    for (name, text) in files {
+        let (crc, len) = (crc32(text.as_bytes()).to_le_bytes(), (text.len() as u32).to_le_bytes());
+        let at = (out.len() as u32).to_le_bytes();
+        let common = [&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &crc, &len, &len, &(name.len() as u16).to_le_bytes(), &[0, 0]].concat();
+        out.extend([&b"PK\x03\x04"[..], &common, name.as_bytes(), text.as_bytes()].concat());
+        index.extend([&b"PK\x01\x02\x14\0"[..], &common, &[0; 10], &at, name.as_bytes()].concat());
+    }
+    let (at, n) = ((out.len() as u32).to_le_bytes(), (files.len() as u16).to_le_bytes());
+    let len = (index.len() as u32).to_le_bytes();
+    out.extend(index);
+    out.extend([&b"PK\x05\x06\0\0\0\0"[..], &n, &n, &len, &at, &[0, 0]].concat());
+    out
 }
 
 /// Decompress a .gz file (one member, as release downloads are).
@@ -424,16 +483,18 @@ mod tests {
 
     #[test]
     fn inflates_the_three_block_kinds() {
-        assert_eq!(inflate(&unhex(STORED), 0).unwrap(), b"stored block");
-        assert_eq!(inflate(&unhex(FIXED), 0).unwrap(), b"hello hello hello hello");
+        assert_eq!(inflate(&unhex(STORED), 100).unwrap(), b"stored block");
+        assert_eq!(inflate(&unhex(FIXED), 100).unwrap(), b"hello hello hello hello");
         assert_eq!(inflate(&unhex(DYNAMIC), 400).unwrap(), lcg_text(400));
+        assert!(inflate(&unhex(DYNAMIC), 100).is_err_and(|e| e == longer()), "it held more than it said");
+        assert!(inflate(&unhex(STORED), 5).is_err_and(|e| e == longer()));
     }
 
     #[test]
     fn broken_deflate_is_an_error_not_a_panic() {
         let dynamic = unhex(DYNAMIC);
         for cut in [1, 2, 10, dynamic.len() / 2, dynamic.len() - 1] {
-            assert!(inflate(&dynamic[..cut], 0).is_err(), "cut at {cut}");
+            assert!(inflate(&dynamic[..cut], 400).is_err(), "cut at {cut}");
         }
         assert!(inflate(&[], 0).is_err());
         assert!(inflate(&[0x07], 0).is_err(), "block type 3 doesn't exist");
@@ -447,7 +508,7 @@ mod tests {
                 garbage ^= garbage << 5;
                 garbage as u8
             }).collect();
-            let _ = inflate(&data, 0); // must return, whatever it says
+            let _ = inflate(&data, 1 << 20); // must return, whatever it says
         }
     }
 

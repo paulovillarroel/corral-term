@@ -44,6 +44,8 @@ struct App {
     /// When a page last said it was closing (/api/left): a wait begun before it ends.
     left_at: f64,
     tables: Vec<Value>,
+    /// What the Files tab opened, the newest last: not tabs of their own.
+    files: Vec<Value>,
     schema: HashMap<String, Value>,
     /// Each table's number of rows, without filters.
     all: HashMap<String, usize>,
@@ -526,9 +528,11 @@ pub(crate) fn duck(sql: &str) -> Result<Value, String> {
 
 pub(crate) fn table_source(path: &str) -> String {
     let low = path.to_lowercase();
+    // DuckDB takes a path as a pattern: data[1].csv would be data1.csv.
+    let path: &str = &path.chars().map(|c| if "[*?".contains(c) { format!("[{c}]") } else { c.to_string() }).collect::<String>();
     if low.ends_with(".parquet") {
         format!("read_parquet({})", sql_lit(path))
-    } else if low.ends_with(".json") || low.ends_with(".ndjson") {
+    } else if [".json", ".jsonl", ".ndjson"].iter().any(|e| low.ends_with(e)) {
         format!("read_json_auto({})", sql_lit(path))
     } else {
         format!("read_csv_auto({})", sql_lit(path))
@@ -541,12 +545,60 @@ impl App {
     }
 
     fn table(&self, tid: &str) -> Result<Value, String> {
-        let t = self.tables.iter().find(|t| t.get("id").str() == Some(tid)).ok_or(tr("unknown table", "tabla desconocida"))?;
+        let t = self.tables.iter().chain(&self.files).find(|t| t.get("id").str() == Some(tid)).ok_or(tr("unknown table", "tabla desconocida"))?;
         if !Path::new(t.get("path").str().unwrap_or("")).is_file() {
             return Err(tr("the file is gone (did the session end?)", "el archivo ya no existe (¿se cerró la sesión?)").into());
         }
         Ok(t.clone())
     }
+}
+
+/// A table as it is now: when its file is another since it was last read, what was known of
+/// it (its columns, its rows) goes, and a workbook's sheet is read again; also when its copy
+/// was tidied away.
+fn current(app: &Shared, tid: &str) -> Result<Value, String> {
+    let Some(mut t) = ({
+        let a = app.lock().unwrap();
+        a.tables.iter().chain(&a.files).find(|t| t.get("id").str() == Some(tid)).cloned()
+    }) else { return Err(tr("unknown table", "tabla desconocida").into()) };
+    let path = |t: &Value, k: &str| PathBuf::from(t.get(k).str().unwrap_or(""));
+    let book = !t.get("file").is_null();
+    let now = stamp(&path(&t, if book { "file" } else { "path" }));
+    let same = t.get("stamp").str() == now.as_deref();
+    if let Some(now) = now.filter(|_| !same || book && !path(&t, "path").is_file()) {
+        // Out of the lock: a large workbook takes seconds.
+        if book {
+            let (table, ..) = crate::data_files::table_of(&path(&t, "file"), t.get("sheet").str())?;
+            t.set("path", table.to_string_lossy().to_string().into());
+        }
+        t.set("stamp", now.into());
+        let mut a = app.lock().unwrap();
+        a.schema.remove(tid);
+        a.all.remove(tid);
+        let a = &mut *a;
+        if let Some(old) = a.tables.iter_mut().chain(&mut a.files).find(|o| o.get("id").str() == Some(tid)) {
+            *old = t;
+        }
+        a.save_tables();
+    }
+    app.lock().unwrap().table(tid)
+}
+
+/// What tells a file written again: when, and its size.
+fn stamp(file: &Path) -> Option<String> {
+    let m = std::fs::metadata(file).ok()?;
+    Some(format!("{}-{}", m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos(), m.len()))
+}
+
+/// What a table of a file has besides its id: where it is read, and of a workbook, the file
+/// and its sheet, to read it again.
+fn entry_of(file: &Path, table: &Path, sheet: Option<String>) -> Vec<(&'static str, Value)> {
+    let text = |p: &Path| Value::from(p.to_string_lossy().to_string());
+    let mut out = vec![("path", text(table)), ("stamp", stamp(file).map_or(Value::Null, Value::from))];
+    if let Some(sheet) = sheet {
+        out.extend([("file", text(file)), ("sheet", sheet.into())]);
+    }
+    out
 }
 
 fn schema(app: &Shared, tid: &str) -> Result<Value, String> {
@@ -591,7 +643,7 @@ pub(crate) fn conditions(q: &HashMap<String, String>, cols: &Value) -> Result<Ve
 fn rows(app: &Shared, q: &HashMap<String, String>) -> Result<Value, Value> {
     let fail = |e: String| obj(vec![("error", e.into())]);
     let tid = q.get("id").map(String::as_str).unwrap_or("");
-    let table = app.lock().unwrap().table(tid).map_err(fail)?;
+    let table = current(app, tid).map_err(fail)?;
     let cols = schema(app, tid).map_err(fail)?;
     let names: Vec<String> = cols.arr().iter().map(|c| c.get("name").str().unwrap_or("").to_string()).collect();
     let src = table_source(table.get("path").str().unwrap_or(""));
@@ -784,7 +836,7 @@ fn state(app: &Shared) -> Value {
         let mut a = app.lock().unwrap();
         // Session temp files go away with the session: drop their tables.
         let before = a.tables.len();
-        a.tables.retain(|t| Path::new(t.get("path").str().unwrap_or("")).is_file()
+        a.tables.retain(|t| Path::new(t.get("file").str().or(t.get("path").str()).unwrap_or("")).is_file()
             && t.get("session").str().map(|s| sessions_dir().join(s).is_dir()).unwrap_or(true));
         if a.tables.len() != before {
             a.save_tables();
@@ -1004,6 +1056,8 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: database::Op
             st.set("rev", rev.into());
             json_reply(200, &st)
         }
+        "/api/files" => json_reply(200, &database::asked_dir(&arg("session", ""), arg("own", "") == "1").map(|d| crate::data_files::listed(&d))
+            .unwrap_or(obj(vec![("root", Value::Null), ("files", Value::Arr(Vec::new()))]))),
         "/api/vars" => {
             let v = env::read_json(&session_dir(&arg("session", ""))?.join("vars.json"));
             let v = if v.get("vars").is_null() { obj(vec![("vars", Value::Arr(Vec::new()))]) } else { v };
@@ -1063,7 +1117,7 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: database::Op
             Err(e) => json_reply(400, &e),
         },
         "/api/table/summary" => {
-            let t = app.lock().unwrap().table(&arg("id", ""))?;
+            let t = current(app, &arg("id", ""))?;
             let s = table::summarize(&table_source(t.get("path").str().unwrap_or("")))?;
             json_reply(200, &obj(vec![("columns", s)]))
         }
@@ -1083,6 +1137,8 @@ fn post(app: &Shared, path: &str, body: &Value, open: database::Open) -> Result<
             if !p.is_file() {
                 return Err(trf!("{} doesn't exist", "no existe {}", p.display()));
             }
+            let file = p;
+            let (p, own, sheet) = crate::data_files::table_of(&file, body.get("sheet").str())?;
             let (title, session) = (field("title"), body.get("session").clone());
             let path_s = p.to_string_lossy().to_string();
             let mut a = app.lock().unwrap();
@@ -1095,16 +1151,39 @@ fn post(app: &Shared, path: &str, body: &Value, open: database::Open) -> Result<
                 a.all.remove(&id);
             }
             a.tables.retain(|t| !same_table(t));
-            let entry = obj(vec![
+            let mut entry = obj(vec![
                 ("id", env::random_hex(4).into()),
-                ("path", path_s.clone().into()),
-                ("title", if title.is_empty() { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into() } else { title.clone().into() }),
+                ("title", if title.is_empty() { own.into() } else { title.clone().into() }),
                 ("session", session),
                 ("added", now().into()),
             ]);
+            for (k, v) in entry_of(&file, &p, sheet) {
+                entry.set(k, v);
+            }
             a.tables.push(entry.clone());
             a.save_tables();
             json_reply(200, &entry)
+        }
+        // A file of the Files tab, or a sheet of it.
+        "/api/files/open" => {
+            let file = PathBuf::from(field("path"));
+            if !file.is_file() {
+                return Err(trf!("{} doesn't exist", "no existe {}", file.display()));
+            }
+            let sheets = if crate::excel::is_book(&file) { crate::excel::sheets(&file)? } else { Vec::new() };
+            let (path, title, sheet) = crate::data_files::table_of(&file, body.get("sheet").str().filter(|s| !s.is_empty()))?;
+            let id = env::random_hex(4);
+            let mut a = app.lock().unwrap();
+            let mut entry = entry_of(&file, &path, sheet.clone());
+            entry.push(("id", id.clone().into()));
+            a.files.push(obj(entry));
+            if a.files.len() > 20 {
+                let old = a.files.remove(0).get("id").str().unwrap_or("").to_string();
+                a.schema.remove(&old);
+                a.all.remove(&old);
+            }
+            json_reply(200, &obj(vec![("id", id.into()), ("title", title.into()), ("sheet", sheet.map_or(Value::Null, Value::from)),
+                                      ("sheets", Value::Arr(sheets.into_iter().map(Value::from).collect()))]))
         }
         "/api/show-plot" => {
             session_dir(&field("session"))?;
@@ -1182,7 +1261,7 @@ pub fn serve() -> Result<(), String> {
     let tables: Vec<Value> = env::read_json(&tables_file()).arr().iter()
         .filter(|t| Path::new(t.get("path").str().unwrap_or("")).is_file()).cloned().collect();
     let app: Shared = Arc::new(Mutex::new(App {
-        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, left_at: 0.0, tables, schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
+        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, left_at: 0.0, tables, files: Vec::new(), schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
     }));
 
     let url = format!("http://127.0.0.1:{port}/?token={token}");

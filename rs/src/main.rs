@@ -10,12 +10,14 @@ mod audit;
 mod console;
 mod contain;
 mod context;
+mod data_files;
 mod database;
 mod decisions;
 mod duckdb;
 mod editor;
 mod elsewhere;
 mod env;
+mod excel;
 mod files;
 mod gate;
 mod eval;
@@ -90,9 +92,9 @@ Code and data
   profile      security profile for agents: open, balanced, standard, sensitive (--project for one folder, --forget)
   audit        what agents ran in your consoles (--last N, --json, --summary)
   vars         the variables (window, --json for agents, --split)
-  view         opens a table (parquet, csv…), --mirador for the browser
+  view         opens a table (parquet, csv, xlsx…) or lists the project's, --mirador for the browser
   plots        the plots (ctrl+b f)
-  mirador      Mirador, the view in your browser (--open, --database, --url, --stop)
+  mirador      Mirador, the view in your browser (--open, --files, --database, --url, --stop)
   open         opens a local link or an HTML file in the browser (--html: the editor's)
   preview      Quarto's preview of a document in the browser, updated when you save (--stop)
   render       the finished document, as Quarto writes it (--to pdf, docx…)
@@ -138,9 +140,9 @@ Código y datos
   profile      perfil de seguridad para agentes: open, balanced, standard, sensitive (--project para una carpeta, --forget)
   audit        lo que los agentes ejecutaron en tus consolas (--last N, --json, --summary)
   vars         las variables (ventana, --json para agentes, --split)
-  view         abre una tabla (parquet, csv…), --mirador para el navegador
+  view         abre una tabla (parquet, csv, xlsx…) o lista las del proyecto, --mirador para el navegador
   plots        los gráficos (ctrl+b f)
-  mirador      Mirador, la vista en el navegador (--open, --database, --url, --stop)
+  mirador      Mirador, la vista en el navegador (--open, --files, --database, --url, --stop)
   open         abre un enlace local o un archivo HTML en el navegador (--html: el del editor)
   preview      la vista previa de Quarto de un documento en el navegador, al día cada vez que guardas (--stop)
   render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
@@ -228,6 +230,7 @@ fn main() {
         Some("_keep-plots") => mirador::cmd_keep_plots(rest),
         Some("_show-object") => plots::cmd_show_object(rest),
         Some("view") => plots::cmd_view(rest),
+        Some("_files") => data_files::popup(),
         Some("open") => plots::cmd_open(rest),
         Some("preview") => quarto::preview(rest),
         Some("_preview") => quarto::serve(rest),
@@ -272,7 +275,7 @@ fn main() {
     };
     env::keep_state_private(); // also when this command created it
     if let Err(e) = result {
-        eprintln!("corral: {e}");
+        eprintln!("corral: {}", term::visible(&e, false).0); // it may quote a file's own names
         // Run by herdr for the plugin (the palette, a key), nobody reads that: a popup says it.
         problem::failed(&args, &e);
         std::process::exit(1);

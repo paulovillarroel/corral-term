@@ -224,17 +224,17 @@ fn fit_url(url: &str, (place, w, h): (&str, f64, f64)) -> String {
 }
 
 fn mirador_usage() -> &'static str {
-    tr("usage: corral mirador [--open] [--database] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--database] [--url] [--stop] [--foreground]")
+    tr("usage: corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]")
 }
 
-/// `corral mirador [--open] [--database] [--url] [--stop] [--foreground]`.
+/// `corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]`.
 pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", mirador_usage());
         return Ok(());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
-    if let Some(bad) = args.iter().find(|a| !["--open", "--database", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
+    if let Some(bad) = args.iter().find(|a| !["--open", "--files", "--database", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", mirador_usage()));
     }
     if has("--stop") {
@@ -256,13 +256,13 @@ pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
         println!("{}", info.get("url").str().unwrap_or(""));
         return Ok(());
     }
-    if has("--database") {
-        // The Database tab, with the connections of the project you are in.
+    if let Some(tab) = ["database", "files"].into_iter().find(|t| has(&format!("--{t}"))) {
+        // The Database tab or the Files one, with those of the project you are in.
         let ctx = env::plugin_context();
         let dir = ctx.get("focused_pane_cwd").str().or(ctx.get("workspace_cwd").str()).map(String::from)
             .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
-        mirador_call(&info, "/api/db/open", Some(&obj(vec![("dir", dir.into())])), Duration::from_secs(3))?;
-        let opened = open_window_once(&info, &format!("{}#database", info.get("url").str().unwrap_or("")));
+        mirador_call(&info, "/api/db/open", Some(&obj(vec![("dir", dir.into()), ("tab", tab.into())])), Duration::from_secs(3))?;
+        let opened = open_window_once(&info, &format!("{}#{tab}", info.get("url").str().unwrap_or("")));
         bring_to_front(MIRADOR_TITLE, opened);
         return Ok(());
     }
@@ -1101,8 +1101,8 @@ pub fn cmd_show_object(args: &[String]) -> Result<(), String> {
 // ----------------------------------------------------------------------- tables and links
 
 fn view_usage() -> &'static str {
-    tr("usage: corral view FILE [--title TITLE] [--mirador] [--inline] [--session SESSION]",
-       "uso: corral view ARCHIVO [--title TÍTULO] [--mirador] [--inline] [--session SESIÓN]")
+    tr("usage: corral view [FILE] [--sheet NAME] [--title TITLE] [--mirador] [--inline] [--session SESSION]",
+       "uso: corral view [ARCHIVO] [--sheet HOJA] [--title TÍTULO] [--mirador] [--inline] [--session SESIÓN]")
 }
 
 // View() in R or Python saves each table to a temporary file, and a day's work makes
@@ -1174,11 +1174,12 @@ fn tidy_views(session: &str, title: &str, path: &Path) {
 /// `--temp` (from View()): the file is Corral's own copy, see tidy_views.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
     let (mut file, mut title, mut inline, mut session, mut mirador) = (None::<String>, None::<String>, false, None::<String>, false);
-    let mut temp = false;
+    let (mut temp, mut sheet) = (false, None::<String>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--title" => title = it.next().cloned(),
+            "--sheet" => sheet = Some(it.next().cloned().ok_or(view_usage())?),
             "--session" => session = it.next().cloned(),
             "--inline" => inline = true,
             "--mirador" => mirador = true,
@@ -1191,12 +1192,34 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
             _ => file = Some(a.clone()),
         }
     }
-    let file = file.ok_or(view_usage())?;
-    let path = std::fs::canonicalize(&file).map_err(|_| trf!("{file} doesn't exist", "no existe {file}"))?;
+    let Some(file) = file else {
+        // Which one: the project's data files, over the terminal from the palette.
+        if args.is_empty() && std::env::var_os("HERDR_PLUGIN_ID").is_some() {
+            let ctx = env::plugin_context();
+            return open_popup("files", &[("CORRAL_DIR", ctx.get("focused_pane_cwd").str().or(ctx.get("workspace_cwd").str()).unwrap_or(""))]);
+        }
+        use std::io::IsTerminal;
+        if args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            return crate::data_files::popup();
+        }
+        return Err(view_usage().into());
+    };
+    let mut path = std::fs::canonicalize(&file).map_err(|_| trf!("{file} doesn't exist", "no existe {file}"))?;
     if !path.is_file() {
         return Err(trf!("{} doesn't exist", "no existe {}", path.display()));
     }
-    let title = title.unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let (table, title, Some(name)) = crate::data_files::table_of(&path, sheet.as_deref())? {
+        let all = crate::excel::sheets(&path)?;
+        if sheet.is_none() && all.len() > 1 {
+            let said = trf!("sheet {name}; it also has: {} (--sheet NAME opens one)", "hoja {name}; también tiene: {} (--sheet HOJA abre una)",
+                            all.iter().filter(|s| **s != name).cloned().collect::<Vec<_>>().join(", "));
+            eprintln!("[corral] {}", crate::term::visible(&said, true).0); // the names are the workbook's
+        }
+        own = title;
+        path = table;
+    }
+    let title = title.unwrap_or(own);
     let shown = path.to_string_lossy().into_owned();
     if let (true, Some(s)) = (temp, &session) {
         tidy_views(s, &title, &path);
