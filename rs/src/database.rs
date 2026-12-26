@@ -235,6 +235,14 @@ fn reason(error: &str) -> String {
     e.trim().to_string()
 }
 
+/// What to do about a DuckDB (one of the PATH, where Corral's own isn't) older than what
+/// this tab takes from its postgres extension.
+fn too_old(error: &str) -> Option<&'static str> {
+    (error.contains("postgres_pin_connection") || error.contains("pg_pool_")).then(|| tr(
+        "the Database tab needs DuckDB 2.0 or newer, and the one here is older: corral install brings it",
+        "la pestaña Base de datos necesita DuckDB 2.0 o más nuevo, y el de aquí es anterior: corral install lo trae"))
+}
+
 /// Whether the connection was lost (the server restarted, the computer slept): worth one more try.
 fn lost(error: &str) -> bool {
     ["server closed the connection", "terminating connection", "could not receive data from server", "could not send data to server", "connection not open", "SSL connection has been closed", "no connection to the server"]
@@ -286,7 +294,7 @@ impl Database {
             // net: database
             let text = s.ask(&format!("SET autoinstall_known_extensions = false; LOAD postgres; {check}\
                 ATTACH 'keepalives_idle=20 keepalives_interval=5 keepalives_count=3' AS db (TYPE postgres, READ_ONLY){own}"))?;
-            if text.trim().is_empty() { Ok(s) } else { Err(text.trim().to_string()) }
+            if text.trim().is_empty() { Ok(s) } else { Err(too_old(text.trim()).unwrap_or(text.trim()).to_string()) }
         };
         // A pooler (pgbouncer) may refuse the options: the attach is read-only without them too.
         attach().or_else(|e| if e.contains("startup parameter") && !self.pooled.swap(true, Ordering::SeqCst) { attach() } else { Err(e) })
@@ -420,7 +428,7 @@ const TABLES: &str = "SELECT n.nspname::text AS schema, c.relname::text AS name,
 
 /// The columns of those tables, with their types, for the page to suggest while you write.
 const COLUMNS: &str = "SELECT n.nspname::text AS schema, c.relname::text AS name, \
-    array_agg(a.attname::text ORDER BY a.attnum) AS columns, array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) AS types \
+    json_agg(a.attname ORDER BY a.attnum)::text AS columns, json_agg(format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum)::text AS types \
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition \
     AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
@@ -452,6 +460,15 @@ fn describe(db: &Database, schema: &str, name: &str, open: Open) -> Result<Sourc
 /// with its own case (DuckDB finds it in any), `/` divides with decimals, and the functions
 /// people use most go by PostgreSQL's names. What has no equivalent goes as it is, and the server says it doesn't know it.
 fn for_postgres(sql: &str, columns: &[(String, String)]) -> String {
+    translated(sql, columns, 0)
+}
+
+/// `depth`: how many calls this one is an argument of. Nobody writes 50, and each level
+/// takes stack: what is deeper goes as it is.
+fn translated(sql: &str, columns: &[(String, String)], depth: usize) -> String {
+    if depth > 50 {
+        return sql.to_string();
+    }
     let chars: Vec<char> = sql.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     // Where the text or the name that starts at `i` ends, its doubled quotes included.
@@ -468,11 +485,54 @@ fn for_postgres(sql: &str, columns: &[(String, String)]) -> String {
         }
         chars.len()
     };
+    // Where the comment that starts at `i` ends, if one does: PostgreSQL's nest.
+    let comment = |i: usize| -> Option<usize> {
+        let two = |j: usize| (chars.get(j).copied(), chars.get(j + 1).copied());
+        match two(i) {
+            (Some('-'), Some('-')) => Some(chars[i..].iter().position(|&c| c == '\n').map_or(chars.len(), |p| i + p)),
+            (Some('/'), Some('*')) => {
+                let (mut j, mut open) = (i, 0);
+                while j < chars.len() {
+                    match two(j) {
+                        (Some('/'), Some('*')) => (open, j) = (open + 1, j + 2),
+                        (Some('*'), Some('/')) => {
+                            (open, j) = (open - 1, j + 2);
+                            if open == 0 {
+                                return Some(j);
+                            }
+                        }
+                        _ => j += 1,
+                    }
+                }
+                Some(chars.len())
+            }
+            _ => None,
+        }
+    };
+    // Where the number that starts at `i` ends: 5, 1.5, 1e-3.
+    let number = |i: usize| {
+        let digit = |j: usize| chars.get(j).is_some_and(char::is_ascii_digit);
+        let (mut j, mut dot) = (i, false);
+        while j < chars.len() {
+            match chars[j] {
+                '.' if !dot => dot = true,
+                '+' | '-' if matches!(chars[j - 1], 'e' | 'E') && digit(j + 1) => {}
+                c if word(c) => {}
+                _ => break,
+            }
+            j += 1;
+        }
+        j
+    };
     let text = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
     // The arguments of the call whose ( is at `i`, and where it ends.
     let arguments = |i: usize| -> Option<(Vec<String>, usize)> {
         let (mut depth, mut from, mut j, mut out) = (0, i + 1, i, Vec::new());
         while j < chars.len() {
+            if let Some(end) = comment(j) {
+                j = end;
+                continue;
+            }
             match chars[j] {
                 '\'' | '"' => {
                     j = quoted(j);
@@ -503,20 +563,25 @@ fn for_postgres(sql: &str, columns: &[(String, String)]) -> String {
             let end = quoted(i);
             out += &text(i, end);
             i = end;
+        } else if let Some(end) = comment(i) {
+            out += &text(i, end);
+            i = end;
+        } else if c.is_ascii_digit() || c == '.' && next.is_some_and(|n| n.is_ascii_digit()) {
+            let end = number(i);
+            out += &text(i, end);
+            i = end;
         } else if word(c) {
             let end = chars[i..].iter().position(|&x| !word(x)).map(|p| i + p).unwrap_or(chars.len());
             let name = text(i, end);
             i = end;
             if chars.get(end) == Some(&'(') {
                 if let Some((args, after)) = arguments(end) {
-                    let args: Vec<String> = args.iter().map(|a| for_postgres(a.trim(), columns)).collect();
-                    if let Some(call) = function(&name.to_lowercase(), &args, columns) {
-                        out += &call;
-                        i = after;
-                        continue;
-                    }
+                    let args: Vec<String> = args.iter().map(|a| translated(a.trim(), columns, depth + 1)).collect();
+                    out += &function(&name.to_lowercase(), &args, columns).unwrap_or_else(|| format!("{name}({})", args.join(", ")));
+                    i = after;
+                } else {
+                    out += &name;
                 }
-                out += &name;
             } else if name == "DOUBLE" {
                 out += "DOUBLE PRECISION";
             } else if ["and", "or", "not", "is", "in", "null", "true", "false", "like", "ilike", "between", "as"].contains(&name.to_lowercase().as_str()) {
@@ -532,7 +597,7 @@ fn for_postgres(sql: &str, columns: &[(String, String)]) -> String {
         } else if c == '/' && next == Some('/') {
             out += "//"; // PostgreSQL has none, and says so
             i += 2;
-        } else if c == '/' && next != Some('*') {
+        } else if c == '/' {
             out.truncate(out.trim_end().len());
             out += "::float8 /";
             i += 1;
@@ -751,13 +816,13 @@ impl View {
                              ("conditions", Value::Arr(conds.iter().map(|(label, _)| label.as_str().into()).collect()))];
         let mut rows = match &self.source {
             Source::Table { estimate, .. } => {
-                let sql = self.database.on_server(&format!("{} LIMIT {} OFFSET {offset}", self.server_sql(&conds, text("q"), &names, sort, desc), limit + 1));
+                let sql = format!("{} LIMIT {} OFFSET {offset}", self.server_sql(&conds, text("q"), &names, sort, desc), limit + 1);
                 if *estimate >= 0.0 {
                     reply.push(("estimate", (*estimate).into()));
                 }
                 match first.take() {
                     Some(rows) => rows,
-                    None => self.database.run(open, |a| a.session.rows(&format!("SELECT {shown} FROM ({sql})")))?,
+                    None => self.database.run(open, |a| a.session.rows(&format!("SELECT {shown} FROM ({})", self.database.on_server(&sql))))?,
                 }
             }
             Source::Sql(_) => {
@@ -785,12 +850,12 @@ impl View {
 
     /// DuckDB's summary of the rows a query brought, or of a table's first KEPT_ROWS.
     fn summary(&self, open: Open) -> Result<Value, String> {
-        let source = match &self.source {
-            Source::Sql(_) => self.kept_name(),
-            Source::Table { .. } => format!("({})", self.database.on_server(&format!("{} LIMIT {KEPT_ROWS}", self.server_sql(&[], "", &[], "", false)))),
-        };
         self.database.run(open, |a| {
             self.keep(a)?;
+            let source = match &self.source {
+                Source::Sql(_) => self.kept_name(),
+                Source::Table { .. } => format!("({})", self.database.on_server(&format!("{} LIMIT {KEPT_ROWS}", self.server_sql(&[], "", &[], "", false)))),
+            };
             let rows = a.session.rows(&format!("SUMMARIZE SELECT * FROM {source}"))?;
             let cut = match &self.source {
                 Source::Sql(_) => a.kept.get(&self.id).copied().unwrap_or(false),
@@ -814,20 +879,21 @@ impl View {
         let conds = self.conditions(q, &columns)?;
         let text = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
         let (sort, desc) = (text("sort"), text("desc") == "1");
-        let (rows, said) = match &self.source {
+        // What the server is asked, and what goes around it here.
+        let (asked, around, said) = match &self.source {
             Source::Table { .. } => {
                 let sql = self.server_sql(&conds, text("q"), &names, sort, desc);
-                (self.database.on_server(&sql), sql)
+                (sql.clone(), String::new(), sql)
             }
             Source::Sql(sql) => {
                 let order = if names.iter().any(|n| n == sort) { table::order_sql(sort, desc) } else { String::new() };
-                (format!("SELECT * FROM ({}){}{order}", self.database.on_server(&wrapped(sql)), table::where_sql(&conds, text("q"), &names)), sql.clone())
+                (wrapped(sql), format!("{}{order}", table::where_sql(&conds, text("q"), &names)), sql.clone())
             }
         };
         let file = dir.join(format!("db-{}.parquet", env::random_hex(4)));
         let path = sql_lit(&file.to_string_lossy());
         let count = self.database.run(open, |a| {
-            let text = a.session.ask(&format!("COPY ({rows}) TO {path} (FORMAT parquet, COMPRESSION zstd)"))?;
+            let text = a.session.ask(&format!("COPY (SELECT * FROM ({}){around}) TO {path} (FORMAT parquet, COMPRESSION zstd)", self.database.on_server(&asked)))?;
             if !text.trim().is_empty() && !text.trim_start().starts_with('[') {
                 return Err(text.trim().to_string());
             }
@@ -908,7 +974,18 @@ pub(crate) fn get(path: &str, q: &Query, open: Open) -> Result<Value, Value> {
                         ("connections", Value::Arr(found.iter().map(Connection::shown).collect()))]))
         }
         "tables" => database(arg("connection")).and_then(|d| tables(&d, open)).map(|t| obj(vec![("tables", t)])).map_err(failed),
-        "columns" => database(arg("connection")).and_then(|d| d.run(open, |a| a.session.rows(&d.on_server(COLUMNS)))).map(|t| obj(vec![("tables", t)])).map_err(failed),
+        "columns" => database(arg("connection")).and_then(|d| d.run(open, |a| a.session.rows(&d.on_server(COLUMNS)))).map(|mut t| {
+            // The lists come as JSON's text: as arrays, what a table of yours has could turn them into another.
+            if let Value::Arr(tables) = &mut t {
+                for table in tables {
+                    for k in ["columns", "types"] {
+                        let list = table.get(k).str().and_then(|s| crate::json::parse(s).ok()).unwrap_or(Value::Arr(Vec::new()));
+                        table.set(k, list);
+                    }
+                }
+            }
+            obj(vec![("tables", t)])
+        }).map_err(failed),
         "rows" => view(arg("id")).map_err(failed).and_then(|v| v.rows(q, open)),
         "summary" => view(arg("id")).and_then(|v| v.summary(open)).map_err(failed),
         _ => Err(failed(tr("not found", "no encontrado").into())),
@@ -1012,6 +1089,34 @@ mod tests {
         assert_eq!(sent("len(arr) == 2 | len(region) == 2"), "cardinality(\"arr\") = 2  OR  length(\"region\") = 2");
         assert_eq!(sent("contains(region, \"a, (b\")"), "(strpos(\"region\", 'a, (b') > 0)");
         assert_eq!(sent("Edad // 7 == 1"), "\"Edad\" // 7 = 1");
+        // A number is never a column, comments go whole, and a call it doesn't know, with its arguments.
+        let cols: Vec<(String, String)> = [("amount", "DOUBLE"), ("5", "INTEGER"), ("note", "VARCHAR")].map(|(n, t)| (n.to_string(), t.to_string())).to_vec();
+        let sent = |text: &str| for_postgres(text, &cols);
+        assert_eq!(sent("amount > 1.5 AND \"5\" = 5 OR amount < .5 OR amount > 1e-5"), "\"amount\" > 1.5 AND \"5\" = 5 OR \"amount\" < .5 OR \"amount\" > 1e-5");
+        assert_eq!(sent("amount > 0 /* note, /* 1/2 */ note) */"), "\"amount\" > 0 /* note, /* 1/2 */ note) */");
+        assert_eq!(sent("amount > 0 -- note / 2"), "\"amount\" > 0 -- note / 2");
+        assert_eq!(sent("amount /* a */ / 2 > 1"), "\"amount\" /* a */::float8 / 2 > 1");
+        assert_eq!(sent("coalesce(NOTE, /* a, b) */ 'x,y') = 'z'"), "coalesce(\"note\", /* a, b) */ 'x,y') = 'z'");
+        assert_eq!(sent("now() > '2024-01-01' AND amount IN(1,2)"), "now() > '2024-01-01' AND \"amount\" IN(1, 2)");
+    }
+
+    /// Calls inside calls take the time of their text: each level took twice the one before,
+    /// so 30 of them held Mirador for minutes, and a very deep one would end its stack.
+    #[test]
+    fn a_filter_of_nested_calls_is_quick() {
+        let cols = [("note".to_string(), "VARCHAR".to_string())];
+        let nested = |n: usize| format!("{}note{}", "lower(".repeat(n), ")".repeat(n));
+        let start = Instant::now();
+        assert_eq!(for_postgres(&nested(40), &cols), nested(40).replace("note", "\"note\""));
+        assert_eq!(for_postgres(&nested(20_000), &cols).len(), nested(20_000).len());
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_older_duckdb_is_told_apart() {
+        assert!(too_old("Catalog Error: Scalar Function with name postgres_pin_connection does not exist!").is_some());
+        assert!(too_old("Catalog Error: unrecognized configuration parameter \"pg_pool_health_check_query\"").is_some());
+        assert!(too_old("connection refused").is_none());
     }
 
     #[test]

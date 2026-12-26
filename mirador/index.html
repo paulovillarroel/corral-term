@@ -1566,12 +1566,24 @@ async function openDbView(title, what) {
   if (S.table === T) refresh();
 }
 // Texts, "names", comments and the ; between statements: what isn't plain SQL.
-const SQL_PARTS = /\b[Ee]'(?:[^'\\]|\\[\s\S]|'')*'?|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\1|$)|;/;
+const SQL_PARTS = /\b[Ee]'(?:[^'\\]|\\[\s\S]|'')*'?|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\1|$)|;/;
+// The next of them for `re`, SQL_PARTS with its g: a comment whole, as PostgreSQL's nest.
+function sqlPart(re, sql) {
+  const m = re.exec(sql);
+  if (m?.[0] !== "/*") return m;
+  const marks = /\/\*|\*\//g;
+  marks.lastIndex = m.index;
+  let depth = 0;
+  for (let c; (c = marks.exec(sql));) if (!(depth += c[0] === "/*" ? 1 : -1)) break;
+  re.lastIndex = depth ? sql.length : marks.lastIndex;
+  m[0] = sql.slice(m.index, re.lastIndex);
+  return m;
+}
 // The query around position `at`: statements end at a ; outside texts, names and comments.
 function statementAt(sql, at) {
   const skip = new RegExp(SQL_PARTS, "g");
   let from = 0, last = "";
-  for (let m; (m = skip.exec(sql));) {
+  for (let m; (m = sqlPart(skip, sql));) {
     if (m[0] !== ";") continue;
     const one = sql.slice(from, m.index);
     if (one.trim()) last = one;
@@ -1597,11 +1609,14 @@ const SQL_WORDS = ("select|from|where|group by|order by|having|limit|offset|join
   + "string_agg(|array_agg(|row_number()|rank()|lag(|lead(|percentile_cont(|within group (|generate_series(|greatest(|least(|abs(|age(").split("|");
 // After a table's name comes its alias or one of these.
 const SQL_AFTER = ["where", "join", "left join", "inner join", "full join", "cross join", "on", "using", "group by", "order by", "limit", "union all"];
-// Words that aren't an alias, nor a name without quotes.
-const SQL_RESERVED = new Set(("all analyse analyze and any array as asc both case cast check collate column constraint create cross current_date current_time current_user default desc "
-  + "distinct do else end except false fetch for foreign from full grant group having in initially inner intersect into is isnull join lateral leading left like ilike limit natural not notnull null "
-  + "offset on only or order outer overlaps placing primary references returning right select similar some symmetric table then to trailing true union unique user using "
-  + "variadic verbose when where window with").split(" "));
+// Words that aren't an alias, nor a name without quotes: the reserved ones (R and T) of
+// PostgreSQL 17's pg_get_keywords().
+const SQL_RESERVED = new Set(("all analyse analyze and any array as asc asymmetric authorization binary both case cast check collate collation column concurrently constraint create "
+  + "cross current_catalog current_date current_role current_schema current_time current_timestamp current_user default deferrable desc distinct do else "
+  + "end except false fetch for foreign freeze from full grant group having ilike in initially inner intersect into is isnull join lateral leading left "
+  + "like limit localtime localtimestamp natural not notnull null offset on only or order outer overlaps placing primary references returning right select "
+  + "session_user similar some symmetric system_user table tablesample then to trailing true union unique user using variadic verbose when where window "
+  + "with").split(" "));
 const NAME = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
 const bare = (n) => (n.startsWith('"') ? n.slice(1, -1).replace(/""/g, '"') : n.toLowerCase());
 const quoted = (n) => (/^[a-z_][a-z0-9_$]*$/.test(n) && !SQL_RESERVED.has(n) ? n : `"${n.replace(/"/g, '""')}"`);
@@ -1611,14 +1626,15 @@ const parts = (path) => path.match(new RegExp(NAME, "gu")).map(bare);
 function sqlAt(sql, at) {
   let from = 0, to = sql.length, clean = "", last = 0, open = -1;
   const re = new RegExp(SQL_PARTS, "g");
-  for (let m; (m = re.exec(sql));) {
+  for (let m; (m = sqlPart(re, sql));) {
     const end = m.index + m[0].length;
     if (m[0] === ";") {
       if (m.index >= at) { to = m.index; break; }
       from = end;
       continue;
     }
-    const whole = m[0].length > 1 && (m[0][0] === "'" || m[0][0] === '"' ? m[0].endsWith(m[0][0]) : m[0].startsWith("--") ? false : /(\*\/|\$)$/.test(m[0]));
+    const mark = /^[Ee]/.test(m[0]) ? "'" : m[0][0];
+    const whole = m[0].length > 1 && (mark === "'" || mark === '"' ? m[0].endsWith(mark) : m[0].startsWith("--") ? false : /(\*\/|\$)$/.test(m[0]));
     if (at > m.index && (at < end || (at === end && !whole))) {
       if (m[0][0] !== '"') return null;
       open = m.index;
@@ -1664,7 +1680,9 @@ function sqlSuggest(sql, at, asked) {
   const typed = before.slice(start).replace(/^"/, ""), prefix = before.slice(0, start);
   const D = S.db, tables = D.tables || [], used = sqlTables(here.text);
   const table = (x) => ({ text: (x.schema === "public" ? "" : quoted(x.schema) + ".") + quoted(x.name), show: x.name, note: x.schema, also: x.schema });
-  const column = (c, x) => ({ text: quoted(c.name), show: c.name, note: x ? `${c.type} · ${x}` : c.type });
+  // `x`: the table's name in the query, when it names several; it goes in the text (`of`)
+  // where the name alone would be of two.
+  const column = (c, x, of) => ({ text: (of ? quoted(x) + "." : "") + quoted(c.name), name: quoted(c.name), show: c.name, note: x ? `${c.type} · ${x}` : c.type });
   const word = (w) => ({ text: typed && typed === typed.toUpperCase() && /\p{L}/u.test(typed) ? w.toUpperCase() : w, show: w, note: "" });
   const dot = prefix.match(new RegExp(String.raw`(${NAME}(?:\s*\.\s*${NAME})?)\s*\.\s*$`, "u"));
   let items, sure = typed !== "";
@@ -1689,7 +1707,9 @@ function sqlSuggest(sql, at, asked) {
     } else {
       if (!typed && !asked) return null;
       const many = used.length > 1;
-      items = [...used.flatMap((u) => columnsOf(u.table).map((c) => column(c, many ? u.alias ?? u.name : null))),
+      const times = new Map();
+      if (many && last !== "using") for (const u of used) for (const c of columnsOf(u.table)) times.set(c.name, (times.get(c.name) || 0) + 1);
+      items = [...used.flatMap((u) => columnsOf(u.table).map((c) => column(c, many ? u.alias ?? u.name : null, times.get(c.name) > 1))),
         ...used.filter((u) => u.alias).map((u) => ({ text: quoted(u.alias) + ".", show: u.alias, note: u.name, more: true })), ...SQL_WORDS.map(word)];
     }
   }
@@ -1699,7 +1719,7 @@ function sqlSuggest(sql, at, asked) {
   items = items.map((x) => [rank(x), x]).filter(([k, x]) => k < 3 && !seen.has(x.text + x.note) && seen.add(x.text + x.note))
     .sort((a, b) => a[0] - b[0]).slice(0, 60).map(([, x]) => x);
   // Already written in full: nothing to take, and Enter is a new line.
-  if (!asked && items.some((x) => x.text === before.slice(start) || x.text === typed.toLowerCase())) return null;
+  if (!asked && items.some((x) => [x.text, x.name].some((n) => n === before.slice(start) || n === typed.toLowerCase()))) return null;
   // The closing quote of a name goes with it.
   const end = at + (here.open >= 0 && sql[at] === '"' ? 1 : 0);
   return items.length ? { start: here.from + start, end, items, sure } : null;
