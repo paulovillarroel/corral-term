@@ -122,8 +122,9 @@
       <li><strong>You approve what goes out.</strong> A verified result leaves with your approval, once: at the end of a verification in the palette, typing <code>corral approve</code>, or in the popup when the agent asks. When the agent asks, a second agent reviews the script's decisions first, one that never saw your conversation and gets only what Corral recorded; its verdict comes in the popup, counted as problems and doubts, with the checks Corral ran for it. It is evidence for your decision, not a decision, and you can ask for one yourself from the palette (<a href="review.html#approval">the review before an approval</a>). The approval holds to the SHA-256 of every file in the project (not tools' folders such as <code>.git</code>, <code>renv</code> or <code>.venv</code>; a link by where it points and, to a file, by that file's content); when the script, the data or a result changes, it no longer holds, and <code>corral approve --status</code> says what changed. Checking it is the last step before results are copied, published or handed over.</li>
     </ol>
 
-    <h2 id="dsstack">From a question to a result: dsstack</h2>
-    <p>The loop is one turn of the work, and an analysis takes many. <a href="https://paulovillarroel.github.io/dsstack/">dsstack</a> is the path we follow through them with Corral: six stages, each leaving something the next one can rely on. Its map shows every step, who takes it and the command behind it.</p>
+    <h2 id="dsstack">A way of working: dsstack</h2>
+    <p>The loop is one turn of the work, and an analysis takes many. <a href="https://paulovillarroel.github.io/dsstack/">dsstack</a> is the way we work through them with Corral: six stages, what each one leaves for the next, and which decisions are yours. Its map shows every step, who takes it and the command behind it.</p>
+    <p>It is an agreement on how the work goes. With your agent, you both know which stage you are in and what is missing before the next. With your team, everyone hands over an analysis in the same terms. The effort follows the question: a quick one goes through the stages in a few lines, and a result to share goes through each of them. Going back is normal, as when the review finds a problem that started in the data.</p>
     <table class="stack">
     <thead><tr><th>Stage</th><th>Leaves</th><th>You decide</th><th>In Corral</th></tr></thead>
     <tbody>
@@ -135,7 +136,8 @@
     <tr><td>Delivery</td><td data-label="Leaves">A result that reruns from scratch</td><td data-label="You decide">Whether it goes out</td><td data-label="In Corral"><a href="commands.html#corral-verify">corral verify</a>, <a href="commands.html#corral-approve">corral approve</a></td></tr>
     </tbody>
     </table>
-    <p>dsstack is also seven skills that teach your agent the path. They look for Corral first: when its panes are in the agent's own herdr workspace, they send the agent to Corral's own skill, so its code runs in your live session under your rules. Anywhere else they use the project's R or Python, outside Corral's rules and its audit log, even with Corral open in another workspace. They are a separate install, and optional. In Claude Code:</p>
+    <p>The map and Corral are enough to work this way. dsstack also has seven skills that tell your agent the same path, as a separate and optional install. They can help a smaller model: in <a href="https://github.com/paulovillarroel/dsstack/blob/main/evals/README.md">its tests</a>, Haiku 5.5 went from 6 to 17 right answers out of 20 in the three cases used while writing the skills, and got 24 of 25 with or without them in five new ones. Sonnet 5.6 and Opus 5.6 answered right every time, with or without them.</p>
+    <p>The skills look for Corral first: when its panes are in the agent's own herdr workspace, they send the agent to Corral's own skill, so its code runs in your live session under your rules. Anywhere else they use the project's R or Python, outside Corral's rules and its audit log, even with Corral open in another workspace. In Claude Code:</p>
     <pre><code>/plugin install dsstack --marketplace paulovillarroel/dsstack</code></pre>
     <p>For Antigravity, Gemini CLI, Codex, opencode and others, see <a href="https://github.com/paulovillarroel/dsstack#other-agents">its README</a>.</p>
 
