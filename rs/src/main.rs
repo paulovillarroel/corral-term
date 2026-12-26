@@ -275,7 +275,7 @@ fn main() {
     };
     env::keep_state_private(); // also when this command created it
     if let Err(e) = result {
-        eprintln!("corral: {e}");
+        eprintln!("corral: {}", term::visible(&e, false).0); // it may quote a file's own names
         // Run by herdr for the plugin (the palette, a key), nobody reads that: a popup says it.
         problem::failed(&args, &e);
         std::process::exit(1);

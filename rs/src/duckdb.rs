@@ -80,6 +80,10 @@ impl Session {
 
     /// What DuckDB printed for `sql`, up to the mark.
     pub(crate) fn ask(&mut self, sql: &str) -> Result<String, String> {
+        // The CLI ends a line at a NUL: it would wait for the rest, and Corral for its answer.
+        if sql.contains('\0') {
+            return Ok(tr("a query can't have a NUL character", "una consulta no puede tener un carácter nulo").into());
+        }
         self.n += 1;
         let mark = format!("{}-{}", self.mark, self.n);
         let ended = || tr("DuckDB ended", "DuckDB terminó").to_string();

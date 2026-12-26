@@ -72,8 +72,11 @@ fn huffman(lengths: &[u8]) -> Huffman {
     h
 }
 
-fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman) -> Result<(), String> {
+fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman, size: usize) -> Result<(), String> {
     loop {
+        if out.len() > size {
+            return Err(longer());
+        }
         let sym = s.decode(lencode)?;
         if sym < 256 {
             out.push(sym as u8);
@@ -102,9 +105,15 @@ fn codes(s: &mut Bits, out: &mut Vec<u8>, lencode: &Huffman, distcode: &Huffman)
     }
 }
 
-pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
+fn longer() -> String {
+    tr("zip: a file holds more than it says", "zip: un archivo trae más de lo que dice").into()
+}
+
+/// `size`: what it says it holds; past that it stops, so a small file that lies can't fill
+/// the memory.
+pub fn inflate(data: &[u8], size: usize) -> Result<Vec<u8>, String> {
     let mut s = Bits { data, pos: 0, buf: 0, cnt: 0 };
-    let mut out = Vec::with_capacity(size_hint);
+    let mut out = Vec::with_capacity(size.min(data.len().saturating_mul(1032)));
     loop {
         let last = s.bits(1)?;
         match s.bits(2)? {
@@ -127,7 +136,7 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
                 lengths[144..256].fill(9);
                 lengths[256..280].fill(7);
                 lengths[280..].fill(8);
-                codes(&mut s, &mut out, &huffman(&lengths), &huffman(&[5u8; 30]))?;
+                codes(&mut s, &mut out, &huffman(&lengths), &huffman(&[5u8; 30]), size)?;
             }
             2 => {
                 let nlen = s.bits(5)? as usize + 257;
@@ -165,9 +174,12 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, String> {
                 }
                 let lencode = huffman(&lengths[..nlen]);
                 let distcode = huffman(&lengths[nlen..nlen + ndist]);
-                codes(&mut s, &mut out, &lencode, &distcode)?;
+                codes(&mut s, &mut out, &lencode, &distcode, size)?;
             }
             _ => return Err(tr("zip: invalid block type", "zip: tipo de bloque inválido").into()),
+        }
+        if out.len() > size {
+            return Err(longer());
         }
         if last == 1 {
             return Ok(out);
@@ -471,16 +483,18 @@ mod tests {
 
     #[test]
     fn inflates_the_three_block_kinds() {
-        assert_eq!(inflate(&unhex(STORED), 0).unwrap(), b"stored block");
-        assert_eq!(inflate(&unhex(FIXED), 0).unwrap(), b"hello hello hello hello");
+        assert_eq!(inflate(&unhex(STORED), 100).unwrap(), b"stored block");
+        assert_eq!(inflate(&unhex(FIXED), 100).unwrap(), b"hello hello hello hello");
         assert_eq!(inflate(&unhex(DYNAMIC), 400).unwrap(), lcg_text(400));
+        assert!(inflate(&unhex(DYNAMIC), 100).is_err_and(|e| e == longer()), "it held more than it said");
+        assert!(inflate(&unhex(STORED), 5).is_err_and(|e| e == longer()));
     }
 
     #[test]
     fn broken_deflate_is_an_error_not_a_panic() {
         let dynamic = unhex(DYNAMIC);
         for cut in [1, 2, 10, dynamic.len() / 2, dynamic.len() - 1] {
-            assert!(inflate(&dynamic[..cut], 0).is_err(), "cut at {cut}");
+            assert!(inflate(&dynamic[..cut], 400).is_err(), "cut at {cut}");
         }
         assert!(inflate(&[], 0).is_err());
         assert!(inflate(&[0x07], 0).is_err(), "block type 3 doesn't exist");
@@ -494,7 +508,7 @@ mod tests {
                 garbage ^= garbage << 5;
                 garbage as u8
             }).collect();
-            let _ = inflate(&data, 0); // must return, whatever it says
+            let _ = inflate(&data, 1 << 20); // must return, whatever it says
         }
     }
 

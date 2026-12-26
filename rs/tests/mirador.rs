@@ -759,6 +759,20 @@ fn the_files_tab_lists_the_projects_data_and_opens_it() {
     std::fs::write(&file, "id,region,n\n1,South,2\n").unwrap();
     let again = rows(&open(&file).1);
     assert!(again.contains("South") && again.contains(r#""n""#), "{again}");
+    // A tab left open shows what the file has now, its columns too.
+    let tab = open(&file).1;
+    assert!(rows(&tab).contains("South"));
+    std::fs::write(&file, "id,town\n1,Westport\n").unwrap();
+    assert!(rows(&tab).contains("Westport"), "{}", rows(&tab));
+    // The name a browser gives a second download isn't a pattern for the first one's.
+    std::fs::write(proj.join("data/d1.csv"), "v\nfirst\n").unwrap();
+    std::fs::write(proj.join("data/d[1].csv"), "v\nsecond\n").unwrap();
+    let second = rows(&open(&proj.join("data/d[1].csv")).1);
+    assert!(second.contains("second") && !second.contains("first"), "{second}");
+    // A NUL in a filter is an error, not a wait without end.
+    let nul = get(&format!("/api/table/rows?id={}&filters=%5B%7B%22eq%22%3A%22town%22%2C%22value%22%3A%22a%5Cu0000b%22%7D%5D", field(&tab, "id").unwrap()));
+    assert!(nul.0 == 400 && nul.1.contains("NUL"), "{nul:?}");
+    assert!(rows(&tab).contains("Westport"));
 }
 
 #[test]
