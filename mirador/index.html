@@ -345,6 +345,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 // (<html lang>) and /api/state says when that changes.
 let LANG = document.documentElement.lang === "es" ? "es" : "en";
 const ES = {
+  "Corral was updated: reload this window to see what's new": "Corral se actualizó: recarga esta ventana para ver lo nuevo",
   "Connection to Mirador": "Conexión con Mirador", "R session to show": "Sesión de R",
   "Previous (←)": "Anterior (←)", "Next (→)": "Siguiente (→)",
   "Copy as a PNG image, to paste into an email or a document (c)": "Copiar como imagen PNG, para pegarla en un correo o un documento (c)",
@@ -515,6 +516,13 @@ async function poll() {
     S.rev = d.rev || "";
     S.data = d;
     $("#conn").className = "conn on";
+    // Corral was updated under this page: take the new one, in the same tab. What you were
+    // writing in SQL isn't lost for it.
+    if (S.version && d.version !== S.version) {
+      if (!$("#dbsql").value.trim()) { location.hash = S.tab; location.reload(); return; }
+      toast(t("Corral was updated: reload this window to see what's new"));
+    }
+    S.version = d.version;
     await onState(d);
   } catch (e) {
     $("#conn").className = "conn off";

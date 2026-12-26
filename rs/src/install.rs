@@ -3610,6 +3610,15 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     let path_in_rc = path_step(&mut saved);
     theme::apply();
     step(tr("herdr's theme colors in the editor, the console and Mirador", "colores del tema de herdr en el editor, la consola y Mirador"), State::Ok);
+    if !in_place || crate::plots::mirador_info().get("version").str() != Some(VERSION) {
+        match crate::plots::renew_mirador(&exe, &dest) {
+            Some(Ok(())) => step(&trf!("Mirador was open: it goes on as {VERSION}. If its window doesn't show what's new, reload it",
+                                       "Mirador estaba abierto: sigue con la {VERSION}. Si su ventana no muestra lo nuevo, recárgala"), State::Ok),
+            Some(Err(e)) => step(&trf!("Mirador is still the one from before ({e}): corral mirador --stop, and open it again",
+                                       "Mirador sigue siendo el de antes ({e}): corral mirador --stop, y ábrelo de nuevo"), State::Warn),
+            None => {}
+        }
+    }
     done.set("backups", Value::Arr(saved.iter().map(|b| Value::from(b.as_str())).collect()));
     add_unique(&mut done, "made_folders", missing.iter().filter(|d| d.is_dir()).map(|d| Value::from(d.to_string_lossy().as_ref())));
     env::write_json(&manifest(), &done);

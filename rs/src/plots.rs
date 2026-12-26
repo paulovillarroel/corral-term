@@ -130,9 +130,15 @@ pub fn ensure_mirador() -> Result<Value, String> {
         return Ok(info); // another caller started it while this one waited
     }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    start_mirador(Command::new(me).arg("_mirador").current_dir(env::repo()), &info)
+}
+
+/// Start the server and wait until it answers; `info`: what mirador.json said before.
+/// Called with mirador.lock held.
+fn start_mirador(server: &mut Command, info: &Value) -> Result<Value, String> {
     let log = env::state_dir().join("mirador.log");
     env::trim_log(&log);
-    env::spawn_detached(Command::new(me).arg("_mirador").current_dir(env::repo()), Some(&log))
+    env::spawn_detached(server, Some(&log))
         .map_err(|e| trf!("couldn't start Mirador: {e}", "no pude iniciar Mirador: {e}"))?;
     let old = info.get("pid").num();
     let end = Instant::now() + Duration::from_secs(6);
@@ -144,6 +150,28 @@ pub fn ensure_mirador() -> Result<Value, String> {
         }
     }
     Err(trf!("Mirador didn't start; see {}", "Mirador no arrancó; revisa {}", log.display()))
+}
+
+/// After an update, a Mirador that was running goes on as the new version: it never ends by
+/// itself, and the old one doesn't know what the new page asks for. At the same address, so
+/// an open page finds it again. None: none was running. The installer calls it, and not
+/// ensure_mirador: a console still open from before the update would bring the old one back.
+pub(crate) fn renew_mirador(exe: &Path, folder: &Path) -> Option<Result<(), String>> {
+    let _start = file_lock("mirador.lock", Duration::from_secs(8));
+    let info = mirador_info();
+    if !mirador_alive(&info, false) {
+        return None;
+    }
+    env::kill(info.get("pid").num().unwrap_or(0.0) as i32, 15);
+    let end = Instant::now() + Duration::from_secs(3);
+    while mirador_alive(&info, false) {
+        if Instant::now() >= end {
+            return Some(Err(tr("the one running didn't stop", "el que corría no se detuvo").into()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let port = format!("{}", info.get("port").num().unwrap_or(0.0) as u16);
+    Some(start_mirador(Command::new(exe).arg("_mirador").current_dir(folder).env("CORRAL_MIRADOR_PORT", port), &info).map(|_| ()))
 }
 
 /// A lock in Corral's folder that keeps something one at a time across processes (Mirador's
