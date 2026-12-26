@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.5.1
+
+An update reaches the Mirador you left open: it starts again as the new version, so the tabs that are new in it work at once.
 
 - **An update reaches the Mirador you left open.** Mirador never ends by itself, so after `corral update` the one already running went on as the old version, and tabs that are new (*Files* and *Database* in 0.5.0) opened without working until you stopped it. Now the installer starts it again as the new version, at the same address, and says so. From this version on, its window reloads by itself, unless you have SQL written in it.
 
