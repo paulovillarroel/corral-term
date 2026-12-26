@@ -162,7 +162,12 @@
   /* ---------------------------------------------------------------- database */
   #view-table { flex-direction: row; }
   .tmain { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  .dbside { width: 230px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
+  .dbside { width: min(var(--side-w, 230px), 60%); flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
+  /* Its edge, to drag: wider than the line it draws, over both sides. */
+  .side-edge { display: none; flex: none; width: 9px; margin: 0 -4px 0 -5px; z-index: 3; cursor: col-resize; touch-action: none; outline: 0; }
+  .dbside:not(.hidden) ~ .side-edge { display: block; }
+  .side-edge::after { content: ""; display: block; width: 2px; height: 100%; margin-left: 3px; }
+  .side-edge:hover::after, .side-edge:focus-visible::after, .side-edge.on::after { background: var(--accent); }
   .dbside select, .dbside .search { margin: 8px 8px 0; }
   .dbside .search { padding: 4px 9px; }
   .dblist { flex: 1; overflow-y: auto; padding: 6px 0 12px; font: 12px/1.5 var(--mono); }
@@ -187,7 +192,7 @@
   .dberr { color: var(--red); font: 12px/1.5 var(--mono); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .dbnote { color: var(--muted); padding: 14px 16px; line-height: 1.7; max-width: 620px; }
   .dbnote code { font: 12px var(--mono); color: var(--accent); }
-  @media (max-width: 700px) { .dbside { width: 160px; } }
+  @media (max-width: 700px) { .dbside { width: min(var(--side-w, 160px), 60%); } }
 
   /* ---------------------------------------------------------------- status bar */
   .status { flex: none; height: 28px; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; overflow: hidden; }
@@ -246,6 +251,7 @@
       <label class="search"><input id="fifind" placeholder="Find a file" data-t="placeholder" autocomplete="off" spellcheck="false"></label>
       <div class="dblist" id="filist"></div>
     </aside>
+    <div class="side-edge" id="sideedge" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to change the width · double-click fits the names" data-t="title"></div>
     <div class="tmain">
     <div class="dbedit hidden" id="dbedit">
       <textarea id="dbsql" placeholder="select … (ctrl+Enter runs it)" data-t="placeholder" aria-label="SQL" aria-autocomplete="list" aria-controls="sqlmenu" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -346,6 +352,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 let LANG = document.documentElement.lang === "es" ? "es" : "en";
 const ES = {
   "Corral was updated: reload this window to see what's new": "Corral se actualizó: recarga esta ventana para ver lo nuevo",
+  "Drag to change the width · double-click fits the names": "Arrastra para cambiar el ancho · doble clic lo ajusta a los nombres",
   "Connection to Mirador": "Conexión con Mirador", "R session to show": "Sesión de R",
   "Previous (←)": "Anterior (←)", "Next (→)": "Siguiente (→)",
   "Copy as a PNG image, to paste into an email or a document (c)": "Copiar como imagen PNG, para pegarla en un correo o un documento (c)",
@@ -2078,6 +2085,51 @@ $("#session").addEventListener("change", (e) => {
   if (S.tab === "database") renderDbSend();
   if (S.tab === "files") loadFiles();
   if (S.data) onState(S.data);
+});
+
+// ------------------------------------------------------------------ the side list's width
+// One width for the files and the tables, kept for the next time. CSS keeps it under 60% of
+// the window, so a width from a wide window never hides the rows in a narrow one.
+const SIDE_LEAST = 140;
+const side = () => $("#fiside").classList.contains("hidden") ? $("#dbside") : $("#fiside");
+function sideWidth(px, keep = true) {
+  const w = Math.round(Math.min(Math.max(px, SIDE_LEAST), $("#view-table").clientWidth * 0.6));
+  $("#view-table").style.setProperty("--side-w", w + "px");
+  if (keep) store.set("side", w);
+}
+if (+store.get("side", 0) >= SIDE_LEAST) $("#view-table").style.setProperty("--side-w", +store.get("side", 0) + "px");
+$("#sideedge").addEventListener("pointerdown", (e) => {
+  if (e.button) return;
+  e.preventDefault(); // no text is selected, and the focus stays where it was
+  const edge = e.currentTarget, off = side().getBoundingClientRect().right - e.clientX, left = side().getBoundingClientRect().left;
+  edge.setPointerCapture(e.pointerId);
+  edge.classList.add("on");
+  let moved = false;
+  const move = (m) => {
+    if (!m.buttons) return end(); // let go where the page didn't hear of it
+    moved = true;
+    sideWidth(m.clientX + off - left, false);
+  };
+  const end = () => {
+    edge.classList.remove("on");
+    edge.removeEventListener("pointermove", move);
+    if (moved) sideWidth(side().offsetWidth);
+  };
+  edge.addEventListener("pointermove", move);
+  edge.addEventListener("lostpointercapture", end, { once: true });
+});
+// As in a spreadsheet: as wide as the longest name.
+$("#sideedge").addEventListener("dblclick", () => {
+  sideWidth(SIDE_LEAST, false);
+  const cut = [...side().querySelectorAll(".dblist button span:first-child, .dblist .sc")].map((x) => x.scrollWidth - x.clientWidth);
+  sideWidth(side().offsetWidth + Math.max(0, ...cut) + 1);
+});
+$("#sideedge").addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: -20, ArrowRight: 20 }[e.key];
+  if (!step || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  e.stopPropagation(); // the table's arrows
+  sideWidth(side().offsetWidth + step);
 });
 
 // ------------------------------------------------------------------ keys
