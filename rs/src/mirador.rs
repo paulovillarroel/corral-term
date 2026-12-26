@@ -3,6 +3,7 @@
 //! R and Python sessions write, plots from their httpgd-style servers, tables
 //! from the DuckDB CLI.
 
+use crate::database;
 use crate::env;
 use crate::herdr;
 use crate::i18n::tr;
@@ -83,7 +84,7 @@ fn tables_file() -> PathBuf {
     env::state_dir().join("mirador-tables.json")
 }
 
-fn session_dir(sid: &str) -> Result<PathBuf, String> {
+pub(crate) fn session_dir(sid: &str) -> Result<PathBuf, String> {
     // A name, never a way out of the sessions folder ("..").
     if sid.is_empty() || sid.chars().all(|c| c == '.') || !sid.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
         return Err(tr("invalid session", "sesión inválida").into());
@@ -565,7 +566,7 @@ fn schema(app: &Shared, tid: &str) -> Result<Value, String> {
 
 /// The filters a page sends, `filters=[{"text": "mpg > 20"}, {"eq": "region", "value": "North"}]`,
 /// made the way the terminal viewer makes them: (what it shows, its SQL).
-fn conditions(q: &HashMap<String, String>, cols: &Value) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn conditions(q: &HashMap<String, String>, cols: &Value) -> Result<Vec<(String, String)>, String> {
     let Some(raw) = q.get("filters").filter(|s| !s.trim().is_empty()) else { return Ok(Vec::new()) };
     let list = json::parse(raw).map_err(|_| tr("unreadable filters", "filtros ilegibles").to_string())?;
     let names: Vec<String> = cols.arr().iter().map(|c| c.get("name").str().unwrap_or("").to_string()).collect();
@@ -746,7 +747,7 @@ fn fingerprint(app: &Shared) -> String {
         out.push_str(t.get("id").str().unwrap_or(""));
     }
     // The language too, so a page waiting for a change switches language at once.
-    out.push_str(&format!("|{}|{}|{}|{}", a.show_plot.to_json(), mtime(&palette_file()).unwrap_or(0.0), crate::i18n::lang(), current_plot_size()));
+    out.push_str(&format!("|{}|{}|{}|{}|{}", a.show_plot.to_json(), database::opened().to_json(), mtime(&palette_file()).unwrap_or(0.0), crate::i18n::lang(), current_plot_size()));
     format!("{:016x}", fnv(out.as_bytes()))
 }
 
@@ -774,7 +775,7 @@ fn current_plot_size() -> String {
     plot_size_text(set)
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
 }
 
@@ -804,6 +805,7 @@ fn state(app: &Shared) -> Value {
             ("id", t.get("id").clone()), ("title", t.get("title").clone()),
             ("session", t.get("session").clone()), ("added", t.get("added").clone())])).collect())),
         ("show_plot", show_plot),
+        ("database", database::opened()),
         ("palette", palette(app)),
         ("lang", crate::i18n::lang().into()),
         ("plot_size", current_plot_size().into()),
@@ -812,7 +814,7 @@ fn state(app: &Shared) -> Value {
 
 // --------------------------------------------------------------------------- HTTP server
 
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -855,6 +857,13 @@ struct Reply {
 
 fn json_reply(code: u16, v: &Value) -> Reply {
     Reply { code, ctype: "application/json; charset=utf-8".into(), body: v.to_json().into_bytes(), extra: Vec::new() }
+}
+
+fn database_reply(r: Result<Value, Value>) -> Reply {
+    match r {
+        Ok(v) => json_reply(200, &v),
+        Err(e) => json_reply(400, &e),
+    }
 }
 
 fn error(code: u16, msg: &str) -> Reply {
@@ -914,7 +923,7 @@ fn handle(mut stream: TcpStream, app: Shared) {
         } else {
             let result = if method == "POST" {
                 let body = json::parse(String::from_utf8_lossy(&body).trim()).unwrap_or_else(|_| Value::obj());
-                post(&app, path, &body)
+                post(&app, path, &body, &|| connection_open(&stream))
             } else {
                 get(&app, path, &q, &|| connection_open(&stream))
             };
@@ -949,7 +958,10 @@ fn connection_open(stream: &TcpStream) -> bool {
 }
 
 /// `open`: whether the request's connection is still open, for a page's long wait.
-fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() -> bool) -> Result<Reply, String> {
+fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: database::Open) -> Result<Reply, String> {
+    if let Some(what) = path.strip_prefix("/api/db/") {
+        return Ok(database_reply(database::get(what, q, open)));
+    }
     let arg = |k: &str, d: &str| q.get(k).cloned().unwrap_or_else(|| d.to_string());
     Ok(match path {
         "/" | "/index.html" => Reply { code: 200, ctype: "text/html; charset=utf-8".into(), body: themed_page(), extra: Vec::new() },
@@ -983,6 +995,7 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() ->
                         break;
                     }
                     a.last_client = now(); // the page is still open
+                    database::page_seen();
                 }
             }
             // The revision first: a change right after it only makes the next wait return at once.
@@ -1058,7 +1071,11 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: &dyn Fn() ->
     })
 }
 
-fn post(app: &Shared, path: &str, body: &Value) -> Result<Reply, String> {
+/// `open`: whether the page still waits, for a query on a database.
+fn post(app: &Shared, path: &str, body: &Value, open: database::Open) -> Result<Reply, String> {
+    if let Some(what) = path.strip_prefix("/api/db/") {
+        return Ok(database_reply(database::post(what, body, open)));
+    }
     let field = |k: &str| body.get(k).str().unwrap_or("").to_string();
     Ok(match path {
         "/api/tables" => {

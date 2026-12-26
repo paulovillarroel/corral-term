@@ -224,17 +224,17 @@ fn fit_url(url: &str, (place, w, h): (&str, f64, f64)) -> String {
 }
 
 fn mirador_usage() -> &'static str {
-    tr("usage: corral mirador [--open] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--url] [--stop] [--foreground]")
+    tr("usage: corral mirador [--open] [--database] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--database] [--url] [--stop] [--foreground]")
 }
 
-/// `corral mirador [--open] [--url] [--stop] [--foreground]`.
+/// `corral mirador [--open] [--database] [--url] [--stop] [--foreground]`.
 pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", mirador_usage());
         return Ok(());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
-    if let Some(bad) = args.iter().find(|a| !["--open", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
+    if let Some(bad) = args.iter().find(|a| !["--open", "--database", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", mirador_usage()));
     }
     if has("--stop") {
@@ -254,6 +254,16 @@ pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
     let info = ensure_mirador()?;
     if has("--url") {
         println!("{}", info.get("url").str().unwrap_or(""));
+        return Ok(());
+    }
+    if has("--database") {
+        // The Database tab, with the connections of the project you are in.
+        let ctx = env::plugin_context();
+        let dir = ctx.get("focused_pane_cwd").str().or(ctx.get("workspace_cwd").str()).map(String::from)
+            .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
+        mirador_call(&info, "/api/db/open", Some(&obj(vec![("dir", dir.into())])), Duration::from_secs(3))?;
+        let opened = open_window_once(&info, &format!("{}#database", info.get("url").str().unwrap_or("")));
+        bring_to_front(MIRADOR_TITLE, opened);
         return Ok(());
     }
     if has("--open") {

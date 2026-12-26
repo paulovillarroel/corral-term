@@ -1789,6 +1789,116 @@ fn a_sql_file_runs_on_the_connection_it_names() {
     }
 }
 
+/// Mirador's Database tab on a real PostgreSQL: the project's .env, a table, SQL, nothing
+/// written, a query cancelled on the server when the page hangs up, and the rows in the R and
+/// Python sessions. It needs a server it may write to: CORRAL_TEST_PG="host port user password
+/// database"; without it, there is nothing to check.
+#[test]
+#[ignore]
+fn a_database_is_read_only_and_its_rows_reach_the_console() {
+    use std::io::{Read, Write};
+    let Ok(server) = std::env::var("CORRAL_TEST_PG") else {
+        eprintln!("skipped: CORRAL_TEST_PG isn't set");
+        return;
+    };
+    let v: Vec<&str> = server.split_whitespace().collect();
+    let [host, port, user, password, database] = v[..] else { panic!("CORRAL_TEST_PG is \"host port user password database\"") };
+    let live = Live::start_full("database", &[], |proj| {
+        std::fs::write(proj.join(".env"), format!("DB_HOST={host}\nDB_PORT={port}\nDB_NAME={database}\nDB_USER={user}\nDB_PASSWORD=\"{password}\"\n")).unwrap();
+    });
+    // A home of its own for Mirador: DuckDB keeps its extensions there, and yours stay as they are.
+    let home = live.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let data = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", std::env::var("HOME").unwrap()));
+    let started = live.command("corral").env("HOME", &home).env("XDG_DATA_HOME", &data).args(["mirador", "--url"]).output().unwrap();
+    assert!(started.status.success());
+    let (at, token) = live.mirador();
+    let sid = live.session_id("r");
+    let get = |path: &str| {
+        let sep = if path.contains('?') { "&" } else { "?" };
+        String::from_utf8_lossy(&mirador_get(at, &format!("/api/db/{path}{sep}token={token}")).1).to_string()
+    };
+    let post = |path: &str, body: &str| {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", at)).unwrap();
+        write!(c, "POST /api/db/{path}?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{at}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut all = String::new();
+        c.read_to_string(&mut all).unwrap();
+        all.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default()
+    };
+
+    let found = get(&format!("connections?session={sid}"));
+    assert!(!found.contains(password), "the page got the password: {found}");
+    let con = field(&found, "id").unwrap_or_else(|| panic!("no connection in {found}"));
+    // DuckDB's extension comes only when asked for.
+    assert!(get(&format!("tables?connection={con}")).contains(r#""need":"extension""#));
+    assert_eq!(post("extension", "{}"), r#"{"ok":true}"#);
+
+    let own = PathBuf::from(&data).join("corral/tools/bin/duckdb");
+    let seed = |sql: &str| {
+        let out = Command::new(if own.exists() { own.as_path() } else { Path::new("duckdb") }).env("HOME", &home).env("DUCKDB_AGENT_MODE", "0")
+            .envs([("PGHOST", host), ("PGPORT", port), ("PGUSER", user), ("PGPASSWORD", password), ("PGDATABASE", database)])
+            .args(["-init", "/dev/null", "-csv", "-noheader", "-c", &format!("LOAD postgres; ATTACH '' AS db (TYPE postgres); {sql}")]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    seed("CREATE OR REPLACE TABLE db.public.corral_visits AS SELECT g AS id, 'region ' || g % 4 AS region, g * 1.5::DOUBLE AS cost FROM range(1, 1001) t(g); \
+          CALL postgres_execute('db', 'ALTER TABLE corral_visits ADD PRIMARY KEY (id)');");
+    assert!(get(&format!("tables?connection={con}")).contains("corral_visits"));
+
+    let open = |what: &str, body: String| {
+        let reply = post(what, &format!(r#"{{"connection":"{con}",{body}}}"#));
+        field(&reply, "id").unwrap_or_else(|| panic!("no view: {reply}"))
+    };
+    let table = open("table", r#""schema":"public","name":"corral_visits""#.into());
+    // region == "region 1", the dearest first
+    let page = get(&format!("rows?id={table}&limit=2&sort=cost&desc=1&filters=%5B%7B%22text%22%3A%22region%20%3D%3D%20%5C%22region%201%5C%22%22%7D%5D"));
+    assert!(page.contains(r#""id":"997""#) && page.contains(r#""id":"993""#) && page.contains(r#""more":true"#), "{page}");
+
+    // Nothing you write changes anything.
+    let sql = |q: &str| get(&format!("rows?id={}", open("sql", format!(r#""sql":"{q}""#))));
+    let counted = sql("select region, count(*) n from corral_visits group by 1");
+    assert!(counted.contains(r#""total":4"#), "{counted}");
+    for q in ["delete from corral_visits", "select 1) x; delete from corral_visits; --",
+              "with d as (delete from corral_visits returning *) select * from d", "select lo_create(0)"] {
+        let said = sql(q);
+        assert!(said.contains(r#""error""#), "{q} ran: {said}");
+    }
+    assert_eq!(seed("SELECT count(*) FROM db.public.corral_visits;"), "1000");
+
+    // The page hangs up: the server stops the query.
+    let slow = open("sql", r#""sql":"select count(*) as corral_slow from generate_series(1, 20000000000)""#.into());
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", at)).unwrap();
+    write!(c, "GET /api/db/rows?id={slow}&token={token} HTTP/1.1\r\nHost: 127.0.0.1:{at}\r\n\r\n").unwrap();
+    let running = || seed("SELECT * FROM postgres_query('db', 'SELECT count(*) FROM pg_stat_activity WHERE state = ''active'' \
+                           AND pid <> pg_backend_pid() AND query LIKE ''%corral_slow%''');") != "0";
+    wait_for(Duration::from_secs(10), "the slow query on the server", running);
+    drop(c);
+    wait_for(Duration::from_secs(5), "the server to stop the query", || !running());
+    let after = get(&format!("rows?id={table}&limit=1"));
+    assert!(after.contains(r#""id":"1""#), "the database didn't answer after a cancelled query: {after}");
+
+    // Every row, not just the page's, in both languages.
+    let send = |sid: &str| {
+        let sent = post("send", &format!(r#"{{"id":"{table}","session":"{sid}","name":"visitas","filters":"[{{\"text\":\"region == 'region 1'\"}}]"}}"#));
+        assert!(sent.contains(r#""rows":250"#), "{sent}");
+    };
+    let reaches = |lang: &[&str], code: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        let ask = [lang, &[code]].concat();
+        while !live.eval(&ask).1.contains("250 187125") {
+            assert!(Instant::now() < end, "the rows didn't reach the console:\n{}\n{}", live.eval(&ask).1, live.screen(&live.console));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    // 1, 5, 9… 997, each times 1.5: 250 rows that add up to 187125.
+    send(&sid);
+    reaches(&[], "cat(nrow(visitas), sum(visitas$cost))");
+    live.eval(&["--lang", "python", "1"]);
+    send(&live.session_id("python"));
+    reaches(&["--lang", "python"], "c = visitas['cost']; print(len(c), round(sum(c.to_pylist() if hasattr(c, 'to_pylist') else c)))");
+    seed("CALL postgres_execute('db', 'DROP TABLE corral_visits');");
+}
+
 /// An agent's own shell command that runs R or Python code that is high risk waits for
 /// the user, as `corral eval` does (the hook before its shell tool runs `corral
 /// _shell-check`): a script that reads the database password asks, naming the script and

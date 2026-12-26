@@ -43,9 +43,9 @@
   ::-webkit-scrollbar-thumb { background: var(--dim); border-radius: 8px; border: 3px solid var(--panel); }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
   * { scrollbar-width: thin; scrollbar-color: var(--dim) transparent; }
-  .grid, .rowview, .drawer, .keys-box { scrollbar-width: auto; scrollbar-color: auto; }
+  .grid, .rowview, .drawer, .keys-box, .dblist { scrollbar-width: auto; scrollbar-color: auto; }
   @supports (-moz-appearance: none) {
-    .grid, .rowview, .drawer, .keys-box { scrollbar-color: var(--dim) var(--panel); }
+    .grid, .rowview, .drawer, .keys-box, .dblist { scrollbar-color: var(--dim) var(--panel); }
   }
   /* Narrow window (Mirador beside the terminal): less in the status bar. */
   @media (max-width: 900px) {
@@ -159,6 +159,29 @@
   .bar { height: 3px; background: var(--line); border-radius: 2px; margin: 6px 0 2px; overflow: hidden; }
   .bar i { display: block; height: 100%; background: var(--amber); }
 
+  /* ---------------------------------------------------------------- database */
+  #view-table { flex-direction: row; }
+  .tmain { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .dbside { width: 230px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
+  .dbside select, .dbside .search { margin: 8px 8px 0; }
+  .dbside .search { padding: 4px 9px; }
+  .dblist { flex: 1; overflow-y: auto; padding: 6px 0 12px; font: 12px/1.5 var(--mono); }
+  .dblist .sc { color: var(--dim); padding: 8px 12px 2px; }
+  .dblist button { display: flex; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 2px 12px 2px 20px; color: var(--muted); }
+  .dblist button span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dblist button .n { color: var(--dim); }
+  .dblist button:hover, .dblist button:focus-visible { color: var(--text); background: var(--side-2); outline: 0; }
+  .dblist button.on { color: var(--accent); }
+  .dbedit { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .dbedit textarea { width: 100%; height: 92px; min-height: 40px; max-height: 60vh; resize: vertical; background: var(--side-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 7px; padding: 7px 10px; font: 12.5px/1.5 var(--mono); outline: 0; tab-size: 2; }
+  .dbedit textarea:focus { border-color: var(--accent); }
+  .dbedit .row { display: flex; align-items: center; gap: 6px; }
+  .dbedit .hint { color: var(--dim); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .dberr { color: var(--red); font: 12px/1.5 var(--mono); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .dbnote { color: var(--muted); padding: 14px 16px; line-height: 1.7; max-width: 620px; }
+  .dbnote code { font: 12px var(--mono); color: var(--accent); }
+  @media (max-width: 700px) { .dbside { width: 160px; } }
+
   /* ---------------------------------------------------------------- status bar */
   .status { flex: none; height: 28px; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; overflow: hidden; }
   .status .acc { color: var(--accent); }
@@ -207,7 +230,24 @@
   </section>
 
   <section class="view hidden" id="view-table">
-    <div class="thead">
+    <aside class="dbside hidden" id="dbside">
+      <select class="btn" id="dbconn" aria-label="Connection" data-t="aria-label"></select>
+      <label class="search"><input id="dbfind" placeholder="Find a table" data-t="placeholder" autocomplete="off" spellcheck="false"></label>
+      <div class="dblist" id="dblist"></div>
+    </aside>
+    <div class="tmain">
+    <div class="dbedit hidden" id="dbedit">
+      <textarea id="dbsql" placeholder="select … (ctrl+Enter runs it)" data-t="placeholder" aria-label="SQL" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="btn" id="dbrun" title="Run the selection, or the query the cursor is in (ctrl+Enter)" data-t="text title">Run</button>
+        <button class="btn hidden" id="dbstop" title="Cancel it on the server (Esc)" data-t="text title">Cancel</button>
+        <span class="hint" id="dbhint"></span>
+        <span class="sp" style="flex:1"></span>
+        <button class="btn" id="dbsend" title="Every row, with these filters, as an object of the console's session" data-t="title"></button>
+      </div>
+    </div>
+    <div class="dbnote hidden" id="dbnote"></div>
+    <div class="thead" id="thead">
       <span class="tt" id="ttitle"></span>
       <span class="dims" id="tdims"></span>
       <span class="sp"></span>
@@ -230,10 +270,11 @@
       <span class="sp"></span>
       <button class="btn" id="tclear" title="Clear the filters and the search (x)" data-t="text title">Clear</button>
     </div>
-    <div class="tbody">
+    <div class="tbody" id="tbody">
       <div class="grid" id="grid"></div>
       <div class="rowview hidden" id="rowview" tabindex="-1"></div>
       <aside class="drawer hidden" id="drawer"></aside>
+    </div>
     </div>
   </section>
 
@@ -264,6 +305,11 @@
       <tr><td><kbd>x</kbd></td><td data-t>Clear the filters and the search</td></tr>
       <tr><td><kbd>Enter</kbd></td><td data-t>Show the whole row</td></tr>
       <tr><td><kbd>i</kbd></td><td data-t>Summary of each column</td></tr>
+      <tr><td class="kh" colspan="2" data-t>Database</td></tr>
+      <tr><td><kbd>e</kbd></td><td data-t>Write SQL</td></tr>
+      <tr><td><kbd>ctrl+Enter</kbd></td><td data-t>Run the selection, or the query the cursor is in</td></tr>
+      <tr><td><kbd>t</kbd></td><td data-t>Find a table</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td data-t>Cancel the query that is running</td></tr>
       <tr><td class="kh" colspan="2"></td></tr>
       <tr><td><kbd>?</kbd></td><td data-t>Show or hide these shortcuts</td></tr>
     </table>
@@ -316,6 +362,24 @@ const ES = {
   "Calculating…": "Calculando…", "Summary of the whole table, without the filters.": "Resumen de toda la tabla, sin los filtros.",
   "unique": "únicos", "min": "mín", "max": "máx", "mean": "media", "sd": "de",
   "{0} object": "{0} objeto", "{0} objects": "{0} objetos", "{0} plot": "{0} gráfico", "{0} plots": "{0} gráficos",
+  "Database": "Base de datos", "Connection": "Conexión", "Find a table": "Buscar una tabla", "Run": "Ejecutar", "Cancel": "Cancelar",
+  "select … (ctrl+Enter runs it)": "select … (ctrl+Enter la ejecuta)", "Write SQL": "Escribir SQL",
+  "Run the selection, or the query the cursor is in (ctrl+Enter)": "Ejecutar la selección, o la consulta donde está el cursor (ctrl+Enter)",
+  "Run the selection, or the query the cursor is in": "Ejecutar la selección, o la consulta donde está el cursor",
+  "Cancel it on the server (Esc)": "Cancelarla en el servidor (Esc)", "Cancel the query that is running": "Cancelar la consulta en curso",
+  "Every row, with these filters, as an object of the console's session": "Todas las filas, con estos filtros, como un objeto de la sesión de la consola",
+  "To {0}…": "Llevar a {0}…", "Name of the object in {0}": "Nombre del objeto en {0}", "Open a console first": "Abre primero una consola",
+  "{0} rows in {1}": "{0} filas en {1}", "Running… {0} s": "Ejecutando… {0} s", "Cancelled": "Cancelada", "Query": "Consulta",
+  "read-only": "solo lectura", "No tables to read here.": "No hay tablas para leer aquí.", "No table matches.": "Ninguna tabla coincide.",
+  "No PostgreSQL connection in this project": "Este proyecto no tiene una conexión a PostgreSQL",
+  "Mirador takes it from the .env or .Renviron of the project's folder: DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD (also with a prefix, or POSTGRES_…, PG…, or a DATABASE_URL).":
+    "Mirador la toma del .env o .Renviron de la carpeta del proyecto: DB_HOST, DB_PORT, DB_NAME, DB_USER y DB_PASSWORD (también con un prefijo, o POSTGRES_…, PG…, o un DATABASE_URL).",
+  "Look again": "Buscar de nuevo", "Download it": "Descargarla", "Downloading…": "Descargando…",
+  "DuckDB reads PostgreSQL with an extension of its own. It is downloaded once from extensions.duckdb.org and takes 58 MB.":
+    "DuckDB lee PostgreSQL con una extensión propia. Se descarga una vez desde extensions.duckdb.org y ocupa 58 MB.",
+  "first {0} rows": "primeras {0} filas", "The query returned more: sorting, filters and the summary look at these. The console gets all of them.":
+    "La consulta devolvió más: el orden, los filtros y el resumen miran estas. La consola las recibe todas.",
+  "Summary of the first {0} rows.": "Resumen de las primeras {0} filas.",
   "no R session": "sin sesión de R", "httpgd off": "httpgd apagado",
 };
 // The text in the page's language; {0}, {1}… take the other arguments.
@@ -350,6 +414,7 @@ function setLanguage(lang) {
   translatePage();
   renderSizeMenu();
   if (S.tab === "plots") renderPlot();
+  if (S.tab === "database") renderDatabase();
   const T = S.table;
   if (T?.cols.length) {
     renderDims();
@@ -371,8 +436,8 @@ addEventListener("pagehide", () => {
   try { navigator.sendBeacon(`/api/left?token=${encodeURIComponent(TOKEN)}`, "{}"); } catch {}
 });
 
-async function api(path, body) {
-  const opts = { headers: { "X-Corral-Token": TOKEN } };
+async function api(path, body, signal) {
+  const opts = { headers: { "X-Corral-Token": TOKEN }, signal };
   if (body !== undefined) {
     opts.method = "POST";
     opts.headers["Content-Type"] = "application/json";
@@ -395,6 +460,8 @@ const S = {
   plots: { sid: null, upid: null, ids: [], current: null, follow: true, thumbsKey: "" },
   // Each open table's state (filters, sort, selection…), kept while you look at other tabs.
   tables: new Map(), table: null,
+  // The Database tab: its connections, the one in use, its tables and the view on screen.
+  db: { conns: null, conn: "", tables: null, error: null, table: null, loading: null, seq: 0 },
 };
 
 // ------------------------------------------------------------------ helpers
@@ -500,6 +567,13 @@ async function onState(d) {
       if (!S.first) openTable(table.id);
     }
   }
+  const db = d.database || {};
+  if (S.first) S.db.seq = db.seq || 0;
+  else if ((db.seq || 0) !== S.db.seq) {
+    // corral mirador --database, from the palette: this project's connections.
+    S.db.seq = db.seq;
+    openDatabase(true);
+  }
   if (S.tab.startsWith("table:") && !tables.some((x) => "table:" + x.id === S.tab)) switchTab("plots");
   renderTabs();
   renderStatus();
@@ -508,13 +582,15 @@ async function onState(d) {
     openTable(id);
     if (extra === "summary") toggleSummary();
   }
+  if (S.first && location.hash.startsWith("#database")) openDatabase();
   S.first = false;
 }
 
 // ------------------------------------------------------------------ tabs
 function renderTabs() {
   const tables = S.data?.tables || [];
-  let html = `<div class="tab ${S.tab === "plots" ? "on" : ""}" data-tab="plots"><span class="ti" style="color:var(--accent)">◔</span><span class="tl">${t("Plots")}</span></div>`;
+  let html = `<div class="tab ${S.tab === "plots" ? "on" : ""}" data-tab="plots"><span class="ti" style="color:var(--accent)">◔</span><span class="tl">${t("Plots")}</span></div>`
+    + `<div class="tab ${S.tab === "database" ? "on" : ""}" data-tab="database"><span class="ti" style="color:var(--green)">◫</span><span class="tl">${t("Database")}</span></div>`;
   for (const table of tables) {
     const id = "table:" + table.id;
     html += `<div class="tab ${S.tab === id ? "on" : ""}" data-tab="${esc(id)}"><span class="ti" style="color:var(--blue)">▦</span><span class="tl">${esc(table.title)}</span><button class="x" data-close="${esc(table.id)}" title="${t("Close")}">×</button></div>`;
@@ -535,12 +611,18 @@ $("#tabs").addEventListener("click", async (e) => {
   const tab = e.target.closest(".tab");
   if (!tab) return;
   if (tab.dataset.tab === "plots") switchTab("plots");
+  else if (tab.dataset.tab === "database") openDatabase();
   else openTable(tab.dataset.tab.slice(6));
 });
 function switchTab(tab) {
   S.tab = tab;
   $("#view-plots").classList.toggle("hidden", tab !== "plots");
   $("#view-table").classList.toggle("hidden", tab === "plots");
+  for (const el of ["#dbside", "#dbedit"]) $(el).classList.toggle("hidden", tab !== "database");
+  if (tab !== "database") {
+    for (const el of ["#thead", "#tbody"]) $(el).classList.remove("hidden");
+    $("#dbnote").classList.add("hidden");
+  }
   renderTabs();
   if (tab === "plots") renderPlot();
 }
@@ -816,8 +898,12 @@ function openTable(id) {
     T = newTable(id, table.title);
     S.tables.set(id, T);
   }
-  S.table = T;
   switchTab("table:" + id);
+  showTable(T);
+}
+// A table on screen: one of Mirador's, or the database's.
+function showTable(T) {
+  S.table = T;
   $("#ttitle").textContent = T.title;
   $("#tq").value = T.q;
   $("#tsum").classList.toggle("on", T.showSummary);
@@ -837,8 +923,27 @@ function openTable(id) {
   if (T.showSummary && T.summary) renderSummary();
 }
 
-const rowsUrl = (T, offset, limit, count) => `/api/table/rows?id=${enc(T.id)}&offset=${offset}&limit=${limit}&sort=${enc(T.sort)}`
+const rowsUrl = (T, offset, limit, count) => `/api/${T.db ? "db" : "table"}/rows?id=${enc(T.id)}&offset=${offset}&limit=${limit}&sort=${enc(T.sort)}`
   + `&desc=${T.desc ? 1 : 0}&q=${enc(T.q)}&filters=${enc(JSON.stringify(T.filters))}${count ? "" : "&count=0"}`;
+
+// A page of rows. A database's query is cancelled on its server when the page hangs up:
+// what replaces it (another sort, another table) or Cancel does.
+async function fetchRows(T, offset, limit, count) {
+  if (!T.db) return api(rowsUrl(T, offset, limit, count));
+  const r = await dbCall((signal) => renewed(T, signal, () => api(rowsUrl(T, offset, limit, count), undefined, signal)));
+  if (r.total === undefined) {
+    // The server's own table: how many rows there are is known at its end.
+    const end = r.offset + r.rows.length;
+    r.total = count ? end + (r.more ? 1 : 0) : r.more ? Math.max(T.total, end + 1) : r.rows.length ? end : T.total;
+    r.known = !r.more;
+  }
+  T.cut = !!r.cut;
+  T.known = r.known ?? true;
+  T.total = r.total;
+  // Unfiltered and seen whole, or what PostgreSQL last counted.
+  T.estimate = r.estimate;
+  return r;
+}
 
 // Ask again from the first row (new filters, search or sort), as the terminal does.
 // Resolves to {ok}, {stale} or {error, bad}: bad is the filter DuckDB rejected.
@@ -847,7 +952,7 @@ async function requery() {
   const seq = ++T.seq, token = {};
   T.loading = token;
   try {
-    const r = await api(rowsUrl(T, 0, PAGE, true));
+    const r = await fetchRows(T, 0, PAGE, true);
     if (S.table !== T || T.seq !== seq) return { stale: true };
     Object.assign(T, { cols: r.columns, rows: r.rows, start: 0, total: r.total, all: r.all ?? r.total, labels: r.conditions || [], bad: -1, error: "" });
     T.sel = { row: 0, col: clamp(T.sel.col, 0, Math.max(0, T.cols.length - 1)) };
@@ -859,7 +964,7 @@ async function requery() {
     return { ok: true };
   } catch (err) {
     if (S.table !== T || T.seq !== seq) return { stale: true };
-    return { error: err.message, bad: err.data?.bad };
+    return { error: err.message, bad: err.data?.bad, cancelled: err.name === "AbortError" };
   } finally {
     if (T.loading === token) T.loading = null;
   }
@@ -870,6 +975,14 @@ async function refresh() {
 }
 function showTableError(res) {
   const T = S.table;
+  if (res.cancelled) {
+    if (!T.cols.length) $("#grid").innerHTML = `<div class="loadmore">${t("Cancelled")}</div>`;
+    return;
+  }
+  if (T.db) {
+    $("#grid").innerHTML = `<div class="dberr">${esc(res.error)}</div>`;
+    return;
+  }
   if (res.bad !== undefined) {
     T.bad = res.bad;
     T.error = res.error;
@@ -886,7 +999,7 @@ async function addFilter(f) {
   const res = await requery();
   if (!res.error) return !!res.ok; // stale: a newer query has it
   T.filters.pop();
-  T.error = res.error;
+  T.error = res.cancelled ? "" : res.error;
   renderFilters();
   return false;
 }
@@ -949,6 +1062,8 @@ function cycleSort(name) {
 function renderDims() {
   const T = S.table;
   const filtered = T.filters.length > 0 || T.q.trim() !== "";
+  if (T.db) { renderDbDims(filtered); return; }
+  $("#tdims").title = "";
   const rows = filtered ? t("{0} of {1}", num(T.total), num(T.all)) : num(T.all);
   $("#tdims").textContent = `${rows} ${t(T.all === 1 ? "row" : "rows")} × ${num(T.cols.length)} ${t(T.cols.length === 1 ? "column" : "columns")}`;
 }
@@ -1032,13 +1147,13 @@ async function jump(row) {
   const seq = ++T.seq, token = {};
   T.loading = token;
   try {
-    const r = await api(rowsUrl(T, offset, PAGE, false));
+    const r = await fetchRows(T, offset, PAGE, false);
     if (S.table !== T || T.seq !== seq) return;
     T.rows = r.rows;
     T.start = offset;
     renderGrid("sel");
   } catch (err) {
-    if (T.seq === seq) toast(esc(err.message));
+    if (T.seq === seq && err.name !== "AbortError") toast(esc(err.message));
   } finally {
     if (T.loading === token) T.loading = null;
   }
@@ -1059,7 +1174,7 @@ async function loadMore(dir) {
   const seq = T.seq, token = {};
   T.loading = token;
   try {
-    const r = await api(rowsUrl(T, offset, limit, false));
+    const r = await fetchRows(T, offset, limit, false);
     const grid = $("#grid"), tbody = grid.querySelector("tbody");
     if (S.table !== T || T.seq !== seq || !tbody) return;
     const html = r.rows.map((row, i) => rowHtml(T, row, offset + i)).join("");
@@ -1079,7 +1194,7 @@ async function loadMore(dir) {
     trim(dir > 0);
     paintSel(false);
   } catch (err) {
-    if (T.seq === seq) toast(esc(err.message));
+    if (T.seq === seq && err.name !== "AbortError") toast(esc(err.message));
   } finally {
     if (T.loading === token) T.loading = null;
   }
@@ -1153,14 +1268,18 @@ async function toggleSummary() {
   if (!T.showSummary) return;
   if (!T.summary) {
     drawer.innerHTML = `<div class="loadmore">${t("Calculating…")}</div>`;
-    try { T.summary = (await api(`/api/table/summary?id=${enc(T.id)}`)).columns; }
-    catch (err) { if (S.table === T) drawer.innerHTML = `<div class="loadmore" style="color:var(--red)">${esc(err.message)}</div>`; return; }
+    try {
+      const r = await (T.db ? dbCall((signal) => api(`/api/db/summary?id=${enc(T.id)}`, undefined, signal)) : api(`/api/table/summary?id=${enc(T.id)}`));
+      T.summary = r.columns;
+      T.summaryFirst = r.first;
+    } catch (err) { if (S.table === T) drawer.innerHTML = `<div class="loadmore" style="color:var(--red)">${esc(err.message)}</div>`; return; }
   }
   if (S.table === T && T.showSummary) renderSummary();
 }
 function renderSummary() {
   const T = S.table;
-  const note = T.filters.length || T.q.trim() ? `<div class="dnote">${t("Summary of the whole table, without the filters.")}</div>` : "";
+  const note = T.summaryFirst ? `<div class="dnote">${t("Summary of the first {0} rows.", num(T.summaryFirst))}</div>`
+    : T.filters.length || T.q.trim() ? `<div class="dnote">${t("Summary of the whole table, without the filters.")}</div>` : "";
   $("#drawer").innerHTML = note + T.summary.map((c) => {
     const nulls = Number(c.null_percentage) || 0;
     const numeric = NUMERIC.test(c.column_type);
@@ -1272,6 +1391,238 @@ function tableKey(e) {
   keys[k]();
 }
 
+// ------------------------------------------------------------------ database
+// The project's PostgreSQL, read-only: its tables on the left, the SQL you write above,
+// and the rows in the same view as every table. The server sorts and filters its tables;
+// what a query returned (its first 10,000 rows) is sorted and filtered here, by DuckDB.
+let dbAbort = null, dbClock = null;
+// One query at a time: a new one cancels the one that runs, on the server too.
+async function dbCall(ask) {
+  dbAbort?.abort();
+  const mine = dbAbort = new AbortController();
+  const began = performance.now();
+  clearInterval(dbClock);
+  // Quick ones show nothing: a flash on each page would only be noise.
+  dbClock = setInterval(() => {
+    const s = (performance.now() - began) / 1000;
+    if (s < 0.3) return;
+    $("#dbstop").classList.remove("hidden");
+    $("#dbhint").textContent = t("Running… {0} s", s.toFixed(1));
+  }, 100);
+  try {
+    return await ask(mine.signal);
+  } finally {
+    if (dbAbort === mine) {
+      dbAbort = null;
+      clearInterval(dbClock);
+      $("#dbstop").classList.add("hidden");
+      renderDbHint();
+    }
+  }
+}
+// Mirador restarted since (an update), or let the view go: ask for it anew, then again.
+async function renewed(T, signal, ask) {
+  try { return await ask(); } catch (err) {
+    if (err.data?.need !== "view") throw err;
+    await api(`/api/db/connections?session=${enc(S.session)}`, undefined, signal);
+    T.id = (await api(T.db.sql ? "/api/db/sql" : "/api/db/table", { connection: T.conn, ...T.db }, signal)).id;
+    return ask();
+  }
+}
+const dbConn = () => (S.db.conns || []).find((c) => c.id === S.db.conn);
+function renderDbHint() {
+  const c = dbConn();
+  $("#dbhint").textContent = c ? `${c.database || c.name}${c.host ? " @ " + c.host : ""} · ${t("read-only")}` : "";
+}
+// Open the tab; `again` looks for the project's connections anew.
+async function openDatabase(again) {
+  const D = S.db;
+  switchTab("database");
+  if (again || !D.conns?.length) {
+    try {
+      D.conns = (await api(`/api/db/connections?session=${enc(S.session)}`)).connections;
+      D.error = null;
+    } catch (err) { D.error = err; D.conns = []; }
+    if (!D.conns.some((c) => c.id === D.conn)) {
+      D.conn = D.conns[0]?.id || "";
+      D.table = D.tables = null;
+    }
+  }
+  if (S.tab !== "database") return;
+  renderDatabase();
+  if (D.table) showTable(D.table); else S.table = null;
+  if (D.conn && !D.tables) await loadDbTables();
+}
+async function loadDbTables() {
+  const D = S.db, conn = D.conn;
+  D.error = null;
+  $("#dblist").innerHTML = `<div class="sc">${t("Loading…")}</div>`;
+  $("#dbsql").value = draft(conn);
+  try {
+    const { tables } = await dbCall((signal) => api(`/api/db/tables?connection=${enc(conn)}`, undefined, signal));
+    if (D.conn !== conn) return;
+    D.tables = tables;
+  } catch (err) {
+    if (D.conn !== conn || err.name === "AbortError") return;
+    D.error = err;
+  }
+  if (S.tab === "database") renderDatabase();
+}
+// What you were writing stays while this window is open, and goes with it.
+const draft = (conn, text) => {
+  try {
+    if (text !== undefined) sessionStorage.setItem("mirador.sql." + conn, text);
+    return sessionStorage.getItem("mirador.sql." + conn) || "";
+  } catch { return ""; }
+};
+function renderDatabase() {
+  const D = S.db;
+  $("#dbconn").classList.toggle("hidden", (D.conns || []).length < 2);
+  $("#dbconn").innerHTML = (D.conns || []).map((c) => `<option value="${esc(c.id)}"${c.id === D.conn ? " selected" : ""}>${esc(`${c.name} · ${c.database || c.host}`)}</option>`).join("");
+  const none = !(D.conns || []).length;
+  const note = $("#dbnote");
+  note.classList.toggle("hidden", !none && !D.error);
+  if (none) {
+    note.innerHTML = `<b>${t("No PostgreSQL connection in this project")}</b><br>${esc(t("Mirador takes it from the .env or .Renviron of the project's folder: DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD (also with a prefix, or POSTGRES_…, PG…, or a DATABASE_URL)."))}<br><button class="btn" data-do="again">${t("Look again")}</button>`;
+  } else if (D.error?.data?.need === "extension") {
+    note.innerHTML = `${esc(t("DuckDB reads PostgreSQL with an extension of its own. It is downloaded once from extensions.duckdb.org and takes 58 MB."))}<br><button class="btn" data-do="extension">${t("Download it")}</button>`;
+  } else if (D.error) {
+    note.innerHTML = `<span style="color:var(--red);white-space:pre-wrap">${esc(D.error.message)}</span><br><button class="btn" data-do="again">${t("Look again")}</button>`;
+  }
+  for (const el of ["#thead", "#tbody"]) $(el).classList.toggle("hidden", !D.table || none);
+  $("#dbedit").classList.toggle("hidden", none);
+  $("#dbside").classList.toggle("hidden", none);
+  if (!dbAbort) renderDbHint();
+  renderDbList();
+  renderDbSend();
+}
+function renderDbList() {
+  const D = S.db;
+  const find = $("#dbfind").value.trim().toLowerCase();
+  const shown = (D.tables || []).filter((x) => `${x.schema}.${x.name}`.toLowerCase().includes(find));
+  let schema = null;
+  const count = new Intl.NumberFormat(LANG === "es" ? "es-CL" : "en-US", { notation: "compact" });
+  $("#dblist").innerHTML = shown.map((x) => {
+    const head = x.schema === schema ? "" : `<div class="sc">${esc(x.schema)}</div>`;
+    schema = x.schema;
+    const on = D.table?.db.schema === x.schema && D.table?.db.name === x.name;
+    return `${head}<button data-i="${D.tables.indexOf(x)}" class="${on ? "on" : ""}" title="${esc(x.comment || `${x.schema}.${x.name}`)}"><span>${esc(x.name)}</span><span class="n">${x.kind === "view" ? "◇" : x.rows > 0 ? "≈" + count.format(x.rows) : ""}</span></button>`;
+  }).join("") || (D.tables ? `<div class="sc">${t(find ? "No table matches." : "No tables to read here.")}</div>` : "");
+}
+const sessionLang = () => (currentSession()?.lang === "python" ? "Python" : "R");
+function renderDbSend() {
+  $("#dbsend").textContent = t("To {0}…", sessionLang());
+  $("#dbsend").disabled = !S.db.table;
+}
+// How many rows: a query's are counted; a table's when its end was seen, or about how many.
+function renderDbDims(filtered) {
+  const T = S.table;
+  const more = T.known ? "" : "+";
+  let rows = T.db.sql && filtered ? t("{0} of {1}", num(T.total), num(T.all)) : num(T.known ? T.total : Math.max(0, T.total - 1)) + more;
+  if (!T.known && !filtered && T.estimate > T.total) rows = "≈ " + num(Math.round(T.estimate));
+  $("#tdims").textContent = `${T.cut ? t("first {0} rows", rows) : `${rows} ${t(rows === "1" ? "row" : "rows")}`} × ${num(T.cols.length)} ${t(T.cols.length === 1 ? "column" : "columns")}`;
+  $("#tdims").title = T.cut ? t("The query returned more: sorting, filters and the summary look at these. The console gets all of them.") : "";
+}
+// Show a table of the server, or what `sql` returns.
+async function openDbView(title, what) {
+  const D = S.db, conn = D.conn;
+  const T = newTable("", title);
+  T.db = what;
+  T.conn = conn;
+  D.table = S.table = T;
+  renderDatabase();
+  $("#ttitle").textContent = title;
+  $("#tdims").textContent = "";
+  $("#tq").value = "";
+  for (const el of ["#drawer", "#rowview"]) $(el).classList.add("hidden");
+  $("#tsum").classList.remove("on");
+  $("#grid").classList.remove("hidden");
+  $("#grid").innerHTML = `<div class="loadmore">${t("Loading…")}</div>`;
+  renderFilters();
+  try {
+    const { id } = await dbCall((signal) => api(what.sql ? "/api/db/sql" : "/api/db/table", { connection: conn, ...what }, signal));
+    if (D.table !== T) return;
+    T.id = id;
+  } catch (err) {
+    if (D.table === T && S.table === T) showTableError({ error: err.message, cancelled: err.name === "AbortError" });
+    return;
+  }
+  if (S.table === T) refresh();
+}
+// The query around position `at`: statements end at a ; outside texts, names and comments.
+function statementAt(sql, at) {
+  const skip = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$[A-Za-z_]*\$)[\s\S]*?(?:\1|$)|;/g;
+  let from = 0, last = "";
+  for (let m; (m = skip.exec(sql));) {
+    if (m[0] !== ";") continue;
+    const one = sql.slice(from, m.index);
+    if (one.trim()) last = one;
+    if (at <= m.index + 1 && one.trim()) return one.trim();
+    from = m.index + 1;
+  }
+  return sql.slice(from).trim() || last.trim();
+}
+function runSql() {
+  const box = $("#dbsql");
+  const picked = box.value.slice(box.selectionStart, box.selectionEnd).trim();
+  const sql = picked || statementAt(box.value, box.selectionStart);
+  if (!sql) { box.focus(); return; }
+  openDbView(t("Query"), { sql });
+}
+$("#dbrun").addEventListener("click", runSql);
+$("#dbstop").addEventListener("click", () => dbAbort?.abort());
+$("#dbsql").addEventListener("input", (e) => draft(S.db.conn, e.target.value));
+$("#dbsql").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); }
+});
+$("#dbfind").addEventListener("input", renderDbList);
+$("#dbfind").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.target.blur();
+  $("#dblist button")?.click(); // the first one found
+});
+$("#dblist").addEventListener("click", (e) => {
+  const x = S.db.tables?.[e.target.closest("button")?.dataset.i];
+  if (!x) return;
+  e.target.closest("button").blur();
+  openDbView(`${x.schema}.${x.name}`, { schema: x.schema, name: x.name });
+});
+$("#dbconn").addEventListener("change", (e) => {
+  Object.assign(S.db, { conn: e.target.value, tables: null, table: null, error: null });
+  S.table = null;
+  e.target.blur();
+  renderDatabase();
+  loadDbTables();
+});
+$("#dbnote").addEventListener("click", async (e) => {
+  const what = e.target.closest("button")?.dataset.do;
+  if (what === "again") { S.db.tables = null; openDatabase(true); }
+  if (what !== "extension") return;
+  e.target.disabled = true;
+  e.target.textContent = t("Downloading…");
+  try {
+    await api("/api/db/extension", {});
+    await loadDbTables();
+  } catch (err) {
+    S.db.error = err;
+    renderDatabase();
+  }
+});
+$("#dbsend").addEventListener("click", async () => {
+  const T = S.db.table;
+  if (!T?.id) return;
+  if (!currentSession()) { toast(t("Open a console first")); return; }
+  const usual = T.db.name ? T.db.name.replace(/\W+/g, "_").replace(/^[^A-Za-z]+/, "") || "result" : "result";
+  const name = (prompt(t("Name of the object in {0}", sessionLang()), usual) || "").trim();
+  if (!name) return;
+  try {
+    const r = await dbCall((signal) => api("/api/db/send", { id: T.id, session: S.session, name, q: T.q, sort: T.sort, desc: T.desc ? "1" : "0", filters: JSON.stringify(T.filters) }, signal));
+    toast(t("{0} rows in {1}", num(r.rows), `<code>${esc(name)}</code>`));
+  } catch (err) {
+    if (err.name !== "AbortError") toast(esc(err.message));
+  }
+});
+
 // ------------------------------------------------------------------ status bar
 // The session, its folder and objects; the session picker only with more than one.
 function renderStatus() {
@@ -1295,6 +1646,7 @@ $("#session").addEventListener("change", (e) => {
   S.session = e.target.value;
   store.set("session", S.session);
   S.varsRev = null;
+  if (S.tab === "database") renderDbSend();
   if (S.data) onState(S.data);
 });
 
@@ -1310,12 +1662,18 @@ document.addEventListener("keydown", (e) => {
   if (keysOpen && (e.key === "Escape" || e.key === "?")) { showKeys(false); return; }
   if (e.key === "?" && !typing) { showKeys(true); return; }
   if (keysOpen) return;
+  if (e.key === "Escape" && S.tab === "database" && !$("#dbstop").classList.contains("hidden")) { dbAbort?.abort(); return; }
   if (e.key === "Escape" && typing) { document.activeElement.blur(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (S.tab === "plots") {
     if (e.key === "ArrowLeft") stepPlot(-1);
     if (e.key === "ArrowRight") stepPlot(1);
     if (e.key === "c") copyPlot();
+    return;
+  }
+  if (S.tab === "database" && (e.key === "e" || e.key === "t")) {
+    e.preventDefault();
+    $(e.key === "e" ? "#dbsql" : "#dbfind").focus();
     return;
   }
   if (S.table) tableKey(e);

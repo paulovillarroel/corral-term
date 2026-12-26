@@ -314,6 +314,8 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("vars", Group::Vars, "Variables: open them over the terminal", "Variables: abrirlas sobre la terminal"),
     ("plots", Group::Plots, "Plots: show them", "Gráficos: verlos"),
     ("mirador", Group::Plots, "Mirador: open it in the browser (plots and tables)", "Mirador: abrirlo en el navegador (gráficos y tablas)"),
+    ("database", Group::Plots, "Database: the project's PostgreSQL in Mirador, read-only (tables and SQL)",
+     "Base de datos: el PostgreSQL del proyecto en Mirador, solo lectura (tablas y SQL)"),
     // Security: what agents did, and what this session allowed. The settings themselves,
     // profiles included, are in the settings window (settings.rs).
     ("audit-summary", Group::Security, "Audit: what the agents did in this session", "Auditoría: lo que hicieron los agentes en esta sesión"),
