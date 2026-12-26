@@ -646,6 +646,16 @@ kbd {
   .op.arrow { transform: rotate(90deg); }
 }
 
+/* The way of working: dsstack's six stages, what each leaves and what the person decides. */
+.path { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 40px 0 0; padding: 0; list-style: none; counter-reset: stage; }
+.path li { counter-increment: stage; display: flex; flex-direction: column; gap: 8px; padding: 18px 16px; border: 1px solid var(--line-2); background: var(--chrome); }
+.path li::before { content: counter(stage); color: var(--muted); font: 500 12px/1 var(--mono); }
+.path b { color: var(--fg); font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.path span { color: var(--text); font-size: 14px; line-height: 1.5; }
+.path em { min-height: calc(2.9em + 11px); margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); color: var(--accent); font-size: 13px; font-style: normal; line-height: 1.45; }
+@media (max-width: 1000px) { .path { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .path { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 .more-links { display: flex; flex-wrap: wrap; gap: 22px; margin-top: 22px !important; font-size: 14.5px; }
 .more-links a { color: var(--fg); text-decoration-color: var(--accent); }
 .more-links a::after { content: " →"; color: var(--muted); }
