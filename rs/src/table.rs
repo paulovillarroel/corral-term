@@ -457,7 +457,12 @@ pub(crate) fn summarize(src: &str) -> Result<Value, String> {
         Err(e) if e.contains("STDDEV_SAMP is out of range") => floating_summary(src).map_err(|_| e)?,
         other => other?,
     };
-    Ok(Value::Arr(rows.arr().iter().map(|r| {
+    Ok(summary_as_text(&rows))
+}
+
+/// SUMMARIZE's rows, with Inf, -Inf and NaN written as R writes them.
+pub(crate) fn summary_as_text(rows: &Value) -> Value {
+    Value::Arr(rows.arr().iter().map(|r| {
         let mut r = r.clone();
         if floating(r.get("column_type").str().unwrap_or("")) {
             for k in ["min", "max", "avg", "std", "q25", "q50", "q75"] {
@@ -471,7 +476,7 @@ pub(crate) fn summarize(src: &str) -> Result<Value, String> {
             }
         }
         r
-    }).collect()))
+    }).collect())
 }
 
 /// SUMMARIZE for a table where it fails on DuckDB 1.5: the DOUBLE and FLOAT columns get

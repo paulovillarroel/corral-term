@@ -24,7 +24,9 @@ fn idle() -> Duration {
     Duration::from_millis(IDLE_MS.load(Ordering::SeqCst))
 }
 
-struct Session {
+/// One DuckDB. The tables' is shared (SESSION); a database's is its own (database.rs), so
+/// a slow query there never holds up a table.
+pub(crate) struct Session {
     child: Child,
     input: ChildStdin,
     output: BufReader<std::io::PipeReader>,
@@ -42,7 +44,8 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 pub(crate) static TESTS: Mutex<()> = Mutex::new(());
 
 impl Session {
-    fn start() -> Result<Session, String> {
+    /// `vars`: its environment, on top of this process's; an empty value takes one away.
+    pub(crate) fn start(vars: &[(String, String)]) -> Result<Session, String> {
         let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
         let errors = writer.try_clone().map_err(|e| e.to_string())?;
         // DuckDB 2 answers in its agent mode when an agent's variable is set (AI_AGENT,
@@ -54,15 +57,29 @@ impl Session {
         // what DuckDB prints. Not -no-init: DuckDB 1.4 and 1.5.0 refuse it and exit, and the
         // one on the PATH may be one of those. Corral's own DuckDB, the version it was tested
         // with, else the one on the PATH (env::tool).
-        let mut child = Command::new(env::tool("duckdb")).args(["-json", "-init", "/dev/null"]).env("DUCKDB_AGENT_MODE", "0")
+        let mut command = Command::new(env::tool("duckdb"));
+        command.args(["-json", "-init", "/dev/null"]).env("DUCKDB_AGENT_MODE", "0");
+        for (name, value) in vars {
+            if value.is_empty() { command.env_remove(name) } else { command.env(name, value) };
+        }
+        let mut child = command
             .stdin(Stdio::piped()).stdout(writer).stderr(errors)
             .spawn().map_err(|_| tr("DuckDB isn't installed: corral install brings it", "DuckDB no está instalado: corral install lo trae").to_string())?;
         let input = child.stdin.take().ok_or(tr("DuckDB failed", "DuckDB falló"))?;
         Ok(Session { child, input, output: BufReader::new(reader), mark: format!("corral-end-{}", env::random_hex(6)), n: 0, used: Instant::now() })
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The rows of one query, or its error.
+    pub(crate) fn rows(&mut self, sql: &str) -> Result<Value, String> {
+        answer(&self.ask(sql)?)
+    }
+
     /// What DuckDB printed for `sql`, up to the mark.
-    fn ask(&mut self, sql: &str) -> Result<String, String> {
+    pub(crate) fn ask(&mut self, sql: &str) -> Result<String, String> {
         self.n += 1;
         let mark = format!("{}-{}", self.mark, self.n);
         let ended = || tr("DuckDB ended", "DuckDB terminó").to_string();
@@ -103,7 +120,7 @@ pub fn query(sql: &str) -> Result<Value, String> {
             Ok(t) => t,
             Err(_) => {
                 *slot = None;
-                let mut s = Session::start()?;
+                let mut s = Session::start(&[])?;
                 let t = s.ask(sql)?;
                 *slot = Some(s);
                 close_when_idle();

@@ -18,6 +18,8 @@ fn sources() -> Vec<(PathBuf, &'static [&'static str])> {
                             "pak::pak", "install.packages(", "setup::download(", "github_digest(",
                             // The same programs run through a variable that holds their path.
                             "Command::new(uv", "Command::new(&uv", "Command::new(curl", "Command::new(&curl", "Command::new(gh", "Command::new(&gh",
+                            // DuckDB's: a database it attaches, and an extension it downloads.
+                            "TYPE postgres", "INSTALL postgres",
                             // Claude Code, which sends what it is given to its model.
                             "Command::new(claude",
                             // Antigravity (agy), which sends what it is given to Google's model.

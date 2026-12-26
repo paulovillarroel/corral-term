@@ -172,6 +172,13 @@ title = "Corral: open Mirador (plots and tables in the browser)"
 contexts = ["global"]
 command = ["../rs/target/release/corral", "mirador", "--open"]
 
+# The project's PostgreSQL, read-only: its tables, SQL, and results to the console.
+[[actions]]
+id = "database"
+title = "Corral: the project's database, in Mirador"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "mirador", "--database"]
+
 # Corral's settings in a window with tabs (corral settings): agents, security, who
 # reviews, audit, layout, theme and language. The palette keeps the actions.
 [[actions]]

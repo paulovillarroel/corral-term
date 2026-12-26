@@ -717,3 +717,34 @@ fn with_no_browser_r_still_gets_its_plots_address() {
         assert!(asked.is_empty() && notice.is_empty(), "{asked:?} {notice}");
     }
 }
+
+/// The Database tab finds the project's connections from the folder it was opened in, and the
+/// page gets their names, never the user or the password. Needs no PostgreSQL and no DuckDB.
+#[test]
+fn the_database_tab_shows_connections_without_their_secrets() {
+    let m = start("database");
+    let project = m.home.join("project");
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(project.join(".env"), "DB_HOST=db.example\nDB_NAME=clinic\nDB_USER=someone\nDB_PASSWORD=hunter2\n").unwrap();
+    std::fs::write(m.home.join(".Renviron"), "OTHER_DB_HOST=other.example\nOTHER_DB_PASSWORD=hunter3\n").unwrap();
+    let host = format!("127.0.0.1:{}", m.port);
+    let body = format!("{{\"dir\":\"{}\"}}", project.join("scripts").display());
+    // Without the token, nothing: neither the folder nor the connections.
+    assert_eq!(request_with(m.port, "POST", &host, "/api/db/open", None, Some(&body)).0, 403);
+    assert_eq!(request(m.port, "GET", &host, "/api/db/connections", None).0, 403);
+    let (code, before) = request(m.port, "GET", &host, "/api/state", Some(&m.token));
+    assert!(code == 200 && before.contains("\"seq\":0"), "{before}");
+    assert_eq!(request_with(m.port, "POST", &host, "/api/db/open", Some(&m.token), Some(&body)).0, 200);
+    assert!(request(m.port, "GET", &host, "/api/state", Some(&m.token)).1.contains("\"seq\":1"));
+
+    let (code, found) = request(m.port, "GET", &host, "/api/db/connections", Some(&m.token));
+    assert_eq!(code, 200);
+    for shown in ["\"DB\"", "clinic", "db.example", "OTHER_DB", "~/.Renviron"] {
+        assert!(found.contains(shown), "{shown} isn't in {found}");
+    }
+    for secret in ["hunter2", "hunter3", "someone"] {
+        assert!(!found.contains(secret), "{secret} reached the page: {found}");
+    }
+    let (code, lost) = request(m.port, "GET", &host, "/api/db/rows?id=nope", Some(&m.token));
+    assert!(code == 400 && lost.contains("\"need\":\"view\""), "{lost}");
+}
