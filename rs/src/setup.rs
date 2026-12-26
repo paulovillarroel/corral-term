@@ -187,7 +187,7 @@ fn tool_detail(name: &str) -> (bool, String) {
 pub const TESTED: &[(&str, &str)] = &[
     ("R", "4.6"),
     ("R: httpgd", "3.0"),
-    ("R: jsonlite", "2.0"),
+    ("R: jsonlite", "2.1"),
     ("R: nanoparquet", "0.5"),
     ("R: duckdb", "2.0"),
     ("Python", "3.15"),
