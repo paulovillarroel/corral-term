@@ -99,6 +99,17 @@ GROUP BY day;</code></pre>
     <li>Only in R for now: a connection of the Python session (a SQLAlchemy engine, a psycopg connection) can't be named yet.</li>
     </ul>
 
+    <h2 id="database">Look at your database</h2>
+    <p>To look around a PostgreSQL database without leaving Corral, choose <b>Database</b> in the palette (<kbd>ctrl+b space</kbd>), or run <code>corral mirador --database</code> in the project's folder. Mirador opens a tab with the server's tables on the left, a place to write SQL above, and the rows in the same view as every other table, with its keys, its filters in R or SQL, its search and its summary.</p>
+    <ul>
+    <li><b>The connection is your project's.</b> Mirador reads it from the <code>.env</code> or <code>.Renviron</code> of the folder, or of the nearest one above it: <code>DB_HOST</code>, <code>DB_PORT</code>, <code>DB_NAME</code>, <code>DB_USER</code> and <code>DB_PASSWORD</code>, also with a prefix of yours (<code>ALMA_DB_HOST</code>), or <code>POSTGRES_…</code>, <code>PG…</code> or a <code>DATABASE_URL</code>. With several, a menu chooses. The page never gets the user or the password.</li>
+    <li><b>It only reads.</b> What you write runs as a subquery, in a connection that is read-only for DuckDB and for the server, so a <code>DELETE</code>, or a function that would write, is refused.</li>
+    <li><b>The server does the work.</b> Sorting and filtering a table happen there, and 200 rows travel at a time. Of what your own query returns, Mirador keeps the first 10,000 rows, says so when there were more, and sorts and filters those by itself.</li>
+    <li><kbd>ctrl+Enter</kbd> runs the selection, or the query the cursor is in. <kbd>Esc</kbd> cancels one that runs, on the server too, and so does closing the window or asking for something else.</li>
+    <li><b>To R…</b> (or <b>To Python…</b>) brings every row, with the filters you see, into the console's session as a data frame with the name you give it. The rows go through a Parquet file in that session's private folder, which is deleted with it.</li>
+    </ul>
+    <p>The first time, DuckDB needs its PostgreSQL extension: the tab offers to download it (58 MB on disk). The tab has a DuckDB of its own, about 75 MB of memory, which closes after 10 minutes without a query, or a minute after you close Mirador, so a slow query there never holds up your console or another table. It is for looking: to change rows, draw the schema or manage the server, use a database client. What you run there isn't in the audit log, which keeps what agents run; Mirador is yours, but a program that can read your files, an agent's shell included, can read the <code>.env</code> as well.</p>
+
     <h2 id="results">The result</h2>
     <ul>
     <li>The last query's result goes into <code>sql_result</code>, or into the name a <code>-- name: x</code> line gives it, so it shows in the variables pane and opens with <code>View()</code>.</li>
