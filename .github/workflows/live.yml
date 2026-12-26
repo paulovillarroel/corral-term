@@ -186,6 +186,29 @@ jobs:
             corral install < /dev/null
           fi
 
+      # An update over an older Corral whose Mirador was left open: the new one takes its
+      # place, at the same address.
+      - name: An update reaches the Mirador left open
+        if: matrix.r == 'cran'
+        env:
+          CORRAL_NO_TELEMETRY: "1"
+          CORRAL_LANG: en
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          set -o pipefail
+          before=$(corral mirador --url)
+          state="$HOME/.local/state/corral/mirador.json"
+          pid() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$state"; }
+          old=$(pid)
+          "$RUNNER_TEMP/package/corral-term/rs/target/release/corral" install --from "$RUNNER_TEMP/package/corral-term" < /dev/null | tee "$RUNNER_TEMP/again.out"
+          grep -q "Mirador was open: it goes on as" "$RUNNER_TEMP/again.out"
+          new=$(pid)
+          [ "$old" != "$new" ]
+          kill -0 "$new"
+          if kill -0 "$old" 2>/dev/null; then echo "the old Mirador still runs"; exit 1; fi
+          [ "$(corral mirador --url)" = "$before" ]
+          corral mirador --stop
+
       - name: What it brought runs
         run: |
           export PATH="$HOME/.local/bin:$PATH"
