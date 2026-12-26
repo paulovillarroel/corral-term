@@ -144,7 +144,7 @@ fn connections_in(vars: &[(String, String)], file: &Path, from: &str) -> Vec<Con
         found.push((prefix.trim_end_matches('_').to_string(), [
             ("PGHOST", value.clone()), ("PGPORT", port), ("PGUSER", one(&["USER", "USERNAME"])),
             ("PGPASSWORD", one(&["PASSWORD", "PASS", "PWD"])), ("PGDATABASE", one(&["NAME", "DATABASE", "DBNAME", "DB"])),
-            ("PGSSLMODE", one(&["SSLMODE"])),
+            ("PGSSLMODE", one(&["SSLMODE"])), ("PGSSLROOTCERT", one(&["SSLROOTCERT"])),
         ].map(|(k, v)| (k.to_string(), v)).to_vec()));
     }
     found.into_iter().map(|(name, vars)| Connection {
@@ -351,6 +351,7 @@ impl Database {
                     Err(e) if ended(e) => {}
                     _ => break,
                 }
+                self.pid.store(0, Ordering::SeqCst);
                 *slot = None;
             }
             drop(done);
@@ -392,6 +393,7 @@ fn close_when_idle() {
         let open = all.iter().filter(|d| match d.open.try_lock() {
             Ok(mut slot) => {
                 if slot.as_ref().is_some_and(|a| a.used.elapsed() >= limit) {
+                    d.pid.store(0, Ordering::SeqCst); // its number may soon be another program's
                     *slot = None;
                 }
                 slot.is_some()
@@ -966,12 +968,13 @@ mod tests {
         // Invented, with what a URL has to encode: %23 is # and %40 is @.
         let (user, password) = ("us%40er", "example%23+1");
         let found = vars(&format!("DB_HOST=h\nDB_PORT=5433\nDB_NAME=clinic\nDB_USER=u\nDB_PASSWORD=example\nALMA_DB_HOST=h2\nALMA_DB_DATABASE=alma\n\
-                          PGHOST=h3\nPGDATABASE=d3\nPOSTGRES_HOST=h4\nPOSTGRES_DB=d4\nMAIL_HOST=smtp\nOLD_DB_HOST=m\nOLD_DB_PORT=3306\nEMPTY_DB_HOST=\n\
+                          PGHOST=h3\nPGDATABASE=d3\nPGSSLROOTCERT=/ca.pem\nPOSTGRES_HOST=h4\nPOSTGRES_DB=d4\nMAIL_HOST=smtp\nOLD_DB_HOST=m\nOLD_DB_PORT=3306\nEMPTY_DB_HOST=\n\
                           DATABASE_URL=postgresql+psycopg2://{user}:{password}@[::1]:6543/d%20b?sslmode=require&x=1\nCACHE_DATABASE_URL=mysql://h/d\n"));
         assert_eq!(found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["DB", "ALMA_DB", "PG", "POSTGRES", "DATABASE_URL"]);
         let all = |c: &Connection| ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSWORD"].map(|k| c.var(k).to_string());
         assert_eq!(all(&found[0]), ["h", "5433", "clinic", "u", "", "example"]);
         assert_eq!((found[1].var("PGDATABASE"), found[2].var("PGDATABASE"), found[3].var("PGDATABASE")), ("alma", "d3", "d4"));
+        assert_eq!(found[2].var("PGSSLROOTCERT"), "/ca.pem");
         assert_eq!(all(&found[4]), ["::1", "6543", "d b", "us@er", "require", "example#+1"]);
         // What the page gets names neither the user nor the password.
         let shown = found[4].shown().to_json();
