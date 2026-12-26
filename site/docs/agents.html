@@ -153,7 +153,7 @@
 
     <h2>Corral's skill</h2>
     <p>Corral's skill, <code>skills/corral</code> in Corral's folder, follows the open Agent Skills standard. The installer links it into <code>~/.agents/skills/corral</code>, where Codex, Antigravity, opencode and other agents look for skills, into <code>~/.claude/skills/corral</code> for Claude Code (under <code>CLAUDE_CONFIG_DIR</code> if you set it), and into <code>~/.gemini/skills/corral</code> for Gemini CLI, those two when that agent is there. A folder of your own already in one of those places is left alone. With it, your agent runs its code in your console instead of opening an R or a Python of its own, whenever it works in a herdr workspace with Corral's panes.</p>
-    <p>This skill teaches the commands. For the path of an analysis, from the question to a result that goes out, there are seven more in <a href="workflow.html#dsstack">dsstack</a>, a separate and optional install.</p>
+    <p>This skill is all your agent needs to work with Corral. <a href="workflow.html#dsstack">dsstack</a> is something else: the way we work through an analysis, stage by stage. Its own skills are optional, and can help a smaller model.</p>
     <h3 id="start-hook">How the agent knows Corral is open</h3>
     <p>An agent sees its folder in its own context, not herdr's variables, so on its own it can't tell that your live session is next to it, and it may run <code>Rscript</code> or <code>python</code> by habit, where you don't see the code and the audit log doesn't keep it. Two things tell it:</p>
     <ul>
