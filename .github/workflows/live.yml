@@ -18,6 +18,14 @@ jobs:
   live:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The server Mirador's Database tab is tested on (CORRAL_TEST_PG, in the live tests).
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+        env:
+          POSTGRES_PASSWORD: corral-test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -78,6 +86,8 @@ jobs:
 
       # The cost reports measure, they don't check: they stay out.
       - name: Live tests
+        env:
+          CORRAL_TEST_PG: 127.0.0.1 5432 postgres corral-test postgres
         run: cargo test --release --locked --manifest-path rs/Cargo.toml --test live -- --ignored --test-threads 1 --skip cost_report --skip restore_time_report
 
   # A new machine, as someone installing Corral has it: R from CRAN and nothing else of
