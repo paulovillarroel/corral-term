@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.5.2
+
+In Mirador, the list of files or of tables is as wide as you drag it, and going back a version restarts the Mirador you left open, as an update does.
 
 - **The list of files, or of tables, is as wide as you need.** In Mirador's *Files* and *Database* tabs a long name was cut at a fixed width. Now drag the edge between the list and the rows, or double-click it to fit the longest name. The width is kept for the next time.
 - **Going back a version takes the open Mirador with it.** `corral update --previous` left the Mirador already running as the newer version, over the older one's files. Now it starts again as the version you went back to, at the same address, as an update has done since 0.5.1.
