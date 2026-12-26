@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **An update reaches the Mirador you left open.** Mirador never ends by itself, so after `corral update` the one already running went on as the old version, and tabs that are new (*Files* and *Database* in 0.5.0) opened without working until you stopped it. Now the installer starts it again as the new version, at the same address, and says so. From this version on, its window reloads by itself, unless you have SQL written in it.
+
 ## 0.5.0
 
 Mirador, the view in your browser, now explores data as well as showing it: a *Files* tab lists the project's CSV, Parquet, JSON and Excel files and opens the one you choose, and a *Database* tab shows the PostgreSQL your project names, read-only, with a place to write SQL. A data file also opens from the palette, in the terminal. `corral run` has a window with its jobs, shows what one prints in a pane, and with `--keep` saves the objects you name for your console. `corral decide` keeps what you decide about an analysis in the project's `DECISIONS.md`, after your yes, for the reviews to read. And what you allow by its exact name holds for the project, except in a sensitive one.
