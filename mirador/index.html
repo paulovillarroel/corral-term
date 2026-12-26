@@ -1566,7 +1566,7 @@ async function openDbView(title, what) {
   if (S.table === T) refresh();
 }
 // Texts, "names", comments and the ; between statements: what isn't plain SQL.
-const SQL_PARTS = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\1|$)|;/;
+const SQL_PARTS = /\b[Ee]'(?:[^'\\]|\\[\s\S]|'')*'?|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\1|$)|;/;
 // The query around position `at`: statements end at a ; outside texts, names and comments.
 function statementAt(sql, at) {
   const skip = new RegExp(SQL_PARTS, "g");
