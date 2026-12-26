@@ -1608,6 +1608,17 @@ fn copy_tree(from: &Path, to: &Path, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A Mirador that was running goes on as the version just installed (plots::renew_mirador).
+fn mirador_step(exe: &Path, folder: &Path, v: &str) {
+    match crate::plots::renew_mirador(exe, folder) {
+        Some(Ok(())) => step(&trf!("Mirador was open: it goes on as {v}. If its window still shows the other version, reload it",
+                                   "Mirador estaba abierto: sigue con la {v}. Si su ventana todavía muestra la otra versión, recárgala"), State::Ok),
+        Some(Err(e)) => step(&trf!("Mirador is still the one from before ({e}): corral mirador --stop, and open it again",
+                                   "Mirador sigue siendo el de antes ({e}): corral mirador --stop, y ábrelo de nuevo"), State::Warn),
+        None => {}
+    }
+}
+
 /// Copy the downloaded Corral to its folder, replacing an earlier copy.
 fn place(src: &Path) -> Result<PathBuf, String> {
     let d = dest();
@@ -3611,13 +3622,7 @@ fn install(src: &Path, in_place: bool, again: &str) -> Result<(), String> {
     theme::apply();
     step(tr("herdr's theme colors in the editor, the console and Mirador", "colores del tema de herdr en el editor, la consola y Mirador"), State::Ok);
     if !in_place || crate::plots::mirador_info().get("version").str() != Some(VERSION) {
-        match crate::plots::renew_mirador(&exe, &dest) {
-            Some(Ok(())) => step(&trf!("Mirador was open: it goes on as {VERSION}. If its window doesn't show what's new, reload it",
-                                       "Mirador estaba abierto: sigue con la {VERSION}. Si su ventana no muestra lo nuevo, recárgala"), State::Ok),
-            Some(Err(e)) => step(&trf!("Mirador is still the one from before ({e}): corral mirador --stop, and open it again",
-                                       "Mirador sigue siendo el de antes ({e}): corral mirador --stop, y ábrelo de nuevo"), State::Warn),
-            None => {}
-        }
+        mirador_step(&exe, &dest, VERSION);
     }
     done.set("backups", Value::Arr(saved.iter().map(|b| Value::from(b.as_str())).collect()));
     add_unique(&mut done, "made_folders", missing.iter().filter(|d| d.is_dir()).map(|d| Value::from(d.to_string_lossy().as_ref())));
@@ -4109,6 +4114,11 @@ fn go_back() -> Result<(), String> {
     if !install_version(&tag) {
         return Err(trf!("going back didn't finish; Corral {have} is still installed",
                         "la vuelta no terminó; sigue instalado Corral {have}"));
+    }
+    // An installer from before 0.5.1 leaves the Mirador that runs as it was.
+    if crate::plots::mirador_info().get("version").str() != Some(prev.as_str()) {
+        let folder = env::read_json(&manifest()).get("folder").str().map(PathBuf::from).unwrap_or_else(dest);
+        mirador_step(&folder.join("rs/target/release/corral"), &folder, &prev);
     }
     println!("\n{}", trf!("Consoles already open keep running {have}; the next ones you open use {prev}. corral update brings back the latest when you want it.",
                           "Las consolas ya abiertas siguen con la {have}; las próximas que abras usan la {prev}. corral update trae de vuelta la última cuando la quieras."));
