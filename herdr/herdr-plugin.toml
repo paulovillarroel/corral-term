@@ -179,6 +179,13 @@ title = "Corral: open a data file of the project"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["../rs/target/release/corral", "view"]
 
+# Those files in Mirador: the list at the left, the table at the right.
+[[actions]]
+id = "files"
+title = "Corral: the project's data files, in Mirador"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["../rs/target/release/corral", "mirador", "--files"]
+
 # The project's PostgreSQL, read-only: its tables, SQL, and results to the console.
 [[actions]]
 id = "database"

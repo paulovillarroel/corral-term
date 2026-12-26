@@ -720,6 +720,47 @@ fn with_no_browser_r_still_gets_its_plots_address() {
 
 /// The Database tab finds the project's connections from the folder it was opened in, and the
 /// page gets their names, never the user or the password. Needs no PostgreSQL and no DuckDB.
+/// The Files tab: the data files of the project a session is in, one of them opened as a
+/// table and read again once it changed; and nothing listed without a project.
+#[test]
+fn the_files_tab_lists_the_projects_data_and_opens_it() {
+    let m = start("files");
+    let host = format!("127.0.0.1:{}", m.port);
+    let get = |path: &str| request(m.port, "GET", &host, path, Some(&m.token));
+    let post = |path: &str, body: &str| request_with(m.port, "POST", &host, path, Some(&m.token), Some(body));
+    assert!(get("/api/files?session=none").1.contains(r#""files":[]"#));
+
+    let proj = m.home.join("proj");
+    std::fs::create_dir_all(proj.join("data")).unwrap();
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    std::fs::write(proj.join("data/visits.csv"), "id,region\n1,North\n").unwrap();
+    std::fs::write(proj.join("package.json"), "{}").unwrap();
+    assert_eq!(post("/api/db/open", &format!(r#"{{"dir": "{}", "tab": "files"}}"#, proj.join("data").display())).0, 200);
+    assert!(get("/api/state").1.contains(r#""tab":"files""#));
+    let (code, files) = get("/api/files?session=none");
+    assert_eq!(code, 200, "{files}");
+    assert!(files.contains("data/visits.csv") && !files.contains("package.json"), "{files}");
+
+    let file = proj.join("data/visits.csv");
+    let open = |file: &Path| post("/api/files/open", &format!(r#"{{"path": "{}"}}"#, file.display()));
+    assert_ne!(open(&proj.join("data/gone.csv")).0, 200);
+    std::fs::write(proj.join("data/no.xlsx"), "nothing").unwrap();
+    let (code, no) = open(&proj.join("data/no.xlsx"));
+    assert!(code != 200 && no.contains("not an Excel workbook"), "{code} {no}");
+    let (code, opened) = open(&file);
+    assert_eq!(code, 200, "{opened}");
+    assert!(!get("/api/state").1.contains("visits.csv"), "it took a tab of its own");
+    let Some(duckdb) = duckdb_under_test() else { return };
+    let bin = m.home.join(".local/share/corral/tools/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&duckdb, bin.join("duckdb")).unwrap();
+    let rows = |opened: &str| get(&format!("/api/table/rows?id={}", field(opened, "id").unwrap())).1;
+    assert!(rows(&opened).contains("North"), "{}", rows(&opened));
+    std::fs::write(&file, "id,region,n\n1,South,2\n").unwrap();
+    let again = rows(&open(&file).1);
+    assert!(again.contains("South") && again.contains(r#""n""#), "{again}");
+}
+
 #[test]
 fn the_database_tab_shows_connections_without_their_secrets() {
     let m = start("database");

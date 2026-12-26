@@ -8,6 +8,7 @@ use crate::env;
 use crate::excel;
 use crate::files::SKIP;
 use crate::i18n::tr;
+use crate::json::{obj, Value};
 use crate::shortcuts::norm;
 use crate::term::{cells, clip_cells, out, visible, Screen};
 use crate::vars::Colors;
@@ -202,15 +203,34 @@ fn choose(l: &List, q: &mut String, sel: &mut usize, said: &mut String) -> Resul
     }
 }
 
+/// What the viewers read for a file, its title and, of a workbook, the sheet: itself, or
+/// that sheet as a table.
+pub(crate) fn table_of(file: &Path, sheet: Option<&str>) -> Result<(PathBuf, String, Option<String>), String> {
+    let title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !excel::is_book(file) {
+        return Ok((file.to_path_buf(), title, None));
+    }
+    let (table, name) = excel::as_table(file, sheet)?;
+    Ok((table, format!("{title} · {name}"), Some(name)))
+}
+
+/// The data files of the project `dir` is in, for Mirador's Files tab.
+pub(crate) fn listed(dir: &Path) -> Value {
+    let root = project(dir);
+    let (files, whole) = find(&root, BUDGET);
+    let since = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    obj(vec![
+        ("root", crate::profile::short(&root).into()),
+        ("whole", whole.into()),
+        ("files", Value::Arr(files.iter().map(|f| obj(vec![
+            ("path", f.path.to_string_lossy().to_string().into()), ("name", f.name.clone().into()),
+            ("size", size_text(f.size).into()), ("changed", since(f.changed).into())])).collect())),
+    ])
+}
+
 /// Open a file, and a workbook's sheet, where it was asked for.
 fn open(file: &Path, sheet: Option<&str>, mirador: bool) -> Result<(), String> {
-    let mut title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut path = file.to_path_buf();
-    if excel::is_book(file) {
-        let (table, name) = excel::as_table(file, sheet)?;
-        title = format!("{title} · {name}");
-        path = table;
-    }
+    let (path, title, _) = table_of(file, sheet)?;
     if mirador {
         return crate::plots::table_to_mirador(&path.to_string_lossy(), &title, None);
     }

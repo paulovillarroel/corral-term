@@ -44,6 +44,8 @@ struct App {
     /// When a page last said it was closing (/api/left): a wait begun before it ends.
     left_at: f64,
     tables: Vec<Value>,
+    /// What the Files tab opened, the newest last: not tabs of their own.
+    files: Vec<Value>,
     schema: HashMap<String, Value>,
     /// Each table's number of rows, without filters.
     all: HashMap<String, usize>,
@@ -541,7 +543,7 @@ impl App {
     }
 
     fn table(&self, tid: &str) -> Result<Value, String> {
-        let t = self.tables.iter().find(|t| t.get("id").str() == Some(tid)).ok_or(tr("unknown table", "tabla desconocida"))?;
+        let t = self.tables.iter().chain(&self.files).find(|t| t.get("id").str() == Some(tid)).ok_or(tr("unknown table", "tabla desconocida"))?;
         if !Path::new(t.get("path").str().unwrap_or("")).is_file() {
             return Err(tr("the file is gone (did the session end?)", "el archivo ya no existe (¿se cerró la sesión?)").into());
         }
@@ -1004,6 +1006,8 @@ fn get(app: &Shared, path: &str, q: &HashMap<String, String>, open: database::Op
             st.set("rev", rev.into());
             json_reply(200, &st)
         }
+        "/api/files" => json_reply(200, &database::asked_dir(&arg("session", "")).map(|d| crate::data_files::listed(&d))
+            .unwrap_or(obj(vec![("root", Value::Null), ("files", Value::Arr(Vec::new()))]))),
         "/api/vars" => {
             let v = env::read_json(&session_dir(&arg("session", ""))?.join("vars.json"));
             let v = if v.get("vars").is_null() { obj(vec![("vars", Value::Arr(Vec::new()))]) } else { v };
@@ -1083,6 +1087,7 @@ fn post(app: &Shared, path: &str, body: &Value, open: database::Open) -> Result<
             if !p.is_file() {
                 return Err(trf!("{} doesn't exist", "no existe {}", p.display()));
             }
+            let (p, own, _) = crate::data_files::table_of(&p, body.get("sheet").str())?;
             let (title, session) = (field("title"), body.get("session").clone());
             let path_s = p.to_string_lossy().to_string();
             let mut a = app.lock().unwrap();
@@ -1098,13 +1103,32 @@ fn post(app: &Shared, path: &str, body: &Value, open: database::Open) -> Result<
             let entry = obj(vec![
                 ("id", env::random_hex(4).into()),
                 ("path", path_s.clone().into()),
-                ("title", if title.is_empty() { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into() } else { title.clone().into() }),
+                ("title", if title.is_empty() { own.into() } else { title.clone().into() }),
                 ("session", session),
                 ("added", now().into()),
             ]);
             a.tables.push(entry.clone());
             a.save_tables();
             json_reply(200, &entry)
+        }
+        // A file of the Files tab, or a sheet of it.
+        "/api/files/open" => {
+            let file = PathBuf::from(field("path"));
+            if !file.is_file() {
+                return Err(trf!("{} doesn't exist", "no existe {}", file.display()));
+            }
+            let sheets = if crate::excel::is_book(&file) { crate::excel::sheets(&file)? } else { Vec::new() };
+            let (path, title, sheet) = crate::data_files::table_of(&file, body.get("sheet").str().filter(|s| !s.is_empty()))?;
+            let id = env::random_hex(4);
+            let mut a = app.lock().unwrap();
+            a.files.push(obj(vec![("id", id.clone().into()), ("path", path.to_string_lossy().to_string().into())]));
+            if a.files.len() > 20 {
+                let old = a.files.remove(0).get("id").str().unwrap_or("").to_string();
+                a.schema.remove(&old);
+                a.all.remove(&old);
+            }
+            json_reply(200, &obj(vec![("id", id.into()), ("title", title.into()), ("sheet", sheet.map_or(Value::Null, Value::from)),
+                                      ("sheets", Value::Arr(sheets.into_iter().map(Value::from).collect()))]))
         }
         "/api/show-plot" => {
             session_dir(&field("session"))?;
@@ -1182,7 +1206,7 @@ pub fn serve() -> Result<(), String> {
     let tables: Vec<Value> = env::read_json(&tables_file()).arr().iter()
         .filter(|t| Path::new(t.get("path").str().unwrap_or("")).is_file()).cloned().collect();
     let app: Shared = Arc::new(Mutex::new(App {
-        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, left_at: 0.0, tables, schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
+        token: token.clone(), port, last_client: 0.0, opened_at: 0.0, left_at: 0.0, tables, files: Vec::new(), schema: HashMap::new(), all: HashMap::new(), show_plot: Value::Null, theme_asked: None, heavy: Default::default(),
     }));
 
     let url = format!("http://127.0.0.1:{port}/?token={token}");

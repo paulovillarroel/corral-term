@@ -315,6 +315,7 @@ const ACTIONS: &[(&str, Group, &str, &str)] = &[
     ("plots", Group::Plots, "Plots: show them", "Gráficos: verlos"),
     ("mirador", Group::Plots, "Mirador: open it in the browser (plots and tables)", "Mirador: abrirlo en el navegador (gráficos y tablas)"),
     ("data-file", Group::Plots, "Data: open a file of the project (CSV, Parquet, JSON, Excel)", "Datos: abrir un archivo del proyecto (CSV, Parquet, JSON, Excel)"),
+    ("files", Group::Plots, "Data: explore the project's files in Mirador", "Datos: explorar los archivos del proyecto en Mirador"),
     ("database", Group::Plots, "Database: the project's PostgreSQL in Mirador, read-only (tables and SQL)",
      "Base de datos: el PostgreSQL del proyecto en Mirador, solo lectura (tablas y SQL)"),
     // Security: what agents did, and what this session allowed. The settings themselves,

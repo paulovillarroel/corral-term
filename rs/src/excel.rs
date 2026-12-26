@@ -193,6 +193,9 @@ impl Book {
             return Err(bad(tr("too large to read as a workbook (1 GB at most)", "demasiado grande para leerlo como libro (1 GB como máximo)").into()));
         }
         let zip = std::fs::read(path).map_err(|e| bad(e.to_string()))?;
+        if !zip.starts_with(b"PK") && !zip.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+            return Err(bad(tr("not an Excel workbook", "no es un libro de Excel").into()));
+        }
         if zip.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
             return Err(bad(tr("it has a password, or it is an old .xls: save it as .xlsx without one", "tiene contraseña o es un .xls antiguo: guárdalo como .xlsx sin ella").into()));
         }

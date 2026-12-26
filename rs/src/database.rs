@@ -207,8 +207,9 @@ struct View {
 static KNOWN: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
 static DATABASES: Mutex<Vec<Arc<Database>>> = Mutex::new(Vec::new());
 static VIEWS: Mutex<Vec<Arc<View>>> = Mutex::new(Vec::new());
-/// The folder `corral mirador --database` was asked for, and how many times it was.
-static OPENED: Mutex<(Option<PathBuf>, u32)> = Mutex::new((None, 0));
+/// What `corral mirador --database` or `--files` was asked for last: the folder, the tab,
+/// and how many times one was.
+static OPENED: Mutex<(Option<PathBuf>, &str, u32)> = Mutex::new((None, "database", 0));
 static PAGE_SEEN: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// A page is open: its databases stay open too.
@@ -216,10 +217,17 @@ pub(crate) fn page_seen() {
     *lock(&PAGE_SEEN) = Some(Instant::now());
 }
 
-/// For the page's state: it goes to the Database tab when `seq` changes.
+/// The folder whose project the page shows: the one the palette opened it from, else the
+/// session's.
+pub(crate) fn asked_dir(session: &str) -> Option<PathBuf> {
+    let asked = lock(&OPENED).0.clone();
+    asked.or_else(|| session_dir(session).ok().and_then(|d| env::read_json(&d.join("meta.json")).get("cwd").str().map(PathBuf::from)))
+}
+
+/// For the page's state: it goes to that tab when `seq` changes.
 pub(crate) fn opened() -> Value {
     let o = lock(&OPENED);
-    obj(vec![("dir", o.0.as_ref().map(|d| Value::from(d.to_string_lossy().to_string())).unwrap_or(Value::Null)), ("seq", (o.1 as f64).into())])
+    obj(vec![("dir", o.0.as_ref().map(|d| Value::from(d.to_string_lossy().to_string())).unwrap_or(Value::Null)), ("tab", o.1.into()), ("seq", (o.2 as f64).into())])
 }
 
 fn cancelled() -> String {
@@ -963,9 +971,7 @@ pub(crate) fn get(path: &str, q: &Query, open: Open) -> Result<Value, Value> {
     let arg = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match path {
         "connections" => {
-            // The folder the palette opened it from, else the session's.
-            let asked = lock(&OPENED).0.clone();
-            let dir = asked.or_else(|| session_dir(arg("session")).ok().and_then(|d| env::read_json(&d.join("meta.json")).get("cwd").str().map(PathBuf::from)));
+            let dir = asked_dir(arg("session"));
             let found = dir.as_deref().map(connections).unwrap_or_default();
             let mut known = lock(&KNOWN);
             known.retain(|k| !found.iter().any(|c| c.id == k.id));
@@ -998,10 +1004,10 @@ pub(crate) fn post(path: &str, body: &Value, open: Open) -> Result<Value, Value>
     let field = |k: &str| body.get(k).str().unwrap_or("");
     let ok = || obj(vec![("ok", true.into())]);
     match path {
-        // corral mirador --database, from the folder you are in.
+        // corral mirador --database (or --files), from the folder you are in.
         "open" => {
             let mut o = lock(&OPENED);
-            *o = (Some(PathBuf::from(field("dir"))).filter(|d| d.is_dir()), o.1 + 1);
+            *o = (Some(PathBuf::from(field("dir"))).filter(|d| d.is_dir()), if field("tab") == "files" { "files" } else { "database" }, o.2 + 1);
             Ok(ok())
         }
         // net: database-extension

@@ -2493,8 +2493,9 @@ fn what_a_job_keeps_comes_to_the_console() {
 fn a_data_file_opens_from_the_palette() {
     let live = Live::start_with("datafile", &[]);
     live.link_plugin();
-    std::fs::create_dir_all(live.proj.join("data")).unwrap();
-    std::fs::write(live.proj.join("data/visits.csv"), "id,region\n1,North\n2,South\n").unwrap();
+    let data = live.dir.join("proj/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("visits.csv"), "id,region\n1,North\n2,South\n").unwrap();
     assert!(live.run("corral", &["keys", "--list"]).contains("Data: open a file of the project"));
     live.run("herdr", &["plugin", "action", "invoke", "data-file", "--plugin", "corral"]);
     wait_for(Duration::from_secs(20), "the palette's window", || live.running("_files") == 1);

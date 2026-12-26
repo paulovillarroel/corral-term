@@ -224,17 +224,17 @@ fn fit_url(url: &str, (place, w, h): (&str, f64, f64)) -> String {
 }
 
 fn mirador_usage() -> &'static str {
-    tr("usage: corral mirador [--open] [--database] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--database] [--url] [--stop] [--foreground]")
+    tr("usage: corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]", "uso: corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]")
 }
 
-/// `corral mirador [--open] [--database] [--url] [--stop] [--foreground]`.
+/// `corral mirador [--open] [--files] [--database] [--url] [--stop] [--foreground]`.
 pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
     if env::wants_help(args) {
         println!("{}", mirador_usage());
         return Ok(());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
-    if let Some(bad) = args.iter().find(|a| !["--open", "--database", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
+    if let Some(bad) = args.iter().find(|a| !["--open", "--files", "--database", "--url", "--stop", "--foreground"].contains(&a.as_str())) {
         return Err(trf!("unknown option {bad}\n{}", "opción desconocida {bad}\n{}", mirador_usage()));
     }
     if has("--stop") {
@@ -256,13 +256,13 @@ pub fn cmd_mirador(args: &[String]) -> Result<(), String> {
         println!("{}", info.get("url").str().unwrap_or(""));
         return Ok(());
     }
-    if has("--database") {
-        // The Database tab, with the connections of the project you are in.
+    if let Some(tab) = ["database", "files"].into_iter().find(|t| has(&format!("--{t}"))) {
+        // The Database tab or the Files one, with those of the project you are in.
         let ctx = env::plugin_context();
         let dir = ctx.get("focused_pane_cwd").str().or(ctx.get("workspace_cwd").str()).map(String::from)
             .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
-        mirador_call(&info, "/api/db/open", Some(&obj(vec![("dir", dir.into())])), Duration::from_secs(3))?;
-        let opened = open_window_once(&info, &format!("{}#database", info.get("url").str().unwrap_or("")));
+        mirador_call(&info, "/api/db/open", Some(&obj(vec![("dir", dir.into()), ("tab", tab.into())])), Duration::from_secs(3))?;
+        let opened = open_window_once(&info, &format!("{}#{tab}", info.get("url").str().unwrap_or("")));
         bring_to_front(MIRADOR_TITLE, opened);
         return Ok(());
     }
@@ -1209,14 +1209,13 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
         return Err(trf!("{} doesn't exist", "no existe {}", path.display()));
     }
     let mut own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if crate::excel::is_book(&path) {
-        let (table, name) = crate::excel::as_table(&path, sheet.as_deref())?;
+    if let (table, title, Some(name)) = crate::data_files::table_of(&path, sheet.as_deref())? {
         let all = crate::excel::sheets(&path)?;
         if sheet.is_none() && all.len() > 1 {
             eprintln!("[corral] {}", trf!("sheet {name}; it also has: {} (--sheet NAME opens one)", "hoja {name}; también tiene: {} (--sheet HOJA abre una)",
                                           all.iter().filter(|s| **s != name).cloned().collect::<Vec<_>>().join(", ")));
         }
-        own = format!("{own} · {name}");
+        own = title;
         path = table;
     }
     let title = title.unwrap_or(own);
