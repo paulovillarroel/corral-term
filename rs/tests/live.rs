@@ -1854,10 +1854,18 @@ fn a_database_is_read_only_and_its_rows_reach_the_console() {
     let page = get(&format!("rows?id={table}&limit=2&sort=cost&desc=1&filters=%5B%7B%22text%22%3A%22region%20%3D%3D%20%5C%22region%201%5C%22%22%7D%5D"));
     assert!(page.contains(r#""id":"997""#) && page.contains(r#""id":"993""#) && page.contains(r#""more":true"#), "{page}");
 
+    // The filters people write in R, and DuckDB's own functions, as in a dataset.
+    let odd = get(&format!("rows?id={table}&filters=%5B%7B%22text%22%3A%22!is.nan(COST)%20%26%20id%20%2F%202%20%3D%3D%201.5%22%7D%5D"));
+    assert!(odd.contains(r#""id":"3""#) && !odd.contains(r#""id":"2""#), "{odd}");
+    let suggested = get(&format!("columns?connection={con}"));
+    assert!(suggested.contains("corral_visits") && suggested.contains(r#""region""#), "{suggested}");
+
     // Nothing you write changes anything.
     let sql = |q: &str| get(&format!("rows?id={}", open("sql", format!(r#""sql":"{q}""#))));
     let counted = sql("select region, count(*) n from corral_visits group by 1");
     assert!(counted.contains(r#""total":4"#), "{counted}");
+    // Turning read-only off holds for nothing after it.
+    assert!(sql("select set_config('default_transaction_read_only', 'off', false) as now").contains(r#""now":"off""#));
     for q in ["delete from corral_visits", "select 1) x; delete from corral_visits; --",
               "with d as (delete from corral_visits returning *) select * from d", "select lo_create(0)"] {
         let said = sql(q);

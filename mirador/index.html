@@ -177,6 +177,11 @@
   .dbedit textarea:focus { border-color: var(--accent); }
   .dbedit .row { display: flex; align-items: center; gap: 6px; }
   .dbedit .hint { color: var(--dim); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .sqlmenu { position: fixed; z-index: 50; min-width: 220px; max-width: 460px; max-height: 232px; overflow-y: auto; background: var(--side-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px; font: 12.5px/1.5 var(--mono); }
+  .sqlmenu div { display: flex; gap: 16px; padding: 1px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+  .sqlmenu div span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .sqlmenu div span:last-child { color: var(--muted); }
+  .sqlmenu div.on { background: var(--line-2); color: var(--accent); }
   .dberr { color: var(--red); font: 12px/1.5 var(--mono); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .dbnote { color: var(--muted); padding: 14px 16px; line-height: 1.7; max-width: 620px; }
   .dbnote code { font: 12px var(--mono); color: var(--accent); }
@@ -237,7 +242,7 @@
     </aside>
     <div class="tmain">
     <div class="dbedit hidden" id="dbedit">
-      <textarea id="dbsql" placeholder="select … (ctrl+Enter runs it)" data-t="placeholder" aria-label="SQL" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <textarea id="dbsql" placeholder="select … (ctrl+Enter runs it)" data-t="placeholder" aria-label="SQL" aria-autocomplete="list" aria-controls="sqlmenu" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
       <div class="row">
         <button class="btn" id="dbrun" title="Run the selection, or the query the cursor is in (ctrl+Enter)" data-t="text title">Run</button>
         <button class="btn hidden" id="dbstop" title="Cancel it on the server (Esc)" data-t="text title">Cancel</button>
@@ -287,6 +292,7 @@
     <span id="splots"></span>
   </footer>
 </main>
+<div class="sqlmenu hidden" id="sqlmenu" role="listbox"></div>
 <div class="toast" id="toast"></div>
 <div class="keys hidden" id="keys" role="dialog" aria-modal="true" aria-label="Mirador shortcuts" data-t="aria-label">
   <div class="keys-box">
@@ -308,6 +314,7 @@
       <tr><td class="kh" colspan="2" data-t>Database</td></tr>
       <tr><td><kbd>e</kbd></td><td data-t>Write SQL</td></tr>
       <tr><td><kbd>ctrl+Enter</kbd></td><td data-t>Run the selection, or the query the cursor is in</td></tr>
+      <tr><td><kbd>ctrl+space</kbd></td><td data-t>Suggest tables and columns (Tab or Enter takes one)</td></tr>
       <tr><td><kbd>t</kbd></td><td data-t>Find a table</td></tr>
       <tr><td><kbd>Esc</kbd></td><td data-t>Cancel the query that is running</td></tr>
       <tr><td class="kh" colspan="2"></td></tr>
@@ -370,6 +377,7 @@ const ES = {
   "Every row, with these filters, as an object of the console's session": "Todas las filas, con estos filtros, como un objeto de la sesión de la consola",
   "To {0}…": "Llevar a {0}…", "Name of the object in {0}": "Nombre del objeto en {0}", "Open a console first": "Abre primero una consola",
   "{0} rows in {1}": "{0} filas en {1}", "Running… {0} s": "Ejecutando… {0} s", "Cancelled": "Cancelada", "Query": "Consulta",
+  "Suggest tables and columns (Tab or Enter takes one)": "Sugerir tablas y columnas (Tab o Enter toma una)", "table": "tabla", "schema": "esquema",
   "read-only": "solo lectura", "No tables to read here.": "No hay tablas para leer aquí.", "No table matches.": "Ninguna tabla coincide.",
   "No PostgreSQL connection in this project": "Este proyecto no tiene una conexión a PostgreSQL",
   "Mirador takes it from the .env or .Renviron of the project's folder: DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD (also with a prefix, or POSTGRES_…, PG…, or a DATABASE_URL).":
@@ -979,7 +987,7 @@ function showTableError(res) {
     if (!T.cols.length) $("#grid").innerHTML = `<div class="loadmore">${t("Cancelled")}</div>`;
     return;
   }
-  if (T.db) {
+  if (T.db && res.bad === undefined) {
     $("#grid").innerHTML = `<div class="dberr">${esc(res.error)}</div>`;
     return;
   }
@@ -1520,6 +1528,7 @@ function renderDbDims(filtered) {
   const more = T.known ? "" : "+";
   let rows = T.db.sql && filtered ? t("{0} of {1}", num(T.total), num(T.all)) : num(T.known ? T.total : Math.max(0, T.total - 1)) + more;
   if (!T.known && !filtered && T.estimate > T.total) rows = "≈ " + num(Math.round(T.estimate));
+  if (!T.db.sql && filtered && T.estimate > 0) rows = t("{0} of {1}", rows, "≈ " + num(Math.round(T.estimate)));
   $("#tdims").textContent = `${T.cut ? t("first {0} rows", rows) : `${rows} ${t(rows === "1" ? "row" : "rows")}`} × ${num(T.cols.length)} ${t(T.cols.length === 1 ? "column" : "columns")}`;
   $("#tdims").title = T.cut ? t("The query returned more: sorting, filters and the summary look at these. The console gets all of them.") : "";
 }
@@ -1549,9 +1558,11 @@ async function openDbView(title, what) {
   }
   if (S.table === T) refresh();
 }
+// Texts, "names", comments and the ; between statements: what isn't plain SQL.
+const SQL_PARTS = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$[A-Za-z_]*\$)[\s\S]*?(?:\1|$)|;/;
 // The query around position `at`: statements end at a ; outside texts, names and comments.
 function statementAt(sql, at) {
-  const skip = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$[A-Za-z_]*\$)[\s\S]*?(?:\1|$)|;/g;
+  const skip = new RegExp(SQL_PARTS, "g");
   let from = 0, last = "";
   for (let m; (m = skip.exec(sql));) {
     if (m[0] !== ";") continue;
@@ -1569,11 +1580,221 @@ function runSql() {
   if (!sql) { box.focus(); return; }
   openDbView(t("Query"), { sql });
 }
+
+// Suggestions while you write: the tables after FROM and JOIN, the columns of the ones the
+// query names (all of one after its name or alias and a dot), and SQL's own words. The
+// columns are asked for once, the first time you go to the box; without them, the rest works.
+const SQL_WORDS = ("select|from|where|group by|order by|having|limit|offset|join|left join|inner join|full join|cross join|on|using|as|and|or|not|in|is null|is not null|"
+  + "between|like|ilike|exists|distinct|case|when|then|else|end|union all|union|intersect|except|with|over|partition by|filter|asc|desc|nulls last|interval|true|false|null|"
+  + "count(|sum(|avg(|min(|max(|coalesce(|nullif(|round(|cast(|extract(|date_trunc(|to_char(|now()|current_date|lower(|upper(|trim(|length(|substring(|replace(|concat(|"
+  + "string_agg(|array_agg(|row_number()|rank()|lag(|lead(|percentile_cont(|within group (|generate_series(|greatest(|least(|abs(|age(").split("|");
+// After a table's name comes its alias or one of these.
+const SQL_AFTER = ["where", "join", "left join", "inner join", "full join", "cross join", "on", "using", "group by", "order by", "limit", "union all"];
+// Words that aren't an alias, nor a name without quotes.
+const SQL_RESERVED = new Set(("all analyse analyze and any array as asc both case cast check collate column constraint create cross current_date current_time current_user default desc "
+  + "distinct do else end except false fetch for foreign from full grant group having in initially inner intersect into is isnull join lateral leading left like ilike limit natural not notnull null "
+  + "offset on only or order outer overlaps placing primary references returning right select similar some symmetric table then to trailing true union unique user using "
+  + "variadic verbose when where window with").split(" "));
+const NAME = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
+const bare = (n) => (n.startsWith('"') ? n.slice(1, -1).replace(/""/g, '"') : n.toLowerCase());
+const quoted = (n) => (/^[a-z_][a-z0-9_$]*$/.test(n) && !SQL_RESERVED.has(n) ? n : `"${n.replace(/"/g, '""')}"`);
+const parts = (path) => path.match(new RegExp(NAME, "gu")).map(bare);
+
+// The statement `at` is in, with its texts and comments blank; null inside one of them.
+function sqlAt(sql, at) {
+  let from = 0, to = sql.length, clean = "", last = 0, open = -1;
+  const re = new RegExp(SQL_PARTS, "g");
+  for (let m; (m = re.exec(sql));) {
+    const end = m.index + m[0].length;
+    if (m[0] === ";") {
+      if (m.index >= at) { to = m.index; break; }
+      from = end;
+      continue;
+    }
+    const whole = m[0].length > 1 && (m[0][0] === "'" || m[0][0] === '"' ? m[0].endsWith(m[0][0]) : m[0].startsWith("--") ? false : /(\*\/|\$)$/.test(m[0]));
+    if (at > m.index && (at < end || (at === end && !whole))) {
+      if (m[0][0] !== '"') return null;
+      open = m.index;
+      // A name being written: what follows it isn't part of it.
+      if (!whole) { re.lastIndex = at; clean += sql.slice(last, at); last = at; continue; }
+    }
+    if (m[0][0] === '"') continue;
+    clean += sql.slice(last, m.index) + " ".repeat(m[0].length);
+    last = end;
+  }
+  clean += sql.slice(last);
+  return { text: clean.slice(from, to), at: at - from, from, open: open < 0 ? -1 : open - from };
+}
+// The tables a statement names: {name, alias, table}, with `table` the server's, if it is one.
+function sqlTables(text) {
+  const all = S.db.tables || [], out = [];
+  const one = new RegExp(String.raw`\s*(?:only\s+|lateral\s+)?(${NAME}(?:\s*\.\s*${NAME})?)(?:\s+(?:as\s+)?(${NAME}))?`, "yiu");
+  for (const m of text.matchAll(/\b(?:from|join)\b/gi)) {
+    one.lastIndex = m.index + m[0].length;
+    for (let f; (f = one.exec(text));) {
+      const path = parts(f[1]), name = path[path.length - 1];
+      const same = all.filter((x) => x.name === name && (path.length < 2 || x.schema === path[0]));
+      const alias = f[2] && !(f[2][0] !== '"' && SQL_RESERVED.has(f[2].toLowerCase())) ? bare(f[2]) : null;
+      out.push({ name, alias, table: same.find((x) => x.schema === "public") || same[0] });
+      if (alias === null && f[2]) break;
+      const comma = /\s*,/y;
+      comma.lastIndex = one.lastIndex;
+      if (!comma.test(text)) break;
+      one.lastIndex = comma.lastIndex;
+    }
+  }
+  return out;
+}
+const columnsOf = (x) => (x && S.db.columns?.get(`${x.schema}.${x.name}`)) || [];
+// What fits at `at`: {start, end, items: [{text, show, note}], sure}. `sure`: whether Enter
+// may take the first one, or only one you chose.
+function sqlSuggest(sql, at, asked) {
+  const here = sqlAt(sql, at);
+  if (!here) return null;
+  const before = here.text.slice(0, here.at);
+  const start = here.open >= 0 ? here.open : here.at - (before.match(/[\p{L}_][\p{L}\p{N}_$]*$/u)?.[0].length || 0);
+  if (here.open < 0 && /[\p{N}$]$/u.test(before.slice(0, start))) return null; // 1e5
+  const typed = before.slice(start).replace(/^"/, ""), prefix = before.slice(0, start);
+  const D = S.db, tables = D.tables || [], used = sqlTables(here.text);
+  const table = (x) => ({ text: (x.schema === "public" ? "" : quoted(x.schema) + ".") + quoted(x.name), show: x.name, note: x.schema, also: x.schema });
+  const column = (c, x) => ({ text: quoted(c.name), show: c.name, note: x ? `${c.type} · ${x}` : c.type });
+  const word = (w) => ({ text: typed && typed === typed.toUpperCase() && /\p{L}/u.test(typed) ? w.toUpperCase() : w, show: w, note: "" });
+  const dot = prefix.match(new RegExp(String.raw`(${NAME}(?:\s*\.\s*${NAME})?)\s*\.\s*$`, "u"));
+  let items, sure = typed !== "";
+  if (dot) {
+    const path = parts(dot[1]), last = path[path.length - 1];
+    const it = used.find((u) => (u.alias ?? u.name) === last) || used.find((u) => u.name === last);
+    const x = path.length > 1 ? tables.find((x) => x.schema === path[0] && x.name === path[1]) : it?.table;
+    items = columnsOf(x).map((c) => column(c));
+    if (!x) items = tables.filter((x) => x.schema === last).map((x) => ({ ...table(x), text: quoted(x.name), note: t("table") }));
+  } else if (/\bas\s+$/i.test(prefix) && !/\bwith\b[^()]*$/i.test(prefix) && !/\bcast\s*\([^()]*$/i.test(prefix)) {
+    return null; // a new name
+  } else if (new RegExp(String.raw`\b(?:from|join)\s+${NAME}(?:\s*\.\s*${NAME})?\s+$`, "iu").test(prefix)) {
+    if (!typed && !asked) return null;
+    items = SQL_AFTER.map(word);
+    sure = false;
+  } else {
+    const last = prefix.match(/\b(select|from|join|where|on|by|having|using|and|or|limit)\b(?!.*\b(?:select|from|join|where|on|by|having|using|and|or|limit)\b)/is)?.[1].toLowerCase();
+    const ctes = [...here.text.matchAll(new RegExp(String.raw`(?:\bwith(?:\s+recursive)?|,)\s*(${NAME})\s*(?:\([^()]*\)\s*)?as\s*(?:not\s+)?(?:materialized\s*)?\(`, "giu"))].map((m) => bare(m[1]));
+    if ((last === "from" || last === "join") && /(?:\b(?:from|join)|,)\s*$/i.test(prefix)) {
+      items = [...ctes.map((n) => ({ text: quoted(n), show: n, note: "with" })), ...tables.map(table),
+        ...[...new Set(tables.map((x) => x.schema))].filter((n) => n !== "public").map((n) => ({ text: quoted(n) + ".", show: n, note: t("schema"), more: true }))];
+    } else {
+      if (!typed && !asked) return null;
+      const many = used.length > 1;
+      items = [...used.flatMap((u) => columnsOf(u.table).map((c) => column(c, many ? u.alias ?? u.name : null))),
+        ...used.filter((u) => u.alias).map((u) => ({ text: quoted(u.alias) + ".", show: u.alias, note: u.name, more: true })), ...SQL_WORDS.map(word)];
+    }
+  }
+  const find = typed.toLowerCase();
+  const rank = (x) => { const n = x.show.toLowerCase(); return n.startsWith(find) ? 0 : n.includes("_" + find) ? 1 : find.length > 1 && (n.includes(find) || x.also?.startsWith(find)) ? 2 : 3; };
+  const seen = new Set();
+  items = items.map((x) => [rank(x), x]).filter(([k, x]) => k < 3 && !seen.has(x.text + x.note) && seen.add(x.text + x.note))
+    .sort((a, b) => a[0] - b[0]).slice(0, 60).map(([, x]) => x);
+  // Already written in full: nothing to take, and Enter is a new line.
+  if (!asked && items.some((x) => x.text === before.slice(start) || x.text === typed.toLowerCase())) return null;
+  // The closing quote of a name goes with it.
+  const end = at + (here.open >= 0 && sql[at] === '"' ? 1 : 0);
+  return items.length ? { start: here.from + start, end, items, sure } : null;
+}
+
+let sqlMenu = null; // what is suggested, with `on`, the one chosen (-1: none yet)
+async function loadColumns() {
+  const D = S.db, conn = D.conn;
+  if (!conn || D.columnsOf === conn) return;
+  D.columnsOf = conn;
+  D.columns = null;
+  try {
+    const { tables } = await api(`/api/db/columns?connection=${enc(conn)}`);
+    if (D.columnsOf === conn) D.columns = new Map(tables.map((x) => [`${x.schema}.${x.name}`, x.columns.map((name, i) => ({ name, type: x.types[i] }))]));
+  } catch { if (D.columnsOf === conn) D.columnsOf = null; }
+}
+// Where the character at `at` is on screen: the box's text laid out again in a hidden copy.
+function placeInBox(box, at) {
+  const copy = document.createElement("div"), look = getComputedStyle(box);
+  for (const k of ["font", "lineHeight", "padding", "border", "tabSize", "letterSpacing", "boxSizing", "fontFeatureSettings"]) copy.style[k] = look[k];
+  Object.assign(copy.style, { position: "fixed", visibility: "hidden", whiteSpace: "pre-wrap", overflowWrap: "break-word", left: "0", top: "0",
+    width: box.clientWidth + parseFloat(look.borderLeftWidth) + parseFloat(look.borderRightWidth) + "px" });
+  copy.textContent = box.value.slice(0, at);
+  const mark = document.createElement("span");
+  mark.textContent = box.value.slice(at) || ".";
+  copy.appendChild(mark);
+  document.body.appendChild(copy);
+  const first = mark.getClientRects()[0], base = copy.getBoundingClientRect(), of = box.getBoundingClientRect();
+  copy.remove();
+  return { x: of.left + first.left - base.left - box.scrollLeft, y: of.top + first.top - base.top - box.scrollTop, h: first.height };
+}
+function showSqlMenu(asked) {
+  const box = $("#dbsql");
+  const found = box.selectionStart === box.selectionEnd ? sqlSuggest(box.value, box.selectionStart, asked) : null;
+  if (!found) { closeSqlMenu(); return; }
+  sqlMenu = { ...found, on: found.sure ? 0 : -1 };
+  const menu = $("#sqlmenu");
+  menu.innerHTML = found.items.map((x, i) => `<div role="option" id="sql${i}" data-i="${i}"><span>${esc(x.show)}</span><span>${esc(x.note)}</span></div>`).join("");
+  menu.classList.remove("hidden");
+  menu.scrollTop = 0;
+  const at = placeInBox(box, found.start);
+  menu.style.left = Math.max(4, Math.min(at.x, innerWidth - menu.offsetWidth - 8)) + "px";
+  const under = at.y + at.h + 4;
+  menu.style.top = (under + menu.offsetHeight > innerHeight - 8 ? Math.max(4, at.y - menu.offsetHeight - 4) : under) + "px";
+  chooseSql(sqlMenu.on);
+}
+function closeSqlMenu() {
+  sqlMenu = null;
+  $("#sqlmenu").classList.add("hidden");
+  $("#dbsql").removeAttribute("aria-activedescendant");
+}
+function chooseSql(i) {
+  sqlMenu.on = i;
+  for (const el of $("#sqlmenu").children) el.classList.toggle("on", +el.dataset.i === i);
+  const on = $("#sqlmenu").children[i];
+  if (on) { on.scrollIntoView({ block: "nearest" }); $("#dbsql").setAttribute("aria-activedescendant", on.id); }
+}
+function takeSql(i) {
+  const box = $("#dbsql"), { start, end, items } = sqlMenu, x = items[i];
+  closeSqlMenu();
+  box.focus();
+  box.setSelectionRange(start, end);
+  takingSql = true;
+  // As if typed, so ctrl+z takes it back.
+  if (!document.execCommand("insertText", false, x.text)) box.setRangeText(x.text, start, end, "end");
+  takingSql = false;
+  draft(S.db.conn, box.value);
+  if (x.more) showSqlMenu();
+}
+let takingSql = false;
+// The menu's keys, before the box's own; true when it took one.
+function sqlMenuKey(e) {
+  if (e.key === " " && e.ctrlKey) { loadColumns().then(() => showSqlMenu(true)); return true; }
+  if (!sqlMenu || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
+  const n = sqlMenu.items.length;
+  if (e.key === "ArrowDown") chooseSql((sqlMenu.on + 1) % n);
+  else if (e.key === "ArrowUp") chooseSql((Math.max(sqlMenu.on, 0) - 1 + n) % n);
+  else if (e.key === "Escape") closeSqlMenu();
+  else if (e.key === "Tab" && !e.shiftKey) takeSql(Math.max(sqlMenu.on, 0));
+  else if (e.key === "Enter" && !e.shiftKey && sqlMenu.on >= 0) takeSql(sqlMenu.on);
+  else return false;
+  return true;
+}
+$("#sqlmenu").addEventListener("mousedown", (e) => {
+  e.preventDefault(); // the box keeps the focus
+  const x = e.target.closest("[data-i]");
+  if (x && sqlMenu) takeSql(+x.dataset.i);
+});
+$("#dbsql").addEventListener("focus", loadColumns);
+for (const what of ["blur", "click", "scroll"]) $("#dbsql").addEventListener(what, closeSqlMenu);
+$("#dbsql").addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) closeSqlMenu(); });
+addEventListener("resize", closeSqlMenu);
 $("#dbrun").addEventListener("click", runSql);
 $("#dbstop").addEventListener("click", () => dbAbort?.abort());
-$("#dbsql").addEventListener("input", (e) => draft(S.db.conn, e.target.value));
+$("#dbsql").addEventListener("input", (e) => {
+  draft(S.db.conn, e.target.value);
+  if (takingSql || e.isComposing) return;
+  if (e.inputType === "insertText" || (e.inputType === "deleteContentBackward" && sqlMenu)) showSqlMenu(); else closeSqlMenu();
+});
 $("#dbsql").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); }
+  if (sqlMenuKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeSqlMenu(); runSql(); }
 });
 $("#dbfind").addEventListener("input", renderDbList);
 $("#dbfind").addEventListener("keydown", (e) => {
