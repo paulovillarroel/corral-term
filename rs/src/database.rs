@@ -187,6 +187,8 @@ struct Database {
     app: String,
     open: Mutex<Option<Attached>>,
     pid: AtomicU32,
+    /// Behind a pooler, where a session's settings don't hold from one query to the next.
+    pooled: AtomicBool,
 }
 
 enum Source {
@@ -235,16 +237,30 @@ fn reason(error: &str) -> String {
 
 /// Whether the connection was lost (the server restarted, the computer slept): worth one more try.
 fn lost(error: &str) -> bool {
-    ["server closed the connection", "terminating connection", "connection not open", "SSL connection has been closed", "no connection to the server"]
+    ["server closed the connection", "terminating connection", "could not receive data from server", "could not send data to server", "connection not open", "SSL connection has been closed", "no connection to the server"]
         .iter().any(|s| error.contains(s))
 }
 
-/// A query as DuckDB sends it to the server, whole.
-fn on_server(sql: &str) -> String {
-    format!("FROM postgres_query('db', {})", sql_lit(sql))
-}
+/// What the server runs before each query on the connection Corral keeps: the session goes
+/// back to how it started, read-only, and it fails unless it is. So a query that turned
+/// read-only off (set_config) leaves nothing behind for the next one.
+const GUARD: &str = "RESET ROLE; RESET ALL; SELECT ('0' || CASE current_setting('default_transaction_read_only') \
+    WHEN 'on' THEN '' ELSE ' corral_not_read_only' END)::int";
 
 impl Database {
+    /// A query as DuckDB sends it to the server, whole. Over a network each turn counts: on a
+    /// connection of its own with the GUARD it takes 5 (DuckDB's default takes 9: a check, a
+    /// transaction and a DISCARD ALL around each query). A pooler may give each statement
+    /// another connection, so there it goes in DuckDB's read-only transaction.
+    /// Never `prepare := false`: the server would take several statements in one text.
+    fn on_server(&self, sql: &str) -> String {
+        let own = if self.pooled.load(Ordering::SeqCst) { String::new() } else {
+            format!(", connection := getvariable('own'), preliminary_queries := [{}]", sql_lit(GUARD))
+        };
+        // Its name goes in the text too: a pooler forgets the connection's, and cancel looks for it.
+        format!("FROM postgres_query('db', {}{own})", sql_lit(&format!("/* {} */ {sql}", self.app)))
+    }
+
     fn variables(&self, app: &str, options: bool) -> Vec<(String, String)> {
         // Nothing of the connection comes from the environment Mirador started with.
         let mut vars: Vec<(String, String)> = ["PGHOSTADDR", "PGSERVICE", "PGSSLROOTCERT", "PGCHANNELBINDING", "PGOPTIONS"].map(|k| (k.to_string(), String::new())).to_vec();
@@ -259,22 +275,29 @@ impl Database {
     }
 
     fn connect(&self, app: &str) -> Result<Session, String> {
-        let attach = |options: bool| {
-            let mut s = Session::start(&self.variables(app, options))?;
+        let attach = || {
+            let pooled = self.pooled.load(Ordering::SeqCst);
+            let mut s = Session::start(&self.variables(app, !pooled))?;
+            let (check, own) = if pooled { ("", "") } else {
+                ("SET pg_pool_health_check_query = ''; ", "; SET VARIABLE own = (SELECT postgres_pin_connection('db'))")
+            };
             // Its extension is downloaded when you say so (/api/db/extension), never on its own.
+            // The keepalives notice a network that went away (a VPN) while nothing was asked.
             // net: database
-            let text = s.ask("SET autoinstall_known_extensions = false; LOAD postgres; ATTACH '' AS db (TYPE postgres, READ_ONLY)")?;
+            let text = s.ask(&format!("SET autoinstall_known_extensions = false; LOAD postgres; {check}\
+                ATTACH 'keepalives_idle=20 keepalives_interval=5 keepalives_count=3' AS db (TYPE postgres, READ_ONLY){own}"))?;
             if text.trim().is_empty() { Ok(s) } else { Err(text.trim().to_string()) }
         };
         // A pooler (pgbouncer) may refuse the options: the attach is read-only without them too.
-        attach(true).or_else(|e| if e.contains("startup parameter") { attach(false) } else { Err(e) })
+        attach().or_else(|e| if e.contains("startup parameter") && !self.pooled.swap(true, Ordering::SeqCst) { attach() } else { Err(e) })
     }
 
     /// Ask the server to stop what this database runs, from a connection of its own.
     fn cancel(&self) {
         if let Ok(mut s) = self.connect("corral-cancel") {
-            let _ = s.rows(&on_server(&format!(
-                "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE application_name = {} AND state = 'active'", sql_lit(&self.app))));
+            let _ = s.rows(&self.on_server(&format!(
+                "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() \
+                 AND (application_name = '{0}' OR query LIKE '%/* {0} */%')", self.app)));
         }
     }
 
@@ -303,7 +326,7 @@ impl Database {
                 }
             });
             let mut result = Err(cancelled());
-            for _ in 0..2 {
+            for _ in 0..3 {
                 result = (|| {
                     if slot.is_none() {
                         let session = self.connect(&self.app)?;
@@ -317,8 +340,16 @@ impl Database {
                     result
                 })();
                 let ended = |e: &String| lost(e) || e == tr("DuckDB ended", "DuckDB terminó");
-                if !result.as_ref().is_err_and(ended) {
-                    break;
+                match &result {
+                    // A pooler that ignored the options: again, as one.
+                    Err(e) if e.contains("corral_not_read_only") => self.pooled.store(true, Ordering::SeqCst),
+                    // Arrays of several dimensions, which DuckDB only takes as text.
+                    Err(e) if e.contains("pg_array_as_varchar=true") => {
+                        let _ = slot.as_mut().map(|a| a.session.ask("SET pg_array_as_varchar = true"));
+                        continue;
+                    }
+                    Err(e) if ended(e) => {}
+                    _ => break,
                 }
                 *slot = None;
             }
@@ -341,7 +372,7 @@ fn database(id: &str) -> Result<Arc<Database>, String> {
     if let Some(d) = all.iter().find(|d| d.connection.id == id) {
         return Ok(d.clone());
     }
-    let d = Arc::new(Database { connection, app: format!("corral-{}", env::random_hex(6)), open: Mutex::new(None), pid: AtomicU32::new(0) });
+    let d = Arc::new(Database { connection, app: format!("corral-{}", env::random_hex(6)), open: Mutex::new(None), pid: AtomicU32::new(0), pooled: AtomicBool::new(false) });
     all.push(d.clone());
     Ok(d)
 }
@@ -385,14 +416,22 @@ const TABLES: &str = "SELECT n.nspname::text AS schema, c.relname::text AS name,
     AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
     AND has_schema_privilege(n.oid, 'USAGE') AND has_any_column_privilege(c.oid, 'SELECT') ORDER BY 1, 2";
 
+/// The columns of those tables, with their types, for the page to suggest while you write.
+const COLUMNS: &str = "SELECT n.nspname::text AS schema, c.relname::text AS name, \
+    array_agg(a.attname::text ORDER BY a.attnum) AS columns, array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) AS types \
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition \
+    AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
+    AND has_schema_privilege(n.oid, 'USAGE') AND has_any_column_privilege(c.oid, 'SELECT') GROUP BY 1, 2 ORDER BY 1, 2";
+
 fn tables(db: &Database, open: Open) -> Result<Value, String> {
-    db.run(open, |a| a.session.rows(&on_server(TABLES)))
+    db.run(open, |a| a.session.rows(&db.on_server(TABLES)))
 }
 
 /// A table's key, its columns that are never empty, and about how many rows it has.
 fn describe(db: &Database, schema: &str, name: &str, open: Open) -> Result<Source, String> {
     let table = sql_lit(&format!("{}.{}", sql_ident(schema), sql_ident(name)));
-    let rows = db.run(open, |a| a.session.rows(&on_server(&format!(
+    let rows = db.run(open, |a| a.session.rows(&db.on_server(&format!(
         "SELECT a.attname::text AS name, a.attnotnull AS required, coalesce(array_position(i.indkey::int2[], a.attnum), -1) AS key, \
          c.reltuples::float8 AS estimate FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
          LEFT JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary WHERE c.oid = {table}::regclass ORDER BY a.attnum"))))?;
@@ -406,36 +445,126 @@ fn describe(db: &Database, schema: &str, name: &str, open: Open) -> Result<Sourc
     })
 }
 
-/// A filter's DuckDB SQL (table::translate) as PostgreSQL takes it: `==` is `=`, a column
-/// goes quoted (PostgreSQL lowers a name that isn't), and DOUBLE has its full name.
-fn for_postgres(sql: &str, columns: &[String]) -> String {
+/// A filter's DuckDB SQL (table::translate) as PostgreSQL takes it, so the same filter keeps
+/// the same rows in a dataset and in the server's table: `==` is `=`, a column goes quoted
+/// with its own case (DuckDB finds it in any), `/` divides with decimals, and the functions
+/// people use most go by PostgreSQL's names. What has no equivalent goes as it is, and the server says it doesn't know it.
+fn for_postgres(sql: &str, columns: &[(String, String)]) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    // Where the text or the name that starts at `i` ends, its doubled quotes included.
+    let quoted = |i: usize| {
+        let mut j = i + 1;
+        while j < chars.len() {
+            if chars[j] == chars[i] {
+                if chars.get(j + 1) != Some(&chars[i]) {
+                    return j + 1;
+                }
+                j += 1;
+            }
+            j += 1;
+        }
+        chars.len()
+    };
+    let text = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+    // The arguments of the call whose ( is at `i`, and where it ends.
+    let arguments = |i: usize| -> Option<(Vec<String>, usize)> {
+        let (mut depth, mut from, mut j, mut out) = (0, i + 1, i, Vec::new());
+        while j < chars.len() {
+            match chars[j] {
+                '\'' | '"' => {
+                    j = quoted(j);
+                    continue;
+                }
+                '(' | '[' => depth += 1,
+                ')' | ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(text(from, j));
+                        return Some((out, j + 1));
+                    }
+                }
+                ',' if depth == 1 => {
+                    out.push(text(from, j));
+                    from = j + 1;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        None
+    };
     let (mut out, mut i) = (String::new(), 0);
     while i < chars.len() {
-        let c = chars[i];
-        let end = if c == '\'' || c == '"' {
-            chars[i + 1..].iter().position(|&x| x == c).map(|p| i + p + 2).unwrap_or(chars.len())
+        let (c, next) = (chars[i], chars.get(i + 1).copied());
+        if c == '\'' || c == '"' {
+            let end = quoted(i);
+            out += &text(i, end);
+            i = end;
         } else if word(c) {
-            chars[i..].iter().position(|&x| !word(x)).map(|p| i + p).unwrap_or(chars.len())
+            let end = chars[i..].iter().position(|&x| !word(x)).map(|p| i + p).unwrap_or(chars.len());
+            let name = text(i, end);
+            i = end;
+            if chars.get(end) == Some(&'(') {
+                if let Some((args, after)) = arguments(end) {
+                    let args: Vec<String> = args.iter().map(|a| for_postgres(a.trim(), columns)).collect();
+                    if let Some(call) = function(&name.to_lowercase(), &args, columns) {
+                        out += &call;
+                        i = after;
+                        continue;
+                    }
+                }
+                out += &name;
+            } else if name == "DOUBLE" {
+                out += "DOUBLE PRECISION";
+            } else if ["and", "or", "not", "is", "in", "null", "true", "false", "like", "ilike", "between", "as"].contains(&name.to_lowercase().as_str()) {
+                out += &name;
+            } else {
+                let lower = name.to_lowercase();
+                let found = columns.iter().find(|(n, _)| *n == name).or_else(|| columns.iter().find(|(n, _)| n.to_lowercase() == lower));
+                out += &found.map(|(n, _)| sql_ident(n)).unwrap_or(name);
+            }
+        } else if c == '=' && next == Some('=') {
+            out.push('=');
+            i += 2;
+        } else if c == '/' && next == Some('/') {
+            out += "//"; // PostgreSQL has none, and says so
+            i += 2;
+        } else if c == '/' && next != Some('*') {
+            out.truncate(out.trim_end().len());
+            out += "::float8 /";
+            i += 1;
         } else {
-            i + 1
-        };
-        let text: String = chars[i..end].iter().collect();
-        if c == '=' && chars.get(i + 1) == Some(&'=') {
-            i += 1; // the second one is written next
-            continue;
+            out.push(c);
+            i += 1;
         }
-        if columns.contains(&text) {
-            out += &sql_ident(&text);
-        } else if text == "DOUBLE" {
-            out += "DOUBLE PRECISION";
-        } else {
-            out += &text;
-        }
-        i = end;
     }
     out
+}
+
+/// A call of DuckDB's that PostgreSQL has by another name, or doesn't have.
+fn function(name: &str, args: &[String], columns: &[(String, String)]) -> Option<String> {
+    let part = |p: &str| (args.len() == 1).then(|| format!("date_part('{p}', {})", args[0]));
+    match (name, args) {
+        ("isnan", [x]) => Some(format!("(({x})::text = 'NaN')")),
+        ("isinf", [x]) => Some(format!("(lower(({x})::text) IN ('infinity', '-infinity'))")),
+        ("isfinite", [x]) => Some(format!("(lower(({x})::text) NOT IN ('nan', 'infinity', '-infinity'))")),
+        ("year" | "month" | "day" | "quarter" | "week" | "hour" | "minute", _) => part(name),
+        ("dayofweek" | "weekday", _) => part("dow"),
+        ("isodow", _) => part("isodow"),
+        ("dayofyear", _) => part("doy"),
+        ("today", [none]) if none.is_empty() => Some("current_date".into()),
+        ("contains", [x, y]) => Some(format!("(strpos({x}, {y}) > 0)")),
+        ("starts_with" | "prefix", [x, y]) => Some(format!("(left({x}, length({y})) = {y})")),
+        ("ends_with" | "suffix", [x, y]) => Some(format!("(right({x}, length({y})) = {y})")),
+        ("regexp_matches", [x, y]) => Some(format!("(({x}) ~ {y})")),
+        ("round", [x, n]) => Some(format!("round(({x})::numeric, {n})")),
+        ("len" | "length", [x]) => {
+            let list = columns.iter().any(|(n, ty)| sql_ident(n) == *x && ty.ends_with(']'));
+            Some(format!("{}({x})", if list { "cardinality" } else { "length" }))
+        }
+        _ => None,
+    }
 }
 
 /// The rows with a cell's value (the `=` key): PostgreSQL reads the text as the column's own
@@ -509,7 +638,7 @@ impl View {
             }
             Source::Table { .. } => {
                 // DESCRIBE of the query itself: only its shape is asked for.
-                columns_of(a, &on_server(&self.server_sql(&[], "", &[], "", false)))
+                columns_of(a, &self.database.on_server(&self.server_sql(&[], "", &[], "", false)))
             }
         })?;
         *lock(&self.columns) = columns.clone();
@@ -529,7 +658,7 @@ impl View {
             a.kept.remove(&id);
         }
         let name = self.kept_name();
-        let text = a.session.ask(&format!("CREATE OR REPLACE TEMP TABLE {name} AS {}", on_server(&format!("{} LIMIT {}", wrapped(sql), KEPT_ROWS + 1))))?;
+        let text = a.session.ask(&format!("CREATE OR REPLACE TEMP TABLE {name} AS {}", self.database.on_server(&format!("{} LIMIT {}", wrapped(sql), KEPT_ROWS + 1))))?;
         // DuckDB says how many rows it made, or why it couldn't.
         if !text.trim().is_empty() && !text.trim_start().starts_with('[') {
             return Err(text.trim().to_string());
@@ -561,12 +690,13 @@ impl View {
     fn conditions(&self, q: &Query, columns: &Value) -> Result<Vec<(String, String)>, String> {
         let mut out = conditions(q, columns)?;
         if matches!(self.source, Source::Table { .. }) {
-            let names = names(columns);
+            let columns: Vec<(String, String)> = columns.arr().iter()
+                .map(|c| (c.get("name").str().unwrap_or("").to_string(), c.get("type").str().unwrap_or("").to_string())).collect();
             let sent = q.get("filters").and_then(|f| crate::json::parse(f).ok()).unwrap_or(Value::Null);
             for (c, f) in out.iter_mut().zip(sent.arr()) {
                 c.1 = match f.get("eq").str() {
                     Some(name) => equal_on_server(name, f.get("value")),
-                    None => for_postgres(&c.1, &names),
+                    None => for_postgres(&c.1, &columns),
                 };
             }
         }
@@ -574,10 +704,42 @@ impl View {
     }
 
     /// A page of rows, as Mirador's tables give them. `more`: whether there are rows after it.
-    fn rows(&self, q: &Query, open: Open) -> Result<Value, String> {
+    fn rows(&self, q: &Query, open: Open) -> Result<Value, Value> {
+        self.page(q, open).map_err(|e| {
+            let filters = q.get("filters").and_then(|f| crate::json::parse(f).ok()).map_or(0, |f| f.arr().len());
+            // Without its columns the query itself failed; with them, a filter did: the newest is the
+            // usual suspect. It says so as a dataset's does.
+            let refused = matches!(self.source, Source::Sql(_)) || e.contains("ERROR:");
+            if filters == 0 || lock(&self.columns).is_null() || !refused || lost(&e) || e == cancelled() {
+                return failed(e);
+            }
+            obj(vec![("error", table::invalid_filter(&reason(&e)).into()), ("bad", ((filters - 1) as f64).into())])
+        })
+    }
+
+    /// The first page of a table just opened: one query, whose rows say the columns.
+    fn first_page(&self, limit: usize, open: Open) -> Result<Value, String> {
+        let (columns, rows) = self.database.run(open, |a| {
+            let sql = self.database.on_server(&format!("{} LIMIT {}", self.server_sql(&[], "", &[], "", false), limit + 1));
+            let text = a.session.ask(&format!("CREATE OR REPLACE TEMP TABLE first_page AS {sql}"))?;
+            if !text.trim().is_empty() && !text.trim_start().starts_with('[') {
+                return Err(text.trim().to_string());
+            }
+            let columns = columns_of(a, "first_page")?;
+            let rows = a.session.rows(&format!("SELECT {} FROM first_page", shown_columns(&columns)))?;
+            Ok((columns, rows))
+        })?;
+        *lock(&self.columns) = columns;
+        Ok(rows)
+    }
+
+    fn page(&self, q: &Query, open: Open) -> Result<Value, String> {
         let whole = |k: &str, d: usize| q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
         let (offset, limit) = (whole("offset", 0), whole("limit", 200).clamp(1, 500));
         let text = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        let plain = offset == 0 && ["sort", "q"].iter().all(|k| text(k).is_empty()) && matches!(text("filters"), "" | "[]");
+        let new = plain && matches!(self.source, Source::Table { .. }) && lock(&self.columns).is_null();
+        let mut first = if new { Some(self.first_page(limit, open)?) } else { None };
         let columns = self.columns(open)?;
         let names = names(&columns);
         let conds = self.conditions(q, &columns)?;
@@ -587,11 +749,14 @@ impl View {
                              ("conditions", Value::Arr(conds.iter().map(|(label, _)| label.as_str().into()).collect()))];
         let mut rows = match &self.source {
             Source::Table { estimate, .. } => {
-                let sql = on_server(&format!("{} LIMIT {} OFFSET {offset}", self.server_sql(&conds, text("q"), &names, sort, desc), limit + 1));
+                let sql = self.database.on_server(&format!("{} LIMIT {} OFFSET {offset}", self.server_sql(&conds, text("q"), &names, sort, desc), limit + 1));
                 if *estimate >= 0.0 {
                     reply.push(("estimate", (*estimate).into()));
                 }
-                self.database.run(open, |a| a.session.rows(&format!("SELECT {shown} FROM ({sql})")))?
+                match first.take() {
+                    Some(rows) => rows,
+                    None => self.database.run(open, |a| a.session.rows(&format!("SELECT {shown} FROM ({sql})")))?,
+                }
             }
             Source::Sql(_) => {
                 let where_ = table::where_sql(&conds, text("q"), &names);
@@ -620,7 +785,7 @@ impl View {
     fn summary(&self, open: Open) -> Result<Value, String> {
         let source = match &self.source {
             Source::Sql(_) => self.kept_name(),
-            Source::Table { .. } => format!("({})", on_server(&format!("{} LIMIT {KEPT_ROWS}", self.server_sql(&[], "", &[], "", false)))),
+            Source::Table { .. } => format!("({})", self.database.on_server(&format!("{} LIMIT {KEPT_ROWS}", self.server_sql(&[], "", &[], "", false)))),
         };
         self.database.run(open, |a| {
             self.keep(a)?;
@@ -650,11 +815,11 @@ impl View {
         let (rows, said) = match &self.source {
             Source::Table { .. } => {
                 let sql = self.server_sql(&conds, text("q"), &names, sort, desc);
-                (on_server(&sql), sql)
+                (self.database.on_server(&sql), sql)
             }
             Source::Sql(sql) => {
                 let order = if names.iter().any(|n| n == sort) { table::order_sql(sort, desc) } else { String::new() };
-                (format!("SELECT * FROM ({}){}{order}", on_server(&wrapped(sql)), table::where_sql(&conds, text("q"), &names)), sql.clone())
+                (format!("SELECT * FROM ({}){}{order}", self.database.on_server(&wrapped(sql)), table::where_sql(&conds, text("q"), &names)), sql.clone())
             }
         };
         let file = dir.join(format!("db-{}.parquet", env::random_hex(4)));
@@ -741,7 +906,8 @@ pub(crate) fn get(path: &str, q: &Query, open: Open) -> Result<Value, Value> {
                         ("connections", Value::Arr(found.iter().map(Connection::shown).collect()))]))
         }
         "tables" => database(arg("connection")).and_then(|d| tables(&d, open)).map(|t| obj(vec![("tables", t)])).map_err(failed),
-        "rows" => view(arg("id")).and_then(|v| v.rows(q, open)).map_err(failed),
+        "columns" => database(arg("connection")).and_then(|d| d.run(open, |a| a.session.rows(&d.on_server(COLUMNS)))).map(|t| obj(vec![("tables", t)])).map_err(failed),
+        "rows" => view(arg("id")).map_err(failed).and_then(|v| v.rows(q, open)),
         "summary" => view(arg("id")).and_then(|v| v.summary(open)).map_err(failed),
         _ => Err(failed(tr("not found", "no encontrado").into())),
     }
@@ -816,7 +982,7 @@ mod tests {
     /// the terminal it started from would send the project to another database.
     #[test]
     fn nothing_of_the_connection_comes_from_miradors_environment() {
-        let d = Database { connection: vars("DB_HOST=h\nDB_NAME=d\n").remove(0), app: "corral-x".into(), open: Mutex::new(None), pid: AtomicU32::new(0) };
+        let d = Database { connection: vars("DB_HOST=h\nDB_NAME=d\n").remove(0), app: "corral-x".into(), open: Mutex::new(None), pid: AtomicU32::new(0), pooled: AtomicBool::new(false) };
         let v = d.variables("corral-x", true);
         for k in ["PGHOSTADDR", "PGSERVICE", "PGPORT", "PGUSER", "PGSSLMODE", "PGPASSWORD"] {
             assert_eq!(v.iter().rfind(|(n, _)| n == k).map(|(_, v)| v.as_str()), Some(""), "{k}");
@@ -826,12 +992,23 @@ mod tests {
 
     #[test]
     fn filters_go_to_postgres_in_its_own_sql() {
-        let cols: Vec<String> = ["Edad", "region", "Two Words"].map(String::from).to_vec();
-        let sent = |text: &str| for_postgres(&table::translate(text, &cols), &cols);
+        let cols: Vec<(String, String)> = [("Edad", "INTEGER"), ("region", "VARCHAR"), ("Two Words", "VARCHAR"), ("day", "DATE"), ("arr", "INTEGER[]"), ("x", "DOUBLE")]
+            .map(|(n, t)| (n.to_string(), t.to_string())).to_vec();
+        let names: Vec<String> = cols.iter().map(|(n, _)| n.clone()).collect();
+        let sent = |text: &str| for_postgres(&table::translate(text, &names), &cols);
         assert_eq!(sent("Edad == 5 & region != \"a == b\""), "\"Edad\" = 5  AND  \"region\" != 'a == b'");
         assert_eq!(sent("Edad >= 5"), "\"Edad\" >= 5");
         assert_eq!(sent("`Two Words` == 'it''s Edad'"), "\"Two Words\" = 'it''s Edad'");
         assert_eq!(sent("Edad == Inf"), "\"Edad\" = CAST('Infinity' AS DOUBLE PRECISION)");
+        // DuckDB finds a column in any case, and divides with decimals.
+        assert_eq!(sent("edad / 7 > 1"), "\"Edad\"::float8 / 7 > 1");
+        assert_eq!(sent("region ~ \"a.*\""), "\"region\" ~ 'a.*'");
+        // Its functions, by PostgreSQL's names; a column called like one is still the column.
+        assert_eq!(sent("year(day) == 2024 & day > \"2024-01-01\""), "date_part('year', \"day\") = 2024  AND  \"day\" > '2024-01-01'");
+        assert_eq!(sent("is.nan(x)"), "((\"x\")::text = 'NaN')");
+        assert_eq!(sent("len(arr) == 2 | len(region) == 2"), "cardinality(\"arr\") = 2  OR  length(\"region\") = 2");
+        assert_eq!(sent("contains(region, \"a, (b\")"), "(strpos(\"region\", 'a, (b') > 0)");
+        assert_eq!(sent("Edad // 7 == 1"), "\"Edad\" // 7 = 1");
     }
 
     #[test]
@@ -847,7 +1024,7 @@ mod tests {
     /// Pages of a table never repeat a row: by its key, and the key breaks a sort's ties.
     #[test]
     fn a_table_is_ordered_by_its_key() {
-        let d = Arc::new(Database { connection: vars("DB_HOST=h\n").remove(0), app: String::new(), open: Mutex::new(None), pid: AtomicU32::new(0) });
+        let d = Arc::new(Database { connection: vars("DB_HOST=h\n").remove(0), app: String::new(), open: Mutex::new(None), pid: AtomicU32::new(0), pooled: AtomicBool::new(false) });
         let v = |key: &[&str]| View {
             id: "x".into(), database: d.clone(), columns: Mutex::new(Value::Null),
             source: Source::Table { schema: "s".into(), name: "T".into(), key: key.iter().map(|k| k.to_string()).collect(), required: ["id".to_string()].into(), estimate: 0.0 },
