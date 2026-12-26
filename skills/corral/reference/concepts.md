@@ -48,7 +48,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 - An agent sends any number of requests; each runs in exactly one session, queued per console.
 - The global settings, the project's profile and the session's mark make one set of rules per session; the rules judge every request, before it runs and again where the session ended up.
 - A request may wait in one approval popup, and is recorded as one audit line, with its measured facts and checks.
-- A script can be verified any number of times; each verification writes one receipt. An approval to go out holds one job's files (`--job`), or one verified receipt, every project file by its SHA-256 and each link by where it points; a changed file or a later failed verification voids it until the script is verified and approved again.
+- A script can be verified any number of times; each verification writes one receipt. An approval to go out holds one job's files (`--job`), or one verified receipt, every project file by its SHA-256 and each link by where it points; a changed file or a later failed verification voids it until the script is verified and approved again (a job's: run it again with `corral run`, and `corral approve --job` with the new id).
 - A document holds chunks; a workspace runs at most one preview; an agent's preview or render is judged by the rules of the document's folder, may wait in the approval popup and is recorded in the audit log. A `quarto render` in your own shell is outside the rules.
 
 ## What you can rely on

@@ -147,7 +147,52 @@ fn from_folder(jdir: &Path, request: &Value) -> Value {
     }
     let end = env::read_json(&jdir.join("end.json"));
     crate::audit::add_end(&mut e, &end);
+    if let Some(t) = state.get("ended").num() {
+        e.set("ended", stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t)).into());
+    }
     e
+}
+
+/// The code a script loads (source(), a module, a .sql file), and what that loads in turn:
+/// the files there are, and what can't be held, each with why. All of it: a file left out
+/// without a word could change and the approval would still hold.
+fn code_loaded(script: &Path, lang: &str, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut found, mut left): (Vec<PathBuf>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut leave = |why: String| if !left.contains(&why) { left.push(why) };
+    let mut queue = vec![(script.to_path_buf(), lang.to_string())];
+    while let Some((file, lang)) = queue.pop() {
+        let code = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned();
+        let (files, modules) = crate::risk::code_files_named(&code, &lang);
+        // Most modules are installed packages: only one that is a file of the project counts.
+        let modules = modules.iter().flat_map(|m| { let p = m.replace('.', "/"); [format!("{p}.py"), format!("{p}/__init__.py")] }).filter(|p| root.join(p).is_file());
+        for named in files.iter().cloned().chain(modules) {
+            let real = crate::risk::resolve_path(Some(root), &named).and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_file());
+            let Some(real) = real else {
+                leave(trf!("it names code that isn't there: {named}", "nombra código que no está: {named}"));
+                continue;
+            };
+            if found.contains(&real) || real == script {
+                continue;
+            }
+            let shown = crate::verify::shown_path(&real, root);
+            // Its SHA-256 would go in the manifest, and a short secret can be guessed from one.
+            if crate::review::secret_file(&shown) {
+                leave(trf!("{shown} isn't held: its name says it has credentials", "{shown} no queda atado: su nombre dice que tiene credenciales"));
+                continue;
+            }
+            if std::fs::File::open(&real).is_err() {
+                leave(trf!("{shown} isn't held: it can't be read", "{shown} no queda atado: no se puede leer"));
+                continue;
+            }
+            let ext = real.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if let Some(lang) = match ext.as_str() { "r" => Some("r"), "py" => Some("python"), _ => None } {
+                queue.push((real.clone(), lang.to_string()));
+            }
+            found.push(real);
+        }
+    }
+    found.sort();
+    (found, left)
 }
 
 /// A file the approval holds, or would.
@@ -187,6 +232,8 @@ struct Run {
     rel: String,
     script: Held,
     loads: Vec<Held>,
+    /// Code it loads that isn't held, and why.
+    left_out: Vec<String>,
     wrote: Vec<Held>,
     data: Vec<Held>,
     /// The review of the turn it ran in, if there was one.
@@ -222,10 +269,8 @@ impl Run {
         if wrote.is_empty() {
             return Err(ended(tr("Corral saw no file it wrote, so there is nothing to hold", "Corral no vio que escribiera archivos, así que no hay nada que atar")));
         }
-        let mut code = job.clone();
-        code.set("code", std::fs::read_to_string(&file).unwrap_or_default().into());
-        let loads = crate::turn::code_loaded(&code, &root).iter()
-            .filter_map(|p| Held::of(&root, &crate::verify::shown_path(&whole(&root, p), &root), Some(&since)).ok()).collect();
+        let (loads, left_out) = code_loaded(&root.join(&rel), job.get("lang").str().unwrap_or("r"), &root);
+        let loads = loads.iter().map(|p| Held::of(&root, &crate::verify::shown_path(p, &root), Some(&since))).collect::<Result<Vec<_>, _>>()?;
         let here = std::env::current_dir().unwrap_or_default();
         let named: Vec<PathBuf> = data.iter().map(|d| here.join(d)).collect();
         if let Some(d) = named.iter().find(|d| !d.is_file()) {
@@ -237,7 +282,7 @@ impl Run {
         }
         let data = named.iter().map(|d| Held::of(&root, &crate::verify::shown_path(d, &root), Some(&since))).collect::<Result<Vec<_>, _>>()?;
         let review = review_of_its_turn(&root, &since);
-        Ok(Run { job, root, rel, script, loads, wrote, data, review })
+        Ok(Run { job, root, rel, script, loads, left_out, wrote, data, review })
     }
 
     /// Every file it holds, once.
@@ -264,6 +309,7 @@ impl Run {
         let j = &self.job;
         let n = |k: &str| j.get(k).num().unwrap_or(0.0) as usize;
         let mut out = Vec::new();
+        out.extend(self.left_out.iter().cloned());
         let more = n("files_more") + n("outside_more");
         if more > 0 {
             out.push(trf!("it wrote {more} more file(s) than the log lists: they aren't held", "escribió {more} archivo(s) más que los que anota el registro: no quedan atados"));
@@ -459,19 +505,30 @@ fn committed(root: &Path, rel: &str, sha256: &str) -> Option<(String, bool)> {
     Some((commit, same))
 }
 
-/// A path in a Windows user's folder, as WSL has it (/mnt/c/Users/NAME/…), without the name.
-fn unnamed(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').collect();
-    match parts.as_slice() {
-        ["", "mnt", drive, "Users", _, rest @ ..] if !rest.is_empty() => format!("/mnt/{drive}/Users/…/{}", rest.join("/")),
-        _ => path.to_string(),
+/// A path, or a command with some, without your home folder nor the name of a Windows user,
+/// whose folder WSL has as /mnt/c/Users/NAME/….
+fn unnamed(text: &str, home: &str) -> String {
+    let text = if home.len() > 1 { text.replace(&format!("{home}/"), "~/") } else { text.to_string() };
+    let (mut out, mut rest) = (String::new(), text.as_str());
+    while let Some(at) = rest.find("/Users/") {
+        let (before, after) = rest.split_at(at + "/Users/".len());
+        out += before;
+        rest = after;
+        if before.trim_end_matches("/Users/").rsplit_once("/mnt/").is_some_and(|(_, drive)| drive.len() == 1) {
+            if let Some(end) = after.find('/') {
+                out += "…";
+                rest = &after[end..];
+            }
+        }
     }
+    out + rest
 }
 
 /// The manifest of an approval: every part with where it comes from (`from`).
 fn manifest(a: &Value) -> Value {
     let recorded = |v: Value| obj(vec![("from", "recorded by Corral".into()), ("value", v)]);
     let whose = if a.get("asked_by").str() == Some("agent") { "declared by the agent, approved by the user" } else { "declared by the user" };
+    let home = env::home().display().to_string();
     let short = |v: &Value| {
         let root = Path::new(a.get("root").str().unwrap_or(""));
         Value::Arr(v.arr().iter().map(|f| {
@@ -479,7 +536,7 @@ fn manifest(a: &Value) -> Value {
             let path = f.get("path").str().unwrap_or("").to_string();
             // A manifest travels with the report: a path outside the project, without your home folder.
             if path.starts_with('/') {
-                f.set("path", unnamed(&crate::audit::project_of(&root.join(path))).into());
+                f.set("path", unnamed(&crate::audit::project_of(&root.join(path)), &home).into());
             }
             f
         }).collect())
@@ -498,7 +555,7 @@ fn manifest(a: &Value) -> Value {
     // Which files are its data is declared; what they are, measured when it was approved.
     let data = short(a.get("data"));
     m.set("data", if data.arr().is_empty() { Value::Null } else { obj(vec![("from", whose.into()), ("value", data)]) });
-    let mut code = obj(vec![("script", a.get("script").clone()), ("sha256", a.get("script_sha256").clone()), ("command", a.get("command").clone()),
+    let mut code = obj(vec![("script", a.get("script").clone()), ("sha256", a.get("script_sha256").clone()), ("command", unnamed(a.get("command").str().unwrap_or(""), &home).into()),
                             ("ran", a.get("ran").clone()), ("seconds", a.get("seconds").clone()), ("loads", short(a.get("loads")))]);
     if !a.get("git").is_null() {
         code.set("git", a.get("git").clone());
@@ -606,6 +663,38 @@ fn text(m: &Value) -> String {
     o.join("\n") + "\n"
 }
 
+/// Whether that text is a manifest.
+fn is_manifest(text: &str) -> bool {
+    HEADING.iter().any(|h| text.starts_with(h)) || crate::json::parse(text).is_ok_and(|v| !v.get("corral_manifest").is_null())
+}
+
+/// Puts a manifest in `file`: a new one only if nothing came to be there since may_write
+/// looked, and one that is there only after reading that it is a manifest from the same open
+/// file that is written, not through a link.
+fn put(file: &Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, Write};
+    use std::os::unix::fs::MetadataExt;
+    let other = || std::io::Error::other(tr("another file is there now", "ahora hay otro archivo ahí"));
+    match std::fs::File::options().write(true).create_new(true).open(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let there = std::fs::symlink_metadata(file)?;
+            if !there.is_file() {
+                return Err(other());
+            }
+            let mut f = std::fs::File::options().read(true).write(true).open(file)?;
+            let opened = f.metadata()?;
+            let mut text = String::new();
+            if (opened.dev(), opened.ino()) != (there.dev(), there.ino()) || f.read_to_string(&mut text).is_err() || !is_manifest(&text) {
+                return Err(other());
+            }
+            f.rewind()?;
+            f.set_len(0)?;
+            f.write_all(body)
+        }
+        opened => opened?.write_all(body),
+    }
+}
+
 /// Whether a manifest may go in `file`: a .json or .md, in a folder that exists, that is new
 /// or already one. An agent names it, so another file is never written over.
 fn may_write(file: &Path) -> Result<(), String> {
@@ -619,8 +708,7 @@ fn may_write(file: &Path) -> Result<(), String> {
         return Ok(());
     }
     let there = std::fs::read_to_string(file).unwrap_or_default();
-    let is_one = HEADING.iter().any(|h| there.starts_with(h)) || crate::json::parse(&there).is_ok_and(|v| !v.get("corral_manifest").is_null());
-    if is_one && !file.is_symlink() { Ok(()) } else {
+    if is_manifest(&there) && !file.is_symlink() { Ok(()) } else {
         Err(trf!("{} is there and isn't a manifest: name another file", "{} ya existe y no es un manifiesto: nombra otro archivo", file.display()))
     }
 }
@@ -653,9 +741,7 @@ pub(crate) fn run(id: &str, declared: &Declared, note: Option<&str>, to: Option<
         None => println!("{mark}{}", trf!("Its manifest: {} (and .json)", "Su manifiesto: {} (y .json)", kept.display())),
         Some(t) => {
             let from = kept.with_extension(t.extension().unwrap_or_default());
-            may_write(&t)?;
-            let body = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-            std::fs::write(&t, body).map_err(|e| trf!("it is approved, but its manifest couldn't be written in {}: {e}; it is in {}",
+            std::fs::read(&from).and_then(|body| put(&t, &body)).map_err(|e| trf!("it is approved, but its manifest couldn't be written in {}: {e}; it is in {}",
                 "quedó aprobado, pero su manifiesto no se pudo escribir en {}: {e}; está en {}", t.display(), from.display()))?;
             println!("{mark}{}", trf!("Its manifest: {}", "Su manifiesto: {}", t.display()));
         }
@@ -716,6 +802,40 @@ mod tests {
         assert!(written(&job, &d).is_err());
     }
 
+    /// All the code a script loads, however much and through other files; what can't be held is
+    /// named: gone, or with credentials.
+    #[test]
+    fn code_it_loads_is_all_held_or_named() {
+        let (_gone, d, _) = ran("loads");
+        std::fs::create_dir_all(d.join("lib")).unwrap();
+        let mut script = String::from("library(stats)\nsource('lib/gone.R')\nsource('credentials.R')\n");
+        for i in 0..40 {
+            std::fs::write(d.join(format!("lib/f{i}.R")), "x <- 1\n").unwrap();
+            script += &format!("source('lib/f{i}.R')\n");
+        }
+        std::fs::write(d.join("lib/f0.R"), "source('lib/deep.R')\n").unwrap();
+        std::fs::write(d.join("lib/deep.R"), "source('lib/f0.R')\n").unwrap();
+        std::fs::write(d.join("credentials.R"), "p <- 'x'\n").unwrap();
+        std::fs::write(d.join("a.R"), script).unwrap();
+        let (found, left) = code_loaded(&d.join("a.R"), "r", &d);
+        assert_eq!(found.len(), 41, "{found:?}");
+        assert!(found.contains(&d.join("lib/deep.R")));
+        assert!(left.len() == 2 && left.iter().any(|l| l.contains("lib/gone.R")) && left.iter().any(|l| l.contains("credentials.R")), "{left:?}");
+        std::fs::write(d.join("helper.py"), "y = 1\n").unwrap();
+        std::fs::write(d.join("b.py"), "import json, helper\nimport pandas as pd\n").unwrap();
+        assert_eq!(code_loaded(&d.join("b.py"), "python", &d), (vec![d.join("helper.py")], vec![]));
+    }
+
+    /// A manifest travels with a report: its paths, and those of its command, name nobody.
+    #[test]
+    fn no_users_name_goes_with_it() {
+        let u = |t: &str| unnamed(t, "/home/ana");
+        assert_eq!(u("corral run a.R /home/ana/in.csv '/mnt/c/Users/Ana P/One Drive/x.csv' /mnt/d/Users/ana/y"),
+                   "corral run a.R ~/in.csv '/mnt/c/Users/…/One Drive/x.csv' /mnt/d/Users/…/y");
+        assert_eq!(u("/srv/Users/shared/t.csv"), "/srv/Users/shared/t.csv");
+        assert_eq!(unnamed("/data/x", "/"), "/data/x");
+    }
+
     #[test]
     fn the_same_check_is_said_once() {
         let (_gone, _, job) = ran("checks");
@@ -774,6 +894,12 @@ mod tests {
         std::fs::write(at("m.json"), r#"{"corral_manifest":1}"#).unwrap();
         assert!(may_write(&at("m.md")).is_ok() && may_write(&at("m.json")).is_ok());
         std::os::unix::fs::symlink(at("m.md"), at("link.md")).unwrap();
+        // What came to be there after that look isn't written over either.
+        assert!(put(&at("notes.md"), b"x").is_err() && put(&at("link.md"), b"x").is_err());
+        assert_eq!(std::fs::read_to_string(at("notes.md")).unwrap(), "# Notes\n");
+        assert!(put(&at("m.md"), b"x").is_ok() && put(&at("fresh.md"), b"y").is_ok());
+        assert_eq!((std::fs::read(at("m.md")).unwrap(), std::fs::read(at("fresh.md")).unwrap()), (b"x".to_vec(), b"y".to_vec()));
+        std::fs::write(at("m.md"), format!("{}a.R\n", HEADING[1])).unwrap();
         assert!(may_write(&at("link.md")).is_err());
         std::os::unix::fs::symlink(at("gone"), at("dangling.md")).unwrap();
         assert!(may_write(&at("dangling.md")).is_err());
