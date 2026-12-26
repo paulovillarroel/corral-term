@@ -61,7 +61,7 @@
 
   /* ---------------------------------------------------------------- main */
   .mainpane { display: flex; flex-direction: column; height: 100vh; min-width: 0; min-height: 0; background: var(--bg); }
-  .tabs { display: flex; align-items: stretch; height: 40px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
+  .tabs { display: flex; align-items: stretch; height: 40px; background: var(--panel); border-bottom: 1px solid var(--line); overflow: auto hidden; flex: none; }
   .tab { display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--muted); border-right: 1px solid var(--line); white-space: nowrap; cursor: pointer; position: relative; max-width: 240px; }
   .tab:hover { color: var(--text); }
   .tab.on { color: var(--text); background: var(--bg); }
@@ -170,6 +170,7 @@
   .dblist button { display: flex; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 2px 12px 2px 20px; color: var(--muted); }
   .dblist button span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dblist button .n { color: var(--dim); }
+  .dblist button.sheet { padding-left: 34px; }
   .dblist button:hover, .dblist button:focus-visible { color: var(--text); background: var(--side-2); outline: 0; }
   .dblist button.on { color: var(--accent); }
   .dbedit { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
@@ -240,6 +241,10 @@
       <label class="search"><input id="dbfind" placeholder="Find a table" data-t="placeholder" autocomplete="off" spellcheck="false"></label>
       <div class="dblist" id="dblist"></div>
     </aside>
+    <aside class="dbside hidden" id="fiside">
+      <label class="search"><input id="fifind" placeholder="Find a file" data-t="placeholder" autocomplete="off" spellcheck="false"></label>
+      <div class="dblist" id="filist"></div>
+    </aside>
     <div class="tmain">
     <div class="dbedit hidden" id="dbedit">
       <textarea id="dbsql" placeholder="select … (ctrl+Enter runs it)" data-t="placeholder" aria-label="SQL" aria-autocomplete="list" aria-controls="sqlmenu" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -262,6 +267,7 @@
         <kbd>/</kbd>
       </label>
       <span class="btns">
+        <button class="btn hidden" id="ttab" title="Keep it in a tab of its own, to look at another file too" data-t="text title">Own tab</button>
         <button class="btn" id="tfilter" title="Filter with a condition, in R or in SQL (f)" data-t="text title">Filter</button>
         <button class="btn" id="tsum" title="Summary of each column (i)" data-t="text title">Summary</button>
         <button class="btn" id="tkeys" title="Keyboard shortcuts (?)" data-t="title">?</button>
@@ -311,6 +317,8 @@
       <tr><td><kbd>x</kbd></td><td data-t>Clear the filters and the search</td></tr>
       <tr><td><kbd>Enter</kbd></td><td data-t>Show the whole row</td></tr>
       <tr><td><kbd>i</kbd></td><td data-t>Summary of each column</td></tr>
+      <tr><td class="kh" colspan="2" data-t>Files</td></tr>
+      <tr><td><kbd>t</kbd></td><td data-t>Find a file</td></tr>
       <tr><td class="kh" colspan="2" data-t>Database</td></tr>
       <tr><td><kbd>e</kbd></td><td data-t>Write SQL</td></tr>
       <tr><td><kbd>ctrl+Enter</kbd></td><td data-t>Run the selection, or the query the cursor is in</td></tr>
@@ -369,6 +377,11 @@ const ES = {
   "Calculating…": "Calculando…", "Summary of the whole table, without the filters.": "Resumen de toda la tabla, sin los filtros.",
   "unique": "únicos", "min": "mín", "max": "máx", "mean": "media", "sd": "de",
   "{0} object": "{0} objeto", "{0} objects": "{0} objetos", "{0} plot": "{0} gráfico", "{0} plots": "{0} gráficos",
+  "Files": "Archivos", "Find a file": "Buscar un archivo", "Choose a file.": "Elige un archivo.", "No file matches.": "Ningún archivo coincide.",
+  "Own tab": "En su pestaña", "Keep it in a tab of its own, to look at another file too": "Dejarlo en su propia pestaña, para mirar además otro archivo",
+  "Open a project in Corral to see its data files.": "Abre un proyecto en Corral para ver sus archivos de datos.",
+  "No CSV, Parquet, JSON or Excel files in this project.": "No hay archivos CSV, Parquet, JSON ni Excel en este proyecto.",
+  "The project is large: not all its files are here.": "El proyecto es grande: no están todos sus archivos.",
   "Database": "Base de datos", "Connection": "Conexión", "Find a table": "Buscar una tabla", "Run": "Ejecutar", "Cancel": "Cancelar",
   "select … (ctrl+Enter runs it)": "select … (ctrl+Enter la ejecuta)", "Write SQL": "Escribir SQL",
   "Run the selection, or the query the cursor is in (ctrl+Enter)": "Ejecutar la selección, o la consulta donde está el cursor (ctrl+Enter)",
@@ -424,6 +437,7 @@ function setLanguage(lang) {
   renderSizeMenu();
   if (S.tab === "plots") renderPlot();
   if (S.tab === "database") renderDatabase();
+  if (S.tab === "files") renderFiles();
   const T = S.table;
   if (T?.cols.length) {
     renderDims();
@@ -471,6 +485,8 @@ const S = {
   tables: new Map(), table: null,
   // The Database tab: its connections, the one in use, its tables and the view on screen.
   db: { conns: null, conn: "", tables: null, error: null, table: null, loading: null, seq: 0 },
+  // The Files tab: the project's data files, the one open, its sheets and its table.
+  files: { list: null, root: "", whole: true, error: "", path: "", sheets: [], table: null },
 };
 
 // ------------------------------------------------------------------ helpers
@@ -579,9 +595,9 @@ async function onState(d) {
   const db = d.database || {};
   if (S.first) S.db.seq = db.seq || 0;
   else if ((db.seq || 0) !== S.db.seq) {
-    // corral mirador --database, from the palette: this project's connections.
+    // corral mirador --database or --files, from the palette: this project's.
     S.db.seq = db.seq;
-    openDatabase(true);
+    if (db.tab === "files") openFiles(); else openDatabase(true);
   }
   if (S.tab.startsWith("table:") && !tables.some((x) => "table:" + x.id === S.tab)) switchTab("plots");
   renderTabs();
@@ -592,6 +608,7 @@ async function onState(d) {
     if (extra === "summary") toggleSummary();
   }
   if (S.first && location.hash.startsWith("#database")) openDatabase();
+  if (S.first && location.hash.startsWith("#files")) openFiles();
   S.first = false;
 }
 
@@ -599,6 +616,7 @@ async function onState(d) {
 function renderTabs() {
   const tables = S.data?.tables || [];
   let html = `<div class="tab ${S.tab === "plots" ? "on" : ""}" data-tab="plots"><span class="ti" style="color:var(--accent)">◔</span><span class="tl">${t("Plots")}</span></div>`
+    + `<div class="tab ${S.tab === "files" ? "on" : ""}" data-tab="files"><span class="ti" style="color:var(--blue)">▤</span><span class="tl">${t("Files")}</span></div>`
     + `<div class="tab ${S.tab === "database" ? "on" : ""}" data-tab="database"><span class="ti" style="color:var(--green)">◫</span><span class="tl">${t("Database")}</span></div>`;
   for (const table of tables) {
     const id = "table:" + table.id;
@@ -621,6 +639,7 @@ $("#tabs").addEventListener("click", async (e) => {
   if (!tab) return;
   if (tab.dataset.tab === "plots") switchTab("plots");
   else if (tab.dataset.tab === "database") openDatabase();
+  else if (tab.dataset.tab === "files") openFiles();
   else openTable(tab.dataset.tab.slice(6));
 });
 function switchTab(tab) {
@@ -628,6 +647,8 @@ function switchTab(tab) {
   $("#view-plots").classList.toggle("hidden", tab !== "plots");
   $("#view-table").classList.toggle("hidden", tab === "plots");
   for (const el of ["#dbside", "#dbedit"]) $(el).classList.toggle("hidden", tab !== "database");
+  $("#fiside").classList.toggle("hidden", tab !== "files");
+  $("#ttab").classList.toggle("hidden", tab !== "files");
   if (tab !== "database") {
     for (const el of ["#thead", "#tbody"]) $(el).classList.remove("hidden");
     $("#dbnote").classList.add("hidden");
@@ -938,6 +959,14 @@ const rowsUrl = (T, offset, limit, count) => `/api/${T.db ? "db" : "table"}/rows
 // A page of rows. A database's query is cancelled on its server when the page hangs up:
 // what replaces it (another sort, another table) or Cancel does.
 async function fetchRows(T, offset, limit, count) {
+  if (T.file) {
+    try { return await api(rowsUrl(T, offset, limit, count)); } catch (err) {
+      if (err.data?.bad !== undefined) throw err;
+      // Mirador restarted since, or a sheet's copy is gone: opened anew, once.
+      await readFile(T);
+      return api(rowsUrl(T, offset, limit, count));
+    }
+  }
   if (!T.db) return api(rowsUrl(T, offset, limit, count));
   const r = await dbCall((signal) => renewed(T, signal, () => api(rowsUrl(T, offset, limit, count), undefined, signal)));
   if (r.total === undefined) {
@@ -1402,6 +1431,134 @@ function tableKey(e) {
   keys[k]();
 }
 
+// ------------------------------------------------------------------ files
+// The project's data files at the left, by folder and the newest first, and the one you
+// choose in the same view as every table. The list is asked for again each time you come
+// back to it, and a file written since is read again, with your filters.
+const plain = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+async function openFiles() {
+  switchTab("files");
+  const F = S.files;
+  if (F.table) showTable(F.table);
+  else S.table = null;
+  renderFiles();
+  await loadFiles();
+}
+let filesAsked = 0;
+async function loadFiles() {
+  const F = S.files, mine = ++filesAsked;
+  try {
+    const r = await api(`/api/files?session=${enc(S.session)}`);
+    if (mine !== filesAsked) return;
+    if (F.root !== r.root) Object.assign(F, { path: "", sheets: [], table: null }); // another project
+    Object.assign(F, { list: r.files, root: r.root, whole: r.whole, error: "" });
+  } catch (err) {
+    if (mine !== filesAsked) return;
+    F.error = err.message;
+  }
+  if (S.tab !== "files") return;
+  if (!F.table) S.table = null;
+  renderFiles();
+  const T = F.table, now = T && F.list.find((f) => f.path === T.file.path);
+  if (now && T.id && now.changed !== T.changed) {
+    T.changed = now.changed;
+    try { await readFile(T); } catch (err) {
+      if (S.table === T) showTableError({ error: err.message });
+      return;
+    }
+    if (S.table === T) refresh();
+  }
+}
+function renderFiles() {
+  const F = S.files;
+  const none = !S.table;
+  for (const el of ["#thead", "#tbody"]) $(el).classList.toggle("hidden", none);
+  $("#dbnote").classList.toggle("hidden", !none);
+  if (none) {
+    $("#fbar").classList.add("hidden"); // the last table's filters
+    $("#dbnote").textContent = F.error || (!F.list ? t("Loading…") : !F.root ? t("Open a project in Corral to see its data files.")
+      : F.list.length ? t("Choose a file.") : t("No CSV, Parquet, JSON or Excel files in this project."));
+  }
+  const words = plain($("#fifind").value).split(/\s+/).filter(Boolean);
+  const folders = new Map();
+  (F.list || []).forEach((f, i) => {
+    if (!words.every((w) => plain(f.name).includes(w))) return;
+    const cut = f.name.lastIndexOf("/") + 1;
+    const folder = f.name.slice(0, cut) || "./";
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push([f, i, f.name.slice(cut)]);
+  });
+  const list = $("#filist"), top = list.scrollTop;
+  const at = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+  list.innerHTML = [...folders].map(([folder, files]) => `<div class="sc">${esc(folder)}</div>` + files.map(([f, i, name]) => {
+    const on = f.path === F.path, several = on && F.sheets.length > 1;
+    const when = new Date(f.changed * 1000).toLocaleString(LANG === "es" ? "es-CL" : "en-US", { dateStyle: "medium", timeStyle: "short" });
+    return `<button data-i="${i}" class="${on ? "on" : ""}" title="${esc(`${f.name}\n${when}`)}"><span>${esc(name)}</span><span class="n">${esc(f.size)}</span></button>`
+      + (several ? F.sheets.map((s, n) => `<button data-i="${i}" data-s="${n}" class="sheet ${s === F.table?.file.sheet ? "on" : ""}" title="${esc(s)}"><span>${esc(s)}</span></button>`).join("") : "");
+  }).join("")).join("")
+    || (F.list?.length ? `<div class="sc">${t("No file matches.")}</div>` : "");
+  if (F.list?.length && !F.whole) list.insertAdjacentHTML("beforeend", `<div class="sc">${t("The project is large: not all its files are here.")}</div>`);
+  list.scrollTop = top;
+  if (at) list.querySelector(at.s === undefined ? `[data-i="${+at.i}"]` : `[data-i="${+at.i}"][data-s="${+at.s}"]`)?.focus();
+}
+// Have Mirador read a file (a workbook's sheet, as a table), and know it by its id.
+async function readFile(T) {
+  const r = await api("/api/files/open", T.file);
+  Object.assign(T, { id: r.id, title: r.title });
+  T.file.sheet = r.sheet || "";
+  return r;
+}
+async function openFile(f, sheet) {
+  const F = S.files, T = newTable("", f.name);
+  T.file = { path: f.path, sheet: sheet || "" };
+  T.changed = f.changed;
+  if (F.path !== f.path) F.sheets = [];
+  F.path = f.path;
+  F.table = S.table = T;
+  renderFiles();
+  showLoading(T);
+  try {
+    const r = await readFile(T);
+    if (F.table !== T) return;
+    F.sheets = r.sheets;
+  } catch (err) {
+    if (S.table === T) showTableError({ error: err.message });
+    return;
+  }
+  if (S.table !== T) return;
+  renderFiles();
+  $("#ttitle").textContent = T.title;
+  refresh();
+}
+const fileOf = (b) => {
+  const f = S.files.list[b.dataset.i];
+  openFile(f, b.dataset.s === undefined ? "" : S.files.sheets[b.dataset.s]);
+};
+$("#filist").addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); }); // the keys stay the table's
+$("#filist").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) fileOf(b); });
+$("#fifind").addEventListener("input", renderFiles);
+// From the box to the list and along it with the arrows; Enter opens, Esc goes to the table.
+$("#fiside").addEventListener("keydown", (e) => {
+  const all = [...$("#filist").querySelectorAll("button")], at = all.indexOf(document.activeElement);
+  const go = { ArrowDown: at + 1, ArrowUp: at - 1 }[e.key];
+  if (go !== undefined) {
+    e.preventDefault();
+    (go < 0 ? $("#fifind") : all[Math.min(go, all.length - 1)])?.focus();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const b = all[Math.max(at, 0)];
+    if (b) fileOf(b);
+  } else if (e.key === "Escape") document.activeElement.blur();
+  else return;
+  e.stopPropagation();
+});
+$("#ttab").addEventListener("click", async () => {
+  const T = S.table;
+  if (!T?.file) return;
+  try { await api("/api/tables", { path: T.file.path, sheet: T.file.sheet || null, title: T.title }); } catch (err) { toast(esc(err.message)); }
+});
+window.addEventListener("focus", () => { if (S.tab === "files") loadFiles(); });
+
 // ------------------------------------------------------------------ database
 // The project's PostgreSQL, read-only: its tables on the left, the SQL you write above,
 // and the rows in the same view as every table. The server sorts and filters its tables;
@@ -1539,6 +1696,17 @@ function renderDbDims(filtered) {
   $("#tdims").textContent = `${T.cut ? t("first {0} rows", rows) : `${rows} ${t(rows === "1" ? "row" : "rows")}`} × ${num(T.cols.length)} ${t(T.cols.length === 1 ? "column" : "columns")}`;
   $("#tdims").title = T.cut ? t("The query returned more: sorting, filters and the summary look at these. The console gets all of them.") : "";
 }
+// A table on its way, in place of the last one.
+function showLoading(T) {
+  $("#ttitle").textContent = T.title;
+  $("#tdims").textContent = "";
+  $("#tq").value = "";
+  for (const el of ["#drawer", "#rowview"]) $(el).classList.add("hidden");
+  $("#tsum").classList.remove("on");
+  $("#grid").classList.remove("hidden");
+  $("#grid").innerHTML = `<div class="loadmore">${t("Loading…")}</div>`;
+  renderFilters();
+}
 // Show a table of the server, or what `sql` returns.
 async function openDbView(title, what) {
   const D = S.db, conn = D.conn;
@@ -1547,14 +1715,7 @@ async function openDbView(title, what) {
   T.conn = conn;
   D.table = S.table = T;
   renderDatabase();
-  $("#ttitle").textContent = title;
-  $("#tdims").textContent = "";
-  $("#tq").value = "";
-  for (const el of ["#drawer", "#rowview"]) $(el).classList.add("hidden");
-  $("#tsum").classList.remove("on");
-  $("#grid").classList.remove("hidden");
-  $("#grid").innerHTML = `<div class="loadmore">${t("Loading…")}</div>`;
-  renderFilters();
+  showLoading(T);
   try {
     const { id } = await dbCall((signal) => api(what.sql ? "/api/db/sql" : "/api/db/table", { connection: conn, ...what }, signal));
     if (D.table !== T) return;
@@ -1895,6 +2056,7 @@ $("#session").addEventListener("change", (e) => {
   store.set("session", S.session);
   S.varsRev = null;
   if (S.tab === "database") renderDbSend();
+  if (S.tab === "files") loadFiles();
   if (S.data) onState(S.data);
 });
 
@@ -1922,6 +2084,11 @@ document.addEventListener("keydown", (e) => {
   if (S.tab === "database" && (e.key === "e" || e.key === "t")) {
     e.preventDefault();
     $(e.key === "e" ? "#dbsql" : "#dbfind").focus();
+    return;
+  }
+  if (S.tab === "files" && e.key === "t") {
+    e.preventDefault();
+    $("#fifind").focus();
     return;
   }
   if (S.table) tableKey(e);
