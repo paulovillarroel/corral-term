@@ -234,7 +234,7 @@ fn rules(script: Option<&Path>, cwd: &Path, root: &Path, sessions: impl Iterator
 
 /// Whether an agent asks. Yours come from a terminal, in a pane herdr sees no agent in:
 /// with no terminal at all, the rules hold, whoever it is.
-fn by_agent() -> bool {
+pub(crate) fn by_agent() -> bool {
     let typed = std::io::stdin().is_terminal() || std::io::stdout().is_terminal() || std::io::stderr().is_terminal();
     let yours = std::env::var_os("HERDR_PLUGIN_ID").is_some() || typed;
     !yours || crate::theme::agent_caller()

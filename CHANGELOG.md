@@ -2,6 +2,12 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **Approve what a run left, when it can't be rerun.** `corral approve` asked for a verification first, a rerun from scratch in a copy of the project, and a script that reads a live database or writes in a shared folder has none. Now `corral approve --job ID` approves what one `corral run` left: it holds the script, the code it loads, the files it wrote, in shared folders too, and the data you name, each by its SHA-256, and says everywhere that it wasn't rerun. An agent can only ask, as before.
+- **A manifest of the analysis.** Each of those approvals leaves one, as text and as JSON: the question, the population, who was left out and why, the method, the results, the limits, the data, the code, the checks and the review, each with where it comes from. What Corral recorded is told apart from what you or the agent declared, and what nobody declared is named. `--manifest FILE` puts a copy next to your report.
+- **An approval typed by nobody always asks you.** `corral approve` run with no terminal, in a pane where herdr sees no agent, counted as yours. Now it opens the popup, as `corral run` already did.
+
 ## 0.5.2
 
 In Mirador, the list of files or of tables is as wide as you drag it, and going back a version restarts the Mirador you left open, as an update does.

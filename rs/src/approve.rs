@@ -428,7 +428,10 @@ pub fn run(_args: &[String]) -> Result<(), String> {
                 (false, _) => tr("An agent wants to run this in your Python console", "Un agente quiere ejecutar esto en tu consola de Python"),
                 (true, _) => tr("Share this result with the agent?", "¿Compartir este resultado con el agente?"),
             };
-            let sub = if release.is_some() {
+            let sub = if release.is_some() && r.get("rerun") == &Value::Bool(false) {
+                trf!("from {agent} · what one run left, not rerun from scratch; the decision is yours",
+                     "desde {agent} · lo que dejó una corrida, sin rehacerla desde cero; la decisión es tuya")
+            } else if release.is_some() {
                 trf!("from {agent} · what Corral found when it reran the script from scratch; the decision is yours",
                      "desde {agent} · lo que Corral encontró al volver a correr el script desde cero; la decisión es tuya")
             } else if let Some(project) = &decide {

@@ -496,8 +496,8 @@ fn waiting_notice(entrypoint: &str, lang: Option<&str>, job: Option<&str>) -> (S
                        "Un resultado espera tu revisión antes de llegar al agente. Responde en herdr.").to_string(),
         "setting" => tr("It wants to change one of Corral's rules. Answer in herdr.",
                         "Quiere cambiar una de las reglas de Corral. Responde en herdr.").to_string(),
-        _ if job == Some("release") => tr("It asks you to approve a verified script's results to go out. Answer in herdr.",
-                                          "Te pide aprobar que salgan los resultados de un script verificado. Responde en herdr.").to_string(),
+        _ if job == Some("release") => tr("It asks you to approve a script's results to go out. Answer in herdr.",
+                                          "Te pide aprobar que salgan los resultados de un script. Responde en herdr.").to_string(),
         _ if job == Some("decide") => tr("It asks you to confirm a decision of yours about the analysis. Answer in herdr.",
                                          "Te pide confirmar una decisión tuya sobre el análisis. Responde en herdr.").to_string(),
         _ if job == Some("verify") => tr("It wants to rerun a script from scratch, in a copy of the project. Answer in herdr.",
@@ -689,13 +689,13 @@ pub(crate) fn approve_job(name: &str, code: &str, lang: &str, output: &str, why:
 
 /// The popup for `corral approve` from an agent (crate::approved): it asks the user to
 /// approve a verified script's results to go out; `summary` is what its verification found.
-pub(crate) fn approve_release(name: &str, summary: &str, lang: &str) -> Result<Approval, String> {
+pub(crate) fn approve_release(name: &str, summary: &str, lang: &str, rerun: bool) -> Result<Approval, String> {
     let dir = env::state_dir().join("requests");
     let _ = std::fs::create_dir_all(&dir);
     env::remove_old(&dir, "json", 86400);
     env::remove_old(&dir, "decision", 86400);
     let rid = format!("{}-{}", now() as u64, env::random_hex(3));
-    let request = obj(vec![("code", summary.into()), ("lang", lang.into()), ("release", name.into())]);
+    let request = obj(vec![("code", summary.into()), ("lang", lang.into()), ("release", name.into()), ("rerun", rerun.into())]);
     ask_user_for(&dir, &rid, "approve", request).map(|answer| approval_from(&answer, false)).map_err(not_asked)
 }
 
@@ -2065,7 +2065,7 @@ by coercion", "", "{long}"],
         assert!(waiting_notice("approve", Some("r"), Some("render")).1.contains(&p("Quarto's render", "render de Quarto")));
         assert!(waiting_notice("review", Some("r"), None).1.contains(&p("review", "revisión")));
         assert!(waiting_notice("setting", None, None).1.contains(&p("rules", "reglas")));
-        assert!(waiting_notice("approve", Some("r"), Some("release")).1.contains(&p("approve a verified script", "aprobar que salgan")));
+        assert!(waiting_notice("approve", Some("r"), Some("release")).1.contains(&p("approve a script's results", "aprobar que salgan")));
         assert!(waiting_notice("approve", None, Some("decide")).1.contains(&p("a decision of yours", "una decisión tuya")));
         assert!(waiting_notice("approve", Some("r"), Some("verify")).1.contains(&p("rerun a script", "volver a correr")));
     }
