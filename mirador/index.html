@@ -378,6 +378,7 @@ const ES = {
   "To {0}…": "Llevar a {0}…", "Name of the object in {0}": "Nombre del objeto en {0}", "Open a console first": "Abre primero una consola",
   "{0} rows in {1}": "{0} filas en {1}", "Running… {0} s": "Ejecutando… {0} s", "Cancelled": "Cancelada", "Query": "Consulta",
   "Suggest tables and columns (Tab or Enter takes one)": "Sugerir tablas y columnas (Tab o Enter toma una)", "table": "tabla", "schema": "esquema",
+  "The list of tables was cancelled": "Se canceló la lista de tablas",
   "read-only": "solo lectura", "No tables to read here.": "No hay tablas para leer aquí.", "No table matches.": "Ninguna tabla coincide.",
   "No PostgreSQL connection in this project": "Este proyecto no tiene una conexión a PostgreSQL",
   "Mirador takes it from the .env or .Renviron of the project's folder: DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD (also with a prefix, or POSTGRES_…, PG…, or a DATABASE_URL).":
@@ -1159,6 +1160,7 @@ async function jump(row) {
     if (S.table !== T || T.seq !== seq) return;
     T.rows = r.rows;
     T.start = offset;
+    if (T.db) renderDims();
     renderGrid("sel");
   } catch (err) {
     if (T.seq === seq && err.name !== "AbortError") toast(esc(err.message));
@@ -1185,6 +1187,7 @@ async function loadMore(dir) {
     const r = await fetchRows(T, offset, limit, false);
     const grid = $("#grid"), tbody = grid.querySelector("tbody");
     if (S.table !== T || T.seq !== seq || !tbody) return;
+    if (T.db) renderDims(); // a page may say how many rows there are
     const html = r.rows.map((row, i) => rowHtml(T, row, offset + i)).join("");
     if (dir > 0) {
       T.rows = T.rows.concat(r.rows);
@@ -1458,7 +1461,11 @@ async function openDatabase(again) {
   }
   if (S.tab !== "database") return;
   renderDatabase();
-  if (D.table) showTable(D.table); else S.table = null;
+  if (D.table) showTable(D.table);
+  else {
+    S.table = null;
+    $("#fbar").classList.add("hidden"); // the last table's filters
+  }
   if (D.conn && !D.tables) await loadDbTables();
 }
 async function loadDbTables() {
@@ -1471,8 +1478,8 @@ async function loadDbTables() {
     if (D.conn !== conn) return;
     D.tables = tables;
   } catch (err) {
-    if (D.conn !== conn || err.name === "AbortError") return;
-    D.error = err;
+    if (D.conn !== conn) return;
+    D.error = err.name === "AbortError" ? new Error(t("The list of tables was cancelled")) : err;
   }
   if (S.tab === "database") renderDatabase();
 }
@@ -1559,7 +1566,7 @@ async function openDbView(title, what) {
   if (S.table === T) refresh();
 }
 // Texts, "names", comments and the ; between statements: what isn't plain SQL.
-const SQL_PARTS = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$[A-Za-z_]*\$)[\s\S]*?(?:\1|$)|;/;
+const SQL_PARTS = /'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\1|$)|;/;
 // The query around position `at`: statements end at a ; outside texts, names and comments.
 function statementAt(sql, at) {
   const skip = new RegExp(SQL_PARTS, "g");
