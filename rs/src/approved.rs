@@ -1,5 +1,7 @@
 //! `corral approve`: your decision that a script's results may go out, held to the files
-//! it was made on, and `corral approve --status`: whether it still holds.
+//! it was made on, and `corral approve --status`: whether it still holds. This is about a
+//! script that was verified; what a `corral run` left, which isn't rerun, is approved in
+//! crate::approved_job, and both kinds are kept and checked here.
 //!
 //! Only a run `corral verify` found verified can be approved, and only while the files it
 //! wrote are in the project as the run made them and the project hasn't changed since the
@@ -30,8 +32,16 @@ use crate::json::{obj, Value};
 use std::path::{Path, PathBuf};
 
 fn usage() -> &'static str {
-    tr("usage: corral approve [SCRIPT] [--note TEXT] [--root FOLDER] | corral approve --status [SCRIPT] [--json]",
-       "uso: corral approve [SCRIPT] [--note TEXTO] [--root CARPETA] | corral approve --status [SCRIPT] [--json]")
+    tr("usage: corral approve [SCRIPT] [--note TEXT] [--root FOLDER]   (a script corral verify found verified)\n\
+        \x20      corral approve --job ID [WHAT IT IS…] [--manifest FILE] [--note TEXT]   (what a corral run left, not rerun from scratch)\n\
+        \x20      corral approve --status [SCRIPT] [--json]\n\
+        What it is, each as often as needed: --question, --population, --exclusion, --assumption, --result and --limit take TEXT,\n\
+        and --data the FILES it read. --manifest puts a copy of the approval's manifest (.md or .json) next to the report.",
+       "uso: corral approve [SCRIPT] [--note TEXTO] [--root CARPETA]   (un script que corral verify dejó verificado)\n\
+        \x20    corral approve --job ID [QUÉ ES…] [--manifest ARCHIVO] [--note TEXTO]   (lo que dejó un corral run, sin rehacerlo desde cero)\n\
+        \x20    corral approve --status [SCRIPT] [--json]\n\
+        Qué es, cada una las veces que haga falta: --question, --population, --exclusion, --assumption, --result y --limit llevan TEXTO,\n\
+        y --data los ARCHIVOS que leyó. --manifest deja una copia del manifiesto (.md o .json) junto al reporte.")
 }
 
 /// Files that change without being part of the analysis, never held by an approval:
@@ -105,19 +115,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let (mut given, mut note, mut root, mut status, mut json, mut popup) = (Vec::new(), None::<String>, None::<PathBuf>, false, false, false);
-    let mut rest = args.iter();
+    let (mut job, mut manifest, mut declared) = (None::<String>, None::<PathBuf>, crate::approved_job::Declared::default());
+    let mut rest = args.iter().peekable();
     while let Some(a) = rest.next() {
         match a.as_str() {
+            "--job" => job = Some(rest.next().ok_or(usage())?.clone()),
+            "--manifest" => manifest = Some(PathBuf::from(rest.next().ok_or(usage())?)),
+            // As many files as follow: a shell writes raw/*.csv as its names.
+            "--data" => {
+                let before = declared.data.len();
+                while let Some(f) = rest.next_if(|f| !f.starts_with("--")) {
+                    declared.data.push(f.clone());
+                }
+                if declared.data.len() == before {
+                    return Err(usage().into());
+                }
+            }
             "--status" => status = true,
             "--json" => json = true,
             "--popup" => popup = true,
             "--note" => note = Some(rest.next().ok_or(usage())?.clone()),
             "--root" => root = Some(PathBuf::from(rest.next().ok_or(usage())?)),
+            o if o.starts_with("--") && declared.said_by(o, &mut rest)? => {}
             o if o.starts_with("--") => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
             f => given.push(f.to_string()),
         }
     }
     if given.len() > 1 || (json && !status) {
+        return Err(usage().into());
+    }
+    if (job.is_some() && (status || root.is_some() || !given.is_empty())) || (job.is_none() && (manifest.is_some() || !declared.is_empty())) {
         return Err(usage().into());
     }
     // What verify keeps goes after audit_days, here too, not only when a script is verified.
@@ -147,12 +174,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
-    let agent = crate::theme::agent_caller();
+    if let Some(id) = job {
+        return crate::approved_job::run(&id, &declared, note.as_deref(), manifest.as_deref());
+    }
+    let agent = crate::jobs::by_agent();
     let script = crate::verify::script_file(given.first(), !agent)?;
     let root = crate::verify::project_root(&script, root.as_deref())?;
     let rel = crate::verify::shown_path(&script, &root);
     let receipt = last_receipt(&root, &rel).ok_or_else(|| trf!(
-        "{rel} hasn't been verified: corral verify {rel} first", "{rel} no se ha verificado: primero corral verify {rel}"))?;
+        "{rel} hasn't been verified: corral verify {rel} first. When it can't be rerun (a live database, files outside the project), corral approve --job ID approves what a corral run left",
+        "{rel} no se ha verificado: primero corral verify {rel}. Si no se puede rehacer (una base viva, archivos fuera del proyecto), corral approve --job ID aprueba lo que dejó un corral run"))?;
     // An agent whose rules keep results from it doesn't get a failed run's reason either.
     let rules = crate::profile::script_rules(&script, &root);
     let show_why = !agent || !(rules.sensitive || rules.output != "full");
@@ -309,18 +340,24 @@ fn ask_user(receipt: &Value, before: &crate::review::Before) -> Result<(), Strin
     body += &format!("\n\n{}", tr(
         "Approving it holds the script, the files it writes and the project's other files as they are now: if any of them changes, the approval no longer holds.",
         "Aprobarlo lo deja atado al script, a los archivos que escribe y a los otros archivos del proyecto tal como están ahora: si alguno cambia, la aprobación deja de valer."));
-    let lang = receipt.get("lang").str().unwrap_or("r");
-    match crate::eval::approve_release(&name, &body, lang) {
+    let mut about = receipt.clone();
+    if let Some(r) = before.review() {
+        about.set("review", review_of(r));
+    }
+    ask(&name, vec![body], receipt.get("lang").str().unwrap_or("r"), true, &about)
+}
+
+/// The popup with `body`, which approves `name` or doesn't: without a yes, says so to the
+/// agent, notes it in the audit log (`about`) and ends here with 3. `rerun`: whether what
+/// is approved was rerun from scratch.
+pub(crate) fn ask(name: &str, body: Vec<String>, lang: &str, rerun: bool, about: &Value) -> Result<(), String> {
+    match crate::eval::approve_release(name, &body.join("\n"), lang, rerun) {
         Ok(crate::eval::Approval::Refused(note)) => {
             println!("{}", tr("[corral] the user didn't approve it to go out.", "[corral] el usuario no lo aprobó para salir."));
             if let Some(n) = &note {
                 println!("[corral] \"{n}\"");
             }
-            let mut about = receipt.clone();
-            if let Some(r) = before.review() {
-                about.set("review", review_of(r));
-            }
-            audit_line("not approved", &about, note.as_deref());
+            audit_line("not approved", about, note.as_deref());
             std::process::exit(3);
         }
         Ok(_) => Ok(()),
@@ -332,7 +369,7 @@ fn ask_user(receipt: &Value, before: &crate::review::Before) -> Result<(), Strin
 }
 
 /// What an approval keeps of the review it was made with.
-fn review_of(r: &Value) -> Value {
+pub(crate) fn review_of(r: &Value) -> Value {
     obj(vec![
         ("file", r.get("review_file").clone()),
         ("outcome", r.get("outcome").clone()),
@@ -425,15 +462,18 @@ pub(crate) fn record(receipt: &Value, root: &Path, asked_by: &str, note: Option<
     Ok(a)
 }
 
-fn audit_line(decision: &str, about: &Value, note: Option<&str>) {
+pub(crate) fn audit_line(decision: &str, about: &Value, note: Option<&str>) {
     let mut e = obj(vec![
         ("decision", decision.into()),
         ("lang", "approve".into()),
         ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
         ("workspace", env::current_workspace().map(Value::from).unwrap_or(Value::Null)),
         ("file", format!("{}/{}", about.get("root").str().unwrap_or(""), about.get("script").str().unwrap_or("")).into()),
-        ("receipt", about.get("receipt_file").clone()),
     ]);
+    match about.get("job").str() {
+        Some(job) => e.set("approves_job", job.into()),
+        None => e.set("receipt", about.get("receipt_file").clone()),
+    }
     if let Some(a) = about.get("approval_file").str() {
         e.set("approval", a.into());
     }
@@ -472,9 +512,12 @@ impl Status {
             ("holds", self.holds().into()),
             ("changed", Value::Arr(self.changed.iter().map(|(p, c)| obj(vec![("path", p.as_str().into()), ("change", (*c).into())])).collect())),
             ("approval_file", a.get("approval_file").clone()),
+            ("rerun_from_scratch", a.get("job").is_null().into()),
         ]);
-        if !a.get("review").is_null() {
-            v.set("review", a.get("review").clone());
+        for k in ["job", "command", "manifest", "review"] {
+            if !a.get(k).is_null() {
+                v.set(k, a.get(k).clone());
+            }
         }
         if let Some((time, status)) = &self.later {
             v.set("later_verification", obj(vec![("time", time.as_str().into()), ("status", status.as_str().into())]));
@@ -501,8 +544,11 @@ fn loaded(receipt: &Value) -> Vec<(String, String)> {
 /// the approval: the results it holds are the same files. A rerun would use these.
 fn packages_since(approval: &Value, root: &Path) -> Option<Result<Vec<(String, String, String)>, String>> {
     let script = root.join(approval.get("script").str()?);
-    let receipt = env::read_json(Path::new(approval.get("receipt_file").str()?));
-    let then = loaded(&receipt);
+    // A job's approval has them itself.
+    let then = match approval.get("receipt_file").str() {
+        Some(file) => loaded(&env::read_json(Path::new(file))),
+        None => loaded(approval),
+    };
     let lang = approval.get("lang").str().filter(|l| matches!(*l, "r" | "python"))?;
     if then.is_empty() || !root.is_dir() {
         return None;
@@ -557,14 +603,15 @@ fn statuses(script: Option<&Path>, root: Option<&Path>) -> Result<(Vec<Status>, 
 /// The latest approval of each script in projects at, inside or around `base` (of `rel`
 /// alone, in `base` itself, when given), each checked.
 fn approvals_in(base: &Path, rel: Option<&str>) -> Vec<Status> {
-    let mut latest: std::collections::BTreeMap<(String, String), Value> = std::collections::BTreeMap::new();
+    let mut latest: std::collections::BTreeMap<(String, String, String), Value> = std::collections::BTreeMap::new();
     for a in json_files(true).iter().map(|p| env::read_json(p)) {
         let (Some(r), Some(s)) = (a.get("root").str(), a.get("script").str()) else { continue };
         let inside = Path::new(r) == base || Path::new(r).starts_with(base) || base.starts_with(r);
         if !inside || rel.is_some_and(|rel| rel != s || Path::new(r) != base) {
             continue;
         }
-        let key = (r.to_string(), s.to_string());
+        // A script run for March and for April is two results: a job's goes by its command.
+        let key = (r.to_string(), s.to_string(), a.get("command").str().unwrap_or("").to_string());
         if latest.get(&key).is_none_or(|b| b.get("id").str() < a.get("id").str()) {
             latest.insert(key, a);
         }
@@ -590,7 +637,11 @@ fn check(approval: Value) -> Status {
     // Asked first: R reads the project's .Rprofile, which could change a held file, and the
     // comparison below then sees it.
     let packages = packages_since(&approval, &root);
-    let changed = match crate::verify::list_whole(&root) {
+    let changed = if !approval.get("job").is_null() {
+        // Its own files, wherever they are, not the project's others: the run didn't list them.
+        let now = then.keys().filter_map(|p| Some((p.clone(), crate::verify::file_meta(&root.join(p))?))).collect();
+        differences(&then, &now, |p, _| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str))
+    } else { match crate::verify::list_whole(&root) {
         Ok(now) => {
             let same = |p: &str, _: &(u64, u128)| files::sha256_file(&root.join(p)).as_deref() == sha.get(p).map(String::as_str);
             let now = held(now.files);
@@ -602,11 +653,11 @@ fn check(approval: Value) -> Status {
         Err(_) if !root.exists() => vec![(root.display().to_string(), "removed")],
         // There, but not readable now: it doesn't hold, and says why.
         Err(e) => vec![(format!("{} ({})", root.display(), crate::verify::listing_why(&e)), "unread")],
-    };
+    } };
     // Any later run that didn't pass voids it, even if one after that passed: that pass
     // wasn't approved.
     let script = approval.get("script").str().unwrap_or("");
-    let since = approval.get("receipt").str().unwrap_or("");
+    let since = approval.get("receipt").str().or(approval.get("id").str()).unwrap_or("");
     let later = receipts(&root, script).into_iter()
         .filter(|r| r.get("id").str().is_some_and(|id| id > since) && r.get("status").str() != Some("verified"))
         .min_by(|a, b| a.get("id").str().cmp(&b.get("id").str()))
@@ -616,6 +667,13 @@ fn check(approval: Value) -> Status {
 
 /// The packages line of a status, or nothing when they are as they were.
 fn packages_words(s: &Status, name: &str) -> String {
+    if !s.approval.get("job").is_null() {
+        // A rerun was never what it says: the number is enough.
+        return match &s.packages {
+            Some(Ok(changed)) if !changed.is_empty() => trf!("  {} of the packages it ran with are another version now\n", "  {} de los paquetes con que corrió tienen hoy otra versión\n", changed.len()),
+            _ => String::new(),
+        };
+    }
     match &s.packages {
         Some(Ok(changed)) if !changed.is_empty() => {
             let list: Vec<String> = changed.iter().take(10).map(|(n, then, now)| if now.is_empty() {
@@ -647,10 +705,19 @@ fn reviewed(a: &Value) -> String {
     }
 }
 
+/// What a job's approval was made on: its command, and its manifest.
+fn about_job(a: &Value) -> String {
+    let mut out = format!("  {}\n", a.get("command").str().unwrap_or(""));
+    if let Some(m) = a.get("manifest").str() {
+        out += &trf!("  its manifest: {m}\n", "  su manifiesto: {m}\n");
+    }
+    out
+}
+
 fn status_text(all: &[Status], place: &str) -> String {
     if all.is_empty() {
-        return trf!("Nothing approved to go out in {place}. Verify a script (corral verify) and approve it (corral approve).\n",
-                    "Nada aprobado para salir en {place}. Verifica un script (corral verify) y apruébalo (corral approve).\n");
+        return trf!("Nothing approved to go out in {place}. Verify a script (corral verify) and approve it (corral approve), or approve what a corral run left (corral approve --job).\n",
+                    "Nada aprobado para salir en {place}. Verifica un script (corral verify) y apruébalo (corral approve), o aprueba lo que dejó un corral run (corral approve --job).\n");
     }
     let mut out = String::new();
     for s in all {
@@ -659,14 +726,20 @@ fn status_text(all: &[Status], place: &str) -> String {
         let time = a.get("time").str().unwrap_or("");
         let who = if a.get("asked_by").str() == Some("agent") { tr("by you, at an agent's request", "por ti, a pedido de un agente") } else { tr("by you", "por ti") };
         let files = a.get("files").get("path").arr().len();
-        if s.holds() {
+        let job = !a.get("job").is_null();
+        if job && s.holds() {
+            out += &trf!("{name}: approved {time} {who}; it still holds: the {files} file(s) of the run of {} are as they were. It wasn't rerun from scratch.\n",
+                         "{name}: aprobado el {time} {who}; sigue valiendo: los {files} archivo(s) de la corrida del {} están como estaban. No se rehízo desde cero.\n", a.get("ran").str().unwrap_or("?"));
+            out += &about_job(a);
+            out += &packages_words(s, name);
+        } else if s.holds() {
             out += &trf!("{name}: approved {time} {who}; it still holds: the project's {files} file(s), the script among them, are as they were.\n",
                          "{name}: aprobado el {time} {who}; sigue valiendo: los {files} archivo(s) del proyecto, el script entre ellos, están como estaban.\n");
             out += &reviewed(a);
             out += &packages_words(s, name);
         } else {
             out += &trf!("{name}: approved {time} {who}, but it no longer holds:\n", "{name}: aprobado el {time} {who}, pero ya no vale:\n");
-            out += &reviewed(a);
+            out += &if job { about_job(a) } else { reviewed(a) };
             for (p, c) in s.changed.iter().take(10) {
                 out += &match *c {
                     "new" => trf!("  {p}: new since the approval\n", "  {p}: nuevo desde la aprobación\n"),
@@ -682,7 +755,8 @@ fn status_text(all: &[Status], place: &str) -> String {
                 out += &trf!("  verified again at {t}, after the approval: {st}\n", "  verificado de nuevo el {t}, después de la aprobación: {st}\n");
             }
             out += &packages_words(s, name);
-            out += &trf!("  Verify it again (corral verify {name}) and approve it.\n", "  Vuelve a verificarlo (corral verify {name}) y apruébalo.\n");
+            out += &if job { tr("  Run it again (corral run) and approve that run.\n", "  Vuelve a correrlo (corral run) y aprueba esa corrida.\n").to_string() }
+                    else { trf!("  Verify it again (corral verify {name}) and approve it.\n", "  Vuelve a verificarlo (corral verify {name}) y apruébalo.\n") };
         }
     }
     out

@@ -2323,6 +2323,72 @@ fn a_job_runs_apart_and_its_files_are_in_the_log() {
     assert!(live.run("corral", &["audit", "--verify"]).contains("15"), "the links hold");
 }
 
+/// What a job left can be approved without a rerun: an agent asks, the popup says what it
+/// declares and what Corral recorded, and only a yes approves it, with its manifest. The
+/// approval holds the files outside the project too, and one that changes voids it.
+#[test]
+#[ignore]
+fn a_job_s_results_are_approved_without_a_rerun() {
+    let live = Live::start_full("approve-job", &[], |proj| std::fs::create_dir_all(proj.join("scripts")).unwrap());
+    live.link_plugin();
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    // Not under the system's temporary folder, whose files are scratch work.
+    let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("live-approve-{}", std::process::id()));
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let shared = Gone(shared);
+    std::fs::create_dir_all(&shared.0).unwrap();
+    let table = shared.0.canonicalize().unwrap().join("adults.csv");
+    std::fs::write(proj.join("raw.csv"), "id,age\n1,17\n2,40\n").unwrap();
+    std::fs::write(proj.join("scripts/read.R"), "read <- function(p) read.csv(p)\n").unwrap();
+    std::fs::write(proj.join("scripts/rate.R"), format!(
+        "source('scripts/read.R')\nd <- read('raw.csv')\nstopifnot('one row each' = !anyDuplicated(d$id))\nwrite.csv(d[d$age >= 18, ], '{}', row.names = FALSE)\n", table.display())).unwrap();
+    let (code, _, err) = job(&live, &live.agent, &["scripts/rate.R"]);
+    assert!(code == 0 && err.contains("adults.csv: new"), "{code} {err}");
+    let log = audit_lines(&live);
+    let start = log.iter().find(|l| l.contains(r#""status":"running""#)).unwrap();
+    let id = field(start, "request").unwrap();
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let report = proj.join("rate.manifest.md");
+    let ask = |answer: &str| {
+        let mut cmd = live.command("corral");
+        cmd.env("HERDR_PANE_ID", &live.agent).stdin(Stdio::null()).args(["approve", "--job", &id, "--population", "People registered in 2026",
+            "--exclusion", "Under 18: the law's age", "--data", "raw.csv", "--manifest", "rate.manifest.md"]);
+        let asking = std::thread::spawn(move || cmd.output().unwrap());
+        let request = live.answer_popup(&[], answer);
+        (asking.join().unwrap(), request)
+    };
+    let (out, request) = ask("refuse\nsay the limits");
+    assert!(out.status.code() == Some(3) && said(&out).contains("say the limits") && !report.exists(), "{}", said(&out));
+    for shown in ["wasn't rerun from scratch", "What the agent declares", "People registered in 2026", "Not declared: Question", "one row each", "adults.csv", "scripts/read.R", "raw.csv"] {
+        assert!(request.contains(shown), "{shown}: {request}");
+    }
+    let (out, _) = ask("run");
+    assert!(out.status.success() && said(&out).contains("approved to go out"), "{}", said(&out));
+    let manifest = std::fs::read_to_string(&report).unwrap();
+    for shown in ["Not rerun from scratch", "Declared by the agent, approved by the user", "Under 18: the law's age", "**Not declared.**", "one row each"] {
+        assert!(manifest.contains(shown), "{shown}: {manifest}");
+    }
+    let log = audit_lines(&live);
+    for decision in ["not approved", "approved"] {
+        assert!(log.iter().any(|l| l.contains(&format!(r#""decision":"{decision}""#)) && l.contains(&format!(r#""approves_job":"{id}""#))), "{decision}: {log:?}");
+    }
+
+    // The project's other files aren't its business; the table outside it is.
+    std::fs::write(proj.join("notes.txt"), "z").unwrap();
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.success() && said(&out).contains("it still holds: the 4 file(s) of the run"), "{}", said(&out));
+    std::fs::write(&table, "changed").unwrap();
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.code() == Some(1) && said(&out).contains("adults.csv: changed since the approval") && said(&out).contains("Run it again (corral run)"), "{}", said(&out));
+    let out = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["approve", "--job", &id]).stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("changed since it wrote it"), "{}", said(&out));
+}
+
 /// Three jobs run at once and a fourth waits for its turn. One goes on when the agent's
 /// command is killed with everything under it, and its end is in the log; one still waiting
 /// then doesn't run, nor does one the rules got stricter for while it waited. An agent

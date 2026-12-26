@@ -5,6 +5,7 @@
 mod i18n;
 mod approve;
 mod approved;
+mod approved_job;
 mod ark;
 mod audit;
 mod console;
@@ -100,7 +101,7 @@ Code and data
   render       the finished document, as Quarto writes it (--to pdf, docx…)
   verify       reruns a script from scratch in a copy of the project, with a receipt
   review       a second agent, with clean context, reviews a verified script's decisions
-  approve      approves a verified script's results to go out (--status: whether it still holds)
+  approve      approves a script's results to go out: verified, or a corral run's (--job) (--status: whether it holds)
   decide       keeps what you decided about the analysis in the project's DECISIONS.md, for every review
 
 Setup
@@ -148,7 +149,7 @@ Código y datos
   render       el documento terminado, como lo escribe Quarto (--to pdf, docx…)
   verify       vuelve a correr un script desde cero en una copia del proyecto, con un recibo
   review       un segundo agente, con contexto limpio, revisa las decisiones de un script verificado
-  approve      aprueba que salgan los resultados de un script verificado (--status: si sigue valiendo)
+  approve      aprueba que salgan los resultados de un script: verificado, o de un corral run (--job) (--status: si vale)
   decide       guarda lo que decidiste sobre el análisis en el DECISIONS.md del proyecto, para cada revisión
 
 Instalación y ajustes

@@ -789,7 +789,7 @@ fn remove_old_before(dir: &Path, cutoff: Option<i64>) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         } else if let Some(cut) = cutoff {
-            if (name.ends_with(".json") || name.ends_with(".log")) && record_day(&name).is_some_and(|d| d < cut) {
+            if [".json", ".log", ".md"].iter().any(|e| name.ends_with(e)) && record_day(&name).is_some_and(|d| d < cut) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -799,7 +799,7 @@ fn remove_old_before(dir: &Path, cutoff: Option<i64>) {
 /// The day of a receipt, a run's output or an approval, from the date its id starts with
 /// (YYYYMMDD), in days since 1970-01-01.
 fn record_day(name: &str) -> Option<i64> {
-    let date = name.strip_prefix("approved-").or_else(|| name.strip_prefix("review-")).unwrap_or(name).get(..8)?;
+    let date = ["approved-", "review-", "manifest-"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name).get(..8)?;
     if !date.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

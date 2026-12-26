@@ -1212,6 +1212,12 @@ fn loaded_files(shown: &[&Value], root: &Path) -> Vec<Loaded> {
     out
 }
 
+/// The code files of the project that an entry's code loads, by name, but those whose name
+/// says they hold credentials (crate::approved_job).
+pub(crate) fn code_loaded(entry: &Value, root: &Path) -> Vec<String> {
+    loaded_files(&[entry], root).into_iter().filter(|l| !l.secret).map(|l| l.name).collect()
+}
+
 /// The blocks the brief shows: the turn's last MAX_BLOCKS.
 fn shown_blocks(blocks: &[Value]) -> Vec<&Value> {
     blocks.iter().skip(blocks.len().saturating_sub(MAX_BLOCKS)).collect()
