@@ -122,6 +122,23 @@
       <li><strong>You approve what goes out.</strong> A verified result leaves with your approval, once: at the end of a verification in the palette, typing <code>corral approve</code>, or in the popup when the agent asks. When the agent asks, a second agent reviews the script's decisions first, one that never saw your conversation and gets only what Corral recorded; its verdict comes in the popup, counted as problems and doubts, with the checks Corral ran for it. It is evidence for your decision, not a decision, and you can ask for one yourself from the palette (<a href="review.html#approval">the review before an approval</a>). The approval holds to the SHA-256 of every file in the project (not tools' folders such as <code>.git</code>, <code>renv</code> or <code>.venv</code>; a link by where it points and, to a file, by that file's content); when the script, the data or a result changes, it no longer holds, and <code>corral approve --status</code> says what changed. Checking it is the last step before results are copied, published or handed over.</li>
     </ol>
 
+    <h2 id="dsstack">From a question to a result: dsstack</h2>
+    <p>The loop is one turn of the work, and an analysis takes many. <a href="https://paulovillarroel.github.io/dsstack/">dsstack</a> is the path we follow through them with Corral: six stages, each leaving something the next one can rely on. Its map shows every step, who takes it and the command behind it.</p>
+    <table class="stack">
+    <thead><tr><th>Stage</th><th>Leaves</th><th>You decide</th><th>In Corral</th></tr></thead>
+    <tbody>
+    <tr><td>Question</td><td data-label="Leaves">A clear question, and what you expect to find</td><td data-label="You decide">How much control the agent has</td><td data-label="In Corral"><a href="#how-much">Profiles</a></td></tr>
+    <tr><td>Data</td><td data-label="Leaves">Tables with their keys, ranges and gaps checked</td><td data-label="You decide">Nothing, unless a check fails</td><td data-label="In Corral"><a href="data.html">Variables and tables</a>, <a href="commands.html#corral-run">corral run</a></td></tr>
+    <tr><td>Exploration</td><td data-label="Leaves">A defined population</td><td data-label="You decide">Who is in</td><td data-label="In Corral"><a href="plots.html">Mirador</a>, <a href="review.html#decisions">corral decide</a></td></tr>
+    <tr><td>Analysis</td><td data-label="Leaves">A result with its evidence</td><td data-label="You decide">Whether the method changes, when an assumption fails</td><td data-label="In Corral"><a href="agents.html">corral eval</a></td></tr>
+    <tr><td>Review</td><td data-label="Leaves">Concerns answered, and limits stated</td><td data-label="You decide">What to conclude</td><td data-label="In Corral"><a href="review.html">The second agent</a>, <a href="#review">corral audit</a></td></tr>
+    <tr><td>Delivery</td><td data-label="Leaves">A result that reruns from scratch</td><td data-label="You decide">Whether it goes out</td><td data-label="In Corral"><a href="commands.html#corral-verify">corral verify</a>, <a href="commands.html#corral-approve">corral approve</a></td></tr>
+    </tbody>
+    </table>
+    <p>dsstack is also seven skills that teach your agent the path. They look for Corral first: when it is open, they send the agent to Corral's own skill, so its code runs in your live session under your rules. Without Corral, they use the project's R or Python. They are a separate install, and optional. In Claude Code:</p>
+    <pre><code>/plugin install dsstack --marketplace paulovillarroel/dsstack</code></pre>
+    <p>For Antigravity, Gemini CLI, Codex, opencode and others, see <a href="https://github.com/paulovillarroel/dsstack#other-agents">its README</a>.</p>
+
     <h2 id="attention">Where your attention goes</h2>
     <p>Approving every step would make you the bottleneck without giving you more control: at that pace you end up clicking through code more than reading it (<a href="profiles.html#why-balanced">why balanced is the default</a>). The loop asks for you at four moments:</p>
     <table>
