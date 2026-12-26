@@ -2490,6 +2490,28 @@ fn what_a_job_keeps_comes_to_the_console() {
 /// `x` stops one. An agent the rules keep output from doesn't get it here either.
 #[test]
 #[ignore]
+fn a_data_file_opens_from_the_palette() {
+    let live = Live::start_with("datafile", &[]);
+    live.link_plugin();
+    std::fs::create_dir_all(live.proj.join("data")).unwrap();
+    std::fs::write(live.proj.join("data/visits.csv"), "id,region\n1,North\n2,South\n").unwrap();
+    assert!(live.run("corral", &["keys", "--list"]).contains("Data: open a file of the project"));
+    live.run("herdr", &["plugin", "action", "invoke", "data-file", "--plugin", "corral"]);
+    wait_for(Duration::from_secs(20), "the palette's window", || live.running("_files") == 1);
+    // The popup takes no typing here: a pane does.
+    let split = live.run("herdr", &["pane", "split", &live.console, "--direction", "down"]);
+    let window = field(&split, "pane_id").unwrap_or_else(|| panic!("no pane in {split}"));
+    live.run("herdr", &["pane", "run", &window, "corral _files"]);
+    live.wait_screen(&window, &["Open a data file", "data/visits.csv"]);
+    live.run("herdr", &["pane", "send-keys", &window, "enter"]);
+    live.wait_screen(&window, &["visits.csv", "North", "South"]);
+    // Closing the table comes back to the files.
+    live.run("herdr", &["pane", "send-keys", &window, "q"]);
+    live.wait_screen(&window, &["Open a data file", "data/visits.csv"]);
+}
+
+#[test]
+#[ignore]
 fn a_jobs_output_opens_in_a_pane() {
     let live = Live::start("jobpane");
     live.link_plugin();
