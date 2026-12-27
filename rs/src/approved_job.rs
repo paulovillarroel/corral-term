@@ -158,20 +158,20 @@ fn from_folder(jdir: &Path, request: &Value) -> Value {
 }
 
 /// The files named in the code of `file`, as written: what it loads (source(), a module, a .sql file), the reports it renders and, in
-/// a report, those it includes.
-fn named_in(file: &Path, bases: &[&Path]) -> Vec<String> {
+/// a report, those it includes. `lang` is the script's, for one whose name doesn't say it.
+fn named_in(file: &Path, lang: Option<&str>, bases: &[PathBuf]) -> Vec<String> {
     let text = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut out: Vec<String> = Vec::new();
     let blocks = match ext.as_str() {
         "py" => vec![("python".to_string(), text)],
-        "sql" => Vec::new(),
         "qmd" | "rmd" | "ipynb" => {
             out.extend(text.split("{{< include ").skip(1).filter_map(|t| t.split(">}}").next()).map(|t| t.trim().trim_matches(['"', '\'']).to_string()));
             crate::quarto::runs(file, &text).into_iter().filter(|(engine, _)| matches!(engine.as_str(), "r" | "python")).collect()
         }
         "r" => vec![("r".to_string(), text)],
-        _ => Vec::new(),
+        "sql" => Vec::new(),
+        _ => lang.map(|l| (l.to_string(), text)).into_iter().collect(),
     };
     for (lang, code) in blocks {
         let (files, modules) = crate::risk::code_files_named(&code, &lang);
@@ -181,7 +181,7 @@ fn named_in(file: &Path, bases: &[&Path]) -> Vec<String> {
             .filter(|p| bases.iter().any(|b| b.join(p).is_file())));
         for s in crate::risk::reports_named(&code, &lang) {
             // A name with a space in it, or a command with the name in it.
-            if there(&s, bases).is_some() { out.push(s) } else {
+            if !there(&s, bases).is_empty() { out.push(s) } else {
                 out.extend(s.split_whitespace().filter(|w| crate::risk::is_report(w)).map(|w| w.trim_matches(['"', '\'']).to_string()));
             }
         }
@@ -189,28 +189,34 @@ fn named_in(file: &Path, bases: &[&Path]) -> Vec<String> {
     out
 }
 
-/// The file a name is, looked for in each folder in turn.
-fn there(named: &str, bases: &[&Path]) -> Option<PathBuf> {
-    bases.iter().find_map(|b| crate::risk::resolve_path(Some(b), named).and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_file()))
+/// The files a name can be, one for each folder that has it. In a report, here() starts from
+/// the project and a plain name from the report's folder: when both have it, both are held,
+/// rather than the one that isn't loaded.
+fn there(named: &str, bases: &[PathBuf]) -> Vec<PathBuf> {
+    bases.iter().filter_map(|b| crate::risk::resolve_path(Some(b), named).and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_file())).collect()
 }
 
 /// The code a script loads, the reports it renders, and what those load in turn: the files
 /// there are, and what can't be held, each with why. All of it: a file left out without a
 /// word could change and the approval would still hold.
-fn code_loaded(script: &Path, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
+fn code_loaded(script: &Path, lang: &str, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let (mut found, mut left): (Vec<PathBuf>, Vec<String>) = (Vec::new(), Vec::new());
     let mut leave = |why: String| if !left.contains(&why) { left.push(why) };
-    let mut queue = vec![script.to_path_buf()];
-    while let Some(file) = queue.pop() {
-        // A script's paths are from the project; a report runs in its own folder.
-        let own = file.parent().unwrap_or(root);
-        let bases = if file.to_str().is_some_and(crate::risk::is_report) { vec![own, root] } else { vec![root] };
-        for named in named_in(&file, &bases) {
-            let Some(real) = there(&named, &bases) else {
-                leave(trf!("it names code that isn't there: {named}", "nombra código que no está: {named}"));
-                continue;
-            };
-            if found.contains(&real) || real == script {
+    // Each file with the folders its paths start from: the project's and, for a report and
+    // what it loads, the report's, where it runs.
+    let mut queue = vec![(script.to_path_buf(), vec![root.to_path_buf()])];
+    let mut read = Vec::new();
+    while let Some((file, bases)) = queue.pop() {
+        if read.contains(&(file.clone(), bases.clone())) {
+            continue;
+        }
+        read.push((file.clone(), bases.clone()));
+        let named = named_in(&file, (file == script).then_some(lang), &bases);
+        for n in named.iter().filter(|n| there(n, &bases).is_empty()) {
+            leave(trf!("it names code that isn't there: {n}", "nombra código que no está: {n}"));
+        }
+        for real in named.iter().flat_map(|n| there(n, &bases)) {
+            if real == script {
                 continue;
             }
             let shown = crate::verify::shown_path(&real, root);
@@ -223,8 +229,11 @@ fn code_loaded(script: &Path, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
                 leave(trf!("{shown} isn't held: it can't be read", "{shown} no queda atado: no se puede leer"));
                 continue;
             }
-            queue.push(real.clone());
-            found.push(real);
+            let own = real.parent().filter(|_| real.to_str().is_some_and(crate::risk::is_report));
+            queue.push((real.clone(), own.map(|o| vec![o.to_path_buf(), root.to_path_buf()]).unwrap_or_else(|| bases.clone())));
+            if !found.contains(&real) {
+                found.push(real);
+            }
         }
     }
     found.sort();
@@ -305,7 +314,7 @@ impl Run {
         if wrote.is_empty() {
             return Err(ended(tr("Corral saw no file it wrote, so there is nothing to hold", "Corral no vio que escribiera archivos, así que no hay nada que atar")));
         }
-        let (loads, left_out) = code_loaded(&root.join(&rel), &root);
+        let (loads, left_out) = code_loaded(&root.join(&rel), job.get("lang").str().unwrap_or("r"), &root);
         let loads = loads.iter().map(|p| Held::of(&root, &crate::verify::shown_path(p, &root), Some(&since))).collect::<Result<Vec<_>, _>>()?;
         let here = std::env::current_dir().unwrap_or_default();
         let named: Vec<PathBuf> = data.iter().map(|d| here.join(d)).collect();
@@ -317,7 +326,7 @@ impl Run {
             eprintln!("{}", trf!("Reading {} of data to take each file's SHA-256…", "Leyendo {} de datos para sacar el SHA-256 de cada archivo…", crate::audit::size_text(bytes)));
         }
         let data = named.iter().map(|d| Held::of(&root, &crate::verify::shown_path(d, &root), Some(&since))).collect::<Result<Vec<_>, _>>()?;
-        let review = review_of_its_turn(&root, &since);
+        let review = review_of_its_turn(&root, &id, &since);
         Ok(Run { job, root, rel, script, loads, left_out, wrote, data, review })
     }
 
@@ -476,7 +485,7 @@ impl Run {
         crate::approved::audit_line("approved", &a, note);
         // A review that ended while you decided: you hadn't seen it.
         if self.review.is_none() {
-            if let Some(r) = review_of_its_turn(&self.root, j.get("time").str().unwrap_or("")) {
+            if let Some(r) = review_of_its_turn(&self.root, j.get("request").str().unwrap_or(""), j.get("time").str().unwrap_or("")) {
                 add_review(&mut a, &r)?;
             }
         }
@@ -508,7 +517,10 @@ fn add_review(a: &mut Value, review: &Value) -> Result<(), String> {
     save(a)?;
     if let (Some(copy), Some(kept), Some(before)) = (copy, kept, before) {
         if std::fs::read(&copy).is_ok_and(|there| there == before) {
-            std::fs::read(&kept).and_then(|body| put(&copy, &body)).map_err(|e| format!("{}: {e}", copy.display()))?;
+            // The approval has the review by now: a copy that can't be written doesn't undo it.
+            if let Err(e) = std::fs::read(&kept).and_then(|body| put(&copy, &body)) {
+                eprintln!("corral: {}: {e}", copy.display());
+            }
         }
     }
     Ok(())
@@ -520,13 +532,12 @@ pub(crate) fn reviewed(review: &Value) -> Vec<String> {
     if !matches!(review.get("outcome").str(), Some("concerns" | "no concerns")) {
         return Vec::new();
     }
-    let ran: Vec<&str> = review.get("blocks").arr().iter().filter_map(Value::str).collect();
     let root = PathBuf::from(review.get("root").str().unwrap_or(""));
     let mut out = Vec::new();
     for a in std::fs::read_dir(crate::verify::verify_dir()).into_iter().flatten().flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("approved-") && n.ends_with(".json"))) {
         let mut a = env::read_json(&a.path());
-        let its = a.get("ran").str().is_some_and(|t| ran.contains(&t)) && a.get("root").str().is_some_and(|r| crate::jobs::near(&root, Path::new(r)));
+        let its = saw(review, a.get("job").str().unwrap_or(""), "") && a.get("root").str().is_some_and(|r| crate::jobs::near(&root, Path::new(r)));
         if !its || a.get("job").is_null() || !a.get("review").is_null() {
             continue;
         }
@@ -579,14 +590,21 @@ fn checks(job: &Value) -> Vec<Check> {
     out
 }
 
-/// The review of the turn that ran the job, by the time of its line in the audit log.
-fn review_of_its_turn(root: &Path, ran: &str) -> Option<Value> {
+/// Whether a turn's review is of the job `id`. One from before 0.5.4 doesn't name its jobs:
+/// it goes by the time the job started (`ran`), which two of them can share.
+fn saw(review: &Value, id: &str, ran: &str) -> bool {
+    let has = |list: &Value, what: &str| !what.is_empty() && list.arr().iter().any(|v| v.str() == Some(what));
+    if review.get("jobs").is_null() { has(review.get("blocks"), ran) } else { has(review.get("jobs"), id) }
+}
+
+/// The review of the turn that ran the job.
+fn review_of_its_turn(root: &Path, id: &str, ran: &str) -> Option<Value> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(crate::verify::verify_dir()).ok()?.flatten().map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("turn-") && n.ends_with(".json"))).collect();
     all.sort();
-    all.into_iter().rev().filter_map(|p| std::fs::read_to_string(p).ok()).filter(|t| !ran.is_empty() && t.contains(ran))
+    all.into_iter().rev().filter_map(|p| std::fs::read_to_string(p).ok()).filter(|t| t.contains(id) || t.contains(ran))
         .filter_map(|t| crate::json::parse(&t).ok())
-        .find(|r| r.get("blocks").arr().iter().any(|b| b.str() == Some(ran)) && r.get("root").str().is_some_and(|r| crate::jobs::near(Path::new(r), root))
+        .find(|r| saw(r, id, ran) && r.get("root").str().is_some_and(|r| crate::jobs::near(Path::new(r), root))
             && matches!(r.get("outcome").str(), Some("concerns" | "no concerns")))
 }
 
@@ -920,13 +938,16 @@ mod tests {
         std::fs::write(d.join("lib/deep.R"), "source('lib/f0.R')\n").unwrap();
         std::fs::write(d.join("credentials.R"), "p <- 'x'\n").unwrap();
         std::fs::write(d.join("a.R"), script).unwrap();
-        let (found, left) = code_loaded(&d.join("a.R"), &d);
+        let (found, left) = code_loaded(&d.join("a.R"), "r", &d);
         assert_eq!(found.len(), 41, "{found:?}");
         assert!(found.contains(&d.join("lib/deep.R")));
         assert!(left.len() == 2 && left.iter().any(|l| l.contains("lib/gone.R")) && left.iter().any(|l| l.contains("credentials.R")), "{left:?}");
         std::fs::write(d.join("helper.py"), "y = 1\n").unwrap();
         std::fs::write(d.join("b.py"), "import json, helper\nimport pandas as pd\n").unwrap();
-        assert_eq!(code_loaded(&d.join("b.py"), &d), (vec![d.join("helper.py")], vec![]));
+        assert_eq!(code_loaded(&d.join("b.py"), "python", &d), (vec![d.join("helper.py")], vec![]));
+        // One whose name doesn't say its language, run with --lang.
+        std::fs::copy(d.join("b.py"), d.join("fit")).unwrap();
+        assert_eq!(code_loaded(&d.join("fit"), "python", &d), (vec![d.join("helper.py")], vec![]));
     }
 
     /// A report a script renders is held with what it loads and includes, by the report's own
@@ -938,14 +959,26 @@ mod tests {
         std::fs::create_dir_all(d.join("reports")).unwrap();
         std::fs::write(d.join("a.R"), "quarto::quarto_render('reports/r.qmd')\nsystem('quarto render reports/two.Rmd')\nlist.files(pattern = '\\\\.qmd$')\nquarto::quarto_render('gone.qmd')\n").unwrap();
         std::fs::write(d.join("reports/r.qmd"), "---\ntitle: a.R\n---\n{{< include _part.qmd >}}\n\n```{r}\nsource(here::here('paths.R'))\nsource('beside.R')\n```\nIt says source('prose.R').\n").unwrap();
-        for f in ["reports/_part.qmd", "reports/two.Rmd", "reports/beside.R", "paths.R"] {
+        for f in ["reports/_part.qmd", "reports/two.Rmd", "reports/nested.R", "nested.R", "paths.R"] {
             std::fs::write(d.join(f), "\n").unwrap();
         }
-        let (found, left) = code_loaded(&d.join("a.R"), &d);
+        // What a report loads runs in the report's folder too; a name in both is held in both.
+        std::fs::write(d.join("reports/beside.R"), "source('nested.R')\n").unwrap();
+        let (found, left) = code_loaded(&d.join("a.R"), "r", &d);
         let mut names: Vec<String> = found.iter().map(|p| crate::verify::shown_path(p, &d)).collect();
         names.sort();
-        assert_eq!(names, ["paths.R", "reports/_part.qmd", "reports/beside.R", "reports/r.qmd", "reports/two.Rmd"]);
+        assert_eq!(names, ["nested.R", "paths.R", "reports/_part.qmd", "reports/beside.R", "reports/nested.R", "reports/r.qmd", "reports/two.Rmd"]);
         assert!(left.len() == 1 && left[0].contains("gone.qmd"), "{left:?}");
+    }
+
+    /// Two jobs can start in the same second: a review is of those it names.
+    #[test]
+    fn a_review_is_of_the_jobs_it_names() {
+        let r = |t: &str| crate::json::parse(t).unwrap();
+        let named = r(r#"{"blocks":["2026-12-27 00:30:26"],"jobs":["003026-aaaaaa"]}"#);
+        assert!(saw(&named, "003026-aaaaaa", "2026-12-27 00:30:26") && !saw(&named, "003026-bbbbbb", "2026-12-27 00:30:26"));
+        let older = r(r#"{"blocks":["2026-12-27 00:30:26"]}"#);
+        assert!(saw(&older, "003026-aaaaaa", "2026-12-27 00:30:26") && !saw(&older, "003026-aaaaaa", ""));
     }
 
     /// A manifest travels with a report: its paths, and those of its command, name nobody.
