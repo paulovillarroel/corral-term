@@ -33,14 +33,14 @@ use std::path::{Path, PathBuf};
 
 fn usage() -> &'static str {
     tr("usage: corral approve [SCRIPT] [--note TEXT] [--root FOLDER]   (a script corral verify found verified)\n\
-        \x20      corral approve --job ID [WHAT IT IS…] [--manifest FILE] [--note TEXT]   (what a corral run left, not rerun from scratch)\n\
+        \x20      corral approve --job ID [--question TEXT --population TEXT --data FILES…] [--manifest FILE] [--note TEXT]   (what a corral run left, not rerun from scratch)\n\
         \x20      corral approve --status [SCRIPT] [--json]\n\
-        What it is, each as often as needed: --question, --population, --exclusion, --assumption, --result and --limit take TEXT,\n\
+        With --job, what the analysis is goes in options, each as often as needed: --question, --population, --exclusion, --assumption, --result and --limit take TEXT,\n\
         and --data the FILES it read. --manifest puts a copy of the approval's manifest (.md or .json) next to the report.",
        "uso: corral approve [SCRIPT] [--note TEXTO] [--root CARPETA]   (un script que corral verify dejó verificado)\n\
-        \x20    corral approve --job ID [QUÉ ES…] [--manifest ARCHIVO] [--note TEXTO]   (lo que dejó un corral run, sin rehacerlo desde cero)\n\
+        \x20    corral approve --job ID [--question TEXTO --population TEXTO --data ARCHIVOS…] [--manifest ARCHIVO] [--note TEXTO]   (lo que dejó un corral run, sin rehacerlo desde cero)\n\
         \x20    corral approve --status [SCRIPT] [--json]\n\
-        Qué es, cada una las veces que haga falta: --question, --population, --exclusion, --assumption, --result y --limit llevan TEXTO,\n\
+        Con --job, qué es el análisis va en opciones, cada una las veces que haga falta: --question, --population, --exclusion, --assumption, --result y --limit llevan TEXTO,\n\
         y --data los ARCHIVOS que leyó. --manifest deja una copia del manifiesto (.md o .json) junto al reporte.")
 }
 
@@ -141,10 +141,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             f => given.push(f.to_string()),
         }
     }
+    if let (Some(_), Some(text)) = (&job, given.first()) {
+        return Err(trf!("--job takes no text of its own, and got \"{text}\": say what the analysis is with --question, --population, --exclusion, --assumption, --result and --limit, each with its text",
+                        "--job no lleva texto suelto, y recibió \"{text}\": di qué es el análisis con --question, --population, --exclusion, --assumption, --result y --limit, cada una con su texto"));
+    }
     if given.len() > 1 || (json && !status) {
         return Err(usage().into());
     }
-    if (job.is_some() && (status || root.is_some() || !given.is_empty())) || (job.is_none() && (manifest.is_some() || !declared.is_empty())) {
+    if (job.is_some() && (status || root.is_some())) || (job.is_none() && (manifest.is_some() || !declared.is_empty())) {
         return Err(usage().into());
     }
     // What verify keeps goes after audit_days, here too, not only when a script is verified.
@@ -556,9 +560,14 @@ fn packages_since(approval: &Value, root: &Path) -> Option<Result<Vec<(String, S
     Some(crate::verify::versions_now(lang, root, &script, &then).map(|now| {
         then.iter().filter_map(|(n, v)| {
             let found = now.get(n).cloned().unwrap_or_default();
-            (&found != v).then(|| (n.clone(), v.clone(), found))
+            (!same_version(lang, &found, v)).then(|| (n.clone(), v.clone(), found))
         }).collect()
     }))
+}
+
+/// Whether two versions are the same one: R writes RColorBrewer's as 1.1-3 or as 1.1.3.
+fn same_version(lang: &str, a: &str, b: &str) -> bool {
+    a == b || (lang == "r" && a.replace('-', ".") == b.replace('-', "."))
 }
 
 /// Each script's latest approval in a project (one script's, when given), with whether it
@@ -699,6 +708,14 @@ fn reviewed(a: &Value) -> String {
     match r.get("outcome").str() {
         Some("no concerns") | Some("concerns") => {
             let found = crate::review::found(count("problems"), count("doubts"));
+            if r.get("after_approval") == &Value::Bool(true) {
+                let mark = if r.get("outcome").str() == Some("concerns") { "!" } else { " " };
+                return trf!("{mark} a second agent reviewed the turn it ran in after you approved it: {found} ({file})\n",
+                            "{mark} un segundo agente revisó el turno en que corrió después de que lo aprobaste: {found} ({file})\n");
+            }
+            if !a.get("job").is_null() {
+                return trf!("  a second agent reviewed the turn it ran in: {found} ({file})\n", "  un segundo agente revisó el turno en que corrió: {found} ({file})\n");
+            }
             trf!("  a second agent reviewed it first: {found} ({file})\n", "  un segundo agente lo revisó antes: {found} ({file})\n")
         }
         _ => trf!("  a second agent couldn't review it ({file})\n", "  un segundo agente no pudo revisarlo ({file})\n"),
@@ -711,7 +728,7 @@ fn about_job(a: &Value) -> String {
     if let Some(m) = a.get("manifest").str() {
         out += &trf!("  its manifest: {m}\n", "  su manifiesto: {m}\n");
     }
-    out
+    out + &reviewed(a)
 }
 
 fn status_text(all: &[Status], place: &str) -> String {
@@ -773,6 +790,7 @@ mod tests {
         let p = |en: &str, es: &str| if crate::i18n::es() { es.to_string() } else { en.to_string() };
         let receipt = crate::json::parse(r#"{"loaded":["R 4.6.1","dplyr 1.2.1","odd"]}"#).unwrap();
         assert_eq!(loaded(&receipt), vec![("R".to_string(), "4.6.1".to_string()), ("dplyr".to_string(), "1.2.1".to_string())]);
+        assert!(same_version("r", "1.1.3", "1.1-3") && !same_version("r", "1.1.4", "1.1-3") && !same_version("python", "1.1.3", "1.1-3"));
         let status = |packages| Status { approval: crate::json::parse(r#"{"script":"a.R","time":"t"}"#).unwrap(), changed: Vec::new(), later: None, packages };
         let s = status(Some(Ok(vec![("dplyr".into(), "1.2.1".into(), "1.2.2".into()), ("arrow".into(), "25.0.1".into(), String::new())])));
         assert!(s.holds());

@@ -2046,6 +2046,19 @@ pub(crate) fn code_files_named(code: &str, lang: &str) -> (Vec<String>, Vec<Stri
     (files, modules)
 }
 
+/// The strings of a block of R or Python that name a report's source (a .qmd, an .Rmd, a
+/// notebook), alone (`quarto_render("a.qmd")`) or in a command (`system("quarto render a.qmd")`).
+pub(crate) fn reports_named(code: &str, lang: &str) -> Vec<String> {
+    let read = read_code(code, lang == "python");
+    read.strings.iter().filter(|s| s.len() < 500 && !read.formatted.contains(s) && s.split_whitespace().any(is_report)).map(|s| s.trim().to_string()).collect()
+}
+
+/// Whether a word names a report's source; a pattern (`\\.qmd$`, `*.qmd`) doesn't.
+pub(crate) fn is_report(word: &str) -> bool {
+    !is_url(word) && !word.contains(['\\', '*']) && Path::new(word.trim_matches(['"', '\'']))
+        .extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "qmd" | "rmd" | "ipynb"))
+}
+
 /// Whether a string names an R, Python or SQL file.
 /// Whether a file outside the project is read as code: a script by its name (.R, .py,
 /// .sql) whose name doesn't say it holds credentials. An agent writes the scripts it runs
