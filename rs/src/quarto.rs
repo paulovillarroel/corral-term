@@ -436,7 +436,7 @@ fn kernel_language(nb: &Value) -> String {
 /// language in its text cells (`{python} x`). Quarto runs those only when the notebook,
 /// its folder or its project asks for it (execute: enabled: true, in YAML that can say
 /// it many ways), so Corral judges them always.
-fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
+pub(crate) fn runs(file: &Path, text: &str) -> Vec<(String, String)> {
     match file.extension().and_then(|e| e.to_str()) {
         Some("md") => Vec::new(),
         Some("ipynb") => notebook_code(text),

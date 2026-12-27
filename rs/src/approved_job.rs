@@ -16,6 +16,10 @@
 //! declared with the request, by you or by the agent, and is shown as declared: never as
 //! something Corral measured. What isn't declared is named too.
 //!
+//! A turn is reviewed at its end (crate::turn), after its agent asked for this: the review is
+//! then added to the approval and its manifest, as one that came later, and you are told. On
+//! a real project the manifest said "None" while that review had nine doubts.
+//!
 //! Each approval leaves a manifest, as JSON and as text, with all of it and where each part
 //! comes from; --manifest puts a copy next to the report.
 
@@ -153,21 +157,56 @@ fn from_folder(jdir: &Path, request: &Value) -> Value {
     e
 }
 
-/// The code a script loads (source(), a module, a .sql file), and what that loads in turn:
-/// the files there are, and what can't be held, each with why. All of it: a file left out
-/// without a word could change and the approval would still hold.
-fn code_loaded(script: &Path, lang: &str, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
+/// The files named in the code of `file`, as written: what it loads (source(), a module, a .sql file), the reports it renders and, in
+/// a report, those it includes.
+fn named_in(file: &Path, bases: &[&Path]) -> Vec<String> {
+    let text = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let blocks = match ext.as_str() {
+        "py" => vec![("python".to_string(), text)],
+        "sql" => Vec::new(),
+        "qmd" | "rmd" | "ipynb" => {
+            out.extend(text.split("{{< include ").skip(1).filter_map(|t| t.split(">}}").next()).map(|t| t.trim().trim_matches(['"', '\'']).to_string()));
+            crate::quarto::runs(file, &text).into_iter().filter(|(engine, _)| matches!(engine.as_str(), "r" | "python")).collect()
+        }
+        "r" => vec![("r".to_string(), text)],
+        _ => Vec::new(),
+    };
+    for (lang, code) in blocks {
+        let (files, modules) = crate::risk::code_files_named(&code, &lang);
+        out.extend(files);
+        // Most modules are installed packages: only one that is a file of the project counts.
+        out.extend(modules.iter().flat_map(|m| { let p = m.replace('.', "/"); [format!("{p}.py"), format!("{p}/__init__.py")] })
+            .filter(|p| bases.iter().any(|b| b.join(p).is_file())));
+        for s in crate::risk::reports_named(&code, &lang) {
+            // A name with a space in it, or a command with the name in it.
+            if there(&s, bases).is_some() { out.push(s) } else {
+                out.extend(s.split_whitespace().filter(|w| crate::risk::is_report(w)).map(|w| w.trim_matches(['"', '\'']).to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// The file a name is, looked for in each folder in turn.
+fn there(named: &str, bases: &[&Path]) -> Option<PathBuf> {
+    bases.iter().find_map(|b| crate::risk::resolve_path(Some(b), named).and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_file()))
+}
+
+/// The code a script loads, the reports it renders, and what those load in turn: the files
+/// there are, and what can't be held, each with why. All of it: a file left out without a
+/// word could change and the approval would still hold.
+fn code_loaded(script: &Path, root: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let (mut found, mut left): (Vec<PathBuf>, Vec<String>) = (Vec::new(), Vec::new());
     let mut leave = |why: String| if !left.contains(&why) { left.push(why) };
-    let mut queue = vec![(script.to_path_buf(), lang.to_string())];
-    while let Some((file, lang)) = queue.pop() {
-        let code = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned();
-        let (files, modules) = crate::risk::code_files_named(&code, &lang);
-        // Most modules are installed packages: only one that is a file of the project counts.
-        let modules = modules.iter().flat_map(|m| { let p = m.replace('.', "/"); [format!("{p}.py"), format!("{p}/__init__.py")] }).filter(|p| root.join(p).is_file());
-        for named in files.iter().cloned().chain(modules) {
-            let real = crate::risk::resolve_path(Some(root), &named).and_then(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_file());
-            let Some(real) = real else {
+    let mut queue = vec![script.to_path_buf()];
+    while let Some(file) = queue.pop() {
+        // A script's paths are from the project; a report runs in its own folder.
+        let own = file.parent().unwrap_or(root);
+        let bases = if file.to_str().is_some_and(crate::risk::is_report) { vec![own, root] } else { vec![root] };
+        for named in named_in(&file, &bases) {
+            let Some(real) = there(&named, &bases) else {
                 leave(trf!("it names code that isn't there: {named}", "nombra código que no está: {named}"));
                 continue;
             };
@@ -184,10 +223,7 @@ fn code_loaded(script: &Path, lang: &str, root: &Path) -> (Vec<PathBuf>, Vec<Str
                 leave(trf!("{shown} isn't held: it can't be read", "{shown} no queda atado: no se puede leer"));
                 continue;
             }
-            let ext = real.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if let Some(lang) = match ext.as_str() { "r" => Some("r"), "py" => Some("python"), _ => None } {
-                queue.push((real.clone(), lang.to_string()));
-            }
+            queue.push(real.clone());
             found.push(real);
         }
     }
@@ -269,7 +305,7 @@ impl Run {
         if wrote.is_empty() {
             return Err(ended(tr("Corral saw no file it wrote, so there is nothing to hold", "Corral no vio que escribiera archivos, así que no hay nada que atar")));
         }
-        let (loads, left_out) = code_loaded(&root.join(&rel), job.get("lang").str().unwrap_or("r"), &root);
+        let (loads, left_out) = code_loaded(&root.join(&rel), &root);
         let loads = loads.iter().map(|p| Held::of(&root, &crate::verify::shown_path(p, &root), Some(&since))).collect::<Result<Vec<_>, _>>()?;
         let here = std::env::current_dir().unwrap_or_default();
         let named: Vec<PathBuf> = data.iter().map(|d| here.join(d)).collect();
@@ -369,6 +405,10 @@ impl Run {
                 let n = |k: &str| r.get(k).num().unwrap_or(0.0) as usize;
                 trf!("  A second agent reviewed the turn it ran in: {}", "  Un segundo agente revisó el turno en que corrió: {}", crate::review::found(n("problems"), n("doubts")))
             }
+            // A turn is reviewed at its end, and the agent asks before it: the review comes later.
+            None if agent && crate::turn::on() && !crate::profile::local_only(Some(&self.root)) => format!("! {}", tr(
+                "No second agent has reviewed it yet. If this turn is reviewed when the agent ends it, what it finds is added to your approval and you are told",
+                "Ningún segundo agente lo ha revisado todavía. Si este turno se revisa cuando el agente lo termine, lo que encuentre se suma a tu aprobación y se te avisa")),
             None => format!("! {}", tr("No second agent has reviewed it", "Ningún segundo agente lo ha revisado")),
         });
         for c in self.review.iter().flat_map(concerns) {
@@ -378,7 +418,7 @@ impl Run {
     }
 
     /// The approval, saved with its manifest and in the audit log.
-    fn record(&self, declared: &Value, asked_by: &str, note: Option<&str>) -> Result<Value, String> {
+    fn record(&self, declared: &Value, asked_by: &str, note: Option<&str>, to: Option<&Path>) -> Result<Value, String> {
         self.unchanged()?;
         let dir = crate::verify::verify_dir();
         let id = crate::verify::sortable_id();
@@ -427,17 +467,77 @@ impl Run {
             a.set("review", crate::approved::review_of(r));
             a.set("concerns", Value::Arr(concerns(r)));
         }
-        let m = manifest(&a);
-        let (as_json, as_text) = (at(format!("manifest-{id}.json")), at(format!("manifest-{id}.md")));
-        a.set("manifest", as_text.display().to_string().into());
-        env::make_private(&dir);
-        // The approval last: one that is there has its manifest.
-        for (p, body) in [(&as_json, m.to_json_pretty(2) + "\n"), (&as_text, text(&m)), (&file, a.to_json_pretty(2))] {
-            env::write_private(p, body.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
+        if let Some(t) = to {
+            a.set("manifest_copy", t.display().to_string().into());
         }
+        a.set("manifest", at(format!("manifest-{id}.md")).display().to_string().into());
+        env::make_private(&dir);
+        save(&a)?;
         crate::approved::audit_line("approved", &a, note);
+        // A review that ended while you decided: you hadn't seen it.
+        if self.review.is_none() {
+            if let Some(r) = review_of_its_turn(&self.root, j.get("time").str().unwrap_or("")) {
+                add_review(&mut a, &r)?;
+            }
+        }
         Ok(a)
     }
+}
+
+/// Writes an approval with its manifest, the approval last: one that is there has its manifest.
+fn save(a: &Value) -> Result<(), String> {
+    let m = manifest(a);
+    let as_text = PathBuf::from(a.get("manifest").str().unwrap_or(""));
+    let file = PathBuf::from(a.get("approval_file").str().unwrap_or(""));
+    for (p, body) in [(as_text.with_extension("json"), m.to_json_pretty(2) + "\n"), (as_text, text(&m)), (file, a.to_json_pretty(2))] {
+        env::write_private(&p, body.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Adds to an approval a review that came after it, in its manifest too, and in the copy
+/// next to the report while that is still the one Corral wrote.
+fn add_review(a: &mut Value, review: &Value) -> Result<(), String> {
+    let mut r = crate::approved::review_of(review);
+    r.set("after_approval", true.into());
+    a.set("review", r);
+    a.set("concerns", Value::Arr(concerns(review)));
+    let copy = a.get("manifest_copy").str().map(PathBuf::from);
+    let kept = copy.as_ref().map(|c| Path::new(a.get("manifest").str().unwrap_or("")).with_extension(c.extension().unwrap_or_default()));
+    let before = kept.as_ref().and_then(|k| std::fs::read(k).ok());
+    save(a)?;
+    if let (Some(copy), Some(kept), Some(before)) = (copy, kept, before) {
+        if std::fs::read(&copy).is_ok_and(|there| there == before) {
+            std::fs::read(&kept).and_then(|body| put(&copy, &body)).map_err(|e| format!("{}: {e}", copy.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A turn was reviewed: what you had already approved of its jobs gets the review. The
+/// scripts of those approvals.
+pub(crate) fn reviewed(review: &Value) -> Vec<String> {
+    if !matches!(review.get("outcome").str(), Some("concerns" | "no concerns")) {
+        return Vec::new();
+    }
+    let ran: Vec<&str> = review.get("blocks").arr().iter().filter_map(Value::str).collect();
+    let root = PathBuf::from(review.get("root").str().unwrap_or(""));
+    let mut out = Vec::new();
+    for a in std::fs::read_dir(crate::verify::verify_dir()).into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("approved-") && n.ends_with(".json"))) {
+        let mut a = env::read_json(&a.path());
+        let its = a.get("ran").str().is_some_and(|t| ran.contains(&t)) && a.get("root").str().is_some_and(|r| crate::jobs::near(&root, Path::new(r)));
+        if !its || a.get("job").is_null() || !a.get("review").is_null() {
+            continue;
+        }
+        let script = a.get("script").str().unwrap_or("").to_string();
+        match add_review(&mut a, review) {
+            Ok(()) if !out.contains(&script) => out.push(script),
+            Ok(()) => {}
+            Err(e) => eprintln!("corral: {e}"),
+        }
+    }
+    out
 }
 
 /// The files the job wrote, still as it left them; Err names one that isn't.
@@ -565,7 +665,8 @@ fn manifest(a: &Value) -> Value {
     m.set("files", recorded(short(a.get("wrote"))));
     m.set("review", if a.get("review").is_null() { Value::Null } else {
         obj(vec![("from", "a second agent".into()), ("value", obj(vec![("problems", a.get("review").get("problems").clone()),
-            ("doubts", a.get("review").get("doubts").clone()), ("concerns", a.get("concerns").clone())]))])
+            ("doubts", a.get("review").get("doubts").clone()), ("concerns", a.get("concerns").clone()),
+            ("after_approval", (a.get("review").get("after_approval") == &Value::Bool(true)).into())]))])
     });
     m.set("runtime", recorded(a.get("loaded").clone()));
     m.set("not_covered", recorded(a.get("gaps").clone()));
@@ -638,9 +739,11 @@ fn text(m: &Value) -> String {
     o.extend(value("checks").arr().iter().map(|c| format!("- {} {}", if c.get("ok") == &Value::Bool(true) { "✓" } else { "✗" }, s(c.get("check")))));
     let review = tr("Independent review", "Revisión independiente");
     if m.get("review").is_null() {
-        o.extend([String::new(), format!("## {review}"), String::new(), tr("**None.**", "**Ninguna.**").into()]);
+        o.extend([String::new(), format!("## {review}"), String::new(), tr("**None when it was approved.**", "**Ninguna al momento de aprobarlo.**").into()]);
     } else {
-        title(&mut o, review, tr("Said by a second agent, of the turn it ran in", "Dicho por un segundo agente, sobre el turno en que corrió"));
+        title(&mut o, review, if value("review").get("after_approval") == &Value::Bool(true) {
+            tr("Said by a second agent, of the turn it ran in, after the user approved it", "Dicho por un segundo agente, sobre el turno en que corrió, después de que el usuario lo aprobó")
+        } else { tr("Said by a second agent, of the turn it ran in", "Dicho por un segundo agente, sobre el turno en que corrió") });
         let n = |k: &str| value("review").get(k).num().unwrap_or(0.0) as usize;
         o.push(format!("{}.", crate::review::found(n("problems"), n("doubts"))));
         let list = value("review").get("concerns").arr();
@@ -732,7 +835,7 @@ pub(crate) fn run(id: &str, declared: &Declared, note: Option<&str>, to: Option<
     } else {
         println!("{}\n", report.join("\n"));
     }
-    let a = run.record(&said, if agent { "agent" } else { "you" }, note)?;
+    let a = run.record(&said, if agent { "agent" } else { "you" }, note, to.as_deref())?;
     let mark = if agent { "[corral] " } else { "" };
     println!("{mark}{}", trf!("{}: this run's results are approved to go out, held to {} file(s) as they are now; corral approve --status says whether it still holds.",
         "{}: los resultados de esta corrida quedan aprobados para salir, atados a {} archivo(s) tal como están ahora; corral approve --status dice si sigue valiendo.", run.rel, run.held().len()));
@@ -817,13 +920,32 @@ mod tests {
         std::fs::write(d.join("lib/deep.R"), "source('lib/f0.R')\n").unwrap();
         std::fs::write(d.join("credentials.R"), "p <- 'x'\n").unwrap();
         std::fs::write(d.join("a.R"), script).unwrap();
-        let (found, left) = code_loaded(&d.join("a.R"), "r", &d);
+        let (found, left) = code_loaded(&d.join("a.R"), &d);
         assert_eq!(found.len(), 41, "{found:?}");
         assert!(found.contains(&d.join("lib/deep.R")));
         assert!(left.len() == 2 && left.iter().any(|l| l.contains("lib/gone.R")) && left.iter().any(|l| l.contains("credentials.R")), "{left:?}");
         std::fs::write(d.join("helper.py"), "y = 1\n").unwrap();
         std::fs::write(d.join("b.py"), "import json, helper\nimport pandas as pd\n").unwrap();
-        assert_eq!(code_loaded(&d.join("b.py"), "python", &d), (vec![d.join("helper.py")], vec![]));
+        assert_eq!(code_loaded(&d.join("b.py"), &d), (vec![d.join("helper.py")], vec![]));
+    }
+
+    /// A report a script renders is held with what it loads and includes, by the report's own
+    /// folder or the project's; the text of a command is searched for its name, and a pattern
+    /// isn't one. On a real project the approval held the HTML and said nothing of its source.
+    #[test]
+    fn a_report_it_renders_is_held_or_named() {
+        let (_gone, d, _) = ran("renders");
+        std::fs::create_dir_all(d.join("reports")).unwrap();
+        std::fs::write(d.join("a.R"), "quarto::quarto_render('reports/r.qmd')\nsystem('quarto render reports/two.Rmd')\nlist.files(pattern = '\\\\.qmd$')\nquarto::quarto_render('gone.qmd')\n").unwrap();
+        std::fs::write(d.join("reports/r.qmd"), "---\ntitle: a.R\n---\n{{< include _part.qmd >}}\n\n```{r}\nsource(here::here('paths.R'))\nsource('beside.R')\n```\nIt says source('prose.R').\n").unwrap();
+        for f in ["reports/_part.qmd", "reports/two.Rmd", "reports/beside.R", "paths.R"] {
+            std::fs::write(d.join(f), "\n").unwrap();
+        }
+        let (found, left) = code_loaded(&d.join("a.R"), &d);
+        let mut names: Vec<String> = found.iter().map(|p| crate::verify::shown_path(p, &d)).collect();
+        names.sort();
+        assert_eq!(names, ["paths.R", "reports/_part.qmd", "reports/beside.R", "reports/r.qmd", "reports/two.Rmd"]);
+        assert!(left.len() == 1 && left[0].contains("gone.qmd"), "{left:?}");
     }
 
     /// A manifest travels with a report: its paths, and those of its command, name nobody.
@@ -876,6 +998,11 @@ mod tests {
         let t = text(&m);
         assert!(HEADING.iter().any(|h| t.starts_with(h)) && t.contains("adults \\| \\<b>all") && t.contains("/mnt/c/Users/…/Shared/t.csv"), "{t}");
         assert!(t.contains(tr("**Not declared.**", "**Sin declarar.**")) && t.contains(tr("Corral can't check it", "Corral no puede comprobarlo")), "{t}");
+        assert!(t.contains(tr("None when it was approved", "Ninguna al momento de aprobarlo")), "{t}");
+        a.set("review", crate::json::parse(r#"{"problems":0,"doubts":1,"after_approval":true}"#).unwrap());
+        a.set("concerns", crate::json::parse(r#"[{"decision":"the filter","verdict":"doubtful","why":"no reason given"}]"#).unwrap());
+        let t = text(&manifest(&a));
+        assert!(t.contains(tr("after the user approved it", "después de que el usuario lo aprobó")) && t.contains("- **the filter**: no reason given"), "{t}");
         a.set("asked_by", "you".into());
         assert_eq!(manifest(&a).get("population").get("from").str(), Some("declared by the user"));
     }

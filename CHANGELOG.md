@@ -2,6 +2,13 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **A review that comes after your approval is added to it.** An agent asks you to approve what a run left before its turn ends, and the turn is reviewed when it ends, so the manifest said that nobody had reviewed it. Now the popup says that no review is there yet, and when it comes, what it found goes in the approval, in its manifest and in the copy next to your report. `corral approve --status` marks its concerns, your desktop tells you, and the agent hears that you had already approved it.
+- **The source of a report is held too.** Approving a run held the HTML it rendered and said nothing of the `.qmd`, `.Rmd` or notebook it came from. Now that is held with the code it loads and what it includes, or named when it can't be.
+- **The same version of a package isn't a change.** `corral approve --status` said that a package was another version when R writes it in two ways, as RColorBrewer's 1.1-3 and 1.1.3.
+- **`corral approve --job` says where its text goes.** Its help read as if it took a description, and one was answered with the whole help. Now the help shows the options, and loose text names them.
+
 ## 0.5.3
 
 What a `corral run` left can be approved to go out when its script can't be rerun, because it reads a live database or writes in a shared folder, and each of those approvals leaves a manifest of the analysis.

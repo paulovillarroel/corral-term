@@ -265,7 +265,17 @@ fn hook(agent: &str, input: &Value) -> Option<Value> {
     }
     write_mark(&held);
     let transcript = input.get("transcript_path").str().map(Path::new);
-    let r = review_turn(&read, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
+    let mut r = review_turn(&read, &shells, Folders { project: &root, here: here.as_deref() }, request.as_deref(), agent, transcript, &log);
+    // What you approved of this turn while it ran, before this review.
+    let approved = crate::approved_job::reviewed(&r);
+    if !approved.is_empty() {
+        if r.get("outcome").str() == Some("concerns") {
+            let n = |k: &str| r.get(k).num().unwrap_or(0.0) as usize;
+            crate::plots::desktop_notice(tr("What you approved was reviewed", "Se revisó lo que aprobaste"),
+                &format!("{}: {}", approved.join(", "), crate::review::found(n("problems"), n("doubts"))));
+        }
+        r.set("approved_before", Value::Arr(approved.into_iter().map(Value::from).collect()));
+    }
     let answer = answer_for_agent(&r);
     Some(if agent == "agy" { told_by_agent(answer, &r) } else { answer })
 }
@@ -1393,6 +1403,11 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
         0 => String::new(),
         n => trf!(" It didn't get all the code of {n} block(s), too long for the review.", " No recibió todo el código de {n} bloque(s), demasiado largo para la revisión."),
     };
+    let approved = r.get("approved_before").arr().iter().filter_map(Value::str).collect::<Vec<_>>().join(", ");
+    let told = if approved.is_empty() { String::new() } else {
+        trf!(" You had approved {approved} before this review: it is now in that approval and its manifest.",
+             " Habías aprobado {approved} antes de esta revisión: ya quedó en esa aprobación y su manifiesto.")
+    };
     match r.get("outcome").str() {
         Some("concerns") => {
             let found = crate::review::found(problems, doubts);
@@ -1430,16 +1445,20 @@ pub(crate) fn answer_for_agent(r: &Value) -> Value {
             // from then on, in this conversation or another.
             reason += tr(" When the user decides one, run corral decide \"what they chose, and why\": they confirm it in a popup, and every later review of this project reads it.",
                          " Cuando el usuario decida uno, ejecuta corral decide \"lo que eligió, y por qué\": lo confirma en una ventana, y cada revisión posterior de este proyecto lo lee.");
+            if !approved.is_empty() {
+                reason += &trf!(" The user approved what the run of {approved} left before this review, which is now in that approval and its manifest: tell them which of these could change it. If something has to be fixed, run it again (corral run) and ask them again (corral approve --job).",
+                                " El usuario aprobó lo que dejó la corrida de {approved} antes de esta revisión, que ya quedó en esa aprobación y su manifiesto: dile cuáles de estos puntos podrían cambiarlo. Si hay que corregir algo, vuelve a correrlo (corral run) y pídeselo de nuevo (corral approve --job).");
+            }
             reason += &unseen;
             let again = match repeats {
                 0 => String::new(),
                 n => trf!(" ({n} raised before)", " ({n} planteados antes)"),
             };
-            let shown = trf!("Corral reviewed this turn ({who}): {found}{again}; the agent answers them.", "Corral revisó este turno ({who}): {found}{again}; el agente los atiende.") + &unseen;
+            let shown = trf!("Corral reviewed this turn ({who}): {found}{again}; the agent answers them.", "Corral revisó este turno ({who}): {found}{again}; el agente los atiende.") + &told + &unseen;
             env::toast(tr("Turn reviewed", "Turno revisado"), &shown);
             obj(vec![("decision", "block".into()), ("reason", reason.into()), ("systemMessage", shown.into())])
         }
-        Some("no concerns") => obj(vec![("systemMessage", (trf!("Corral reviewed this turn ({who}): no concerns.", "Corral revisó este turno ({who}): sin reparos.") + &unseen).into())]),
+        Some("no concerns") => obj(vec![("systemMessage", (trf!("Corral reviewed this turn ({who}): no concerns.", "Corral revisó este turno ({who}): sin reparos.") + &told + &unseen).into())]),
         _ => {
             let why = r.get("why").str().unwrap_or("");
             let mut shown = trf!("Corral couldn't review this turn: {why}.", "Corral no pudo revisar este turno: {why}.");

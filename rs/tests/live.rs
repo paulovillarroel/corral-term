@@ -2389,6 +2389,59 @@ fn a_job_s_results_are_approved_without_a_rerun() {
     assert!(!out.status.success() && said(&out).contains("changed since it wrote it"), "{}", said(&out));
 }
 
+/// An agent asks for the approval before its turn ends, and the turn is reviewed when it
+/// does: the popup says no review is there yet, and what it finds is added to the approval,
+/// to its manifest and to the copy next to the report, and the agent and you hear it. A
+/// copy changed since is left alone.
+#[test]
+#[ignore]
+fn a_review_after_an_approval_is_added_to_it() {
+    let live = Live::start_full("approve-reviewed", &[], |proj| {
+        std::fs::write(proj.join("raw.csv"), "id,age\n1,17\n2,40\n").unwrap();
+        for name in ["one", "two"] {
+            std::fs::write(proj.join(format!("{name}.R")), format!("d <- read.csv('raw.csv')\nd <- subset(d, age > 18)\nwrite.csv(d, '{name}.csv')\n")).unwrap();
+        }
+    });
+    live.link_plugin();
+    live.config_reviewed(r#"{"agents":"on","agent_output":"full","update_check":"off"}"#);
+    std::fs::write(live.dir.join("reviewer.sh"), r#"cat > /dev/null
+echo '{"decisions":[{"decision":"subset(age > 18)","lines":"block 1, line 2","verdict":"doubtful","why":"it leaves out those aged 18"}],"summary":"see"}'
+"#).unwrap();
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    let said = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    for name in ["one", "two"] {
+        let (code, _, err) = job(&live, &live.agent, &[&format!("{name}.R")]);
+        assert!(code == 0, "{code} {err}");
+        let log = audit_lines(&live);
+        let id = field(log.iter().rfind(|l| l.contains(r#""status":"running""#)).unwrap(), "request").unwrap();
+        let mut cmd = live.command("corral");
+        cmd.env("HERDR_PANE_ID", &live.agent).stdin(Stdio::null()).args(["approve", "--job", &id, "--manifest", &format!("{name}.md")]);
+        let asking = std::thread::spawn(move || cmd.output().unwrap());
+        let request = live.answer_popup(&[], "run");
+        let out = asking.join().unwrap();
+        assert!(out.status.success() && request.contains("No second agent has reviewed it yet"), "{} {request}", said(&out));
+        assert!(std::fs::read_to_string(proj.join(format!("{name}.md"))).unwrap().contains("**None when it was approved.**"));
+    }
+    let mine = std::fs::read_to_string(proj.join("two.md")).unwrap() + "\nMy note.\n";
+    std::fs::write(proj.join("two.md"), &mine).unwrap();
+
+    let mut child = live.command("corral").env("HERDR_PANE_ID", &live.agent).args(["_turn-review", "claude"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(),
+        format!(r#"{{"session_id":"s1","cwd":"{}","stop_hook_active":false}}"#, proj.display()).as_bytes()).unwrap();
+    let out = said(&child.wait_with_output().unwrap());
+    assert!(out.contains("The user approved what the run of") && out.contains("You had approved") && out.contains("one.R") && out.contains("two.R"), "{out}");
+    let one = std::fs::read_to_string(proj.join("one.md")).unwrap();
+    assert!(one.contains("after the user approved it") && one.contains("it leaves out those aged 18") && !one.contains("None when it was approved"), "{one}");
+    assert_eq!(std::fs::read_to_string(proj.join("two.md")).unwrap(), mine);
+    let out = live.corral(&["approve", "--status"]);
+    assert!(out.status.success() && said(&out).matches("! a second agent reviewed the turn it ran in after you approved it: 1 doubt(s)").count() == 2, "{}", said(&out));
+
+    // Loose text says which options take it.
+    let out = live.corral(&["approve", "--job", "x", "The report"]);
+    assert!(!out.status.success() && said(&out).contains("--job takes no text of its own") && said(&out).contains("--population"), "{}", said(&out));
+}
+
 /// Three jobs run at once and a fourth waits for its turn. One goes on when the agent's
 /// command is killed with everything under it, and its end is in the log; one still waiting
 /// then doesn't run, nor does one the rules got stricter for while it waited. An agent
