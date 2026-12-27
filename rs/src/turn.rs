@@ -1283,6 +1283,7 @@ fn review_turn(blocks: &[Value], shells: &[Shell], folders: Folders, request: Op
         ("agent", agent.into()),
         ("agent_pane", std::env::var("HERDR_PANE_ID").ok().map(Value::from).unwrap_or(Value::Null)),
         ("blocks", Value::Arr(blocks.iter().map(|e| e.get("time").clone()).collect())),
+        ("jobs", Value::Arr(blocks.iter().filter(|e| crate::audit::is_job(e)).map(|e| e.get("request").clone()).collect())),
         ("unseen", (unseen(blocks) as f64).into()),
         ("shell", (shells.len() as f64).into()),
         ("reviewed_for", Value::Arr(review_reasons(blocks, here).into_iter().chain(shell_reasons(shells)).map(Value::from).collect())),
