@@ -7164,8 +7164,15 @@ JSON
     assert_eq!(hook(input(false)), "");
     assert_eq!(reviews(), 1);
     // Once it ended, the next turn to end reviews it, though that turn ran nothing.
-    std::thread::sleep(Duration::from_secs(4));
-    let out = hook(input(false));
+    // A turn that ends before leaves it waiting, so this asks until it has ended.
+    let mut out = String::new();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_secs(1));
+        out = hook(input(false));
+        if !out.is_empty() {
+            break;
+        }
+    }
     assert!(out.contains(r#""decision":"block""#), "{out}");
     assert_eq!(reviews(), 2);
     let brief = std::fs::read_to_string(briefs.join("brief-2.txt")).unwrap();
