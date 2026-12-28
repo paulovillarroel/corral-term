@@ -9,6 +9,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 - **The same version of a package isn't a change.** `corral approve --status` said that a package was another version when R writes it in two ways, as RColorBrewer's 1.1-3 and 1.1.3.
 - **`corral approve --job` says where its text goes.** Its help read as if it took a description, and one was answered with the whole help. Now the help shows the options, and loose text names them.
 - **Your own grays, blue and teal in herdr reach Corral.** Corral took most of the colors you set in herdr's `[theme.custom]`, but not `subtext0`, `overlay0`, `surface1`, `blue` and `teal`, so its secondary text, borders and some of the editor's syntax kept the base theme's. Now it reads them too. If you already set any of them, Corral's colors change with this version ([Themes](https://corral-term.dev/docs/themes.html)).
+- **Two more themes of Corral's own: Graphite and Ink.** Graphite is near black with neutral grays and a blue accent; Ink has blue-black panes beside a darker sidebar, and softer colors. Like Dark 2026, they dress Corral and herdr together, herdr's own themes stay as they are, and choosing one of those in herdr takes Corral's colors out. They are in the settings window (`ctrl+b space` → Settings, general), or `corral config theme graphite` and `corral config theme ink` ([Themes](https://corral-term.dev/docs/themes.html)).
 
 ## 0.5.3
 
