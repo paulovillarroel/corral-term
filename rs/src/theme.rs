@@ -73,11 +73,13 @@ const OWN_THEMES: &[Own] = &[Own {
              ("teal", "#4ec9b0"), ("peach", "#ffa657")],
 }];
 
-/// herdr [theme.custom] tokens -> palette keys.
+/// herdr [theme.custom] tokens -> palette keys, paired as dark-2026 pairs them above.
+/// surface0 and overlay1 have no colour of their own in the palette.
 const CUSTOM_TOKENS: &[(&str, &str)] = &[
     ("accent", "accent"), ("sidebar_bg", "surface"), ("active_row_bg", "raised"), ("selection_bg", "selection"),
     ("surface_dim", "surface"), ("panel_bg", "bg"), ("text", "text"), ("green", "green"), ("yellow", "yellow"),
-    ("red", "red"), ("mauve", "violet"), ("peach", "orange"),
+    ("red", "red"), ("mauve", "violet"), ("peach", "orange"), ("blue", "blue"), ("teal", "cyan"),
+    ("subtext0", "muted"), ("overlay0", "dim"), ("surface1", "border"),
 ];
 
 pub fn config_home() -> PathBuf {
@@ -313,6 +315,15 @@ fn follow_herdr() {
     }
 }
 
+/// Put the colours of herdr's [theme.custom] over a base palette (only #rrggbb ones).
+fn dress(p: &mut Value, custom: &Value) {
+    for (token, key) in CUSTOM_TOKENS {
+        if let Some(v) = custom.get(token).str().filter(|v| v.starts_with('#') && v.len() == 7) {
+            p.set(key, v.to_lowercase().into());
+        }
+    }
+}
+
 /// The palette Corral uses: its own theme if one is chosen, else herdr's theme
 /// with its custom colours applied.
 pub fn palette() -> Value {
@@ -336,11 +347,7 @@ pub fn palette() -> Value {
     for (k, v) in KEYS.iter().zip(base.1) {
         p.set(k, v.into());
     }
-    for (token, key) in CUSTOM_TOKENS {
-        if let Some(v) = custom.get(token).str().filter(|v| v.starts_with('#') && v.len() == 7) {
-            p.set(key, v.to_lowercase().into());
-        }
-    }
+    dress(&mut p, &custom);
     p.set("name", name.as_str().into());
     p.set("base", base.0.into());
     p
@@ -1177,5 +1184,36 @@ mod harness_tests {
         assert!(not_the_users_terminal(&pane(r#"{"pane_id":"w1:p4","label":"corral:r"}"#)));
         assert!(!not_the_users_terminal(&pane(r#"{"pane_id":"w1:p5","label":"corral:vars"}"#)));
         assert!(!not_the_users_terminal(&pane(r#"{"pane_id":"w1:p6"}"#)));
+    }
+
+    fn base(name: &str) -> Value {
+        let colours = PALETTES.iter().find(|(n, _)| *n == name).unwrap().1;
+        obj(KEYS.iter().zip(colours).map(|(k, v)| (*k, v.into())).collect())
+    }
+
+    /// dark-2026 gives both sides, herdr's colours and Corral's: reading herdr's side
+    /// must give Corral's, with nothing left from the base palette under it.
+    #[test]
+    fn herdrs_own_colours_reach_every_key_of_the_palette() {
+        let theme = own("dark-2026").unwrap();
+        let mut p = base("tokyo-night");
+        dress(&mut p, &obj(theme.herdr.iter().map(|(k, v)| (*k, (*v).into())).collect()));
+        for (k, v) in KEYS.iter().zip(theme.colours) {
+            // The one shade the theme sets apart: herdr's overlay0 is a little darker.
+            let want = if *k == "dim" { "#555555" } else { v };
+            assert_eq!(p.get(k).str(), Some(want), "{k}");
+        }
+    }
+
+    /// herdr also takes names, rgb() and "reset": Corral keeps the base colour for those.
+    #[test]
+    fn only_hex_colours_go_over_the_base_palette() {
+        let mut p = base("tokyo-night");
+        dress(&mut p, &json::parse(r##"{"subtext0":"#A0A0A8","blue":"blue","teal":"rgb(1,2,3)","overlay0":"reset","surface1":"#fff"}"##).unwrap());
+        let was = base("tokyo-night");
+        assert_eq!(p.get("muted").str(), Some("#a0a0a8"));
+        for k in KEYS.iter().filter(|k| **k != "muted") {
+            assert_eq!(p.get(k).str(), was.get(k).str(), "{k}");
+        }
     }
 }
