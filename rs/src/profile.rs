@@ -226,7 +226,9 @@ fn allowed(dir: &Path, meta: &Value) -> Vec<Allowed> {
             None => Allowed { grant: k.get("grant").str().unwrap_or("").into(), place: k.get("in").str().map(PathBuf::from) },
         };
         let placed = a.place.is_some() || crate::risk::holds(&a.grant) == crate::risk::Holds::Anywhere;
-        if placed && crate::risk::grant_words(&a.grant).is_some() && !out.contains(&a) {
+        // A delete says which one by its mark: without it, it allows nothing.
+        let told = !a.grant.starts_with("deletes: ") || crate::risk::unmarked(&a.grant) != a.grant;
+        if placed && told && crate::risk::grant_words(&a.grant).is_some() && !out.contains(&a) {
             out.push(a);
         }
     }
@@ -303,15 +305,22 @@ pub(crate) fn all_allowed(dir: &Path) -> Vec<String> {
 /// than the console's with it after ("secrets: $DB_PASSWORD [~/other]").
 pub(crate) fn session_allows(dir: &Path) -> Vec<String> {
     let meta = env::read_json(&dir.join("meta.json"));
-    allowed(dir, &meta).iter().map(|a| named(a, &meta)).collect()
+    let mut out: Vec<String> = Vec::new();
+    for name in allowed(dir, &meta).iter().map(|a| named(a, &meta)) {
+        // The same delete can be allowed twice, as its script was and as it is.
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 fn named(a: &Allowed, meta: &Value) -> String {
     let (started_in, cwd) = folders(meta);
     let consoles = |p: &PathBuf| [&started_in, &cwd].into_iter().flatten().any(|d| d == p || project(d, started_in.as_deref()) == *p);
     match a.place.as_ref().filter(|p| !consoles(p)) {
-        Some(p) => format!("{} [{}]", a.grant, short_end(p)),
-        None => a.grant.clone(),
+        Some(p) => format!("{} [{}]", crate::risk::unmarked(&a.grant), short_end(p)),
+        None => crate::risk::unmarked(&a.grant).to_string(),
     }
 }
 
@@ -923,7 +932,7 @@ mod tests {
 
     /// What a request that asks about `what` offers to allow, run at `folder`.
     fn offer(dir: &Path, what: &[(&'static str, &str)], folder: &Path) -> Offer {
-        let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()] }).collect();
+        let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()], mark: None }).collect();
         let runs = Runs::at(folder);
         Offer::of(dir, asking.iter().map(|r| (r, &runs)))
     }
@@ -950,8 +959,32 @@ mod tests {
         // that can't be given, or that doesn't say where its name is from.
         std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files"]}"#).unwrap();
         assert!(session_allows(&dir).is_empty());
-        std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files","network","deletes: unlink","dynamic: source (run.R)","secrets: .env"],"started":2000.25}"#).unwrap();
+        std::fs::write(dir.join("allowed.json"), r#"{"kinds":["files","network","deletes: unlink",{"grant":"deletes: unlink (etl.R)","in":"/work/clinic"},"dynamic: source (run.R)","secrets: .env"],"started":2000.25}"#).unwrap();
         assert_eq!(session_allows(&dir), ["files"]);
+    }
+
+    /// A delete is kept with its mark, for the session alone: the script allowed, changed and
+    /// allowed again is shown once, and both hold.
+    #[test]
+    fn a_delete_is_allowed_while_it_is_the_same() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-grant-delete-{}", std::process::id())));
+        std::fs::write(dir.join("meta.json"), r#"{"id":"w1-p5-42","started":1000.5,"started_in":"/work/clinic"}"#).unwrap();
+        let runs = Runs::at(Path::new("/work/clinic"));
+        let found = |mark: &str| crate::risk::Reason { kind: "deletes", words: "", text: String::new(), asks: true, what: vec!["unlink (etl.R)".into()], mark: Some(mark.repeat(64)) };
+        let asks = |mark: &str| crate::risk::still_asks(&found(mark), &session_allows_at(&dir, &runs), &[]).0.is_some();
+        assert!(asks("a"));
+        for mark in ["a", "b"] {
+            let r = found(mark);
+            let offer = Offer::of(&dir, [(&r, &runs)]);
+            assert!(offer.yes_keeps() && !offer.lasts());
+            assert_eq!(offer.named(), ["deletes: unlink (etl.R)"]);
+            assert!(!offer.allow(Some(1000.5)).unwrap());
+        }
+        assert!(!asks("a") && !asks("b") && asks("c"));
+        assert_eq!(session_allows(&dir), ["deletes: unlink (etl.R)"]);
+        // In another folder it is another script.
+        let there = session_allows_at(&dir, &Runs::at(Path::new("/work/copy")));
+        assert!(there.is_empty(), "{there:?}");
     }
 
     /// A name is read from a folder: a job in a copy of the project runs another script of
@@ -1017,7 +1050,7 @@ mod tests {
         let balanced = cfg(r#"{"agents":"balanced"}"#);
         let at = |rules: &Value, dir: &Path, runs: &Runs| allows_at(rules, dir, &env::read_json(&dir.join("meta.json")), runs);
         let offered = |rules: &Value, dir: &Path, what: &[(&'static str, &str)], runs: &Runs| {
-            let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()] }).collect();
+            let asking: Vec<crate::risk::Reason> = what.iter().map(|(kind, w)| crate::risk::Reason { kind, words: "", text: String::new(), asks: true, what: vec![w.to_string()], mark: None }).collect();
             Offer::with(rules, dir, asking.iter().map(|r| (r, runs)))
         };
         let var = format!("$DB_{}", "PASSWORD");

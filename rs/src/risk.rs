@@ -46,6 +46,9 @@ pub struct Reason {
     pub asks: bool,
     /// What was found, each named as in `text` ("lm", "lm (analysis.R)").
     pub what: Vec<String>,
+    /// For a script that deletes files: what tells this run from any other (crate::deletes),
+    /// when that can be told. Without it its deletes can't be allowed.
+    pub mark: Option<String>,
 }
 
 /// Where a request runs: the console's working folder (where a script run with source()
@@ -118,7 +121,7 @@ fn merged(found: Vec<Found>) -> Vec<Reason> {
         }
     }
     out.sort_by_key(|(k, a, _)| (!*a, *k as u8));
-    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), words: kind.words(), text: line(kind.words(), &what), asks, what }).collect()
+    out.into_iter().map(|(kind, asks, what)| Reason { kind: kind.id(), words: kind.words(), text: line(kind.words(), &what), asks, what, mark: None }).collect()
 }
 
 /// A reason's line: what its kind does, and each thing found as it shows (shown).
@@ -155,19 +158,21 @@ pub fn allowable(kind: &str) -> Option<&'static str> {
 /// the same call from the same script ("sys.source (functions/canal.R)"), the same
 /// credentials file, command or address, stops asking for the rest of the session, and
 /// anything new asks. An agent that runs the project's own helpers asks about them once,
-/// not at every request. What can't be undone asks every time: deleting files,
-/// installing or removing packages (each one is code from someone else, so you see which
-/// before it comes in) and ending the session, whose names don't say what they act on,
-/// so "the same" would be any file or any package; and, for the same reason, SQL that
-/// deletes or replaces data or installs or loads an extension, which is named by its
-/// statement alone (DELETE, on any table), and the R and Python calls that remove or
-/// replace a table.
+/// not at every request. What can't be undone asks every time: installing or removing
+/// packages (each one is code from someone else, so you see which before it comes in) and
+/// ending the session, whose names don't say what they act on, so "the same" would be any
+/// package; and, for the same reason, SQL that deletes or replaces data or installs or
+/// loads an extension, which is named by its statement alone (DELETE, on any table), and
+/// the R and Python calls that remove or replace a table. Deleting files does too, but for
+/// a script's own (`corral run`) while the run is the same: its grant has a mark of its code
+/// and all it is told (Reason::mark), which its name doesn't say.
 fn allowable_by_item(kind: &str, what: &str) -> bool {
     match kind {
         // A chunk of another language (bash, Rcpp) is code Corral doesn't read: it could
         // delete files, so it asks each time.
         "system" => !what.starts_with('{'),
         "secrets" | "dynamic" | "network" | "exports" => true,
+        "deletes" => what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")).is_some_and(|(_, script)| !script.ends_with("()")),
         "database" => {
             // A statement found in a script is named with it: "DELETE (etl.R)".
             let statement = what.split(" (").next().unwrap_or(what);
@@ -211,10 +216,28 @@ pub fn keeping(mut r: Reason, keep: impl Fn(&str) -> bool) -> Option<Reason> {
 pub fn grants(r: &Reason) -> Option<Vec<String>> {
     if allowable(r.kind).is_some() {
         Some(vec![r.kind.to_string()])
+    } else if r.kind == "deletes" {
+        let mark = r.mark.as_deref()?;
+        r.what.iter().map(|w| allowable_by_item(r.kind, w).then(|| marked(&grant(r.kind, w), mark))).collect()
     } else if r.what.iter().all(|w| allowable_by_item(r.kind, w)) {
         Some(r.what.iter().map(|w| grant(r.kind, w)).collect())
     } else {
         None
+    }
+}
+
+/// A grant to delete, with the mark of the run: "deletes: unlink (R/clean.R) #3f2a…".
+/// Only the session's own list keeps it (allowed.json); the popup and the audit log show the
+/// grant without it (unmarked).
+fn marked(grant: &str, mark: &str) -> String {
+    format!("{grant} #{mark}")
+}
+
+/// A grant without its mark, when it has one.
+pub(crate) fn unmarked(grant: &str) -> &str {
+    match grant.rsplit_once(" #") {
+        Some((g, mark)) if g.starts_with("deletes: ") && mark.len() == 64 && mark.bytes().all(|b| b.is_ascii_hexdigit()) => g,
+        _ => grant,
     }
 }
 
@@ -267,7 +290,7 @@ pub(crate) enum Holds {
 
 pub(crate) fn holds(grant: &str) -> Holds {
     let absolute = |p: &str| p.starts_with(['/', '~']);
-    let Some((kind, what)) = grant.split_once(": ") else { return Holds::Anywhere };
+    let Some((kind, what)) = unmarked(grant).split_once(": ") else { return Holds::Anywhere };
     match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
         Some((file, ANY_SCRIPT)) => if absolute(file) { Holds::Anywhere } else { Holds::InProject },
         // A function is the console's own, and an absolute path says which script it is.
@@ -281,12 +304,14 @@ pub(crate) fn holds(grant: &str) -> Holds {
 
 /// Whether a plain yes on the popup also keeps these grants for the session: when each
 /// names exactly what it allows: an environment variable or a credentials file, the call in
-/// its script or function ("source (run.R)"), an address or a command given whole. A name
+/// its script or function ("source (run.R)"), an address or a command given whole, or a
+/// script's deletes while it doesn't change (they carry a mark). A name
 /// that says only how ("Sys.getenv" of a name the code makes up, "source" typed in the
 /// request, "UPDATE", overwriting files) would allow any variable, script, table or file,
 /// more than a quick yes means: those take `a`.
 pub fn yes_keeps(grants: &[String]) -> bool {
     !grants.is_empty() && grants.iter().all(|g| match g.split_once(": ") {
+        Some(("deletes", _)) => unmarked(g) != g,
         Some(("secrets" | "dynamic" | "system" | "network" | "exports", what)) if what.ends_with(')') && what.contains(" (") => true,
         Some(("secrets", what)) => what.starts_with('$') || is_secret_path(what),
         Some(("network", what)) => is_url(what),
@@ -309,10 +334,10 @@ pub(crate) enum Lasts<'a> {
 /// A yes for a project outlives what you saw on the popup, so it is only for what that said
 /// exactly (yes_keeps), and of that, not a function of the console's, which another session
 /// can define otherwise, nor a request that names a credentials file itself, which can
-/// print all it holds.
+/// print all it holds. Nor a delete, which can't be undone: another day, you see it again.
 pub(crate) fn lasts(grant: &str) -> Lasts<'_> {
     let Some((kind, what)) = grant.split_once(": ") else { return Lasts::No };
-    if !yes_keeps(&[grant.to_string()]) {
+    if kind == "deletes" || !yes_keeps(&[grant.to_string()]) {
         return Lasts::No;
     }
     match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
@@ -332,7 +357,12 @@ pub fn grant_words(g: &str) -> Option<String> {
     if let Some(words) = allowable(g) {
         return Some(words.to_string());
     }
-    let (kind, what) = g.split_once(": ")?;
+    let (kind, what) = unmarked(g).split_once(": ")?;
+    if kind == "deletes" {
+        // A copy of the project it holds in goes after: "… [~/other]" (crate::profile).
+        let (name, place) = what.split_once(" [").map_or((what, String::new()), |(n, p)| (n, format!(" [{p}")));
+        return allowable_by_item(kind, name).then(|| trf!("{}{place} while the script doesn't change", "{}{place} mientras el script no cambie", shown(name)));
+    }
     (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| match what.split_once(&format!(" ({ANY_SCRIPT})")) {
         Some((file, place)) => trf!("{} from any script{place}", "{} desde cualquier script{place}", shown(file)),
         None => shown(what),
@@ -341,7 +371,7 @@ pub fn grant_words(g: &str) -> Option<String> {
 
 /// What of a reason still asks, given what the session allows (`allows`, as grants):
 /// None when all of it is allowed, or the reason with only what isn't, so the popup says
-/// what is new. And the grants that applied, as they were given, for the audit log.
+/// what is new. And the grants that applied, for the audit log.
 /// `loaded`: those that also hold for a function the console loaded from the script they
 /// name (grants_in_functions).
 pub fn still_asks(r: &Reason, allows: &[String], loaded: &[(String, String)]) -> (Option<Reason>, Vec<String>) {
@@ -351,8 +381,13 @@ pub fn still_asks(r: &Reason, allows: &[String], loaded: &[(String, String)]) ->
     }
     let (mut applied, mut left): (Vec<String>, Vec<&String>) = (Vec::new(), Vec::new());
     for w in &r.what {
-        match let_through_by(r.kind, w).iter().find_map(|g| given(g)).filter(|_| allowable_by_item(r.kind, w)) {
-            Some(g) if !applied.contains(g) => applied.push(g.clone()),
+        let through = match (r.kind, &r.mark) {
+            ("deletes", None) => Vec::new(),
+            ("deletes", Some(m)) => vec![marked(&grant(r.kind, w), m)],
+            _ => let_through_by(r.kind, w),
+        };
+        match through.iter().find_map(|g| given(g)).filter(|_| allowable_by_item(r.kind, w)).map(|g| unmarked(g).to_string()) {
+            Some(g) if !applied.contains(&g) => applied.push(g),
             Some(_) => {}
             None => left.push(w),
         }
@@ -2046,6 +2081,13 @@ pub(crate) fn code_files_named(code: &str, lang: &str) -> (Vec<String>, Vec<Stri
     (files, modules)
 }
 
+/// The scripts a block of R or Python loads, as written, all of them: None when the code
+/// doesn't say one's name.
+pub(crate) fn every_script_loaded(code: &str, python: bool) -> Option<Vec<String>> {
+    let read = read_code(code, python);
+    scripts_run(&Calls::new(&read, python), &read, python)
+}
+
 /// The strings of a block of R or Python that name a report's source (a .qmd, an .Rmd, a
 /// notebook), alone (`quarto_render("a.qmd")`) or in a command (`system("quarto render a.qmd")`).
 pub(crate) fn reports_named(code: &str, lang: &str) -> Vec<String> {
@@ -2256,15 +2298,15 @@ fn script_text(folder: &Path, path: &Path, python: bool) -> Option<String> {
 /// the code's shape (a string becomes "" in place), `strings` the contents, in order, and
 /// `formatted` the contents of Python's f-strings that put values in (`f"{year}.py"`),
 /// which aren't what the code ends up with.
-struct Read {
-    text: String,
-    strings: Vec<String>,
+pub(crate) struct Read {
+    pub(crate) text: String,
+    pub(crate) strings: Vec<String>,
     formatted: Vec<String>,
 }
 
 /// R and Python: `#` comments; '…' and "…" strings with backslash escapes; Python's
 /// triple quotes and r/b/f/u prefixes; R's raw strings r"(…)".
-fn read_code(code: &str, python: bool) -> Read {
+pub(crate) fn read_code(code: &str, python: bool) -> Read {
     let c: Vec<char> = code.chars().collect();
     let (mut text, mut strings, mut formatted) = (String::new(), Vec::new(), Vec::new());
     let mut i = 0;
@@ -2362,7 +2404,7 @@ fn names(text: &str) -> Vec<(String, bool)> {
 }
 
 /// As names(), with where each starts (its index among the text's characters).
-fn names_at(text: &str) -> Vec<(String, bool, usize)> {
+pub(crate) fn names_at(text: &str) -> Vec<(String, bool, usize)> {
     let c: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -4727,7 +4769,7 @@ mod tests {
     fn the_same_thing_can_be_allowed_and_what_cant_be_undone_cant() {
         // Overwriting, as a whole; credentials, code Corral can't see, a command, an
         // address, SQL and sending data out, thing by thing.
-        let files = Reason { kind: "files", words: "changes files", text: String::new(), asks: true, what: vec!["write.csv → a.csv".into()] };
+        let files = Reason { kind: "files", words: "changes files", text: String::new(), asks: true, what: vec!["write.csv → a.csv".into()], mark: None };
         assert_eq!(grants(&files), Some(vec!["files".to_string()]));
         assert_eq!(granted("key <- Sys.getenv('API_TOKEN')"), Some(vec!["secrets: $API_TOKEN".to_string()]));
         assert_eq!(granted("f <- 'x.R'; sys.source(f, envir = e)"), Some(vec!["dynamic: sys.source".to_string()]));
@@ -4771,10 +4813,44 @@ mod tests {
         for g in ["files", "secrets: Sys.getenv", "dynamic: sys.source (functions/canal.R)"] {
             assert!(grant_words(g).is_some(), "{g}");
         }
-        for g in ["deletes: unlink", "packages: install.packages", "network", "dynamic: ", "secrets"] {
+        for g in ["deletes: unlink", "deletes: unlink (wipe())", "packages: install.packages", "network", "dynamic: ", "secrets"] {
             assert_eq!(grant_words(g), None, "{g}");
         }
         assert_eq!(grant_words("dynamic: sys.source (functions/canal.R)").as_deref(), Some("sys.source (functions/canal.R)"));
+    }
+
+    /// A script's deletes are allowed while they are the same, told by their mark, which
+    /// neither the popup nor the audit log shows. Not one a request types, nor one of a
+    /// function of the console's.
+    #[test]
+    fn a_scripts_deletes_are_allowed_by_their_mark() {
+        let (one, two) = ("a".repeat(64), "b".repeat(64));
+        let found = |what: &str, mark: Option<&str>| Reason { kind: "deletes", words: "deletes files", text: format!("deletes files: {what}"), asks: true,
+                                                              what: vec![what.to_string()], mark: mark.map(String::from) };
+        let given = grants(&found("unlink (R/clean.R)", Some(&one))).unwrap();
+        assert_eq!(given, [format!("deletes: unlink (R/clean.R) #{one}")]);
+        assert!(yes_keeps(&given) && lasts(&given[0]) == Lasts::No && holds(&given[0]) == Holds::InFolder);
+        assert_eq!(unmarked(&given[0]), "deletes: unlink (R/clean.R)");
+        let words = tr("unlink (R/clean.R) while the script doesn't change", "unlink (R/clean.R) mientras el script no cambie");
+        assert_eq!(grant_words(&given[0]).as_deref(), Some(words));
+        assert_eq!(grant_words("deletes: unlink (R/clean.R)").as_deref(), Some(words));
+        assert!(grant_words("deletes: unlink (R/clean.R) [~/copy]").unwrap().starts_with("unlink (R/clean.R) [~/copy] "));
+        // The same goes through, named without its mark; another, or one that can't be told, asks.
+        assert_eq!(still_asks(&found("unlink (R/clean.R)", Some(&one)), &given, &[]), (None, vec!["deletes: unlink (R/clean.R)".to_string()]));
+        for other in [found("unlink (R/clean.R)", Some(&two)), found("unlink (R/clean.R)", None), found("file.remove (R/clean.R)", Some(&one)), found("unlink (b.R)", Some(&one))] {
+            assert_eq!(still_asks(&other, &given, &[]).0, Some(other.clone()));
+        }
+        // A grant edited by hand to have none allows nothing.
+        let by_hand = ["deletes: unlink (R/clean.R)".to_string(), "deletes".to_string()];
+        for mark in [Some(one.as_str()), None] {
+            assert!(still_asks(&found("unlink (R/clean.R)", mark), &by_hand, &[]).0.is_some());
+        }
+        for (what, mark) in [("unlink (R/clean.R)", None), ("unlink", Some(one.as_str())), ("unlink (wipe())", Some(one.as_str()))] {
+            assert_eq!(grants(&found(what, mark)), None, "{what}");
+        }
+        // Only a delete's grant has one: an address can end like it.
+        let address = format!("network: https://example.org/a #{one}");
+        assert_eq!(unmarked(&address), address);
     }
 
     /// What can last past the session: only what a yes keeps, and of that, not a function of
@@ -4816,7 +4892,7 @@ mod tests {
 
     #[test]
     fn what_is_allowed_stops_asking_and_what_is_new_still_asks() {
-        let found = |kind: &'static str, words: &'static str, what: &[&str]| Reason { kind, words, text: String::new(), asks: true, what: what.iter().map(|w| w.to_string()).collect() };
+        let found = |kind: &'static str, words: &'static str, what: &[&str]| Reason { kind, words, text: String::new(), asks: true, what: what.iter().map(|w| w.to_string()).collect(), mark: None };
         let r = found("dynamic", "runs code it builds or hides", &["sys.source (functions/common.R)", "eval (functions/common.R)"]);
         let both = vec!["dynamic: sys.source (functions/common.R)".to_string(), "dynamic: eval (functions/common.R)".to_string()];
         assert_eq!(still_asks(&r, &both, &[]), (None, both.clone()));
@@ -4830,9 +4906,9 @@ mod tests {
         let other = vec!["system: sys.source (functions/common.R)".to_string(), "dynamic: sys.source (run.R)".to_string(), "dynamic: eval".to_string()];
         assert_eq!(still_asks(&r, &other, &[]).0.map(|r| r.what.len()), Some(2));
         // A kind that can't be allowed asks whatever the session holds.
-        let del = Reason { kind: "deletes", words: "deletes files", text: "deletes files: unlink".into(), asks: true, what: vec!["unlink".into()] };
+        let del = Reason { kind: "deletes", words: "deletes files", text: "deletes files: unlink".into(), asks: true, what: vec!["unlink".into()], mark: None };
         assert_eq!(still_asks(&del, &["deletes: unlink".to_string(), "deletes".to_string()], &[]).0, Some(del.clone()));
-        let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()] };
+        let over = Reason { kind: "files", words: "changes files", text: "x".into(), asks: true, what: vec!["saveRDS → a.rds".into()], mark: None };
         assert_eq!(still_asks(&over, &["files".to_string()], &[]), (None, vec!["files".to_string()]));
     }
 
