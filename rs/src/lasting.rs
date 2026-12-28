@@ -214,9 +214,11 @@ mod tests {
     /// A file edited by hand can't allow what a yes couldn't.
     #[test]
     fn a_file_edited_by_hand_allows_nothing_more() {
+        let delete = format!("deletes: unlink (etl.R) #{}", "a".repeat(64));
+        assert_eq!(Lasting::of(&delete, None), None);
         let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-lasting-hand-{}", std::process::id())));
         FILE.with(|f| *f.borrow_mut() = Some(dir.join("allowed.json")));
-        let list = r#"[{"grant":"files"},{"grant":"deletes: unlink"},{"grant":"secrets: .env"},{"grant":"database: UPDATE (etl.R)"},{"grant":"packages: install.packages"},{"in":"/x"},7]"#;
+        let list = r#"[{"grant":"files"},{"grant":"deletes: unlink"},{"grant":"deletes: unlink (etl.R)"},{"grant":"secrets: .env"},{"grant":"database: UPDATE (etl.R)"},{"grant":"packages: install.packages"},{"in":"/x"},7]"#;
         std::fs::write(dir.join("allowed.json"), format!(r#"{{"projects":{{"{}":{list}}}}}"#, dir.display())).unwrap();
         assert!(holding(&dir).is_empty(), "{:?}", holding(&dir));
         FILE.with(|f| *f.borrow_mut() = None);

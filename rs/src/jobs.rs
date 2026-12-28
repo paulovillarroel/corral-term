@@ -148,6 +148,21 @@ fn set_for(names: Vec<String>, set: impl Fn(&str) -> Option<String>) -> Vec<Stri
         .collect()
 }
 
+/// The mark of a job whose script deletes files (crate::deletes): the scripts it loads and all
+/// it is told besides: where it runs, its arguments, the variables it could read (of those
+/// `set`) and the files with settings. A secret's value counts: only the session's own private
+/// list keeps the mark.
+fn mark_of_deletes(asked: &Asked, script: &Path, written: &str, cwd: &Path, set: impl IntoIterator<Item = (String, String)>) -> Option<String> {
+    let python = asked.lang == "python";
+    let name = crate::gate::shown_name(&script.display().to_string(), Some(cwd));
+    let scripts = crate::deletes::with_loaded(python, vec![(name, written.to_string())], script, cwd)?;
+    let mut told = vec![asked.lang.to_string(), cwd.display().to_string()];
+    told.extend(asked.args.iter().map(|a| format!("argument {a}")));
+    told.extend(crate::deletes::variables_told(&scripts, set));
+    told.extend(crate::deletes::files_told(python, &scripts, script, cwd)?);
+    Some(crate::deletes::mark(&scripts, &told))
+}
+
 /// None when it asked for help. What comes after the script is the script's, `--help` too.
 fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Option<Asked>, String> {
     let (mut lang, mut purpose, mut keep, mut code, mut rest) = (None, None, Vec::new(), Vec::new(), Vec::new());
@@ -369,7 +384,12 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
         code_outside.insert(0, s.display().to_string());
     }
     let judged = if rules.access == "off" { crate::gate::Judged::default() } else {
-        let (judged, names) = crate::risk::with_variables_named(&written, asked.lang, || crate::gate::judge(&plan, Some(cwd), since));
+        let (mut judged, names) = crate::risk::with_variables_named(&written, asked.lang, || crate::gate::judge(&plan, Some(cwd), since));
+        // Deletes that ask again only when the run is another. Code given to the command isn't
+        // a script's: it asks each time.
+        if let (Some(s), Some(r)) = (script, judged.asks.iter_mut().find(|r| r.kind == "deletes")) {
+            r.mark = mark_of_deletes(asked, s, &written, cwd, std::env::vars_os().map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())));
+        }
         asked.variables = set_for(names, |n| std::env::var(n).ok());
         runs = runs.clone().told(!asked.variables.is_empty());
         judged
@@ -1413,6 +1433,39 @@ mod tests {
     fn asked(words: &[&str]) -> Result<Option<Asked>, String> {
         parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), || Some("1 + 1\n".into()))
     }
+
+    /// The mark of a job's deletes: the same while it is the same run, another when its code, its
+    /// folder, a variable, an argument or a script it loads is.
+    #[test]
+    fn a_jobs_deletes_are_marked_by_all_it_is_told() {
+        let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-job-deletes-{}", std::process::id())));
+        let top = std::fs::canonicalize(&*dir).unwrap();
+        for d in ["one", "two"] {
+            std::fs::create_dir_all(top.join(d).join("R")).unwrap();
+            std::fs::write(top.join(d).join("R/paths.R"), "OUT <- file.path('out', Sys.getenv('WEEK'))\n").unwrap();
+            std::fs::write(top.join(d).join("config.py"), "import os\nOUT = os.environ['WEEK']\n").unwrap();
+        }
+        const R: &str = "source('R/paths.R')\nfirm <- Sys.getenv('REGISTER') == '1'\nold <- list.files(OUT)\nunlink(old)\n";
+        const PY: &str = "import os\nfrom config import OUT\nfirm = os.getenv('REGISTER') == '1'\nos.remove(OUT)\n";
+        for (name, code, loaded, other) in [("weekly.R", R, "R/paths.R", "OUT <- '.'\n"), ("weekly.py", PY, "config.py", "OUT = '.'\n")] {
+            let mark = |folder: &str, code: &str, args: &[&str], set: &[(&str, &str)]| {
+                let cwd = top.join(folder);
+                let a = asked(&[&[name], args].concat()).unwrap().unwrap();
+                mark_of_deletes(&a, &cwd.join(name), code, &cwd, set.iter().map(|(n, v)| (n.to_string(), v.to_string())))
+            };
+            let first = mark("one", code, &[], &[("WEEK", "1")]);
+            assert!(first.is_some());
+            assert_eq!(mark("one", code, &[], &[("OTHER", "x"), ("WEEK", "1")]), first);
+            for (folder, code, args, set) in [("two", code, &[][..], &[("WEEK", "1")][..]), ("one", code, &["x"], &[("WEEK", "1")]), ("one", code, &[], &[("WEEK", "2")]),
+                                              ("one", code, &[], &[("WEEK", "1"), ("REGISTER", "1")]), ("one", code, &[], &[]), ("one", &format!("{code}x = 1\n"), &[], &[("WEEK", "1")])] {
+                let other = mark(folder, code, args, set);
+                assert!(other.is_some() && other != first, "{folder} {code} {args:?} {set:?}");
+            }
+            std::fs::write(top.join("one").join(loaded), other).unwrap();
+            assert_ne!(mark("one", code, &[], &[("WEEK", "1")]), first);
+        }
+    }
+
 
     #[test]
     fn a_script_is_the_file_its_path_leads_to() {

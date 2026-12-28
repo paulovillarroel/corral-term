@@ -134,7 +134,7 @@ pub(crate) fn judge(plan: &crate::outside::Planned, folder: Option<&Path>, since
 
 /// A script's path as the popup names it: from the folder the command runs in when it is
 /// inside it, whole otherwise.
-fn shown_name(file: &str, dir: Option<&Path>) -> String {
+pub(crate) fn shown_name(file: &str, dir: Option<&Path>) -> String {
     dir.and_then(|d| Path::new(file).strip_prefix(d).ok()).map(|p| p.display().to_string()).unwrap_or_else(|| file.to_string())
 }
 

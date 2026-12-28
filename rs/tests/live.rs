@@ -5977,6 +5977,83 @@ fn an_exact_yes_outlives_the_session() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// A script that deletes asks once while it doesn't change, nor what it is told: a yes is for
+/// the session. A change in it or in a script it loads, another variable, the same delete typed
+/// in a request, or a new session asks.
+#[test]
+#[ignore]
+fn a_scripts_deletes_ask_once_while_it_is_the_same() {
+    let script = |out: &str, shown: &str| format!(
+        "source('paths.R')\nold <- list.files(file.path(ROOT, '{out}'), full.names = TRUE)\nunlink(old)\ncat('{shown}', length(old), Sys.getenv('REGISTER'), '\\n')\n");
+    let live = Live::start_full("deletes", &[], |proj| {
+        std::fs::write(proj.join("paths.R"), "ROOT <- '.'\n").unwrap();
+        std::fs::write(proj.join("clean.R"), script("out", "first")).unwrap();
+        std::fs::write(proj.join("clean.py"), "import os\nOUT = 'out'\nfor p in os.listdir(OUT):\n    os.remove(os.path.join(OUT, p))\nprint('first')\n").unwrap();
+        for d in ["out", "other"] {
+            std::fs::create_dir_all(proj.join(d)).unwrap();
+            std::fs::write(proj.join(d).join("a.csv"), "x").unwrap();
+        }
+    });
+    let proj = live.dir.join("proj");
+    live.link_plugin();
+    live.config(r#"{"agents":"balanced","update_check":"off"}"#);
+    let job = |script: &str, register: bool| {
+        let mut c = live.command("corral");
+        c.env("HERDR_ENV", "1").env("HERDR_PANE_ID", &live.agent).args(["run", script]).stdin(Stdio::null());
+        if register {
+            c.env("REGISTER", "1");
+        }
+        let out = c.output().unwrap();
+        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let asked = |word: &str, run: &(dyn Fn() -> (i32, String) + Sync)| {
+        std::thread::scope(|s| {
+            let asking = s.spawn(run);
+            let request = live.answer_popup(&[], word);
+            (asking.join().unwrap(), request)
+        })
+    };
+    let unasked = |run: &(dyn Fn() -> (i32, String) + Sync)| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| done_tx.send(run()).unwrap());
+            done_rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+                live.answer_popup(&[], "refuse");
+                panic!("this asked, and shouldn't have")
+            })
+        })
+    };
+    let ((status, text), request) = asked("run-session", &|| job("clean.R", false));
+    assert!(status == 0 && text.contains("first 1") && !proj.join("out/a.csv").exists(), "{text}");
+    assert!(request.contains(r#""yes_keeps":true"#) && request.contains(r#""lasts":false"#) && request.contains("unlink (clean.R) while the script doesn't change"), "{request}");
+    // The same script over what is there now.
+    std::fs::write(proj.join("out/b.csv"), "x").unwrap();
+    let (status, text) = unasked(&|| job("clean.R", false));
+    assert!(status == 0 && text.contains("first 1") && !proj.join("out/b.csv").exists(), "{text}");
+    // Told something else, changed, or with another script to load, it asks.
+    assert_eq!(asked("refuse", &|| job("clean.R", true)).0.0, 3);
+    std::fs::write(proj.join("clean.R"), script("other", "first")).unwrap();
+    assert_eq!(asked("refuse", &|| job("clean.R", false)).0.0, 3);
+    std::fs::write(proj.join("clean.R"), script("out", "first")).unwrap();
+    std::fs::write(proj.join("paths.R"), "ROOT <- '..'\n").unwrap();
+    assert_eq!(asked("refuse", &|| job("clean.R", false)).0.0, 3);
+    // And as it was, it is the one allowed.
+    std::fs::write(proj.join("paths.R"), "ROOT <- '.'\n").unwrap();
+    assert_eq!(unasked(&|| job("clean.R", false)).0, 0);
+    // In the console, where the code can't say what the session holds, it asks each time.
+    let ((status, _), request) = asked("refuse", &|| live.eval(&["source('clean.R')"]));
+    assert!(status == 3 && request.contains("unlink (clean.R)") && !request.contains("while it deletes"), "{request}");
+    assert!(proj.join("other/a.csv").exists());
+
+    // Neither the log nor what lists it shows the mark, and it isn't for the project.
+    let audit = std::fs::read_to_string(live.dir.join("state/corral/audit.jsonl")).unwrap();
+    assert!(audit.contains(r#""granted":["deletes: unlink (clean.R)"]"#) && audit.contains(r#""allowed":["deletes: unlink (clean.R)"]"#), "{audit}");
+    let profile = live.run("corral", &["profile", "--json"]);
+    assert!(profile.contains(r#""session_allows":["deletes: unlink (clean.R)"]"#) && profile.contains(r#""project_allows":[]"#), "{profile}");
+    live.run("corral", &["profile", "--forget"]);
+    assert_eq!(asked("refuse", &|| job("clean.R", false)).0.0, 3);
+}
+
 /// What an agent's requests changed in the data, request by request: the rows a filter
 /// dropped and a column added in R, a table filtered and one removed in Python. A request
 /// that changed no data isn't listed, and the script carries the same lines as comments.

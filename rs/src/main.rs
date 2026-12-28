@@ -14,6 +14,7 @@ mod context;
 mod data_files;
 mod database;
 mod decisions;
+mod deletes;
 mod duckdb;
 mod editor;
 mod elsewhere;
