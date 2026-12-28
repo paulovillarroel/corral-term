@@ -4,6 +4,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 
 ## Unreleased
 
+- **The code after `python3 -` is the code that runs.** An agent that ran `python3 - report.R <<'EOF'` in its own shell gives Python its code on its input, and `report.R` as an argument. Corral took `report.R` for the script and read it as Python: `!is.na(x)`, on a line of its own, asked as a shell command, and the code that did run wasn't read. Now it reads that code, and the same with `Rscript -`.
 - **A review that comes after your approval is added to it.** An agent asks you to approve what a run left before its turn ends, and the turn is reviewed when it ends, so the manifest said that nobody had reviewed it. Now the popup says that no review is there yet, and when it comes, what it found goes in the approval, in its manifest and in the copy next to your report. `corral approve --status` marks its concerns, your desktop tells you, and the agent hears that you had already approved it.
 - **The source of a report is held too.** Approving a run held the HTML it rendered and said nothing of the `.qmd`, `.Rmd` or notebook it came from. Now that is held with the code it loads and what it includes, or named when it can't be.
 - **The same version of a package isn't a change.** `corral approve --status` said that a package was another version when R writes it in two ways, as RColorBrewer's 1.1-3 and 1.1.3.

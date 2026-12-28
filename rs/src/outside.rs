@@ -543,7 +543,8 @@ fn expand(word: &str, vars: &[(String, String)]) -> String {
 /// The script files a command that runs analysis runs, if it names them: `Rscript a.R`,
 /// `R -f a.R`, `python -u a.py`, `uv run a.py`, `./a.R`, each `-f` of psql's (`psql -f
 /// a.sql -f b.sql`), or a script given on its input (`R --vanilla < a.R`, `sqlite3 x.db <
-/// q.sql`). Not code given inline (`-e`, `-c`), or a module (`-m`).
+/// q.sql`). Not code given inline (`-e`, `-c`), a module (`-m`), or what follows a lone `-`:
+/// the code comes on its input, and `python3 - a.R <<'EOF'` gives it a.R as an argument.
 fn script_files(words: &[String]) -> Vec<String> {
     script_file(words).map_or_else(Vec::new, |(first, more)| std::iter::once(first).chain(more).collect())
 }
@@ -564,6 +565,7 @@ fn script_file(words: &[String]) -> Option<(String, Vec<String>)> {
     }
     let python = is_python(program) || matches!(program, "ipython" | "ipython3");
     let (mut named, mut input, mut inline, mut i) = (None, None, false, 1);
+    let mut on_input = false;
     let mut more = Vec::new();
     while let Some(w) = words.get(i).map(String::as_str) {
         i += 1;
@@ -587,10 +589,11 @@ fn script_file(words: &[String]) -> Option<(String, Vec<String>)> {
             i += 1;
             continue;
         }
-        if named.is_some() || inline {
+        if named.is_some() || inline || on_input {
             continue;
         }
         match w {
+            "-" if program == "Rscript" || python => on_input = true,
             "-e" | "--expr" if program == "Rscript" => inline = true,
             "-c" | "-m" if python => inline = true,
             "-W" | "-X" | "-Q" if python => i += 1,
@@ -794,6 +797,8 @@ fn inline_code(words: &[String], lang: &str) -> Option<String> {
             "-c" if lang == "python" => return words.get(i).cloned(),
             "-m" if lang == "python" => return None,
             "-W" | "-X" | "-Q" if lang == "python" => i += 1,
+            // The code comes on its input, and what follows is its own.
+            "-" => break,
             _ if lang == "python" && !w.starts_with('-') => return None,
             // The script: what follows is its own (`Rscript report.R -e utf-8`).
             _ if !w.starts_with('-') => break,
@@ -1660,6 +1665,15 @@ mod tests {
         assert!(p("python3 -m pytest -q <<'EOF'\nos.remove('x')\nEOF").is_empty());
         let got = p("Rscript report.R -e utf-8");
         assert_eq!((got[0].file.as_deref(), got[0].code.as_deref()), (Some("/p/report.R"), None));
+        // After a lone `-` the code comes on its input, and the words are its arguments,
+        // whatever they look like: not a script it runs, nor code of its own.
+        for cmd in ["python3 -I - scripts/estado.R <<'EOF'\nimport sys\nEOF", "python3 - -c x fit.py <<'EOF'\nimport sys\nEOF"] {
+            let got = p(cmd);
+            assert_eq!((got.len(), got[0].file.as_deref(), got[0].code.as_deref()), (1, None, Some("import sys\n")), "{cmd}");
+        }
+        assert_eq!(p("Rscript - data/a.R <<'EOF'\nunlink('x')\nEOF")[0].code.as_deref(), Some("unlink('x')\n"));
+        assert!(p("cat fit.py | python3 - scripts/estado.R").is_empty(), "code Corral doesn't have");
+        assert_eq!(p("python3 - one two < fit.py")[0].file.as_deref(), Some("/p/fit.py"));
         let dir = std::env::temp_dir().join(format!("corral-planned-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("report.R"), "pw <- Sys.getenv('DB_PASSWORD')\n").unwrap();
@@ -1775,6 +1789,7 @@ mod tests {
             ("python -c 'print(1)' a.py", Some("/p"), &[]),
             ("Rscript -e 'source(\"a.R\")'", Some("/p"), &[]),
             ("python3 - <<'EOF'\nprint(1)\nEOF", Some("/p"), &[]),
+            ("cat fit.py | python3 - a.py", Some("/p"), &[]),
             ("sqlite3 x.db 'select 1'", Some("/p"), &[]),
             ("python3 --version", Some("/p"), &[]),
         ];
