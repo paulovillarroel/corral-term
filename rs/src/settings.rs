@@ -157,6 +157,9 @@ const TABS: &[Tab] = &[
             Opt("theme-dark-2026", &["config", "theme", "dark-2026"], "Dark 2026 (VS Code's and Positron's)", "Dark 2026 (el de VS Code y Positron)"),
             Opt("theme-graphite", &["config", "theme", "graphite"], "Graphite (near black, neutral grays)", "Grafito (casi negro, grises neutros)"),
             Opt("theme-ink", &["config", "theme", "ink"], "Ink (blue-black, soft colors)", "Tinta (negro azulado, colores suaves)"),
+            Opt("theme-moonlight", &["config", "theme", "moonlight"], "Moonlight II (night blue, bright colors)", "Moonlight II (azul noche, colores vivos)"),
+            Opt("theme-nvim-dark", &["config", "theme", "nvim-dark"], "Nvim Dark (Neovim's, pastel colors)", "Nvim Dark (el de Neovim, colores pastel)"),
+            Opt("theme-spacegray", &["config", "theme", "spacegray"], "SpaceGray (blue-gray, muted colors)", "SpaceGray (gris azulado, colores apagados)"),
             Opt("theme-herdr", &["config", "theme", "herdr"], "herdr's", "el de herdr"),
         ]),
         // Each language in itself.
