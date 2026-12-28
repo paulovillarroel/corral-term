@@ -155,6 +155,8 @@ const TABS: &[Tab] = &[
     Tab("general", "general", "general", &[
         Setting("Theme", "Tema", &[
             Opt("theme-dark-2026", &["config", "theme", "dark-2026"], "Dark 2026 (VS Code's and Positron's)", "Dark 2026 (el de VS Code y Positron)"),
+            Opt("theme-graphite", &["config", "theme", "graphite"], "Graphite (near black, neutral grays)", "Grafito (casi negro, grises neutros)"),
+            Opt("theme-ink", &["config", "theme", "ink"], "Ink (blue-black, soft colors)", "Tinta (negro azulado, colores suaves)"),
             Opt("theme-herdr", &["config", "theme", "herdr"], "herdr's", "el de herdr"),
         ]),
         // Each language in itself.

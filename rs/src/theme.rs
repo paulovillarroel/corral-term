@@ -71,6 +71,28 @@ const OWN_THEMES: &[Own] = &[Own {
              ("overlay0", "#555555"), ("overlay1", "#858889"), ("text", "#bbbebf"), ("subtext0", "#8c8c8c"),
              ("mauve", "#d2a8ff"), ("green", "#7ee787"), ("yellow", "#cd9731"), ("red", "#f44747"), ("blue", "#79c0ff"),
              ("teal", "#4ec9b0"), ("peach", "#ffa657")],
+}, Own {
+    // Near black with neutral grays and a blue accent. The editor's syntax comes from the palette.
+    name: "graphite",
+    colours: ["#0e0e10", "#151517", "#2a2a2f", "#34343a", "#2a2a2f", "#ececee", "#a0a0a8", "#6b6b73", "#8eaffe",
+              "#6fd08c", "#e6b450", "#e67276", "#8eaffe", "#a79bf0", "#d97757", "#4fb8a9"],
+    extra: &[],
+    herdr: &[("accent", "#8eaffe"), ("panel_bg", "#0e0e10"), ("sidebar_bg", "#151517"), ("surface_dim", "#151517"),
+             ("active_row_bg", "#2a2a2f"), ("selection_bg", "#34343a"), ("surface0", "#1e1e21"), ("surface1", "#2a2a2f"),
+             ("overlay0", "#6b6b73"), ("overlay1", "#9f9fa7"), ("text", "#ececee"), ("subtext0", "#a0a0a8"),
+             ("mauve", "#a79bf0"), ("green", "#6fd08c"), ("yellow", "#e6b450"), ("red", "#e67276"), ("blue", "#8eaffe"),
+             ("teal", "#4fb8a9"), ("peach", "#d97757")],
+}, Own {
+    // A darker sidebar beside blue-black panes, and softer colours.
+    name: "ink",
+    colours: ["#101217", "#08080c", "#212124", "#343840", "#282a2d", "#dee0e6", "#85888c", "#646569", "#93afd2",
+              "#a7be92", "#ebc67f", "#f67361", "#77aaff", "#8c7df6", "#fe885f", "#1cab9b"],
+    extra: &[],
+    herdr: &[("accent", "#93afd2"), ("panel_bg", "#101217"), ("sidebar_bg", "#08080c"), ("surface_dim", "#08080c"),
+             ("active_row_bg", "#212124"), ("selection_bg", "#343840"), ("surface0", "#1e1f23"), ("surface1", "#282a2d"),
+             ("overlay0", "#646569"), ("overlay1", "#85888c"), ("text", "#dee0e6"), ("subtext0", "#85888c"),
+             ("mauve", "#8c7df6"), ("green", "#a7be92"), ("yellow", "#ebc67f"), ("red", "#f67361"), ("blue", "#77aaff"),
+             ("teal", "#1cab9b"), ("peach", "#fe885f")],
 }];
 
 /// herdr [theme.custom] tokens -> palette keys, paired as dark-2026 pairs them above.
@@ -1195,17 +1217,30 @@ mod harness_tests {
         obj(KEYS.iter().zip(colours).map(|(k, v)| (*k, v.into())).collect())
     }
 
-    /// dark-2026 gives both sides, herdr's colours and Corral's: reading herdr's side
+    /// Each own theme gives both sides, herdr's colours and Corral's: reading herdr's side
     /// must give Corral's, with nothing left from the base palette under it.
     #[test]
     fn herdrs_own_colours_reach_every_key_of_the_palette() {
-        let theme = own("dark-2026").unwrap();
-        let mut p = base("tokyo-night");
-        dress(&mut p, &obj(theme.herdr.iter().map(|(k, v)| (*k, (*v).into())).collect()));
-        for (k, v) in KEYS.iter().zip(theme.colours) {
-            // The one shade the theme sets apart: herdr's overlay0 is a little darker.
-            let want = if *k == "dim" { "#555555" } else { v };
-            assert_eq!(p.get(k).str(), Some(want), "{k}");
+        for theme in OWN_THEMES {
+            let custom = obj(theme.herdr.iter().map(|(k, v)| (*k, (*v).into())).collect());
+            let mut p = base("tokyo-night");
+            dress(&mut p, &custom);
+            for (k, v) in KEYS.iter().zip(theme.colours) {
+                // The one shade a theme sets apart: dark-2026's overlay0 is a little darker in herdr.
+                let want = if *k == "dim" && theme.name == "dark-2026" { "#555555" } else { v };
+                assert_eq!(p.get(k).str(), Some(want), "{} {k}", theme.name);
+            }
+            // Corral takes back only the colours it put there, so it must know them as its own.
+            assert_eq!(is_own_custom(&custom).map(|t| t.name), Some(theme.name));
+        }
+    }
+
+    /// Every theme of Corral's can be chosen in the settings window.
+    #[test]
+    fn the_settings_window_offers_every_own_theme() {
+        let ids: Vec<&str> = crate::settings::ids().collect();
+        for name in own_names() {
+            assert!(ids.contains(&format!("theme-{name}").as_str()), "{name}");
         }
     }
 
