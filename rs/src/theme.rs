@@ -315,10 +315,14 @@ fn follow_herdr() {
     }
 }
 
+fn is_hex(v: &str) -> bool {
+    v.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Put the colours of herdr's [theme.custom] over a base palette (only #rrggbb ones).
 fn dress(p: &mut Value, custom: &Value) {
     for (token, key) in CUSTOM_TOKENS {
-        if let Some(v) = custom.get(token).str().filter(|v| v.starts_with('#') && v.len() == 7) {
+        if let Some(v) = custom.get(token).str().filter(|v| is_hex(v)) {
             p.set(key, v.to_lowercase().into());
         }
     }
@@ -1209,7 +1213,7 @@ mod harness_tests {
     #[test]
     fn only_hex_colours_go_over_the_base_palette() {
         let mut p = base("tokyo-night");
-        dress(&mut p, &json::parse(r##"{"subtext0":"#A0A0A8","blue":"blue","teal":"rgb(1,2,3)","overlay0":"reset","surface1":"#fff"}"##).unwrap());
+        dress(&mut p, &json::parse(r##"{"subtext0":"#A0A0A8","blue":"blue","teal":"rgb(1,2,3)","overlay0":"reset","surface1":"#fff","red":"#gggggg"}"##).unwrap());
         let was = base("tokyo-night");
         assert_eq!(p.get("muted").str(), Some("#a0a0a8"));
         for k in KEYS.iter().filter(|k| **k != "muted") {
