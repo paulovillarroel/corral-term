@@ -391,6 +391,13 @@ mod tests {
         assert!(judge(&helpers[0], Some(&dir), None).asks.is_empty());
         let backup = judge(&helpers[1], Some(&dir), None).asks;
         assert!(backup.len() == 1 && backup[0].text.contains("unlink (scripts/backup.R)"), "{:?}", backup.iter().map(|r| &r.text).collect::<Vec<_>>());
+        // An R script given to Python's code as an argument isn't Python: `!is.na(x)` on a line
+        // of its own asked as a shell command, and the code that ran wasn't read.
+        std::fs::write(dir.join("scripts/state.R"), "d <- subset(d,\n  !is.na(x))\n").unwrap();
+        let edits = |code: &str| crate::outside::planned(&format!("python3 -I - scripts/state.R <<'EOF'\n{code}\nEOF"), Some(&dir));
+        assert!(judge(&edits("import sys\ns = open(sys.argv[1]).read()")[0], Some(&dir), None).asks.is_empty());
+        let removes = judge(&edits("import os, sys\nos.remove(sys.argv[1])")[0], Some(&dir), None).asks;
+        assert!(removes.len() == 1 && removes[0].kind == "deletes", "{:?}", removes.iter().map(|r| &r.text).collect::<Vec<_>>());
         // A script that isn't there: nothing to read, left to the agent's rules.
         let gone = crate::outside::planned("Rscript scripts/none.R", Some(&dir));
         assert!(judge(&gone[0], Some(&dir), None).asks.is_empty());
