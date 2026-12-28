@@ -93,6 +93,48 @@ const OWN_THEMES: &[Own] = &[Own {
              ("overlay0", "#646569"), ("overlay1", "#85888c"), ("text", "#dee0e6"), ("subtext0", "#85888c"),
              ("mauve", "#8c7df6"), ("green", "#a7be92"), ("yellow", "#ebc67f"), ("red", "#f67361"), ("blue", "#77aaff"),
              ("teal", "#1cab9b"), ("peach", "#fe885f")],
+}, Own {
+    // Moonlight II, by atomiks (github.com/atomiks/moonlight-vscode-theme, MIT), with the
+    // blue, purple and cyan of its terminal palette. dim is between its two darker grays:
+    // its line numbers' own (#444a73) is too faint for text.
+    name: "moonlight",
+    colours: ["#222436", "#1e2030", "#2f334d", "#40445f", "#2f334d", "#c8d3f5", "#828bb8", "#636da6", "#82aaff",
+              "#c3e88d", "#ffc777", "#ff757f", "#82aaff", "#c099ff", "#ff966c", "#86e1fc"],
+    extra: &[("syn_keyword", "#c099ff"), ("syn_string", "#c3e88d"), ("syn_comment", "#7a88cf"),
+             ("syn_function", "#82aaff"), ("syn_type", "#ffc777"), ("syn_variable", "#c8d3f5"),
+             ("syn_variable_builtin", "#ff757f"), ("syn_constant", "#ff98a4"), ("syn_number", "#ff966c"),
+             ("syn_operator", "#86e1fc"), ("syn_property", "#a9b8e8"), ("syn_attribute", "#c099ff")],
+    herdr: &[("accent", "#82aaff"), ("panel_bg", "#222436"), ("sidebar_bg", "#1e2030"), ("surface_dim", "#1e2030"),
+             ("active_row_bg", "#2f334d"), ("selection_bg", "#40445f"), ("surface0", "#2f334d"), ("surface1", "#2f334d"),
+             ("overlay0", "#636da6"), ("overlay1", "#828bb8"), ("text", "#c8d3f5"), ("subtext0", "#828bb8"),
+             ("mauve", "#c099ff"), ("green", "#c3e88d"), ("yellow", "#ffc777"), ("red", "#ff757f"), ("blue", "#82aaff"),
+             ("teal", "#86e1fc"), ("peach", "#ff966c")],
+}, Own {
+    // The colours of Neovim's default dark theme (NvimDark* and NvimLight* in its
+    // highlight_group.c). It has no orange, so yellow stands for it, and dim is between
+    // two of its grays: the darker one (#4f5258) is too faint for text.
+    name: "nvim-dark",
+    colours: ["#14161b", "#07080d", "#2c2e33", "#4f5258", "#2c2e33", "#e0e2ea", "#9b9ea4", "#6c6f76", "#a6dbff",
+              "#b3f6c0", "#fce094", "#ffc0b9", "#a6dbff", "#ffcaff", "#fce094", "#8cf8f7"],
+    extra: &[],
+    herdr: &[("accent", "#a6dbff"), ("panel_bg", "#14161b"), ("sidebar_bg", "#07080d"), ("surface_dim", "#07080d"),
+             ("active_row_bg", "#2c2e33"), ("selection_bg", "#4f5258"), ("surface0", "#2c2e33"), ("surface1", "#2c2e33"),
+             ("overlay0", "#6c6f76"), ("overlay1", "#9b9ea4"), ("text", "#e0e2ea"), ("subtext0", "#9b9ea4"),
+             ("mauve", "#ffcaff"), ("green", "#b3f6c0"), ("yellow", "#fce094"), ("red", "#ffc0b9"), ("blue", "#a6dbff"),
+             ("teal", "#8cf8f7"), ("peach", "#fce094")],
+}, Own {
+    // SpaceGray's terminal palette, by ryentzer, with the grays and the orange of base16
+    // Ocean, which it comes from. Its yellow is the accent: its blue is close to the
+    // gray of the other panes' borders.
+    name: "spacegray",
+    colours: ["#20242d", "#16181e", "#2b303b", "#434d59", "#343d46", "#b3b8c3", "#8a919e", "#65737e", "#e5c179",
+              "#87b379", "#e5c179", "#b04b57", "#7d8fa4", "#a47996", "#d08770", "#85a7a5"],
+    extra: &[],
+    herdr: &[("accent", "#e5c179"), ("panel_bg", "#20242d"), ("sidebar_bg", "#16181e"), ("surface_dim", "#16181e"),
+             ("active_row_bg", "#2b303b"), ("selection_bg", "#434d59"), ("surface0", "#2b303b"), ("surface1", "#343d46"),
+             ("overlay0", "#65737e"), ("overlay1", "#8a919e"), ("text", "#b3b8c3"), ("subtext0", "#8a919e"),
+             ("mauve", "#a47996"), ("green", "#87b379"), ("yellow", "#e5c179"), ("red", "#b04b57"), ("blue", "#7d8fa4"),
+             ("teal", "#85a7a5"), ("peach", "#d08770")],
 }];
 
 /// herdr [theme.custom] tokens -> palette keys, paired as dark-2026 pairs them above.
