@@ -160,6 +160,8 @@ const TABS: &[Tab] = &[
             Opt("theme-moonlight", &["config", "theme", "moonlight"], "Moonlight II (night blue, bright colors)", "Moonlight II (azul noche, colores vivos)"),
             Opt("theme-nvim-dark", &["config", "theme", "nvim-dark"], "Nvim Dark (Neovim's, pastel colors)", "Nvim Dark (el de Neovim, colores pastel)"),
             Opt("theme-spacegray", &["config", "theme", "spacegray"], "SpaceGray (blue-gray, muted colors)", "SpaceGray (gris azulado, colores apagados)"),
+            Opt("theme-banana-blueberry", &["config", "theme", "banana-blueberry"], "Banana Blueberry (dark purple, bright colors)",
+                "Banana Blueberry (morado oscuro, colores vivos)"),
             Opt("theme-herdr", &["config", "theme", "herdr"], "herdr's", "el de herdr"),
         ]),
         // Each language in itself.

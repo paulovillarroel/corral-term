@@ -135,6 +135,19 @@ const OWN_THEMES: &[Own] = &[Own {
              ("overlay0", "#65737e"), ("overlay1", "#8a919e"), ("text", "#b3b8c3"), ("subtext0", "#8a919e"),
              ("mauve", "#a47996"), ("green", "#87b379"), ("yellow", "#e5c179"), ("red", "#b04b57"), ("blue", "#7d8fa4"),
              ("teal", "#85a7a5"), ("peach", "#d08770")],
+}, Own {
+    // Banana Blueberry's terminal palette, by ReagentX. It has no grays for an interface:
+    // these are its background, lighter and darker. violet is its bright purple, since the
+    // other one is close to its red, and orange its cursor's.
+    name: "banana-blueberry",
+    colours: ["#191323", "#120d1a", "#2a2238", "#3d3352", "#2f2740", "#cccccc", "#9a94a6", "#706980", "#22e8df",
+              "#00bd9c", "#e6c62f", "#ff6b7f", "#22e8df", "#da70d6", "#e07d13", "#56b6c2"],
+    extra: &[],
+    herdr: &[("accent", "#22e8df"), ("panel_bg", "#191323"), ("sidebar_bg", "#120d1a"), ("surface_dim", "#120d1a"),
+             ("active_row_bg", "#2a2238"), ("selection_bg", "#3d3352"), ("surface0", "#2a2238"), ("surface1", "#2f2740"),
+             ("overlay0", "#706980"), ("overlay1", "#9a94a6"), ("text", "#cccccc"), ("subtext0", "#9a94a6"),
+             ("mauve", "#da70d6"), ("green", "#00bd9c"), ("yellow", "#e6c62f"), ("red", "#ff6b7f"), ("blue", "#22e8df"),
+             ("teal", "#56b6c2"), ("peach", "#e07d13")],
 }];
 
 /// herdr [theme.custom] tokens -> palette keys, paired as dark-2026 pairs them above.
