@@ -9,13 +9,13 @@
 <style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Themes · Corral docs</title>
-<meta name="description" content="Corral follows herdr's theme live in the editor, the console, the variables pane and Mirador: the built-in palettes, your own colors and Dark 2026.">
+<meta name="description" content="Corral follows herdr's theme live in the editor, the console, the variables pane and Mirador: the built-in palettes, your own colors and Corral's own themes.">
 <link rel="canonical" href="https://corral-term.dev/docs/themes.html">
 <!-- Link previews (LinkedIn, Slack, X, WhatsApp…): assets/og.png, made from assets/og.html. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Corral">
 <meta property="og:title" content="Themes · Corral docs">
-<meta property="og:description" content="Corral follows herdr's theme live in the editor, the console, the variables pane and Mirador: the built-in palettes, your own colors and Dark 2026.">
+<meta property="og:description" content="Corral follows herdr's theme live in the editor, the console, the variables pane and Mirador: the built-in palettes, your own colors and Corral's own themes.">
 <meta property="og:url" content="https://corral-term.dev/docs/themes.html">
 <meta property="og:image" content="https://corral-term.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -81,20 +81,25 @@ name = "tokyo-night"
 [theme.custom]
 accent = "#ff9e64"</code></pre>
 
-    <h2>Corral's own theme: Dark 2026</h2>
-    <p>herdr doesn't let you install themes, but Corral brings its own, with exact interface and syntax colors. For now there is one, <code>dark-2026</code>: VS Code's new dark theme, Dark 2026.</p>
+    <h2>Corral's own themes: Dark 2026, Graphite and Ink</h2>
+    <p>herdr doesn't let you install themes, but Corral brings three of its own, all dark:</p>
+    <ul>
+    <li><strong><code>dark-2026</code></strong>: VS Code's new dark theme, Dark 2026, with its exact interface and syntax colors.</li>
+    <li><strong><code>graphite</code></strong>: near black, with neutral grays and a blue accent.</li>
+    <li><strong><code>ink</code></strong>: blue-black panes beside a darker sidebar, with softer colors.</li>
+    </ul>
     <pre><code><span class="p">$ </span>corral config theme dark-2026
 <span class="p">$ </span>corral config theme herdr</code></pre>
     <p>The first dresses the editor, the console, the variables and Mirador. The second goes back to following herdr's theme.</p>
-    <p>You can also pick it in the settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the general tab): "Dark 2026 (VS Code's and Positron's)" or "herdr's". If you turned on herdr's notices (they are off by default), one confirms the change.</p>
+    <p>You can also pick one in the settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the general tab): "Dark 2026 (VS Code's and Positron's)", "Graphite", "Ink" or "herdr's". If you turned on herdr's notices (they are off by default), one confirms the change.</p>
 
     <h3>What it does to herdr</h3>
     <p><code>corral config theme dark-2026</code> dresses Corral and herdr at once: it adds a <code>[theme.custom]</code> with the theme's colors to <code>~/.config/herdr/config.toml</code>, marked with a Corral comment. Before writing, Corral asks herdr to check the new configuration, and leaves the file as it was if herdr wouldn't accept it.</p>
-    <p>It works like any other theme. If you later choose another one in herdr (<kbd>ctrl+b</kbd> <kbd>s</kbd>), Corral notices, removes those colors from herdr's configuration and goes back to following herdr's theme.</p>
+    <p>It works like any other theme. If you later choose another one in herdr (<kbd>ctrl+b</kbd> <kbd>s</kbd>), Corral notices, removes those colors from herdr's configuration and goes back to following herdr's theme. Choosing in herdr the same theme it had before changes nothing Corral can see: pick "herdr's" in Corral's settings instead.</p>
     <p>If you already have colors of your own in <code>[theme.custom]</code>, Corral doesn't touch them, and the theme applies to Corral only.</p>
 
     <h2>Terminal background</h2>
-    <p>The background of the panes comes from your terminal, Warp for example. Dark 2026's backgrounds are <code>#121314</code> and <code>#191a1b</code>: set one of them as Warp's background and every pane matches.</p>
+    <p>The background of the panes comes from your terminal, Warp for example. Dark 2026's backgrounds are <code>#121314</code> and <code>#191a1b</code>: set one of them as Warp's background and every pane matches. For Graphite it is <code>#0e0e10</code>, and for Ink <code>#101217</code>.</p>
 
     <nav class="pager" aria-label="Pages"></nav>
   </main>
