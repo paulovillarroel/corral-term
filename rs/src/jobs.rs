@@ -99,6 +99,8 @@ struct Asked {
     variables: Vec<String>,
     /// The objects to save for the console as it ends (crate::kept).
     keep: Vec<String>,
+    /// The mark of its deletes (crate::deletes), when an earlier yes to them is why it runs.
+    mark: Option<String>,
 }
 
 impl Asked {
@@ -152,15 +154,20 @@ fn set_for(names: Vec<String>, set: impl Fn(&str) -> Option<String>) -> Vec<Stri
 /// it is told besides: where it runs, its arguments, the variables it could read (of those
 /// `set`) and the files with settings. A secret's value counts: only the session's own private
 /// list keeps the mark.
-fn mark_of_deletes(asked: &Asked, script: &Path, written: &str, cwd: &Path, set: impl IntoIterator<Item = (String, String)>) -> Option<String> {
-    let python = asked.lang == "python";
+fn mark_of_deletes(lang: &str, args: &[String], script: &Path, written: &str, cwd: &Path, set: &[(String, String)]) -> Option<String> {
+    let python = lang == "python";
     let name = crate::gate::shown_name(&script.display().to_string(), Some(cwd));
     let scripts = crate::deletes::with_loaded(python, vec![(name, written.to_string())], script, cwd)?;
-    let mut told = vec![asked.lang.to_string(), cwd.display().to_string()];
-    told.extend(asked.args.iter().map(|a| format!("argument {a}")));
+    let mut told = vec![lang.to_string(), cwd.display().to_string()];
+    told.extend(args.iter().map(|a| format!("argument {a}")));
     told.extend(crate::deletes::variables_told(&scripts, set));
-    told.extend(crate::deletes::files_told(python, &scripts, script, cwd)?);
+    told.extend(crate::deletes::files_told(python, &scripts, script, cwd, set)?);
     Some(crate::deletes::mark(&scripts, &told))
+}
+
+/// The environment of this process, which a job's program gets too.
+fn environment() -> Vec<(String, String)> {
+    std::env::vars_os().map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
 }
 
 /// None when it asked for help. What comes after the script is the script's, `--help` too.
@@ -204,7 +211,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
         .ok_or_else(|| trf!("{script} isn't an R or Python script (.R, .py): say which with --lang, or render a document with corral render",
                             "{script} no es un script de R o Python (.R, .py): di cuál con --lang, o renderiza un documento con corral render"))?;
     let keep = crate::kept::names(&keep, lang)?;
-    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new(), keep }))
+    Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new(), keep, mark: None }))
 }
 
 fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purpose: Option<String>, keep: &[String]) -> Result<Asked, String> {
@@ -213,7 +220,7 @@ fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purp
         return Err(tr("no code to run", "no hay código que ejecutar").into());
     }
     let lang = lang.unwrap_or("r");
-    Ok(Asked { lang, script: None, code, args, purpose, variables: Vec::new(), keep: crate::kept::names(keep, lang)? })
+    Ok(Asked { lang, script: None, code, args, purpose, variables: Vec::new(), keep: crate::kept::names(keep, lang)?, mark: None })
 }
 
 /// The consoles a job has to do with: this workspace's, and the project's in any other.
@@ -323,6 +330,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ("root", text(&root)),
         ("sessions", Value::Arr(sessions.iter().filter_map(|s| s.get("dir").str().map(Value::from)).collect())),
         ("sha256", sha),
+        ("mark", asked.mark.as_deref().map(Value::from).unwrap_or(Value::Null)),
         ("output", output.into()),
         ("sensitive", sensitive.into()),
         ("keep", Value::Arr(asked.keep.iter().map(|n| n.as_str().into()).collect())),
@@ -388,7 +396,7 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
         // Deletes that ask again only when the run is another. Code given to the command isn't
         // a script's: it asks each time.
         if let (Some(s), Some(r)) = (script, judged.asks.iter_mut().find(|r| r.kind == "deletes")) {
-            r.mark = mark_of_deletes(asked, s, &written, cwd, std::env::vars_os().map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())));
+            r.mark = mark_of_deletes(asked.lang, &asked.args, s, &written, cwd, &environment());
         }
         asked.variables = set_for(names, |n| std::env::var(n).ok());
         runs = runs.clone().told(!asked.variables.is_empty());
@@ -463,6 +471,9 @@ fn judge(asked: &mut Asked, script: Option<&Path>, id: &str, cwd: &Path, root: &
         let allows = console.filter(|_| !judged.asks.is_empty()).map(|s| crate::profile::session_allows_at(&folder_of(s), &runs)).unwrap_or_default();
         for r in &judged.asks {
             let (left, used) = crate::risk::still_asks(r, &allows, &[]);
+            if r.kind == "deletes" && !used.is_empty() {
+                asked.mark = r.mark.clone();
+            }
             asking.extend(left);
             applied.extend(used.into_iter().filter(|u| !applied.contains(u)).collect::<Vec<_>>());
         }
@@ -1032,6 +1043,15 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
         Some(copy)
     };
     let code = std::fs::read_to_string(copy.as_deref().unwrap_or(&script)).unwrap_or_default();
+    // It deletes without asking for being the same as when you said yes: it has to be still,
+    // with what it loads and reads, now that its turn came.
+    if let Some(mark) = job.request.get("mark").str() {
+        let args: Vec<String> = job.request.get("args").arr().iter().filter_map(|a| a.str().map(String::from)).collect();
+        if mark_of_deletes(&lang, &args, &script_path(&cwd, job.text("run")), &code, &cwd, &environment()).as_deref() != Some(mark) {
+            return job.not_run("script changed", tr("a file the script loads or reads changed since it was asked for, so it didn't run: run it again",
+                                                    "un archivo que el script carga o lee cambió desde que se pidió, así que no corrió: vuelve a correrlo"));
+        }
+    }
     let sessions: Vec<PathBuf> = job.request.get("sessions").arr().iter().filter_map(|s| s.str().map(PathBuf::from)).collect();
     let since = SystemTime::now();
     let listed = (root.clone(), crate::files::list_in_session(&dir(), None, &root, LIST_BUDGET));
@@ -1451,7 +1471,8 @@ mod tests {
             let mark = |folder: &str, code: &str, args: &[&str], set: &[(&str, &str)]| {
                 let cwd = top.join(folder);
                 let a = asked(&[&[name], args].concat()).unwrap().unwrap();
-                mark_of_deletes(&a, &cwd.join(name), code, &cwd, set.iter().map(|(n, v)| (n.to_string(), v.to_string())))
+                let set: Vec<(String, String)> = set.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+                mark_of_deletes(a.lang, &a.args, &cwd.join(name), code, &cwd, &set)
             };
             let first = mark("one", code, &[], &[("WEEK", "1")]);
             assert!(first.is_some());

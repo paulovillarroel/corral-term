@@ -6040,6 +6040,24 @@ fn a_scripts_deletes_ask_once_while_it_is_the_same() {
     // And as it was, it is the one allowed.
     std::fs::write(proj.join("paths.R"), "ROOT <- '.'\n").unwrap();
     assert_eq!(unasked(&|| job("clean.R", false)).0, 0);
+    // Allowed, and waiting for its turn while a script it loads changes: it doesn't run.
+    std::fs::write(proj.join("out/c.csv"), "x").unwrap();
+    let mut held: Vec<Child> = ["a", "b", "c"].iter().map(|name| {
+        let child = live.command("corral").env("HERDR_ENV", "1").env("HERDR_PANE_ID", &live.agent).args(["run", "-e", &live.hold(name)])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        live.wait_held(name);
+        child
+    }).collect();
+    let (status, text) = std::thread::scope(|s| {
+        let waits = s.spawn(|| job("clean.R", false));
+        wait_for(Duration::from_secs(20), "clean.R in line", || live.run("corral", &["jobs", "--json"]).contains("\"waiting\""));
+        std::fs::write(proj.join("paths.R"), "ROOT <- '..'\n").unwrap();
+        ["a", "b", "c"].iter().for_each(|name| live.release(name));
+        waits.join().unwrap()
+    });
+    assert!(held.iter_mut().all(|h| h.wait().unwrap().success()));
+    assert!(status == 2 && text.contains("changed since it was asked for") && proj.join("out/c.csv").exists(), "{status} {text}");
+    std::fs::write(proj.join("paths.R"), "ROOT <- '.'\n").unwrap();
     // In the console, where the code can't say what the session holds, it asks each time.
     let ((status, _), request) = asked("refuse", &|| live.eval(&["source('clean.R')"]));
     assert!(status == 3 && request.contains("unlink (clean.R)") && !request.contains("while it deletes"), "{request}");
