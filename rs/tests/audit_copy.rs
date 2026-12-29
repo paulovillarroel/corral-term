@@ -332,10 +332,11 @@ fn doctor_row(home: &Path) -> String {
     doctor.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{doctor}")).to_string()
 }
 
-/// The copies waiting in audit-pending/, as their notes say.
+/// The copies waiting in audit-pending/, as their notes say: those in place, not one still
+/// being written under another name.
 fn waiting(home: &Path) -> Vec<String> {
     let mut notes: Vec<String> = std::fs::read_dir(home.join(".local/state/corral/audit-pending")).into_iter().flatten().flatten()
-        .map(|e| read(&e.path())).collect();
+        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).map(|p| read(&p)).collect();
     notes.sort();
     notes
 }
