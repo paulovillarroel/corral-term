@@ -59,6 +59,19 @@ fn herdr_client_terminals(socket: &Path) -> Vec<String> {
     found
 }
 
+/// Whether a plot shown inside herdr is seen in every window, given their terminals. They
+/// all show the same panes, so with one that doesn't draw images (or none at all) the plot
+/// goes to Mirador, where it is always seen. A window left open where nobody looks (herdr's
+/// desktop app keeps its terminals running once closed) counts like the others: herdr
+/// doesn't say which one you are at.
+fn all_draw_images(terminals: &[String]) -> bool {
+    !terminals.is_empty() && terminals.iter().all(|t| draws_images(t))
+}
+
+fn draws_images(terminal: &str) -> bool {
+    KITTY_TERMINALS.iter().any(|k| terminal.to_lowercase().contains(k))
+}
+
 /// ("kitty" | "symbols", why). CORRAL_IMAGES or the config win; "auto" looks at the windows
 /// of the herdr Corral runs in.
 pub fn image_mode() -> (String, String) {
@@ -68,9 +81,10 @@ pub fn image_mode() -> (String, String) {
         return (configured, tr("configured", "configurado").into());
     }
     let terms = herdr_client_terminals(&herdr::socket_path());
-    let kitty = terms.iter().any(|t| KITTY_TERMINALS.iter().any(|k| t.to_lowercase().contains(k)));
+    let kitty = all_draw_images(&terms);
     let shown = if terms.is_empty() { tr("none", "ninguna").to_string() } else { terms.join(", ") };
-    ((if kitty { "kitty" } else { "symbols" }).into(), trf!("herdr windows: {shown}", "ventanas de herdr: {shown}"))
+    let some = if !kitty && terms.iter().any(|t| draws_images(t)) { tr(" (not all draw images)", " (no todas dibujan imágenes)") } else { "" };
+    ((if kitty { "kitty" } else { "symbols" }).into(), trf!("herdr windows: {shown}{some}", "ventanas de herdr: {shown}{some}"))
 }
 
 fn sid(dir: &Path) -> String {
@@ -1604,6 +1618,17 @@ mod tests {
         assert_eq!(herdr_client_terminals(&dir.join("one.sock")), ["ghostty"]);
         assert_eq!(herdr_client_terminals(&dir.join("two.sock")), ["xterm-256color"]);
         assert!(herdr_client_terminals(&dir.join("none.sock")).is_empty());
+    }
+
+    /// One window that draws images isn't enough: the plot would show in none of the others.
+    #[test]
+    fn plots_show_inside_herdr_when_every_window_draws_images() {
+        let all = |terminals: &[&str]| all_draw_images(&terminals.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+        assert!(all(&["ghostty"]));
+        assert!(all(&["WezTerm", "kitty", "xterm-ghostty"]));
+        assert!(!all(&["ghostty", "xterm-256color"]));
+        assert!(!all(&["xterm-256color"]));
+        assert!(!all(&[]));
     }
 
     #[test]
