@@ -21,11 +21,6 @@ use std::path::{Path, PathBuf};
 /// The largest script or file with settings that is read.
 const FILE_MOST: u64 = 1 << 20;
 
-/// What R reads as it starts, from the folder or from your home, and the variables that name
-/// others in their place.
-const READ_AT_START: &[&str] = &[".Renviron", ".Rprofile"];
-const NAME_THOSE: &[&str] = &["R_PROFILE_USER", "R_ENVIRON_USER"];
-
 /// Files with settings, by how they end. Some are read without the code naming them (.env,
 /// config.yml), so those in the folder, and in its folders for them, always count.
 const SETTINGS: &[&str] = &["yml", "yaml", "toml", "ini", "cfg", "conf", "env", "renviron", "properties", "dcf"];
@@ -53,12 +48,13 @@ pub(crate) fn mark(scripts: &[Script], told: &[String]) -> String {
 
 /// The variables of the environment the scripts could read, each with its value: those whose
 /// name is anywhere in their text, however they read it (a helper given "OUT", "$OUT/a"), or
-/// that start or end as one built there does (`paste0("OUT_", year)`).
+/// that start or end as one built there does (`paste0("OUT_", year)`, `paste("OUT", year,
+/// sep = "_")`).
 pub(crate) fn variables_told(scripts: &[Script], set: &[(String, String)]) -> Vec<String> {
     let words: HashSet<&str> = scripts.iter().flat_map(|(_, t)| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !matches!(*w, "" | "_")).collect();
     let pieces: Vec<&str> = words.iter().copied().filter(|w| w.starts_with('_') || w.ends_with('_')).collect();
     let mut out: Vec<String> = set.iter()
-        .filter(|(name, _)| words.contains(name.as_str()) || pieces.iter().any(|p| (p.ends_with('_') && name.starts_with(p)) || (p.starts_with('_') && name.ends_with(p))))
+        .filter(|(name, _)| words.contains(name.as_str()) || name.match_indices('_').any(|(i, _)| words.contains(&name[..i])) || pieces.iter().any(|p| (p.ends_with('_') && name.starts_with(p)) || (p.starts_with('_') && name.ends_with(p))))
         .map(|(name, value)| format!("{name}={value}")).collect();
     out.sort();
     out
@@ -71,20 +67,20 @@ fn ends(name: &str, these: &[&str]) -> bool {
 }
 
 /// What the scripts are told by files that aren't code, each with a sha256 of what it says:
-/// the folder's settings and those R reads as it starts, which a variable `set` can name; and
-/// the settings and lists that a
-/// string names, from `folder` or next to the script, alone or after the string before it
-/// (`file.path("config", "paths.yml")`). None when the code names settings that aren't found.
-pub(crate) fn files_told(python: bool, scripts: &[Script], main: &Path, folder: &Path, set: &[(String, String)]) -> Option<Vec<String>> {
+/// the folder's settings, and the settings and lists that a string of theirs or an argument
+/// (`--config=setup/paths.yml`) names, from `folder` or next to the script, alone or after the
+/// string before it (`file.path("config", "paths.yml")`). None when they name settings that
+/// aren't found.
+pub(crate) fn files_told(python: bool, scripts: &[Script], args: &[String], main: &Path, folder: &Path) -> Option<Vec<String>> {
     let places = [folder, main.parent().unwrap_or(folder)];
-    let mut files: Vec<PathBuf> = READ_AT_START.iter().flat_map(|f| [folder.join(f), crate::env::home().join(f)]).collect();
-    files.extend(set.iter().filter(|(name, _)| NAME_THOSE.contains(&name.as_str())).filter_map(|(_, file)| crate::risk::resolve_path(Some(folder), file)));
+    let mut files: Vec<PathBuf> = Vec::new();
     for place in places.iter().flat_map(|p| SETTINGS_IN.iter().map(|d| p.join(d))) {
         files.extend(std::fs::read_dir(place).into_iter().flatten().flatten().filter(|e| ends(&e.file_name().to_string_lossy(), SETTINGS)).map(|e| e.path()));
     }
-    for (_, text) in scripts {
+    let given = args.iter().map(|a| a.rsplit('=').next().unwrap_or(a).to_string()).collect();
+    for strings in scripts.iter().map(|(_, text)| read_code(text, python).strings).chain([given]) {
         let mut before = String::new();
-        for s in read_code(text, python).strings {
+        for s in strings {
             // Not a pattern (`list.files(pattern = "*.yml")`) nor an address.
             let named = s.len() < 500 && !s.contains("://") && !s.contains('*');
             let settings = named && ends(&s, SETTINGS);
@@ -101,10 +97,28 @@ pub(crate) fn files_told(python: bool, scripts: &[Script], main: &Path, folder: 
             before = s;
         }
     }
+    Some(each_says(files))
+}
+
+/// What R reads as it starts: the variables of `environ`, and the code of `profile` and of the
+/// scripts it loads, renv's among them. None when it doesn't say which.
+pub(crate) fn start_told(environ: Vec<PathBuf>, profile: Option<PathBuf>, folder: &Path) -> Option<Vec<String>> {
+    let mut files = environ;
+    if let Some(p) = profile {
+        for script in crate::risk::every_script_loaded(&std::fs::read_to_string(&p).ok()?, false)? {
+            files.push(crate::risk::resolve_path(Some(folder), &script)?);
+        }
+        files.push(p);
+    }
+    Some(each_says(files))
+}
+
+/// Those that are there, each once, with what it says.
+fn each_says(mut files: Vec<PathBuf>) -> Vec<String> {
     files.retain(|f| f.is_file());
     files.sort();
     files.dedup();
-    Some(files.iter().map(|f| format!("{} {}", f.display(), says(f))).collect())
+    files.iter().map(|f| format!("{} {}", f.display(), says(f))).collect()
 }
 
 /// What a file says, by its sha256; of a large one, its size and when it changed.
@@ -213,7 +227,8 @@ mod tests {
         let set = [("OUT", "a"), ("OUT_2026", "b"), ("LANG", "c"), ("_", "d"), ("D", "e")].map(|(n, v)| (n.to_string(), v.to_string()));
         let told = |code: &str| variables_told(&one(code), &set);
         for code in ["unlink(Sys.getenv('OUT'))", "os.remove(os.environ[\"OUT\"])", "from os import getenv\ngetenv('OUT')", "os.path.expandvars('$OUT/tmp')", "setting(\"OUT\")", "Sys.getenv(c(out = 'OUT'))"] {
-            assert_eq!(told(code), ["OUT=a"], "{code}");
+            // OUT_2026 too: `paste("OUT", year, sep = "_")` could be how it is named.
+            assert_eq!(told(code), ["OUT=a", "OUT_2026=b"], "{code}");
         }
         assert_eq!(told("unlink(Sys.getenv(paste0('OUT_', year)))"), ["OUT_2026=b"]);
         assert_eq!(told("os.remove(os.environ[f'{what}_2026'])"), ["OUT_2026=b"]);
@@ -229,15 +244,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("config")).unwrap();
         std::fs::create_dir_all(dir.join("run")).unwrap();
         std::fs::create_dir_all(dir.join("setup")).unwrap();
-        let files = ["paths.yml", "config/paths.yml", "setup/paths.yml", "setup/run.toml", "old.txt", "old.csv", ".env", ".env.firm", ".Rprofile", "run/beside.json"];
+        let files = ["paths.yml", "config/paths.yml", "setup/paths.yml", "setup/run.toml", "old.txt", "old.csv", ".env", ".env.firm", "run/beside.json"];
         for f in files {
             std::fs::write(dir.join(f), "out: a").unwrap();
         }
-        let told = |python: bool, code: &str| files_told(python, &one(code), &dir.join("run/a"), &dir, &[]);
+        let told = |python: bool, code: &str| files_told(python, &one(code), &[], &dir.join("run/a"), &dir);
         for (python, code, file) in [(false, "cfg <- yaml::read_yaml('paths.yml')", "paths.yml"), (false, "read_yaml(here::here('config', 'paths.yml'))", "config/paths.yml"),
                                      (true, "yaml.safe_load(open('setup/paths.yml'))", "setup/paths.yml"), (true, "open(Path('setup') / 'run.toml')", "setup/run.toml"),
                                      (false, "config::get('out')", "config/paths.yml"), (false, "glue('{read_yaml(\\\"paths.yml\\\")$out}')", "paths.yml"),
-                                     (false, "load_dot_env('.env.firm')", ".env.firm"), (false, "unlink(OUT)", ".Rprofile"),
+                                     (false, "load_dot_env('.env.firm')", ".env.firm"),
                                      (false, "unlink(readLines('old.txt'))", "old.txt"), (false, "unlink(read.csv('old.csv')$path)", "old.csv"),
                                      (true, "json.load(open(HERE / 'beside.json'))", "run/beside.json"), (false, "unlink(Sys.getenv('OUT'))", ".env")] {
             let first = told(python, code);
@@ -246,12 +261,14 @@ mod tests {
             assert_ne!(first, told(python, code), "{code}");
             std::fs::write(dir.join(file), "out: a").unwrap();
         }
-        // The profile a variable names in place of those.
-        let with = |file: &str| files_told(false, &one("unlink(OUT)"), &dir.join("a"), &dir, &[("R_PROFILE_USER".into(), dir.join(file).display().to_string())]);
-        std::fs::write(dir.join("setup/lab.R"), "OUT <- 'a'").unwrap();
-        let first = with("setup/lab.R");
-        std::fs::write(dir.join("setup/lab.R"), "OUT <- 'b'").unwrap();
-        assert!(first.is_some() && first != with("setup/lab.R") && first != with("gone.R"));
+        // Named by an argument.
+        for arg in ["setup/paths.yml", "--config=setup/paths.yml"] {
+            let with = || files_told(false, &one("cfg <- yaml::read_yaml(commandArgs(TRUE)[1])"), &[arg.to_string()], &dir.join("a"), &dir);
+            let first = with();
+            std::fs::write(dir.join("setup/paths.yml"), "out: b").unwrap();
+            assert!(first.is_some() && first != with(), "{arg}");
+            std::fs::write(dir.join("setup/paths.yml"), "out: a").unwrap();
+        }
         let plain = told(false, "x <- 1");
         assert!(plain.is_some());
         for (python, code) in [(false, "read_yaml(file.path(dir, 'other.yml'))"), (true, "open(f'config_{env}.yml')"), (false, "read_yaml(paste0('config_', env, '.yml'))"), (false, "dotenv::load_dot_env('firm.env')")] {
@@ -260,6 +277,29 @@ mod tests {
         for code in ["write.csv(d, 'new.csv')", "write_json(about, paste0(model, '_about.json'))", "list.files('out', pattern = '*.yml')", "download('https://example.org/a.json')"] {
             assert_eq!(told(false, code), plain, "{code}");
         }
+    }
+
+    /// What R reads as it starts counts with the scripts it loads.
+    #[test]
+    fn what_r_reads_as_it_starts_counts() {
+        let dir = folder("start");
+        std::fs::create_dir_all(dir.join("renv")).unwrap();
+        for (f, text) in [(".Renviron", "OUT=a"), (".Rprofile", "source('renv/activate.R')\nsource('paths.R')"), ("renv/activate.R", "eval(parse(text = 'x'))"), ("paths.R", "OUT <- 'a'")] {
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let told = || start_told(vec![dir.join(".Renviron"), dir.join("gone")], Some(dir.join(".Rprofile")), &dir);
+        let first = told();
+        assert!(first.as_ref().is_some_and(|f| f.len() == 4), "{first:?}");
+        for f in [".Renviron", "paths.R", "renv/activate.R"] {
+            let was = std::fs::read(dir.join(f)).unwrap();
+            std::fs::write(dir.join(f), "OUT <- 'b'").unwrap();
+            assert_ne!(first, told(), "{f}");
+            std::fs::write(dir.join(f), was).unwrap();
+        }
+        assert_eq!(first, told());
+        std::fs::write(dir.join(".Rprofile"), "source(file.path(d, 'x.R'))").unwrap();
+        assert_eq!(told(), None);
+        assert_eq!(start_told(Vec::new(), None, &dir), Some(Vec::new()));
     }
 
     /// The scripts and the project's own modules a script loads are read with it, and those
