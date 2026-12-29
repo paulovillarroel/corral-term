@@ -161,7 +161,12 @@ fn mark_of_deletes(lang: &str, args: &[String], script: &Path, written: &str, cw
     let mut told = vec![lang.to_string(), cwd.display().to_string()];
     told.extend(args.iter().map(|a| format!("argument {a}")));
     told.extend(crate::deletes::variables_told(&scripts, set));
-    told.extend(crate::deletes::files_told(python, &scripts, script, cwd, set)?);
+    told.extend(crate::deletes::files_told(python, &scripts, args, script, cwd)?);
+    if !python {
+        let named = std::env::var_os("R_ENVIRON_USER").map(PathBuf::from);
+        let environ = [cwd.join(".Renviron"), env::home().join(".Renviron")].into_iter().chain(named).collect();
+        told.extend(crate::deletes::start_told(environ, r_profile(cwd), cwd)?);
+    }
     Some(crate::deletes::mark(&scripts, &told))
 }
 
