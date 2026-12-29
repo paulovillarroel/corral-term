@@ -797,8 +797,9 @@ fn inline_code(words: &[String], lang: &str) -> Option<String> {
             "-c" if lang == "python" => return words.get(i).cloned(),
             "-m" if lang == "python" => return None,
             "-W" | "-X" | "-Q" if lang == "python" => i += 1,
-            // The code comes on its input, and what follows is its own.
-            "-" => break,
+            // The code comes on its input, and what follows is its own. R says it doesn't
+            // know that option, and goes on to its `-e`.
+            "-" if lang == "python" || base(&words[0]) == "Rscript" => break,
             _ if lang == "python" && !w.starts_with('-') => return None,
             // The script: what follows is its own (`Rscript report.R -e utf-8`).
             _ if !w.starts_with('-') => break,
@@ -1673,6 +1674,7 @@ mod tests {
         }
         assert_eq!(p("Rscript - data/a.R <<'EOF'\nunlink('x')\nEOF")[0].code.as_deref(), Some("unlink('x')\n"));
         assert!(p("cat fit.py | python3 - scripts/estado.R").is_empty(), "code Corral doesn't have");
+        assert_eq!(p("R --vanilla - -e \"unlink('x')\"")[0].code.as_deref(), Some("unlink('x')"));
         assert_eq!(p("python3 - one two < fit.py")[0].file.as_deref(), Some("/p/fit.py"));
         let dir = std::env::temp_dir().join(format!("corral-planned-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
