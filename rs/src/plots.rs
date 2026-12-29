@@ -1609,11 +1609,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut windows = Windows(dir.clone(), Vec::new());
         let program = dir.join("herdr");
-        std::fs::copy(env::which("sh").unwrap(), &program).unwrap();
+        // A link, not a copy: a program just written can't start ("text file busy") while a
+        // process another test is starting still holds it open. The kernel names a process
+        // by the link.
+        std::os::unix::fs::symlink(env::which("sh").unwrap(), &program).unwrap();
         for (socket, terminal) in [("one.sock", "ghostty"), ("two.sock", "xterm-256color")] {
             let mut c = Command::new(&program);
             c.env_clear().env("HERDR_SOCKET_PATH", dir.join(socket)).env("TERM_PROGRAM", terminal);
             windows.1.push(c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+        }
+        // spawn returns a moment before /proc has the new program's variables: a window just
+        // opened would be missed.
+        let end = Instant::now() + Duration::from_secs(10);
+        for pid in windows.1.iter().map(|c| c.id() as i32) {
+            while !crate::os::environ(pid).is_some_and(|e| e.iter().any(|v| v.starts_with("TERM_PROGRAM="))) {
+                assert!(Instant::now() < end, "/proc never had the variables of {pid}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         assert_eq!(herdr_client_terminals(&dir.join("one.sock")), ["ghostty"]);
         assert_eq!(herdr_client_terminals(&dir.join("two.sock")), ["xterm-256color"]);
