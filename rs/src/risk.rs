@@ -360,7 +360,7 @@ pub fn grant_words(g: &str) -> Option<String> {
     let (kind, what) = unmarked(g).split_once(": ")?;
     if kind == "deletes" {
         // A copy of the project it holds in goes after: "… [~/other]" (crate::profile).
-        let (name, place) = what.split_once(" [").map_or((what, String::new()), |(n, p)| (n, format!(" [{p}")));
+        let (name, place) = what.rfind(") [").map_or((what, ""), |i| what.split_at(i + 1));
         return allowable_by_item(kind, name).then(|| trf!("{}{place} while the script doesn't change", "{}{place} mientras el script no cambie", shown(name)));
     }
     (allowable_by_item(kind, what) && !what.trim().is_empty()).then(|| match what.split_once(&format!(" ({ANY_SCRIPT})")) {
@@ -4835,6 +4835,9 @@ mod tests {
         assert_eq!(grant_words(&given[0]).as_deref(), Some(words));
         assert_eq!(grant_words("deletes: unlink (R/clean.R)").as_deref(), Some(words));
         assert!(grant_words("deletes: unlink (R/clean.R) [~/copy]").unwrap().starts_with("unlink (R/clean.R) [~/copy] "));
+        for named in ["unlink (R/clean [draft].R)", "unlink (R/clean [draft].R) [~/copy]"] {
+            assert!(grant_words(&format!("deletes: {named}")).unwrap().starts_with(&format!("{named} ")), "{named}");
+        }
         // The same goes through, named without its mark; another, or one that can't be told, asks.
         assert_eq!(still_asks(&found("unlink (R/clean.R)", Some(&one)), &given, &[]), (None, vec!["deletes: unlink (R/clean.R)".to_string()]));
         for other in [found("unlink (R/clean.R)", Some(&two)), found("unlink (R/clean.R)", None), found("file.remove (R/clean.R)", Some(&one)), found("unlink (b.R)", Some(&one))] {

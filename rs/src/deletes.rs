@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 /// The largest script or file with settings that is read.
 const FILE_MOST: u64 = 1 << 20;
 
-/// What R reads as it starts, from the folder or from your home.
+/// What R reads as it starts, from the folder or from your home, and the variables that name
+/// others in their place.
 const READ_AT_START: &[&str] = &[".Renviron", ".Rprofile"];
+const NAME_THOSE: &[&str] = &["R_PROFILE_USER", "R_ENVIRON_USER"];
 
 /// Files with settings, by how they end. Some are read without the code naming them (.env,
 /// config.yml), so those in the folder, and in its folders for them, always count.
@@ -31,9 +33,9 @@ const SETTINGS_IN: &[&str] = &["", "config", "conf"];
 /// Files that can hold settings or a list of files, but mostly are data or results.
 const LISTS: &[&str] = &["json", "txt", "csv", "tsv"];
 
-/// Ways to load a project's code that don't say which files it is in, by the last part of their
-/// name. source() and import do, and are followed.
-const R_LOADERS: &[&str] = &["parse", "dget", "load_all", "tar_source", "source_python", "py_run_file", "source_file"];
+/// Ways to run a project's code that isn't followed, by the last part of their name: which
+/// files it is in, or what a document's chunks load. source() and import are followed.
+const R_LOADERS: &[&str] = &["parse", "dget", "load_all", "tar_source", "source_python", "py_run_file", "source_file", "render", "knit", "quarto_render"];
 const PY_LOADERS: &[&str] = &["exec", "execfile", "import_module", "__import__", "run_module", "spec_from_file_location", "reload"];
 
 /// A script the run reads: its name, as the reasons give it ("R/clean.R"), and its text.
@@ -52,10 +54,10 @@ pub(crate) fn mark(scripts: &[Script], told: &[String]) -> String {
 /// The variables of the environment the scripts could read, each with its value: those whose
 /// name is anywhere in their text, however they read it (a helper given "OUT", "$OUT/a"), or
 /// that start or end as one built there does (`paste0("OUT_", year)`).
-pub(crate) fn variables_told(scripts: &[Script], set: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
-    let words: HashSet<&str> = scripts.iter().flat_map(|(_, t)| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| w.len() > 1).collect();
+pub(crate) fn variables_told(scripts: &[Script], set: &[(String, String)]) -> Vec<String> {
+    let words: HashSet<&str> = scripts.iter().flat_map(|(_, t)| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !matches!(*w, "" | "_")).collect();
     let pieces: Vec<&str> = words.iter().copied().filter(|w| w.starts_with('_') || w.ends_with('_')).collect();
-    let mut out: Vec<String> = set.into_iter()
+    let mut out: Vec<String> = set.iter()
         .filter(|(name, _)| words.contains(name.as_str()) || pieces.iter().any(|p| (p.ends_with('_') && name.starts_with(p)) || (p.starts_with('_') && name.ends_with(p))))
         .map(|(name, value)| format!("{name}={value}")).collect();
     out.sort();
@@ -69,12 +71,14 @@ fn ends(name: &str, these: &[&str]) -> bool {
 }
 
 /// What the scripts are told by files that aren't code, each with a sha256 of what it says:
-/// the folder's settings and those R reads as it starts; and the settings and lists that a
+/// the folder's settings and those R reads as it starts, which a variable `set` can name; and
+/// the settings and lists that a
 /// string names, from `folder` or next to the script, alone or after the string before it
 /// (`file.path("config", "paths.yml")`). None when the code names settings that aren't found.
-pub(crate) fn files_told(python: bool, scripts: &[Script], main: &Path, folder: &Path) -> Option<Vec<String>> {
+pub(crate) fn files_told(python: bool, scripts: &[Script], main: &Path, folder: &Path, set: &[(String, String)]) -> Option<Vec<String>> {
     let places = [folder, main.parent().unwrap_or(folder)];
     let mut files: Vec<PathBuf> = READ_AT_START.iter().flat_map(|f| [folder.join(f), crate::env::home().join(f)]).collect();
+    files.extend(set.iter().filter(|(name, _)| NAME_THOSE.contains(&name.as_str())).filter_map(|(_, file)| crate::risk::resolve_path(Some(folder), file)));
     for place in places.iter().flat_map(|p| SETTINGS_IN.iter().map(|d| p.join(d))) {
         files.extend(std::fs::read_dir(place).into_iter().flatten().flatten().filter(|e| ends(&e.file_name().to_string_lossy(), SETTINGS)).map(|e| e.path()));
     }
@@ -143,13 +147,16 @@ pub(crate) fn with_loaded(python: bool, mut scripts: Vec<Script>, main: &Path, f
             continue;
         }
         for module in crate::risk::code_files_named(&text, "python").1 {
-            let p = module.replace('.', "/");
-            // `import a.b` runs a/__init__.py too, and `from a.b import c` names a.b.c.
-            let first = dirs.iter().flat_map(|d| [format!("{p}.py"), format!("{p}/__init__.py")].map(|f| d.join(f))).find(|f| f.is_file());
-            let Some(file) = first else { continue };
-            let name = file.display().to_string();
-            if !scripts.iter().any(|(n, _)| *n == name) {
-                scripts.push((name, text_of(&file)?));
+            // `import a.b` runs a/__init__.py too, when there is one, and `from a.b import c`
+            // names a.b.c.
+            let parts = module.match_indices('.').map(|(i, _)| i).chain([module.len()]).map(|end| module[..end].replace('.', "/"));
+            for p in parts {
+                let first = dirs.iter().flat_map(|d| [format!("{p}.py"), format!("{p}/__init__.py")].map(|f| d.join(f))).find(|f| f.is_file());
+                let Some(file) = first else { continue };
+                let name = file.display().to_string();
+                if !scripts.iter().any(|(n, _)| *n == name) {
+                    scripts.push((name, text_of(&file)?));
+                }
             }
         }
     }
@@ -203,12 +210,14 @@ mod tests {
     /// A variable counts however the code reads it, and one the code doesn't name doesn't.
     #[test]
     fn the_variables_a_script_could_read_count() {
-        let told = |code: &str| variables_told(&one(code), [("OUT", "a"), ("OUT_2026", "b"), ("LANG", "c"), ("_", "d")].map(|(n, v)| (n.to_string(), v.to_string())));
+        let set = [("OUT", "a"), ("OUT_2026", "b"), ("LANG", "c"), ("_", "d"), ("D", "e")].map(|(n, v)| (n.to_string(), v.to_string()));
+        let told = |code: &str| variables_told(&one(code), &set);
         for code in ["unlink(Sys.getenv('OUT'))", "os.remove(os.environ[\"OUT\"])", "from os import getenv\ngetenv('OUT')", "os.path.expandvars('$OUT/tmp')", "setting(\"OUT\")", "Sys.getenv(c(out = 'OUT'))"] {
             assert_eq!(told(code), ["OUT=a"], "{code}");
         }
         assert_eq!(told("unlink(Sys.getenv(paste0('OUT_', year)))"), ["OUT_2026=b"]);
         assert_eq!(told("os.remove(os.environ[f'{what}_2026'])"), ["OUT_2026=b"]);
+        assert_eq!(told("unlink(Sys.getenv('D'), recursive = TRUE)"), ["D=e"]);
         assert!(told("for _ in x:\n    os.remove('LAYOUT')").is_empty());
     }
 
@@ -224,7 +233,7 @@ mod tests {
         for f in files {
             std::fs::write(dir.join(f), "out: a").unwrap();
         }
-        let told = |python: bool, code: &str| files_told(python, &one(code), &dir.join("run/a"), &dir);
+        let told = |python: bool, code: &str| files_told(python, &one(code), &dir.join("run/a"), &dir, &[]);
         for (python, code, file) in [(false, "cfg <- yaml::read_yaml('paths.yml')", "paths.yml"), (false, "read_yaml(here::here('config', 'paths.yml'))", "config/paths.yml"),
                                      (true, "yaml.safe_load(open('setup/paths.yml'))", "setup/paths.yml"), (true, "open(Path('setup') / 'run.toml')", "setup/run.toml"),
                                      (false, "config::get('out')", "config/paths.yml"), (false, "glue('{read_yaml(\\\"paths.yml\\\")$out}')", "paths.yml"),
@@ -237,6 +246,12 @@ mod tests {
             assert_ne!(first, told(python, code), "{code}");
             std::fs::write(dir.join(file), "out: a").unwrap();
         }
+        // The profile a variable names in place of those.
+        let with = |file: &str| files_told(false, &one("unlink(OUT)"), &dir.join("a"), &dir, &[("R_PROFILE_USER".into(), dir.join(file).display().to_string())]);
+        std::fs::write(dir.join("setup/lab.R"), "OUT <- 'a'").unwrap();
+        let first = with("setup/lab.R");
+        std::fs::write(dir.join("setup/lab.R"), "OUT <- 'b'").unwrap();
+        assert!(first.is_some() && first != with("setup/lab.R") && first != with("gone.R"));
         let plain = told(false, "x <- 1");
         assert!(plain.is_some());
         for (python, code) in [(false, "read_yaml(file.path(dir, 'other.yml'))"), (true, "open(f'config_{env}.yml')"), (false, "read_yaml(paste0('config_', env, '.yml'))"), (false, "dotenv::load_dot_env('firm.env')")] {
@@ -263,12 +278,16 @@ mod tests {
             assert_eq!(read(true, code).unwrap(), modules, "{code}");
         }
         assert_eq!(read(false, "source('paths.R')").unwrap(), ["paths.R", "more.R"]);
+        // A package's own code runs before its module's.
+        assert_eq!(read(true, "import lib.paths").unwrap(), modules[1..]);
+        std::fs::write(dir.join("lib/__init__.py"), "OUT = 'trial'\n").unwrap();
+        assert_eq!(read(true, "import lib.paths").unwrap(), [dir.join("lib/__init__.py").display().to_string(), modules[1].clone()]);
         assert!(read(false, "d <- filter(d, source == 'a')\nlibrary(dplyr)").unwrap().is_empty());
         for code in ["import os, sys\nsys.path.insert(0, 'src')\nimport paths", "from . import paths", "m = importlib.import_module('paths_' + who)", "exec(open('paths.py').read())"] {
             assert_eq!(read(true, code), None, "{code}");
         }
         for code in ["source(file.path(d, 'x.R'))", "source('gone.R')", "walk(list.files('R', full.names = TRUE), source)", "lapply(files, source, local = TRUE)", "eval(parse('paths.R'))",
-                     "devtools::load_all()", "targets::tar_source()", "box::use(./paths)"] {
+                     "devtools::load_all()", "targets::tar_source()", "box::use(./paths)", "rmarkdown::render('report.Rmd')", "quarto::quarto_render(doc)", "knitr::knit('report.Rmd')"] {
             assert_eq!(read(false, code), None, "{code}");
         }
         std::fs::write(dir.join("config.py"), [0xff, 0xfe, 0x00]).unwrap();
