@@ -1861,15 +1861,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("calls");
-        std::fs::write(dir.join("wmctrl"), format!(r#"#!/bin/sh
+        crate::testdir::script(&dir.join("wmctrl"), &format!(r#"#!/bin/sh
 case "$1" in
   -l) printf '0x01  0 host Mirador del valle.docx - Writer\n0x02  0 host Mirador · Corral — Mozilla Firefox\n0x03  0 host Mirador · Corral · c0ffee — Mozilla Firefox\n' ;;
   -d) printf '0  * DG: 1920x1080  VP: 0,0  WA: 0,27 1920x1053  Workspace 1\n' ;;
   *) echo "$*" >> {} ;;
 esac
-"#, log.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.join("wmctrl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+"#, log.display()));
         let path = format!("{}:/usr/bin:/bin", dir.display());
         // A document named like it, an older Mirador page (0x02, left from before a restart)
         // and the window just opened with its mark (0x03): only the new one moves.

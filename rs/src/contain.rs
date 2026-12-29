@@ -441,14 +441,13 @@ mod tests {
         let base = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-uvdirs-{}", std::process::id())));
         let uv = base.0.join("uv");
         let cache = base.0.join("from-uv-toml");
-        std::fs::write(&uv, format!("#!/bin/sh\n[ \"$1\" = cache ] && echo {}\n[ \"$1\" = python ] && echo relative\nexit 0\n", cache.display())).unwrap();
-        std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::testdir::script(&uv, &format!("#!/bin/sh\n[ \"$1\" = cache ] && echo {}\n[ \"$1\" = python ] && echo relative\nexit 0\n", cache.display()));
         assert_eq!(uv_dirs(&uv, &base.0), (Some(cache.clone()), None));
         assert!(cache.is_dir());
-        std::fs::write(&uv, "#!/bin/sh\necho /somewhere; exit 2\n").unwrap();
+        crate::testdir::script(&uv, "#!/bin/sh\necho /somewhere; exit 2\n");
         assert_eq!(uv_dirs(&uv, &base.0), (None, None));
         // No config file counts: uv is asked with --no-config.
-        std::fs::write(&uv, "#!/bin/sh\n[ \"$3\" = --no-config ] && echo /from-no-config\n").unwrap();
+        crate::testdir::script(&uv, "#!/bin/sh\n[ \"$3\" = --no-config ] && echo /from-no-config\n");
         assert_eq!(uv_dirs(&uv, &base.0).0, Some(PathBuf::from("/from-no-config")));
     }
 
