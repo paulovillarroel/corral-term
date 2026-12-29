@@ -23,8 +23,12 @@ const KITTY_TERMINALS: [&str; 3] = ["wezterm", "kitty", "ghostty"];
 
 // ----------------------------------------------------------------------- where plots are shown
 
-/// Which terminal each attached herdr window runs in (from the client processes' environment).
-fn herdr_client_terminals() -> Vec<String> {
+/// Which terminal each window of the herdr at `socket` runs in (from the client processes'
+/// environment). Only that herdr's: another one's window, open elsewhere on this computer,
+/// says nothing of where these plots are seen.
+fn herdr_client_terminals(socket: &Path) -> Vec<String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let socket = real(socket);
     let mut found = Vec::new();
     for pid in crate::os::pids() {
         if crate::os::name(pid).is_none_or(|n| n != "herdr") {
@@ -34,10 +38,16 @@ fn herdr_client_terminals() -> Vec<String> {
         if args.get(1).is_some_and(|a| !a.starts_with("--")) {
             continue; // the server or a CLI call, not a window
         }
+        if args.iter().any(|a| a == "--remote" || a.starts_with("--remote=")) {
+            continue; // a window of a herdr on another computer
+        }
         let Some(environ) = crate::os::environ(pid) else { continue };
         let vars: Vec<(String, String)> = environ.iter()
             .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
         let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        if real(&herdr::socket_of(&args, |k| get(k).map(Into::into))) != socket {
+            continue;
+        }
         found.push(if get("WEZTERM_PANE").is_some() || get("WEZTERM_EXECUTABLE").is_some() {
             "WezTerm".into()
         } else if get("KITTY_WINDOW_ID").is_some() {
@@ -49,14 +59,15 @@ fn herdr_client_terminals() -> Vec<String> {
     found
 }
 
-/// ("kitty" | "symbols", why). CORRAL_IMAGES or the config win; "auto" looks at herdr's windows.
+/// ("kitty" | "symbols", why). CORRAL_IMAGES or the config win; "auto" looks at the windows
+/// of the herdr Corral runs in.
 pub fn image_mode() -> (String, String) {
     let configured = std::env::var("CORRAL_IMAGES").ok().filter(|v| !v.is_empty())
         .or_else(|| env::config().get("images").str().map(String::from)).unwrap_or_else(|| "auto".into());
     if configured != "auto" {
         return (configured, tr("configured", "configurado").into());
     }
-    let terms = herdr_client_terminals();
+    let terms = herdr_client_terminals(&herdr::socket_path());
     let kitty = terms.iter().any(|t| KITTY_TERMINALS.iter().any(|k| t.to_lowercase().contains(k)));
     let shown = if terms.is_empty() { tr("none", "ninguna").to_string() } else { terms.join(", ") };
     ((if kitty { "kitty" } else { "symbols" }).into(), trf!("herdr windows: {shown}", "ventanas de herdr: {shown}"))
@@ -1563,6 +1574,37 @@ pub fn cmd_plots_tui(_args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window of another herdr doesn't count: with one open in Ghostty, a session in a
+    /// herdr of its own took its first plot for one seen there, and Mirador didn't open.
+    /// The windows here are `sh` under herdr's name, waiting on their input.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_windows_of_this_herdr_count() {
+        struct Windows(PathBuf, Vec<std::process::Child>);
+        impl Drop for Windows {
+            fn drop(&mut self) {
+                for c in &mut self.1 {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("corral-windows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut windows = Windows(dir.clone(), Vec::new());
+        let program = dir.join("herdr");
+        std::fs::copy(env::which("sh").unwrap(), &program).unwrap();
+        for (socket, terminal) in [("one.sock", "ghostty"), ("two.sock", "xterm-256color")] {
+            let mut c = Command::new(&program);
+            c.env_clear().env("HERDR_SOCKET_PATH", dir.join(socket)).env("TERM_PROGRAM", terminal);
+            windows.1.push(c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+        }
+        assert_eq!(herdr_client_terminals(&dir.join("one.sock")), ["ghostty"]);
+        assert_eq!(herdr_client_terminals(&dir.join("two.sock")), ["xterm-256color"]);
+        assert!(herdr_client_terminals(&dir.join("none.sock")).is_empty());
+    }
 
     #[test]
     fn a_browser_is_known_by_its_name() {
