@@ -425,7 +425,9 @@ fn corral_audit_resend_sends_the_waiting_copies_now() {
     // A copy waiting for a destination you then changed is let go.
     std::fs::remove_file(&up).unwrap();
     corral(&home, &["eval", "cat(4)"]);
-    wait_for("a failed copy", || waiting(&home).len() == 1);
+    // Failed, not just noted: a copy still being sent notes its failure after the resend
+    // below let its note go.
+    wait_for("a failed copy", || waiting(&home).iter().any(|n| n.contains(r#""state":"failed""#)));
     settings(&home, "cat >/dev/null", "line");
     assert!(!doctor_row(&home).contains("didn't get there"), "{}", doctor_row(&home));
     let out = corral(&home, &["audit", "--resend"]);
