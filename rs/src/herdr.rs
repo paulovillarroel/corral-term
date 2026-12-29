@@ -3,17 +3,39 @@
 
 use crate::i18n::tr;
 use crate::json::{self, obj, Value};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("HERDR_SOCKET_PATH") {
-        return PathBuf::from(p);
+/// The socket of the herdr this process talks to: the one whose pane it runs in, or your
+/// default one outside herdr.
+pub fn socket_path() -> PathBuf {
+    socket_of(&[], |k| std::env::var_os(k))
+}
+
+/// The socket of the herdr that a process with these arguments and variables talks to, by
+/// herdr's own rules (as `herdr status server` of 0.9.5 answers): --session, then
+/// HERDR_SOCKET_PATH, then HERDR_SESSION, else the default session.
+pub fn socket_of(args: &[String], var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    let asked = args.iter().enumerate().find_map(|(i, a)| match a.strip_prefix("--session")? {
+        "" => args.get(i + 1).map(OsString::from),
+        rest => rest.strip_prefix('=').map(OsString::from),
+    });
+    if asked.is_none() {
+        if let Some(p) = var("HERDR_SOCKET_PATH") {
+            return PathBuf::from(p);
+        }
     }
-    crate::env::home().join(".config/herdr/herdr.sock")
+    let folder = var("XDG_CONFIG_HOME").map(PathBuf::from)
+        .unwrap_or_else(|| var("HOME").map(PathBuf::from).unwrap_or_else(crate::env::home).join(".config")).join("herdr");
+    match asked.or_else(|| var("HERDR_SESSION")) {
+        Some(name) if name != "default" => folder.join("sessions").join(name).join("herdr.sock"),
+        _ => folder.join("herdr.sock"),
+    }
 }
 
 pub fn call(method: &str, params: Value) -> Result<Value, String> {
@@ -198,5 +220,27 @@ mod tests {
         assert_eq!(reply(r#"{"id":"corral","error":{"message":"no such pane"}}"#).unwrap_err(), (String::new(), "no such pane".to_string()));
         assert_eq!(reply("{\"id\":\"corral\",\"result\":{\"ok\":true}}\n").unwrap().to_json(), r#"{"ok":true}"#);
         assert!(reply("not json").unwrap_err().0.is_empty());
+    }
+
+    /// Each answer is the one `herdr status server` of 0.9.5 gave with those arguments and
+    /// variables.
+    #[test]
+    fn a_process_talks_to_the_herdr_that_herdr_says() {
+        let socket = |args: &[&str], vars: &[(&str, &str)]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let found = socket_of(&args, |k| vars.iter().chain(&[("HOME", "/h")]).find(|(n, _)| *n == k).map(|(_, v)| v.into()));
+            found.to_string_lossy().into_owned()
+        };
+        let (default, foo) = ("/h/.config/herdr/herdr.sock", "/h/.config/herdr/sessions/foo/herdr.sock");
+        assert_eq!(socket(&["herdr"], &[]), default);
+        assert_eq!(socket(&["herdr"], &[("XDG_CONFIG_HOME", "/x")]), "/x/herdr/herdr.sock");
+        assert_eq!(socket(&["herdr"], &[("HERDR_SESSION", "foo")]), foo);
+        assert_eq!(socket(&["herdr"], &[("HERDR_SESSION", "default")]), default);
+        assert_eq!(socket(&["herdr"], &[("HERDR_SOCKET_PATH", "/s"), ("HERDR_SESSION", "foo")]), "/s");
+        for session in [&["herdr", "--session", "foo"][..], &["herdr", "--session=foo"]] {
+            assert_eq!(socket(session, &[]), foo);
+            assert_eq!(socket(session, &[("HERDR_SOCKET_PATH", "/s"), ("HERDR_SESSION", "bar")]), foo);
+        }
+        assert_eq!(socket(&["herdr", "--session", "default"], &[]), default);
     }
 }
