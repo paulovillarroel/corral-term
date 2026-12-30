@@ -44,5 +44,6 @@ Start with Concepts: it names every part of Corral, how the parts relate and whi
 
 - [Themes](https://corral-term.dev/docs/themes.html)
 - [Performance](https://corral-term.dev/docs/performance.html)
+- [Questions](https://corral-term.dev/docs/faq.html): which agents, other IDEs, data size, what leaves the machine, uninstalling
 - [Troubleshooting](https://corral-term.dev/docs/troubleshooting.html)
 - [Source code](https://github.com/paulovillarroel/corral-term)
