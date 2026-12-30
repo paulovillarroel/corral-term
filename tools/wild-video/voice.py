@@ -22,7 +22,9 @@ def record(ids):
             torch.manual_seed(100 + n); w, sr = m.generate_voice_clone(text=l["say"], language="English", voice_clone_prompt=who, max_new_tokens=75)   # six seconds: a short line can forget to stop
             sf.write(takes / f"{l['id']}-{n}.wav", np.asarray(w[0], dtype="float32"), sr)
 
-if "--takes" in sys.argv or not all((takes / f"{l['id']}-{l.get('take', 0)}.wav").exists() for l in LINES): record([a for a in sys.argv[1:] if a[0] != '-'])
+if "--takes" in sys.argv: record([a for a in sys.argv[1:] if a[0] != "-"]); sys.exit()   # to listen to, and then choose
+missing = [l["id"] for l in LINES if not (takes / f"{l['id']}-{l.get('take', 0)}.wav").exists()]
+if missing: record(missing)
 mouth, caps = np.zeros(int((LINES[-1]["at"] + 6) * FPS)), []
 for i, l in enumerate(LINES):
     x, sr = sf.read(takes / f"{l['id']}-{l.get('take', 0)}.wav", dtype="float32"); peak = np.max(np.abs(x)); loud = np.where(np.abs(x) > .035 * peak)[0]

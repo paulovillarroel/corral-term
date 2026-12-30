@@ -193,5 +193,5 @@ if "--levels" in sys.argv:   # how the sheep stand against the band where the ea
     ear = lambda x: np.sqrt((band(x.mean(1), 350, 4500) ** 2).mean() + 1e-9)
     for at, _, _, d, *_ in SAID: a, b = int(at * SR), int((at + d) * SR); print(f"{at:.2f}:{20 * np.log10(ear(np.tanh(pen[a:b] * 1.3) * PEN) / ear(music[a:b] * (1 - .30 * loud[a:b])[:, None])):+.0f}", end="  ")
     print()
-with wave.open(sys.argv[1] if len(sys.argv) > 1 else "out/sound.wav", "wb") as w:
+with wave.open(next((a for a in sys.argv[1:] if a[0] != "-"), "out/sound.wav"), "wb") as w:
     w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR); w.writeframes((mixd * 32767).astype("<i2").tobytes())
