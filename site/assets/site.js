@@ -42,6 +42,7 @@ const NAV = [
     ["performance.html", "Performance"],
   ]],
   ["Help", [
+    ["faq.html", "Questions"],
     ["troubleshooting.html", "Troubleshooting and limits"],
   ]],
 ];
