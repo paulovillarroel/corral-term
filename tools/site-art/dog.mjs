@@ -7,8 +7,8 @@
 // WILD is the video's folder, when it is somewhere else.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-const out = resolve(process.argv[2] || "dog"), wild = resolve(process.env.WILD || new URL("../wild-video", import.meta.url).pathname);
+import { fileURLToPath, pathToFileURL } from "node:url";
+const out = resolve(process.argv[2] || "dog"), wild = resolve(process.env.WILD || fileURLToPath(new URL("../wild-video", import.meta.url)));
 const { open } = await import(pathToFileURL(wild + "/browser.mjs").href);
 const POSES = {
   hero: { yaw: 21, pitch: 3, tilt: -3, brow: 0.3, lid: 0.42 },   // what the black sheep asks reaches him
