@@ -1,6 +1,4 @@
-<p align="center"><img src="site/assets/mascot.webp" width="180" alt="Corral's mascot: a plush herding dog with floppy ears, a white blaze and a violet bandana"></p>
-
-<h1 align="center">Corral</h1>
+<h1 align="center"><img src="site/assets/readme.webp" width="880" alt="Corral"></h1>
 
 <p align="center"><b>An agentic Data Science IDE that opens in milliseconds.</b><br>
 A terminal-native data science workspace for R, Python and SQL: you and your AI agent share one live session;<br>
@@ -9,6 +7,7 @@ Built for sensitive data. Written in Rust. DuckDB for your data.</p>
 
 <p align="center">
   <a href="https://corral-term.dev/">Website</a> ·
+  <a href="https://corral-term.dev/#film">The film</a> ·
   <a href="https://corral-term.dev/docs/">Documentation</a> ·
   <a href="https://corral-term.dev/docs/concepts.html">Concepts</a> ·
   <a href="https://corral-term.dev/docs/architecture.html">Architecture</a>
@@ -74,6 +73,7 @@ Same machine and project, R in WSL: Positron as a full desktop IDE (two runs) an
 Corral is a thin layer of Rust between herdr and the engines that do the heavy lifting:
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#ecdaba", "primaryTextColor": "#120d19", "primaryBorderColor": "#120d19", "lineColor": "#8f63fa", "clusterBkg": "#794af1", "clusterBorder": "#120d19", "titleColor": "#fff4e0", "edgeLabelBackground": "#ecdaba"}}}%%
 flowchart TB
   subgraph herdr["herdr TUI: your terminal workspace"]
     agent["Agent<br/>Claude Code, Codex…"]
