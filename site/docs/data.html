@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <!-- Paint the page's own background from the first frame (no white flash between pages);
      the saved theme applies before the stylesheets load. -->
-<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<style>html { background: #120d19; color-scheme: dark; } html[data-theme="paper"] { background: #f1e7d3; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Variables and tables · Corral docs</title>
 <meta name="description" content="The variables pane, what Enter does on each object, variables as JSON for agents, and the DuckDB table viewer behind View() for millions of rows.">
@@ -24,6 +24,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/woodcut-6851aaa7.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/style.css">
 <!-- Vercel Web Analytics: page views, no cookies. -->
@@ -160,7 +161,7 @@ region LIKE 'nor%'</code></pre>
     </ul>
     <p>Mirador opens the same file in a tab of its own, and the table works as in the terminal, with the same DuckDB queries and the same keys: <kbd>/</kbd> searches, <kbd>f</kbd> adds a filter in R or SQL, <kbd>=</kbd> keeps the rows equal to the selected cell, <kbd>s</kbd> sorts (a click on a header too), <kbd>x</kbd> clears, <kbd>Enter</kbd> shows the whole row and <kbd>i</kbd> the summary. Each filter shows as a label you can remove with its ×, and the top line says how many rows are left. Every tab keeps its filters, sort and position while you look at another one.</p>
     <figure class="browser">
-      <div class="browser-bar"><i></i><i></i><i></i><span>127.0.0.1 · Mirador · sales</span></div>
+      <div class="browser-bar"><span>127.0.0.1 · Mirador · sales</span></div>
       <img src="../assets/shots/mirador-table.webp" width="2200" height="1400" loading="lazy" alt="A 10,000,000-row sales table in Mirador, filtered to 666,741 rows with units > 10 and two regions, sorted by revenue">
     </figure>
     <p>Outside herdr, <code>View()</code> opens tables in Mirador when Mirador is running; <code>CORRAL_VIEW</code> changes that (see <a href="config.html#environment-variables">Configuration</a>).</p>

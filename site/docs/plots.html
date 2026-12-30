@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <!-- Paint the page's own background from the first frame (no white flash between pages);
      the saved theme applies before the stylesheets load. -->
-<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<style>html { background: #120d19; color-scheme: dark; } html[data-theme="paper"] { background: #f1e7d3; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Plots and Mirador · Corral docs</title>
 <meta name="description" content="Mirador, Corral's plot viewer in the browser: history, downloads, copying a plot as PNG, Python figures, plots inside the terminal and window placement.">
@@ -24,6 +24,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/woodcut-6851aaa7.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/style.css">
 <!-- Vercel Web Analytics: page views, no cookies. -->
@@ -60,7 +61,7 @@
     <p>Mirador shows your plots with their history (<kbd>←</kbd> and <kbd>→</kbd>) and a download as SVG or PNG, at the size of the window or at one you choose.</p>
     <p>Mirador is new: it was written from scratch for Corral, exists only in Corral, and is not a fork of another viewer. Its server lives inside the <code>corral</code> binary, in Rust; the tables you open in it are DuckDB queries, the same ones the terminal's table viewer runs; and the page itself is one light HTML file, with no frameworks and nothing loaded from the internet.</p>
     <figure class="browser">
-      <div class="browser-bar"><i></i><i></i><i></i><span>127.0.0.1 · Mirador</span></div>
+      <div class="browser-bar"><span>127.0.0.1 · Mirador</span></div>
       <img src="../assets/shots/mirador-plots.webp" width="2880" height="1800" loading="lazy" alt="Mirador showing a ggplot2 scatter plot of the Palmer penguins, with the session's plot history below">
     </figure>
     <p>Tables open here too when you send them: <kbd>m</kbd> in the table viewer or the variables pane, or <code>View(df, mirador = TRUE)</code>. See <a href="data.html#tables-in-mirador">Tables in Mirador</a>.</p>
