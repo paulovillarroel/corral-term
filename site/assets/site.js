@@ -196,76 +196,52 @@ function paintSwitch() {
   });
 }
 
-// ---------------------------------------------------------------- the measured figures
+// ---------------------------------------------------------------- the landing
 
-// The landing's cards are drawn finished; here each plays once, when half of it is on
-// screen, and again on Replay. The start runs in real time and the agent's requests 20
-// times slower. With reduced motion nothing moves, and the page stays as drawn.
-function playMeasured() {
-  const section = document.getElementById("measured");
-  if (!section || !("IntersectionObserver" in window) || !Element.prototype.animate) return;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  section.classList.add("live");
+// Runs once, when the element is near the screen.
+function near(el, margin, run) {
+  if (!("IntersectionObserver" in window)) return run();
+  new IntersectionObserver((seen, watch) => {
+    if (seen.some((s) => s.isIntersecting)) { watch.disconnect(); run(); }
+  }, { rootMargin: margin }).observe(el);
+}
 
-  const players = new Map();
-  section.querySelectorAll(".measured article").forEach((card) => {
-    const drawing = card.querySelector(".drawing");
-    const pages = drawing.classList.contains("pages");
-    const clock = drawing.querySelector(".clock");
-    let moving = [], timer = 0, frame = 0;
+function landing() {
+  // The film: one button over its poster; once it plays, the browser's own controls.
+  const film = document.querySelector("#film video"), button = document.querySelector("#film .play");
+  if (!film) return;
+  film.controls = false;
+  button.hidden = false;
+  const start = () => { button.hidden = true; film.controls = true; };
+  film.addEventListener("play", start, { once: true });
+  button.addEventListener("click", () => { start(); film.focus(); film.play().catch(() => {}); });
 
-    const run = (el, keyframes, duration) =>
-      moving.push(el.animate(keyframes, { duration, fill: "backwards" }));
-    const appear = (el, after) => run(el, [{ opacity: 0 }, { opacity: 0 }], after);
+  // The tests' bars start when you get to them.
+  const tests = document.querySelector(".tests");
+  tests.classList.add("wait");
+  near(tests, "0px 0px -40% 0px", () => tests.classList.replace("wait", "live"));
 
-    players.set(card, () => {
-      moving.forEach((a) => a.cancel());
-      moving = [];
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      drawing.classList.remove("wait");
+  // The dog of the last scene comes only when you get near it.
+  const flock = document.querySelector(".flock");
+  near(flock, "1200px", () => flock.querySelectorAll("image").forEach((i) => i.setAttribute("href", i.dataset.href)));
 
-      let longest = 0;
-      drawing.querySelectorAll(".lane").forEach((lane) => {
-        const bar = lane.querySelector(".bar i");
-        const ms = parseFloat(bar.style.getPropertyValue("--ms")) * drawing.dataset.slow;
-        run(bar, [{ transform: "scaleX(0)" }, { transform: "none" }], ms);
-        appear(lane.querySelector("b"), ms);
-        longest = Math.max(longest, ms);
-      });
-      drawing.querySelectorAll(".squares i").forEach((s, i) => appear(s, 120 + i * 45));
-
-      if (pages) {
-        drawing.classList.add("at-top");
-        // The jump to the middle takes what it takes in Corral: 51 ms.
-        timer = setTimeout(() => drawing.classList.remove("at-top"), 1800 + 51);
-      }
-      if (clock) {
-        const start = performance.now();
-        const tick = () => {
-          const now = Math.min(performance.now() - start, longest);
-          const text = (now / 1000).toFixed(1) + " s";
-          if (clock.textContent !== text) clock.textContent = text;
-          if (now < longest && clock.isConnected) frame = requestAnimationFrame(tick);
-        };
-        tick();
-      }
-    });
-    drawing.classList.add(pages ? "at-top" : "wait");
-  });
-
-  // The ratio, not isIntersecting: that one can be true from the card's first pixel.
-  const seen = new IntersectionObserver((entries) => entries.forEach((e) => {
-    if (e.intersectionRatio < 0.5) return;
-    seen.unobserve(e.target);
-    players.get(e.target)();
-  }), { threshold: 0.5 });
-  players.forEach((play, card) => seen.observe(card));
-
-  section.querySelector(".replay").addEventListener("click", () => players.forEach((play, card) => {
-    seen.unobserve(card);
-    play();
-  }));
+  // The demo loads and plays only while it's on screen: a phone that never scrolls down
+  // to it doesn't download it, and off screen it stops drawing. With reduced motion or a
+  // data saver on, it waits to be played. AV1 where the browser decodes it, H.264 elsewhere.
+  const demo = document.querySelector(".demo-video video");
+  near(demo, "400px", () => { demo.poster = demo.dataset.poster; });
+  let follow = !matchMedia("(prefers-reduced-motion: reduce)").matches && !(navigator.connection && navigator.connection.saveData), ours = false;
+  if (!("IntersectionObserver" in window)) { if (follow) demo.play().catch(() => {}); return; }
+  // A pause the reader makes holds until they play it again.
+  demo.addEventListener("pause", () => { if (!ours) follow = false; ours = false; });
+  demo.addEventListener("play", () => { follow = true; });
+  // isIntersecting is true from the first pixel: play from a quarter on screen, pause
+  // once it has left entirely. Several entries can come at once: the last one counts.
+  new IntersectionObserver((entries) => {
+    const e = entries[entries.length - 1];
+    if (e.intersectionRatio >= 0.25) { if (follow && demo.paused) demo.play().catch(() => {}); }
+    else if (!e.isIntersecting && !demo.paused) { ours = true; demo.pause(); }
+  }, { threshold: [0, 0.25] }).observe(demo);
 }
 
 // ---------------------------------------------------------------- copy
@@ -303,7 +279,7 @@ function init() {
   });
   paintSwitch();
 
-  playMeasured();
+  landing();
 
   document.querySelectorAll(".install").forEach((box) => {
     const b = box.querySelector(".copy");

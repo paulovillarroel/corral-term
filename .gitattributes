@@ -1,0 +1,2 @@
+# Releases pack the repository (git archive), and installs keep it: the site's film stays out of them.
+site/assets/film.mp4 export-ignore

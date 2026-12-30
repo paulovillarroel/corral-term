@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <!-- Paint the page's own background from the first frame (no white flash between pages);
      the saved theme applies before the stylesheets load. -->
-<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<style>html { background: #120d19; color-scheme: dark; } html[data-theme="paper"] { background: #f1e7d3; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Corral: the agentic Data Science IDE for R, Python and SQL</title>
 <meta name="description" content="An agentic Data Science IDE for pair programming with your AI agent: one live session in your terminal for R, Python and SQL, ready in about half a second, with controls built for sensitive data. Open source.">
@@ -62,7 +62,7 @@
 }
 </script>
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/woodcut-6851aaa7.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/style.css">
 <!-- Vercel Web Analytics: page views, no cookies. -->
@@ -72,19 +72,19 @@
 <script>window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };</script>
 <script defer src="/_vercel/speed-insights/script.js"></script>
 </head>
-<body>
+<body class="home">
 
 <header class="top">
   <a class="logo" href="./">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M10 4v16M16 4v16M22 4v16M2 9h22M2 15h22"/></svg>
-    corral <span class="tag wide">agentic Data Science IDE</span>
+    corral
   </a>
   <a class="ver" href="https://github.com/paulovillarroel/corral-term/releases/tag/v0.5.3" title="What's new in Corral 0.5.3">v0.5.3</a>
   <nav class="nav">
     <a class="docs-link" href="docs/" data-text="Docs">Docs</a>
-    <a class="hide-sm" href="#harness">Harness</a>
-    <a class="hide-sm" href="#observability">Observability</a>
-    <a class="hide-sm" href="#security">Security</a>
+    <a class="hide-sm" href="docs/harness.html">Harness</a>
+    <a class="hide-sm" href="docs/observability.html">Observability</a>
+    <a class="hide-sm" href="docs/security.html">Security</a>
     <a class="hide-sm" href="docs/performance.html">Performance</a>
     <a class="hide-sm" href="https://github.com/paulovillarroel/corral-term">GitHub</a>
     <span class="theme-switch"><button type="button" data-theme="ink">Ink</button><button type="button" data-theme="paper">Paper</button></span>
@@ -94,11 +94,12 @@
 
 <main>
 <section class="hero">
-  <div class="wrap hero-grid">
+  <div class="wrap">
     <div class="hero-text">
-      <div class="eyebrow">Pair programming for data science · R, Python and SQL</div>
-      <h1>An agentic Data Science IDE that opens in <em>milliseconds.</em></h1>
-      <p class="lead">You and your AI agent share one live session, in your terminal. The agent does the work, by default a second agent checks it, and you decide. Light and steady all day, and built for sensitive data.</p>
+      <!-- The wordmark: tools/site-art/make.py -->
+      <svg class="wordmark" viewBox="0 0 583 119" aria-hidden="true"><path class="w-fence" fill="currentColor" fill-rule="evenodd" d="M111.9 28.2L113.6 17L113.8 11.8L112.3 7.9L113.9 6.1L113.3 4.2L106.7 2.7L101.8 2.3L99.9 6.7L99.7 9.5L97 12L97.6 21.8L96.4 24.9L98.3 29.2L92.8 30L82.6 27.3L81.6 27.6L80.8 27.2L81.9 25.3L80.1 20.1L80.3 17L81.4 9.4L82.7 6.5L80.6 5.4L77.3 5.2L71.2 2.4L72.7 3.3L70 6.1L67.4 13.2L68.4 19.3L70.7 26.6L68.5 29L61.9 27.2L57.5 29.3L53.5 30L51.3 27.5L52.5 12L51.5 5.4L48.6 5L45.1 2.1L40.3 7.3L38.4 10.5L40.8 17.2L40.1 18.9L40.5 27L37.6 27.9L29.3 29L25.3 26.5L20.6 27.2L21.1 25.9L21.3 21L20.9 14.1L22.1 11.9L21.1 6.9L19.6 2.8L17.5 3.6L11.4 4.4L7.5 9.3L10.3 14.6L10.8 25.7L9.1 27.5L3.5 31L4.3 33.1L4.2 35.9L3.3 39L7.7 39.9L10.4 42.2L7.3 47.2L8.5 49.3L8.8 51.8L8.7 54.8L7.2 62.7L6 64.6L2.6 64.6L2.5 66.8L4.1 74.8L3.4 77.4L7.4 77.2L8.9 79L10.6 82.7L8.4 89.9L9.9 93.1L9.8 96.6L9.1 100L7.1 103.2L10.2 105.9L13 107.4L16.8 107.9L21.6 107.6L21.2 107.4L21.9 103.2L23 98.4L19.1 91.3L22 89.5L20.7 86.5L21.4 81.1L23.6 79.5L28.6 78.1L32.8 78.3L36.6 80L39.9 78.6L41.4 90.6L37.2 94.6L37.1 101.5L38.1 102.8L38.6 106.9L41.1 109.3L43.8 107.6L48.9 108.9L53 108.4L51.2 105.5L53.1 97.7L53.3 94.6L52.1 89.3L53.2 86.8L53.1 79.4L55 80.4L57.8 78.7L58.5 77.1L66.8 79.5L70.8 76.8L69.9 80.7L67.5 84.8L68.8 87.7L67.7 91L67.7 94.9L69.9 99.7L67.7 103.1L68.7 108.1L72.3 108.8L75.6 106.2L78.5 108L82 107.8L82 99.8L83.1 97.7L82.8 94.9L79.9 90.7L81.5 79.2L92.1 78.5L97.2 76.7L96.4 85.7L99.3 90.6L100.5 100.6L97.9 107.1L99.5 108.1L104.3 108.3L109.9 107.1L113.4 107.1L112.8 105.1L112.5 100.8L112.8 88.9L111.2 85.6L111.8 81.9L113.6 78L114.3 77.4L117.4 77.5L119 76.7L116.9 68.8L115.9 66.8L112.4 67.5L112.6 64.5L111 49.4L112.2 47.8L112.3 44.2L113.3 40.3L117.1 40.5L119.3 39.9L121.1 33.4L117.5 27.4L116.3 29.4ZM40.1 39.5L38.7 44.4L37.9 57.6L39.9 57.8L39.6 61L38.8 64.6L36.9 67.7L27.7 68L22.4 67.8L21.5 64.7L21.2 59.2L23.1 56.6L23.2 52.5L22.3 47.7L21 44.9L20.9 40.5L24.6 38.7L36.3 43.1ZM71.3 39.1L71.3 42.8L68.6 47L68 50.8L71.4 54L68.6 57.6L68.4 65.7L65.1 66.9L52 63.8L50.6 61.9L53.1 60.4L53.5 56.3L52.5 52.5L50.9 49L51.1 45.7L52.3 43.1L53.5 42.1L65.3 38.3ZM98.9 49.9L98.2 52.6L97.5 59.9L98.5 66.7L96.6 67.1L91.4 63.3L87.8 63.1L82 64.5L81.5 52.7L82.8 45.8L82.5 42.5L92 41.8L96 42.4L99.2 41.9L97.2 45.4ZM13.7 29.6L14.3 30.9L13.3 32L11.8 32.7L11.4 31.6L11.9 30.1ZM41.7 35.2L43.4 36.4L42.8 38.5L39 35.4ZM82.3 45.9L81.4 48.4L80 50.5L78.9 50.3L79.9 47.7L81.6 45.3ZM42.5 68.6L40.5 66.4L41 65.9L43.4 67.9ZM18.5 74.1L22.2 74.7L22.8 76.2L19.3 75.4ZM75.7 80.5L74.6 81.7L73.2 82.2L73.4 80.3L74.2 79L75.6 78.9ZM112.8 6.4L110 6.9L109.8 6.4L112.9 5.9ZM85.1 33.9L85 35.7L83.4 37.2L83.4 31.8ZM98 71.3L95.2 72.8L94.8 71.8L95.9 70.8L97.6 70.2ZM101.2 103.8L101 105.3L100.4 106.5L99.8 106.4Z"/><path fill="currentColor" fill-rule="evenodd" d="M359 109.6L357.6 107.6L356.6 101.6L349.4 94.2L348.6 91.4L345.2 85.8L341.9 82.6L338.4 74L338.1 71.1L335.1 68.2L333.5 65.6L340.1 63.6L344 63.5L349.2 60.4L352.9 56.7L352.1 57L353.8 53.6L357.9 47.9L360 42.5L360.5 38.8L358.5 36.1L358.8 31.4L357.3 28.1L353.3 27.5L353.9 24L353.5 21.1L348.2 19.1L346.5 14.8L343.2 11.4L343 9.1L335.9 6.2L330.8 6.4L322 3.1L319.6 5.1L317.2 3.7L314.3 4L311.2 5.5L303.6 6.3L297.6 4.7L294.1 5.3L291.5 7.5L284.1 9.6L282.3 12.8L284.8 13.5L285.6 26.7L284.6 27.4L283.9 30.7L283.2 35.7L283.1 43.6L283.8 52.3L285.8 54L286.4 60.8L285.6 65.9L284 69.9L284.1 73.8L287.7 77.5L284.5 79.9L284.9 83.9L286.2 87.8L287.2 88.1L286.9 96.3L287.3 98.9L285.8 102.3L287.8 112.1L288.5 113.8L296.2 111.5L297.8 114L301.3 113L305.7 112.7L314.6 113.7L316.8 111.8L315.8 104.2L316.1 96.4L312.6 83.7L313.2 82.7L315.8 83.4L322.1 91.7L324.9 102.8L326 105.2L328.1 107.3L331.3 109.5L333.5 112.5L337 111.3L337.9 113.9L351.6 114.5L355.2 111.8L359.9 113.9ZM327.9 40.8L325.3 45.3L322.7 47.7L319.8 45.6L315.1 46.2L311.2 45.9L308.4 43.6L309.8 34.8L309.2 30.1L310.5 27.6L313.7 27.1L320.1 28.5L323.6 28.8L326.6 29.9L326.8 34.2L327.8 37.7ZM291.3 39.8L293 40.1L294.5 42.8L292.8 42.7L291.8 41.8ZM306.2 49.5L305.6 50.7L303.1 52.6L301.5 54.6L303.8 51.3ZM293.1 51.9L294 52.4L294 53.4L293 55.3L292.6 52.4ZM320.3 57.4L322.1 58.5L321.7 59.2L320.7 59.6L320 58.8ZM315.9 82.9L316.4 82.4L317.6 82.3L318.5 82.9L318 83.7ZM308.4 89.1L310.2 90.3L312 93.4L312.7 96.2L311.4 95.8ZM314.2 96.2L314.3 97.1L313.3 97.9L312.2 98L312.1 97.4L313 96.4ZM336.2 29.5L336.7 28.4L338.1 27.6L336.8 29.7ZM337.8 79.1L338.8 81L338.8 83.6L337.7 84.3L336.7 82.6L336.8 80.3ZM332.1 87.1L333.2 87.6L332 89.1ZM351.9 107.3L353.3 107.2L353.6 107.8L352.6 109.3L351.8 108.5ZM349.7 110.4L350.1 111.8L348.5 112.4L346.7 112.5L347.1 111.3L348.2 110.4ZM440.2 114.1L442.8 114.9L453.1 111.6L463.3 112.7L465.7 110.2L466.8 107.8L467.1 101.6L469.1 98.3L471.7 95.5L472 86.7L474.3 87.5L477.2 91.4L478.9 95.5L478.6 101.9L481.5 106.6L481 108.2L481.9 111.3L484.9 113.3L495 114L501.6 112.7L505.9 115L507.7 114.5L508.3 112.4L506.5 101.9L507.2 95.7L504.6 93.3L502.9 90.2L505 84.3L503 80.6L502.2 77.5L502.8 75.5L498.7 72.4L499.5 67.6L500.8 62.8L497.3 57.9L495.4 54.4L496 51.3L495.1 48.7L495 44.4L495.7 39.3L494.9 34.9L492.2 32L491 29L489.3 26.5L489.4 23.9L488.7 20.4L487.3 16.2L488.6 11.4L486.9 7.2L483.4 6.5L481.3 5.5L477.5 6.4L473.8 6.6L470.5 5.4L468 6.8L464.4 7.3L461.2 9.5L458.4 14.9L458.5 19.5L455.3 24.2L452.9 29.9L453.1 34.3L452.5 37.3L452.4 40.4L450.9 46.2L448.4 52.6L450.7 55.9L450.6 58.6L449.7 61.4L445.6 66.2L446.7 68.6L446.8 71.4L446.1 79.5L445.2 83.7L443.8 87.5L443.8 90.5L440.4 95.7L440.1 98.8L440.8 107.6L440.6 111.1L436.7 103.7L436.4 101.8L433.3 96.6L430.4 94.6L427.6 91.1L427.2 87.8L424.8 86.8L420.3 80.5L420.6 76.3L413.2 70L413.2 66.1L417.5 67.6L422.6 67.5L427.3 65.1L429.1 58.5L437.9 49.8L436.1 47.6L437 42.9L437 38L437.8 36.7L437.8 31.2L436.3 28L437.4 26.9L432.5 22.3L429.4 21.3L428.1 17.5L425.4 16.2L417 7.6L412.9 6.4L411.2 4.8L396.8 4.8L389.5 3.8L387.2 5.9L378 4.2L376.4 4.6L372.7 8.2L363.7 6.7L365.5 9.5L364 12L365.8 17.3L366.4 21.5L362.5 27.1L364.6 35.5L364.9 41.6L366.8 50.8L363 55.3L365.4 61.9L366.9 67.5L365.5 72L364.3 79L364.7 84.8L365.5 87.1L366.8 88.4L365.4 96.8L363.7 99.1L365.7 105.5L366.8 113.1L370.2 113.9L372.9 113.6L374.2 114.6L380.6 114.4L384 113.2L387.4 112.9L391.6 114.8L395.2 111.5L396.2 107.9L395.5 99.2L396.2 93.3L394.3 89.5L393.4 85.9L393.3 82.6L395.7 82.5L396.3 82.5L397 84.1L400.1 92.9L405.5 96.4L407.4 99.2L410.9 106.1L412.9 108.6L413.8 113.1L421.3 114L431.9 113.6ZM408.1 38.2L407.1 44L401.7 47.1L396.9 47.4L393.4 45.8L388 45.6L392 41.4L391.8 37.2L389.9 33L387.4 29.7L392.1 28.5L397 28.4L401.4 29.6L402.1 31.2L405.2 32.9L406.7 33.1ZM477.4 56.1L475.6 60.7L476.7 62L477.5 65.2L475.1 67.9L471.1 67.4L470.5 66.6L472.6 56L472.7 51.4L471.2 44.5L472.6 41.4L472.8 38.2L472.7 41.5L472 44.4ZM412.9 10.1L413.1 11.3L410.8 12.7L407.9 12.9ZM366.1 13.3L366.6 16.6L365.6 13.2ZM407.6 20.3L407.7 21.3L407.1 22.1L405.7 22.4L405.7 21.5L406.9 20.4ZM409.7 45.6L410.8 45.1L411.4 46.3L411.2 48.3L410 48.9L409.4 47.4ZM371.1 47.4L373.5 46.6L375.1 46.6L372.8 46.9ZM382.3 63L382 63.9L381.1 64.3L380.1 63.9L380.5 62.8L381.6 62.3ZM398.1 62.3L399 64L397.4 65.5L395.5 66L395.1 64.4L395.9 63ZM411 97.9L413 99.4L413.4 101.3L413 102.6ZM480.1 16.6L481 16.4L483.6 18.5L482.8 18.4ZM471.3 23.1L472.1 22L475.6 24L474.6 24.8ZM484.4 40.9L485.6 41.8L483.9 42.9L480.9 43.7L480.7 42.7ZM484.4 45.7L480.8 49.1L479.4 50.1L480.6 47.7L482.9 45.9ZM493.5 49L494.3 50.5L494.4 52L493.7 51.6ZM418.2 58.4L417.9 60L416.6 60.5L415.2 60.3L415.9 59.1ZM474 69.8L475.3 69.7L476.4 71.3L476 72.6L474.8 72.5L473.9 71.3ZM478.4 78.2L479.7 78.6L480.1 80.4L479.7 82.9L478.3 81.7ZM422.8 88.4L423.6 89L423.2 90.8L421.9 92L421.1 91.2ZM448.4 99.5L448.9 99.8L447.8 103.4L447.9 101ZM434.2 106.8L434.9 105.7L436.4 105.8L437.7 106.9L437 108L435.2 107.8ZM450.9 108.1L449.4 107.8L447.7 108.3L448.6 107.7L449.8 107.7ZM161.9 46L162.1 41.7L160.5 38.7L161.6 31.3L163.5 28.1L169.4 28.9L173.8 30.3L174 39L176.8 44.2L176.3 47.9L178.2 51.4L183.2 52.7L186.5 52.9L191.3 50.7L194 48.8L201.5 48L202.5 47.1L205.1 34.5L203.4 33L202.9 29.5L204.3 23.6L198.1 18.9L196.9 16.3L193.7 13.3L185.1 8.1L183.2 7.7L180.7 4.6L177.8 3.8L174.7 3.9L170 3L162.5 4.5L161.1 5.2L153.8 5.7L151.6 7.9L148.5 7L145.8 7L138.5 14.6L137.2 16.8L138.3 19.1L134.1 21.5L134.5 26.1L136.4 31.1L134.2 33.5L132.3 37.2L132.5 41.4L135.4 46.6L135.9 48.5L135.4 56.6L136.1 57.1L136.1 58L132.5 60.3L135.1 64.8L135.3 68.5L134.2 71.8L134.9 74.7L134.8 82.4L135.7 87.5L133.9 89.3L132.9 97L134.3 97.1L138.1 107.4L140.3 107.7L146.5 110.4L155 115.3L156.5 115.5L160.4 114.9L167.2 113.3L167.5 117.2L181.5 113.1L184.5 113.1L191.5 110.5L191.7 108.3L196 101.8L199.1 98.8L199.4 96L202.8 91.6L204 88.1L204 86L206.1 81.4L206.1 77.9L202.4 69.5L201.1 69.6L200.5 68L197.7 67.3L195.1 67.6L191.2 71.3L188.8 68.9L184.8 67.8L177.9 68.8L175.7 70.9L178.6 76L177.9 82.8L174.1 84.7L173.5 88.1L170.8 90.2L163.3 87.3L160.9 79.2L159.5 77.5L159.6 69.7L158.4 62.6L161.8 62.7L162.6 57.9L162.4 52.2L159.9 51.7ZM147.7 11L147.5 11.6L145.2 12.7L146.2 10.9L147.2 10.1ZM151.8 27.9L152.7 29.2L153.1 31.6L152.8 33.6L151.3 32.8ZM201.4 33.3L203 33.4L203.3 35L202.9 36.8L200.8 36.3L200.6 34.9ZM198.2 37L197.7 39.7L196.9 40.2L196.5 39.6ZM198.8 36.2L199.7 36L202 38.3L199.7 37.8L198.4 36.9ZM138.3 63.2L138.9 65.4L139.7 66.6L138.6 66.7ZM146.6 73.3L146.7 75.2L145.2 78L143.3 80L143.6 77.9ZM170.4 95.7L172.2 97.1L172.2 98.2L170.7 98.9L169.4 96ZM171.7 104L172.7 102.7L173.3 104.1L173.4 106.4L172.7 107.2ZM577.3 105.6L578.5 102.2L577.1 93.6L577.1 87.3L574 86.8L570.4 87.4L566.7 89.9L555.7 89.1L551.7 87.3L540.1 88.5L540.9 84.7L540.1 80.3L538.2 74.1L537.7 68.6L538.9 64.9L542.3 59.6L540.9 55L539.9 47.8L538.7 43.8L539.2 42.3L539.1 33.8L541.4 28.9L540.8 25.7L541.5 22.1L540.2 16L538.2 14.1L540.4 13.8L539.9 9.3L538.9 7.1L537.5 8L535.5 7.9L526 4.6L516.6 5.1L513.8 4.2L510.7 7L512.9 10.1L513.5 14.6L512.9 22.2L513.4 24.4L511.2 34.9L513.4 41L512.4 47.8L512.9 50.7L510.5 59.8L511 65.1L510.7 68.3L511 71.9L512.6 76.6L510.7 78.4L513.3 88.2L511.5 91.2L512.9 92.6L509.9 95.1L511.9 96.5L512.5 101.7L512.7 108.1L510.4 111.7L509.6 114.4L513.4 115.2L516.5 113.3L520 112.1L525.6 113.6L530.3 111.9L533.4 111.8L538.9 112.4L543.1 113.9L546.9 114L550.1 112.4L553.9 112.6L562.1 114.3L569.9 112.7L574.8 113L578.7 111.6L578.4 108.7ZM516 12.1L516.8 12.8L517.3 12.8L517.3 12.6L516.5 12.7L515.7 12.5ZM527.6 21L527.8 21.8L527.6 23.8L527.1 22ZM566 93.3L565.4 94.2L562.6 96.9L564.7 93.8ZM544.3 95.6L546 95.2L546.6 96L546.3 97.6L543.6 96.4ZM562.6 99.3L563.5 98.6L564.9 99.6L565.8 101.1L564.4 101.4L563.1 100.4ZM541.6 100.9L542.2 100.5L543.5 102.9L542 102.2ZM527.2 102.8L525.2 105.2L524.1 105.2L525 103.7ZM519 107.7L520.3 107.4L521.3 108L521.9 109.1L520.4 109.2ZM576.9 110.3L578.6 111.1L578.4 111.9L577.9 112.3L577.6 111.8ZM538.1 107.8L539.3 108.1L538.9 109.7L537.7 111.5L537.1 110.9ZM562.5 110.5L562.6 112.2L562.8 112.8L562.5 113.1L562.4 111.6ZM277.5 42L276.3 34.6L277.5 32.1L276.2 27.1L271.6 19.7L271.3 15.6L268.3 14L264.9 13.9L264 12.9L254.8 8.3L250.9 9.2L247.1 8.8L244.7 6L241 7L233.4 5.7L227.5 7.3L221.3 12L214 16.7L211.5 22.1L211.6 25.7L211 28.2L210.1 29.2L209.1 31.6L210.8 42.3L209.5 48.4L208.4 57.7L207.1 60.2L208.3 62.5L210.9 70.8L207.7 84.6L208.6 89.7L208.9 98L212.7 101.7L215.8 101.3L214.8 102.2L215.3 104.6L218.7 111.8L224 113L227.1 115.6L231.4 116.9L232.7 115.7L236.3 117.2L239.7 117.7L242.7 117L252.6 112.4L255.1 111.9L258 113.6L265.5 110.2L272 101.6L274.4 92.1L273.1 89.3L273.3 87.8L278.2 79.7L275.5 70.7L275.5 66.9L276.7 63.8L276.4 63.1L277 60.7L275.8 54.8L276.9 51.9L277.5 48.6L276.7 43.7ZM253.9 66.9L253.6 71.1L252.3 76.5L255.1 80L254.4 83.4L252.5 87L252.3 90.3L248.7 92.4L243.8 92.7L242.6 91.8L239.3 91.4L234.3 86.5L233.9 83.4L231.7 77.7L230.5 76.5L230.4 67L229.4 67.9L229.6 59.2L227 57.1L230.2 45.5L229.5 42.2L233.3 33.9L238 32.4L241.4 29.9L243.5 29.1L246.7 30.9L249.7 33.6L254.1 39.6L254.7 42.2L254.3 44.3L254.8 50.8L253.4 56.3L251.7 60.2L253.6 63.3ZM220.2 66.2L220.4 67L217.3 68.2L217.2 67.6L218.6 66.6ZM223.7 102.6L223.9 105.3L222.2 107.3L222.1 105.9ZM243.3 23.4L243.3 27L242.6 28.5L242.6 27ZM264.4 28.3L265.9 28.3L267.2 30.2L267.1 31.9L265.5 32.6ZM277.3 31.8L277.5 32.1L276.9 32.9L275.9 33.5L275.4 33ZM266.8 73.1L267.6 73.4L268.1 77.2L267.1 76.9ZM262 86.8L261.7 88L258.6 91.4L258.6 90.3ZM243.7 98.6L241.9 95.4L240 96.2L241.2 93.9L242.5 95.2Z"/></svg>
+      <h1>An <mark>agentic</mark> Data Science IDE that opens in <mark>milliseconds</mark>.</h1>
+      <p class="lead">Pair programming for data science: you and your AI agent share <mark>one live session</mark> for R, Python and SQL, in your terminal. The agent does the work, by default a second agent checks it, and <mark>you decide</mark>. Light and steady all day, and built for <mark>sensitive data</mark>.</p>
       <div class="install">
         <code>curl -LsSf <span class="nw">https://corral-term.dev/install.sh</span> | sh</code>
         <button class="copy" type="button">Copy</button>
@@ -106,26 +107,32 @@
       <p class="phone-note">On a phone? Corral installs on a computer. <a class="share" href="mailto:?subject=Corral&amp;body=https%3A%2F%2Fcorral-term.dev%2F">Send yourself the link</a></p>
       <ul class="platforms" aria-label="Platforms">
         <li class="ok">Linux</li>
-        <li class="ok"><a href="docs/install.html#windows">Windows · WSL</a></li>
+        <li class="ok"><a href="docs/install.html#windows">Windows (WSL)</a></li>
         <li class="ok"><a href="docs/install.html#macos">macOS</a></li>
       </ul>
       <p class="os-note">Checks everything first; at a terminal, asks before it uses sudo. Already have it? <code>corral update</code> brings the latest version.</p>
       <div class="meta"><a href="docs/install.html#before-you-install">What you need</a><a href="docs/quickstart.html">Quick start</a><a class="docs-link" href="docs/" data-text="Read the docs">Read the docs</a><a class="gh" href="https://github.com/paulovillarroel/corral-term"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>Star on GitHub</a></div>
     </div>
     <div class="hero-shot">
-      <figure class="hero-video">
-        <video poster="assets/demo-poster.webp" width="1600" height="900" muted loop playsinline controls preload="none"
-               aria-label="A real Corral session: you type corral and the layout opens; Claude Code is asked to plot monthly revenue by region and update the monthly totals; it reads the data and draws the plot in your live R console without asking, and the plot opens in Mirador; only the request that overwrites output/monthly.csv, a file from before the session, opens an approval popup, with the exact code and why it asks; it runs, and Claude sums up what it found">
-          <source src="assets/demo-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
-          <source src="assets/demo.mp4" type="video/mp4">
-        </video>
+      <!-- The first scene of the presentation video. Drawn by tools/site-art/make.py. -->
+      <div class="scene">
+        <svg viewBox="0 0 1000 410" aria-hidden="true"><use href="assets/art.svg#stars" x="0" y="0" width="1000" height="300"/><use href="assets/art.svg#moon" x="545" y="20" width="330" height="330"/><use class="asks" href="assets/art.svg#sheep-black" x="500" y="133" width="406" height="288"/></svg>
+        <p class="bubble"><span class="sr-only">An agent asks: </span>Should I eat the backup too?</p>
+      </div>
+      <!-- film.mp4 comes from tools/wild-video: ffmpeg -i corral-wild-v7.mp4 -vf scale=1280:720:flags=lanczos
+           -c:v libx264 -preset slow -crf 35 -tune animation -refs 4 -level 4.0 -pix_fmt yuv420p -c:a aac -b:a 128k
+           -movflags +faststart film.mp4. It downloads only when someone plays it. -->
+      <figure class="hero-video" id="film">
+        <video poster="assets/film-poster.webp" width="1280" height="720" playsinline controls preload="none" src="assets/film.mp4"
+               aria-label="The Corral film, 54 seconds: a black sheep, one of a flock of AI agents, eats patients.csv and asks whether to eat the backup too; a plush herding dog says no. Data lies, agents lie faster, so there is a fence: they do the work, and you call the shots. Everything the dog says is also written on screen"></video>
+        <button class="play" type="button" hidden><span><i aria-hidden="true">▶</i> Play the film <small>0:54, with sound</small></span></button>
       </figure>
       <div class="mascot">
         <div class="m-head"><div class="m-tilt"><div class="m-look">
-          <img src="assets/mascot-head.webp" width="420" height="405" decoding="async" alt="">
-          <img class="m-blink" src="assets/mascot-blink.webp" width="420" height="405" decoding="async" alt="">
+          <img src="assets/dog-head.webp" width="480" height="498" decoding="async" alt="">
+          <img class="m-blink" src="assets/dog-blink.webp" width="480" height="498" decoding="async" alt="">
         </div></div></div>
-        <img class="m-paws" src="assets/mascot-paws.webp" width="420" height="405" decoding="async" alt="">
+        <img class="m-paws" src="assets/dog-paws.webp" width="480" height="498" decoding="async" alt="">
       </div>
       <script>
         // The dog comes up once its pictures are in, so it doesn't rise as blank boxes.
@@ -138,7 +145,6 @@
           setTimeout(up, 4000);
         })();
       </script>
-  <p class="shot-caption">A real session, with the waits sped up: you ask, the agent works in your live R console, the plot opens in Mirador, and only overwriting a file you already had waits for your yes. <a href="assets/demo.mp4">Full size</a></p>
     </div>
   </div>
 </section>
@@ -146,625 +152,192 @@
 <section class="stats-band" aria-label="Measured against Positron on the same machine">
   <div class="wrap stats">
     <div><b>0.51 s<span class="sr-only">: </span></b><span>From launch to R ready</span><small><span class="sr-only"> · </span>Positron: 13.3 s</small></div>
-    <div><b>174 MB<span class="sr-only">: </span></b><span>Memory in use</span><small><span class="sr-only"> · </span>Positron: 3.2 GB · with herdr: 199 MB</small></div>
-    <div><b>0.46%<span class="sr-only">: </span></b><span>CPU at rest, one core</span><small><span class="sr-only"> · </span>Positron: 13.9% · with herdr: 0.76%</small></div>
-    <div><b>~5 ms<span class="sr-only">: </span></b><span>Ctrl+R to result</span><small><span class="sr-only"> · </span>in your live console · the first, ~25 ms</small></div>
+    <div><b>174 MB<span class="sr-only">: </span></b><span>Memory in use</span><small><span class="sr-only"> · </span>Positron: 3.2 GB</small><small><span class="sr-only"> · </span>With herdr: 199 MB</small></div>
+    <div><b>0.46%<span class="sr-only">: </span></b><span>CPU at rest, one core</span><small><span class="sr-only"> · </span>Positron: 13.9%</small><small><span class="sr-only"> · </span>With herdr: 0.76%</small></div>
+    <div><b>~5 ms<span class="sr-only">: </span></b><span>Ctrl+R to result</span><small><span class="sr-only"> · </span>In your live console</small><small><span class="sr-only"> · </span>The first: ~25 ms</small></div>
   </div>
-  <p class="wrap stats-note">Measured on one Windows laptop with WSL (Ubuntu 24.04), R 4.6.1 and Positron 2026.11.1 connected to WSL: Positron in November 2026, Corral in December; CPU is the share of one core at rest, and Corral's figures leave out herdr and the terminal app. <a href="docs/performance.html">How it was measured</a></p>
+  <div class="wrap"><p class="stats-note">Measured on one Windows laptop with WSL (Ubuntu 24.04), R 4.6.1 and Positron 2026.11.1 connected to WSL: Positron in November 2026, Corral in December; CPU is the share of one core at rest, and Corral's figures leave out herdr and the terminal app. <a href="docs/performance.html">How it was measured</a></p></div>
 </section>
 
 <div class="wrap">
-  <section class="together" id="together">
-    <div class="section-label"><span>Humans and agents, one session</span><span>under your control</span></div>
-    <h2>Not an IDE with AI bolted on. A workspace you and your agent share.</h2>
-    <p class="together-lead">You and your agent work on the same computational context. No copying code from a chat into a console, no re-running an agent's script to get its objects back, no switching windows: the agent works in the session you are looking at, and you decide what it may do. Corral is the harness in between: a few commands the agent calls, a skill that teaches them, and rules for every request it makes through Corral (<a href="docs/harness.html">how it works</a>). Built for the flow of data science as it is done today, and out of your way.</p>
-    <div class="trio">
-      <div class="who"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><b>You, the data scientist</b><span>Write, inspect, correct and decide.</span></div>
-      <div class="op" aria-hidden="true">+</div>
-      <div class="who"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M9 12v1M15 12v1M9.5 16h5"/></svg><b>Your agent</b><span>Explores, writes code, runs it and proposes.</span></div>
-      <div class="op arrow" aria-hidden="true">→</div>
-      <div class="who shared"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg><b>One live session</b><span>Your R or Python console, with the objects, tables, plots and results you both work on.</span></div>
+  <section class="part tests" id="fast">
+    <input type="radio" name="test" id="t-editors" checked><input type="radio" name="test" id="t-tables"><input type="radio" name="test" id="t-agent"><input type="radio" name="test" id="t-day">
+    <div class="part-text">
+      <h2>Fast and light</h2>
+      <div class="test t-editors"><p class="say"><mark>26× faster</mark> than Positron, from launch to R ready.</p><p>With 16× less memory in use and 18× less CPU at rest.</p></div>
+      <div class="test t-tables"><p class="say"><mark>51 ms</mark> for a page from the middle of 100 million rows.</p><p>The viewer asks DuckDB only for what is on your screen.</p></div>
+      <div class="test t-agent"><p class="say"><mark>8 ms</mark> for your agent's code to reach your live R and come back.</p><p>No new R for each call, and no loading the data again.</p></div>
+      <div class="test t-day"><p class="say"><mark>Steady</mark> after 1,000 commands.</p><p>R's memory goes up and down, and ends where it began. Corral's own work takes about 0.7 ms per command, and if R crashes it is back with your objects in 1.2 s.</p></div>
+      <p class="more-links"><a href="docs/performance.html">All the results, and how they were measured</a></p>
+    </div>
+    <div class="part-demo">
+      <div class="tabs"><label for="t-editors">Editors</label><label for="t-tables">Big tables</label><label for="t-agent">Your agent</label><label for="t-day">All day</label></div>
+        <div class="test t-editors">
+          <table class="bars">
+            <caption class="sr-only">Corral, Positron and Cursor on the same machine</caption>
+            <thead><tr><th scope="col">same project</th><th class="scale" aria-hidden="true"><b>Corral</b><span>Positron (100%)</span></th><th scope="col"><span class="sr-only">Against Positron</span></th><th scope="col">Corral</th><th scope="col">Positron</th><th scope="col">Cursor</th></tr></thead>
+            <tbody>
+            <tr class="race"><th scope="row">From launch to R ready<small>in real time</small></th><td class="bar" aria-hidden="true"><i style="--p: 3.8%"></i></td><td class="gain">26× faster</td><td data-label="Corral">0.51 s</td><td data-label="Positron">13.3 s</td><td data-label="Cursor">12.9 s<small>no R</small></td></tr>
+            <tr><th scope="row">Memory in use</th><td class="bar" aria-hidden="true"><i style="--p: 6.2%"></i></td><td class="gain">16× less</td><td data-label="Corral">199 MB</td><td data-label="Positron">3.2 GB</td><td data-label="Cursor">2.5 GB</td></tr>
+            <tr><th scope="row">CPU at rest, one core</th><td class="bar" aria-hidden="true"><i style="--p: 5.5%"></i></td><td class="gain">18× less</td><td data-label="Corral">0.76%</td><td data-label="Positron">13.9%</td><td data-label="Cursor">8.9%</td></tr>
+            </tbody>
+          </table>
+          <p class="test-note">Their best runs, from November 2026, against Corral's worst, from December, with herdr counted. Cursor has no R extension here: R would add to its figures.</p>
+        </div>
+        <div class="test t-tables">
+          <table class="bars">
+            <caption class="sr-only">A big table in View()</caption>
+            <thead><tr><th scope="col">in View()</th><th class="scale" aria-hidden="true">0<span>100 ms</span></th><th scope="col">Time</th></tr></thead>
+            <tbody>
+            <tr><th scope="row">First screen<small>10 million rows</small></th><td class="bar" aria-hidden="true"><i style="--p: 28%"></i></td><td>28 ms</td></tr>
+            <tr><th scope="row">A page from the middle<small>10 million rows</small></th><td class="bar" aria-hidden="true"><i style="--p: 9%"></i></td><td>9 ms</td></tr>
+            <tr><th scope="row">Sort every row<small>10 million rows</small></th><td class="bar" aria-hidden="true"><i style="--p: 33%"></i></td><td>33 ms</td></tr>
+            <tr><th scope="row">A page from the middle<small>100 million rows</small></th><td class="bar" aria-hidden="true"><i style="--p: 51%"></i></td><td>51 ms</td></tr>
+            </tbody>
+          </table>
+          <p class="test-note">Medians, with nanoparquet, December 2026. R saves the table first, once per <code>View()</code>: about 1 s for 10 million rows and 14 s for 100 million.</p>
+        </div>
+        <div class="test t-agent">
+          <table class="bars">
+            <caption class="sr-only">An agent's request to the live R session</caption>
+            <thead><tr><th scope="col">there and back</th><th class="scale" aria-hidden="true">0<span>150 ms</span></th><th scope="col">Time</th></tr></thead>
+            <tbody>
+            <tr><th scope="row">One line</th><td class="bar" aria-hidden="true"><i style="--p: 5.3%"></i></td><td>8 ms</td></tr>
+            <tr><th scope="row">An analysis of 60 lines</th><td class="bar" aria-hidden="true"><i style="--p: 33.3%"></i></td><td>50 ms</td></tr>
+            <tr><th scope="row"><code>plot()</code><small>until the agent has the image</small></th><td class="bar" aria-hidden="true"><i style="--p: 50%"></i></td><td>75 ms</td></tr>
+            <tr><th scope="row">ggplot2<small>until the agent has the image</small></th><td class="bar" aria-hidden="true"><i style="--p: 88.7%"></i></td><td>133 ms</td></tr>
+            </tbody>
+          </table>
+          <p class="test-note">Medians, December 25, 2026, in a live R console. One line takes the same 8 ms with a table of 100 million rows loaded.</p>
+        </div>
+        <div class="test t-day">
+          <table class="bars">
+            <caption class="sr-only">R's memory over 1,000 commands</caption>
+            <thead><tr><th scope="col">after</th><th class="scale" aria-hidden="true">0<span>1 GB</span></th><th scope="col">R's memory</th></tr></thead>
+            <tbody>
+            <tr><th scope="row">The start</th><td class="bar" aria-hidden="true"><i style="--p: 77.3%"></i></td><td>792 MB</td></tr>
+            <tr><th scope="row">200 commands</th><td class="bar" aria-hidden="true"><i style="--p: 79.6%"></i></td><td>815 MB</td></tr>
+            <tr><th scope="row">400</th><td class="bar" aria-hidden="true"><i style="--p: 67.7%"></i></td><td>693 MB</td></tr>
+            <tr><th scope="row">600</th><td class="bar" aria-hidden="true"><i style="--p: 68.5%"></i></td><td>701 MB</td></tr>
+            <tr><th scope="row">800</th><td class="bar" aria-hidden="true"><i style="--p: 70.7%"></i></td><td>724 MB</td></tr>
+            <tr><th scope="row">1,000</th><td class="bar" aria-hidden="true"><i style="--p: 77.0%"></i></td><td>788 MB</td></tr>
+            </tbody>
+          </table>
+          <p class="test-note">One R session, with its objects kept safe from a crash; one command in five changes a table of a million rows.</p>
+        </div>
     </div>
   </section>
 
-  <section class="showcase" id="path">
-    <div class="section-label"><span>The way of working</span><span>dsstack</span></div>
-    <h2>One path for you and your agent.</h2>
-    <p>dsstack is the way we work with Corral, drawn as a map. An analysis goes through six stages, from the question to the delivery. Each stage leaves something for the next one, and five decisions are always yours. With the path agreed, you both know where the work is and what comes next.</p>
-    <ol class="path">
-      <li><b>Question</b><span>a clear question</span><em>You decide how much control</em></li>
-      <li><b>Data</b><span>checked tables</span></li>
-      <li><b>Exploration</b><span>a defined population</span><em>You decide who is in</em></li>
-      <li><b>Analysis</b><span>a result with evidence</span><em>You decide whether the method changes</em></li>
-      <li><b>Review</b><span>concerns answered</span><em>You decide what to conclude</em></li>
-      <li><b>Delivery</b><span>a result that reruns</span><em>You decide whether it goes out</em></li>
-    </ol>
-    <p class="more-links"><a href="https://paulovillarroel.github.io/dsstack/">Open the map</a><a href="docs/workflow.html#dsstack">How we use it</a></p>
+  <section class="part" id="together">
+    <div class="part-text">
+      <h2>One session</h2>
+      <p class="say">A workspace you and your agent share.</p>
+      <p>The agent runs its code in the console you are looking at. No copying from a chat, no script to run again: its objects, tables and plots stay in your session, for both of you.</p>
+      <p>Claude Code, Codex, Antigravity, Gemini CLI, opencode, or any agent that can run a command.</p>
+      <p class="more-links"><a href="docs/agents.html">Working with agents</a><a href="docs/philosophy.html">Why Corral</a></p>
+    </div>
+    <div class="part-demo">
+      <div class="trio">
+      <div class="who"><svg class="art" aria-hidden="true"><use href="assets/art.svg#crook"/></svg><b>You, the data scientist</b><span>Write, inspect, correct and decide.</span></div>
+      <div class="op" aria-hidden="true">+</div>
+      <div class="who"><svg class="art" aria-hidden="true"><use href="assets/art.svg#sheep"/></svg><b>Your agent</b><span>Explores, writes code, runs it and proposes.</span></div>
+      <div class="op arrow" aria-hidden="true">→</div>
+      <div class="who shared"><svg class="art" aria-hidden="true"><use href="assets/art.svg#corral"/></svg><b>One live session</b><span>Your R or Python console, with the objects, tables, plots and results you both work on.</span></div>
+    </div>
+      <figure class="demo-video" id="session">
+        <video data-poster="assets/demo-poster.webp" width="1600" height="900" muted loop playsinline controls preload="none"
+               aria-label="A real Corral session: you type corral and the layout opens; Claude Code is asked to plot monthly revenue by region and update the monthly totals; it reads the data and draws the plot in your live R console without asking, and the plot opens in Mirador; only the request that overwrites output/monthly.csv, a file from before the session, opens an approval popup, with the exact code and why it asks; it runs, and Claude sums up what it found">
+          <source src="assets/demo-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
+          <source src="assets/demo.mp4" type="video/mp4">
+        </video>
+        <figcaption class="shot-caption">A real session, with the waits sped up: you ask, the agent works in your live R console, the plot opens in Mirador, and only overwriting a file you already had waits for your yes. <a href="assets/demo.mp4">Full size</a></figcaption>
+      </figure>
+    </div>
   </section>
 
-  <section class="showcase" id="harness">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Corral Harness</span><span>corral eval</span></div>
-        <h2>The agent proposes. You decide.</h2>
-        <p>When your agent runs code in your session, it goes through <code>corral eval</code>: the code is typed into the console you are looking at, and its objects, tables and plots stay there for both of you to inspect and build on. Corral Harness is the set of rules around each request that keeps this joint work safe. They live in Corral's own code, so they hold whatever the model was told. Commands an agent runs with its own tools, outside Corral, are up to its own permissions.</p>
-        <ul class="points">
-          <li><b>In plain sight<span class="sr-only">: </span></b><span>you watch each request run in your console, one at a time</span></li>
-          <li><b>Your call<span class="sr-only">: </span></b><span>the agent works freely; what Corral reads in the code as high risk (deleting or overwriting your files, the network, packages, credentials, code it can't see) waits for your yes, showing the exact code and why it asks, with a notice if you are in another window; everyday steps are noted in the audit log</span></li>
-          <li><b>Reviewed<span class="sr-only">: </span></b><span>a second agent reads each turn that did more than look at the data, and each script it asks you to approve (<a href="#review">below</a>)</span></li>
-          <li><b>What it sees<span class="sr-only">: </span></b><span>full results, your review first, or only their structure</span></li>
-          <li><b>Profiles<span class="sr-only">: </span></b><span>for all your work or one project: balanced, the default, asks only about what is high risk; standard asks about every request; sensitive also keeps values from the agent; open never asks</span></li>
-          <li><b>It knows the rules<span class="sr-only">: </span></b><span><code>corral context</code> tells the agent the consoles and your rules before it runs anything</span></li>
-          <li><b>No loosening<span class="sr-only">: </span></b><span>an agent can't give itself more room: that needs your yes too</span></li>
-          <li><b>Recorded<span class="sr-only">: </span></b><span>every request, and every change it asks for, in a local audit log, with a digest of each session, and a copy in OpenTelemetry if you want one (<a href="#observability">below</a>)</span></li>
-          <li><b>Any agent<span class="sr-only">: </span></b><span>Claude Code, Codex, Gemini, opencode: shell commands and an open Agent Skills skill</span></li>
-        </ul>
-        <p class="more-links"><a href="docs/harness.html">How the harness works</a><a href="docs/security.html">Security model</a></p>
-      </div>
+  <section class="part" id="harness">
+    <div class="part-text">
+      <h2>The harness</h2>
+      <p class="say">The agent proposes, <mark>you decide</mark>.</p>
+      <p>Every request the agent makes through Corral goes by your rules, and they live in Corral's own code, whatever the model was told. What it runs with its own tools, outside Corral, is up to its own permissions.</p>
+      <p class="more-links"><a href="docs/harness.html">How the harness works</a><a href="docs/threats.html">What it protects, and what it doesn't</a></p>
+    </div>
+    <div class="part-demo">
       <figure class="browser harness-shot">
-        <div class="browser-bar"><i></i><i></i><i></i><span>Corral: approve the agent's code</span></div>
+        <div class="browser-bar"><span>Corral: approve the agent's code</span></div>
         <img src="assets/shots/harness.webp" width="1760" height="966" loading="lazy" alt="Corral's approval popup over the IDE in the balanced profile: Claude Code's request, which saves the monthly totals over output/monthly.csv, asks because it changes a file that was there before the session (write.csv → output/monthly.csv); the exact code, which agent asks, what it will see back, and Enter to run it, a to run it and allow overwriting files for the rest of the session, n to refuse, or r to refuse saying why">
       </figure>
-    </div>
-  </section>
-
-  <section class="showcase" id="review">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Evidence</span><span>not the agent's word</span></div>
-        <h2>Checked before it reaches you, and before it goes out.</h2>
-        <p>The agent that did the work is anchored on its own choices: it wrote the filter, so the filter looks right to it. Corral doesn't take its word for it. It reruns the script behind a result from scratch and keeps a receipt, and a second agent, which never saw your conversation and gets only what Corral recorded, reads the work with clean context and says, for each decision, whether it holds. Its verdict is evidence for your decision, never the decision.</p>
-        <ul class="points">
-          <li><b>Each turn<span class="sr-only">: </span></b><span>when your agent did more than look at the data (a filter, a join, a model, a file written), a second agent reviews the code it ran before it answers you; a concern goes back to the agent, which fixes it or says why the decision holds</span></li>
-          <li><b>From scratch<span class="sr-only">: </span></b><span><code>corral verify</code> reruns the script in a copy of the project and a fresh R or Python: whether it ran to its end, whether its checks held, and whether each file it wrote is the project's</span></li>
-          <li><b>Before you approve<span class="sr-only">: </span></b><span>when the agent asks you to approve a result, the second agent reviews its verified script, Corral runs the checks it proposes from scratch, and its verdicts come in the popup where you decide</span></li>
-          <li><b>It holds<span class="sr-only">: </span></b><span>your approval is tied to the project's files by SHA-256: when the script, the data or a result changes, <code>corral approve --status</code> says it no longer holds</span></li>
-          <li><b>Your choice of reviewer<span class="sr-only">: </span></b><span>Claude Code, or Google's Gemini through Antigravity, with the model you pick in the settings window, or a command of yours; it can be another provider than your agent's, and your account pays: with Claude Code, about USD 0.03 a turn and USD 0.08 a script</span></li>
-          <li><b>Measured<span class="sr-only">: </span></b><span>on Corral's benchmark it found the 13 planted errors before an approval, and 36 of 39 in agents' turns, with one false alarm in 21 clean turns: an error becomes less likely to go out, not impossible</span></li>
-        </ul>
-        <p class="more-links"><a href="docs/review.html">The second agent's review</a><a href="docs/review.html#choose">Choose the reviewer</a><a href="docs/harness.html#before-it-goes-out">Before it goes out</a></p>
-      </div>
-      <figure class="tui-shot review-shot" role="img" aria-label="A script's rerun from scratch and its review: corral verify says scripts/monthly.R is verified, having run from start to end in a fresh R with every check held and its files the same as the project's; then a second agent, Claude Code with Opus, reviews it before you approve it: the totals by month and region hold, with a check Corral ran from scratch that held, and reading the dates as day and month is doubtful, since every date fits both orders; it took 21 seconds and cost USD 0.08, and it is evidence for your decision">
-        <div class="tui-bar"><span>corral verify scripts/monthly.R</span><span>from scratch</span></div>
-        <pre>scripts/monthly.R: <span style="color:#99ffe4;">verified</span>. It ran from start to end in a
-fresh R 4.6.1; every check held; the files it wrote
-that the project has are the same there.</pre>
-        <div class="tui-bar"><span>before you approve it</span><span>a second agent</span></div>
-        <pre>scripts/monthly.R: reviewed by a second agent (opus):
-1 doubt.
-  <span style="color:#99ffe4;">✓ holds</span>: totals by month and region (line 14)
-      Each order is counted once: the join repeats
-      no rows.
-      Its check, run by Corral from scratch: held
-  <span style="color:#ffc799;">? doubtful</span>: dates read as day/month (line 6)
-      Every date fits both orders; the data can't
-      settle it.
-<span style="color:#8c8c8c;">It took 21 s and cost USD 0.08. It's evidence for
-your decision; you still decide.</span></pre>
-      </figure>
-    </div>
-  </section>
-
-  <section class="showcase" id="observability">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Observability</span><span>you direct, the record shows</span></div>
-        <h2>Supervise the work without watching every step.</h2>
-        <p>Directing an agent only works if you can see afterwards what it did, without sitting through each step. Corral writes down every request that reaches your session: the code, what it found risky, whether it asked you and what you answered, and what changed in the data. At the end of each turn it adds what the agent did on its own, outside Corral, with R, Python, DuckDB or your data files. That record is yours to search, on your machine or in the tools your organization already uses, so you supervise from evidence, not from the agent's account.</p>
-        <ul class="points">
-          <li><b>Asks only when it matters<span class="sr-only">: </span></b><span>in the balanced profile only high-risk steps wait for you; everything else is noted, and <code>corral audit --noted</code> shows it when you look</span></li>
-          <li><b>Every request, across weeks<span class="sr-only">: </span></b><span>a local audit log keeps each one with its project, session, decision and reason for 90 days, as a table for SQL, R or Python, or for your agent to analyze: what asked you this month, and why</span></li>
-          <li><b>A dashboard, if you want one<span class="sr-only">: </span></b><span>Corral's dashboard for Grafana on your machine, with what ran, what asked you and why, and what the agent ran outside Corral, across days and projects; four files and one Docker command, which Corral doesn't need</span></li>
-          <li><b>In your observability stack<span class="sr-only">: </span></b><span><code>corral config audit_forward otlp</code> sends each line as an OpenTelemetry log record to your collector, for Grafana, Datadog, Honeycomb or Elastic; no library added, and off until you turn it on</span></li>
-          <li><b>Inside the agent's trace<span class="sr-only">: </span></b><span>with Claude Code's tracing on (in beta), each request sits under the tool call that ran it, so you see where the time went; with other agents the lines arrive without the trace</span></li>
-          <li><b>Light, and local when it must be<span class="sr-only">: </span></b><span>the copy adds a third of a millisecond to a request; with the sensitive profile it goes only to a collector on your machine</span></li>
-        </ul>
-        <p class="more-links"><a href="docs/observability.html">Observability</a><a href="docs/observability.html#local">The dashboard</a><a href="docs/observability.html#analyze">Analyze the log</a><a href="docs/observability.html#agents">Which agents</a></p>
-      </div>
-      <figure class="tui-shot review-shot obs-shot" role="img" aria-label="An illustration of the two ways to look at the record. First, the audit log as a table for one project, ~/work/survey, week by week: in the week of November 30, 41 requests ran, 6 asked you, none was refused and the agent used R, Python or a data file outside Corral 3 times; in the week of December 7, 58 ran, 9 asked, 1 was refused and 5 were outside Corral. Second, the same work in the agent's trace: an interaction of 4 minutes 12 seconds, a call to the model of 12.4 seconds, then a Bash call of 1 minute 41 seconds, of which 3 milliseconds were Claude Code's own permission and the rest the execution of corral eval; inside it, Corral's record: it ran, after asking you because it reads credentials, in ~/work/survey">
-        <div class="tui-bar"><span>your audit log, one project</span><span>SQL</span></div>
-        <pre>project = '~/work/survey', week by week
-week        ran  asked  refused  outside
-2026-11-30   41      6        0        3
-2026-12-07   58      9        <span style="color:#ffc799;">1</span>        5</pre>
-        <div class="tui-bar"><span>the same work, in the agent's trace</span><span>OpenTelemetry</span></div>
-        <pre>claude_code.interaction       ██████████ 4m 12s
-  llm_request                 █          12.4 s
-  tool · Bash                   ████     1m 41s
-    blocked_on_user             ▏          3 ms
-    execution · corral eval     ████     1m 41s
-      <span style="color:#99ffe4;">◆ corral.audit</span>  ran, asked you:
-        reads credentials · ~/work/survey
-<span style="color:#8c8c8c;">An illustration. Your collector sends it on to
-Grafana, Datadog or the backend you use.</span></pre>
-      </figure>
-    </div>
-  </section>
-
-  <section class="showcase" id="security">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Security</span><span>for sensitive data</span></div>
-        <h2>Built for data you have to protect.</h2>
-        <p>Data science runs on records about people: patients, clients, students. Corral treats protecting them as part of the work. It decides how much of each result reaches your agent's model, keeps your sessions closed to everyone else on the machine, deletes its copies of your data when you ask, and writes down where its protection ends.</p>
-        <ul class="points">
-          <li><b>Values stay out<span class="sr-only">: </span></b><span>in a sensitive project the agent learns whether the code worked and the shape of your objects, not their values, and each request waits for you to read its code, since an error's first line could still carry one; your plots stay with you</span></li>
-          <li><b>Closed to others<span class="sr-only">: </span></b><span>on a shared server, other users can't read your sessions: R talks to Corral over sockets in a folder only you can open, and every local server asks for a token but one: the editor's language server, which takes only the first connection, Corral's, a few milliseconds after Ark opens it</span></li>
-          <li><b>Copies deleted<span class="sr-only">: </span></b><span>turn checkpoints off and the copies of your objects are deleted, not just no longer made: at once for consoles that have ended, at its next command for one still open</span></li>
-          <li><b>Verified install<span class="sr-only">: </span></b><span>every program the installer downloads itself is checked by SHA-256 before it is used, Corral's package also by its build provenance; sudo only on your yes, or where it needs no password; Corral itself has no third-party Rust dependencies</span></li>
-          <li><b>Honest limits<span class="sr-only">: </span></b><span>a threat model that says what Corral protects, from whom, and what stays with your agent's permissions, its model provider and your machine</span></li>
-        </ul>
-        <p class="more-links"><a href="docs/threats.html">Threat model</a><a href="docs/security.html#for-sensitive-data">Setup for sensitive data</a><a href="docs/security.html">Security model</a></p>
-      </div>
-      <div class="security-visuals">
-        <figure class="arch security-arch" tabindex="0" aria-label="Diagram: how Corral keeps your data where it belongs">
-          <svg viewBox="0 0 760 466" role="img" aria-labelledby="sec-arch-t sec-arch-d">
-            <title id="sec-arch-t">How Corral keeps your data where it belongs</title>
-            <desc id="sec-arch-d">Your agent asks Corral, the harness, to run code with corral eval; Corral applies your approval, profile and output mode, and types the code in your console, inside Corral's folder, which only you can open. There, R on Ark and Python talk to the console over private, signed sockets, and the copies of your objects are kept, deleted when you say. The agent gets back the results or only their shape, and only what the agent reads goes to its model provider, outside your machine. Another user on the machine can't open Corral's folder, and a web page gets no token from Corral's local servers.</desc>
-            <defs><marker id="sec-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-            <g class="out"><rect x="40" y="12" width="200" height="56" rx="6"/><text class="t" x="140" y="32" text-anchor="middle" dominant-baseline="central">Model provider</text><text class="s" x="140" y="52" text-anchor="middle" dominant-baseline="central">outside your machine</text></g>
-            <rect class="frame" x="16" y="94" width="728" height="330" rx="10"/>
-            <text class="t" x="728" y="114" text-anchor="end" dominant-baseline="central">Your machine</text>
-            <line class="arr" x1="140" y1="128" x2="140" y2="72" marker-end="url(#sec-arrow)"/>
-            <text class="s" x="150" y="84" dominant-baseline="central">only what the agent reads</text>
-            <g class="ui"><rect x="40" y="128" width="200" height="64" rx="6"/><text class="t" x="140" y="150" text-anchor="middle" dominant-baseline="central">Your agent</text><text class="s" x="140" y="172" text-anchor="middle" dominant-baseline="central">Claude Code, Codex, opencode…</text></g>
-            <line class="arr" x1="242" y1="150" x2="456" y2="150" marker-end="url(#sec-arrow)"/>
-            <text class="s" x="350" y="138" text-anchor="middle" dominant-baseline="central">corral eval</text>
-            <line class="arr" x1="458" y1="174" x2="244" y2="174" marker-end="url(#sec-arrow)"/>
-            <text class="s" x="350" y="190" text-anchor="middle" dominant-baseline="central">results, or only their shape</text>
-            <g class="core"><rect x="460" y="128" width="260" height="64" rx="6"/><text class="t" x="590" y="150" text-anchor="middle" dominant-baseline="central">Corral, the harness</text><text class="s" x="590" y="172" text-anchor="middle" dominant-baseline="central">your approval · profile · output mode</text></g>
-            <rect class="vault" x="40" y="232" width="680" height="122" rx="8"/>
-            <text class="t" x="56" y="252" dominant-baseline="central">Corral's folder · only you can open it</text>
-            <line class="arr" x1="590" y1="194" x2="590" y2="270" marker-end="url(#sec-arrow)"/>
-            <text class="s" x="600" y="214" dominant-baseline="central">typed in view</text>
-            <g class="eng"><rect x="490" y="272" width="200" height="64" rx="6"/><text class="t" x="590" y="294" text-anchor="middle" dominant-baseline="central">Your console</text><text class="s" x="590" y="316" text-anchor="middle" dominant-baseline="central">where you see it run</text></g>
-            <line class="arr" x1="454" y1="304" x2="486" y2="304" marker-start="url(#sec-arrow)" marker-end="url(#sec-arrow)"/>
-            <g class="eng"><rect x="260" y="272" width="190" height="64" rx="6"/><text class="t" x="355" y="294" text-anchor="middle" dominant-baseline="central">R on Ark · Python</text><text class="s" x="355" y="316" text-anchor="middle" dominant-baseline="central">private, signed sockets</text></g>
-            <line class="arr" x1="258" y1="304" x2="240" y2="304" marker-end="url(#sec-arrow)"/>
-            <g class="eng"><rect x="56" y="272" width="182" height="64" rx="6"/><text class="t" x="147" y="294" text-anchor="middle" dominant-baseline="central">Copies of your objects</text><text class="s" x="147" y="316" text-anchor="middle" dominant-baseline="central">deleted when you say</text></g>
-            <line class="no" x1="147" y1="392" x2="147" y2="362"/><line class="no" x1="137" y1="362" x2="157" y2="362"/>
-            <text class="no-t" x="56" y="406" dominant-baseline="central">another user on the machine: can't open it</text>
-            <line class="no" x1="500" y1="392" x2="500" y2="362"/><line class="no" x1="490" y1="362" x2="510" y2="362"/>
-            <text class="no-t" x="400" y="406" dominant-baseline="central">a web page: a token on every server but one</text>
-            <g class="legend">
-              <rect class="ui-k" x="40" y="442" width="12" height="12" rx="3"/><text class="s" x="58" y="448" dominant-baseline="central">the agent</text>
-              <rect class="core-k" x="140" y="442" width="12" height="12" rx="3"/><text class="s" x="158" y="448" dominant-baseline="central">Corral</text>
-              <rect class="eng-k" x="222" y="442" width="12" height="12" rx="3"/><text class="s" x="240" y="448" dominant-baseline="central">your session and its data</text>
-              <line class="no" x1="400" y1="448" x2="420" y2="448"/><text class="s" x="428" y="448" dominant-baseline="central">kept out</text>
-            </g>
-          </svg>
-        </figure>
-        <figure class="tui-shot security-shot" role="img" aria-label="The same request in a sensitive project: your console shows the counts by region; the agent gets back only that it ran, how many lines were printed and the shape of the objects">
-          <div class="tui-bar"><span>your console</span><span>sensitive project</span></div>
-          <pre><span style="color:#8c8c8c;">&gt;</span> dplyr::count(patients, region)
-   region   n
-1 Central 512
-2   North 301
-3   South 344
-4    West 127</pre>
-          <div class="tui-bar"><span>what your agent gets back</span><span>corral eval</span></div>
-          <pre><span style="color:#ffc799;">[corral]</span> restricted output: the agent
-         doesn't see values (5 lines printed
-         in the user's console)
-<span style="color:#ffc799;">[corral]</span> objects: patients (data.frame, 1284 × 9)</pre>
-        </figure>
-      </div>
-    </div>
-  </section>
-
-  <section class="showcase" id="herdr">
-    <div class="show-text">
-      <div class="section-label"><span>Built on herdr</span><span>and more than herdr</span></div>
-      <h2>herdr runs the panes. Corral turns them into a workbench.</h2>
-      <p><a href="https://herdr.dev/tui/">herdr</a> is the terminal multiplexer Corral runs on: workspaces, tabs and panes that keep running when you close the window, with your agents in them. Corral doesn't stop there. It builds on herdr and takes it further, into a full data science workspace:</p>
       <ul class="points">
-        <li><b>One key<span class="sr-only">: </span></b><span>ctrl+b a lays out the agent, the script, the console and the variables, sized for data work</span></li>
-        <li><b>A live session<span class="sr-only">: </span></b><span>R on Ark or Python in IPython, shared with your agent</span></li>
-        <li><b>Views<span class="sr-only">: </span></b><span>the variables, tables through DuckDB and plots over your panes; Mirador in the browser</span></li>
-        <li><b>The harness<span class="sr-only">: </span></b><span>rules around every agent request, enforced in Corral's own code</span></li>
-        <li><b>One palette<span class="sr-only">: </span></b><span>every Corral and herdr action under ctrl+b space</span></li>
+        <li><b>Your call<span class="sr-only">: </span></b><span>what Corral reads as high risk, such as deleting your files, the network or credentials, waits for your yes and says why; the rest runs</span></li>
+        <li><b><a href="docs/review.html">Reviewed</a><span class="sr-only">: </span></b><span>a second agent, with clean context, checks the work before it reaches you, and <code>corral verify</code> reruns a script from scratch before a result goes out</span></li>
+        <li><b><a href="docs/observability.html">On record</a><span class="sr-only">: </span></b><span>every request, why it asked and what you answered, in a log on your machine; your agent can search it too</span></li>
+        <li><b><a href="docs/security.html">Sensitive data</a><span class="sr-only">: </span></b><span>in a sensitive project the agent learns the shape of your results, not their values</span></li>
       </ul>
-      <p class="more-links"><a href="docs/layouts.html">Layouts and panes</a><a href="docs/architecture.html">Architecture</a></p>
     </div>
   </section>
 
-  <section class="showcase" id="survives">
-    <div class="show-text">
-      <div class="section-label"><span>Your work survives</span><span>checkpoints</span></div>
-      <h2>A crash doesn't take your work with it.</h2>
-      <p>herdr keeps the panes and your agent running when you close the window. Corral keeps what you built in the session: as you work, it saves a checkpoint of your objects, without the prompt feeling it, and puts them back when R or Python start again. The tables, the models, the functions you wrote, the packages you loaded, and the plots you drew: the newest 30 come back first in Mirador.</p>
+  <section class="part" id="workbench">
+    <div class="part-text">
+      <h2>The workbench</h2>
+      <p class="say">The rest of an IDE, in your terminal.</p>
+      <p>One small Rust binary, with no third-party dependencies, over the engines that do the heavy lifting: <a href="https://herdr.dev/tui/">herdr</a>, Ark, Fresh and DuckDB.</p>
+      <p class="more-links"><a href="docs/">All the documentation</a><a href="docs/faq.html">Questions people ask</a></p>
+    </div>
+    <div class="part-demo">
       <ul class="points">
-        <li><b>Window closed<span class="sr-only">: </span></b><span>everything keeps running: R, Python, the agent and Mirador (herdr)</span></li>
-        <li><b>LSP drops<span class="sr-only">: </span></b><span>nothing is lost: the editor's language server only talks to R, which keeps its objects; completion comes back when the editor restarts it</span></li>
-        <li><b>R crashes<span class="sr-only">: </span></b><span>a new session about a second later, with your objects and plots back, and why it ended (out of memory, a package, stopped from outside); Python's come back the next time you run it (Corral)</span></li>
-        <li><b>Server stops<span class="sr-only">: </span></b><span>wsl --shutdown or a Windows restart: herdr brings the panes back, and Corral the objects and plots, in the next console of the project</span></li>
+        <li><b><a href="docs/editor.html">Script</a><span class="sr-only">: </span></b><span><kbd>Ctrl</kbd> + <kbd>R</kbd> runs the line or the selection, in R, Python and SQL</span></li>
+        <li><b><a href="docs/consoles.html">R and Python</a><span class="sr-only">: </span></b><span>the same workbench for both: R on Ark, Python in IPython</span></li>
+        <li><b><a href="docs/sql.html">SQL</a><span class="sr-only">: </span></b><span>a <code>.sql</code> file runs on DuckDB, with your data frames as its tables</span></li>
+        <li><b><a href="docs/data.html">Big tables</a><span class="sr-only">: </span></b><span>ten million rows on screen in about a second, then 10 to 30 ms a screen</span></li>
+        <li><b><a href="docs/plots.html">Plots</a><span class="sr-only">: </span></b><span>in your browser about 80 ms after the command, with the session's history</span></li>
+        <li><b><a href="docs/quarto.html">Quarto</a><span class="sr-only">: </span></b><span>chunks run in your live session, in R, Python or SQL</span></li>
+        <li><b><a href="docs/layouts.html">Layouts</a><span class="sr-only">: </span></b><span>three, one key apart; <kbd>ctrl+b</kbd> <kbd>space</kbd> finds everything else</span></li>
+        <li><b><a href="docs/consoles.html#survives">Checkpoints</a><span class="sr-only">: </span></b><span>if R or Python crashes, your objects, packages and plots come back</span></li>
+        <li><b><a href="docs/workflow.html#dsstack">A path</a><span class="sr-only">: </span></b><span>six stages from the question to the delivery, and five decisions that are always yours: <a href="https://paulovillarroel.github.io/dsstack/">the map</a></span></li>
       </ul>
-      <p>What can't come back: connections to a database or a file, objects over 1 GB (you can raise it), and an R plot too heavy to keep, a scatter of more than about 200,000 points; kept in a variable, it comes back as an object and draws again.</p>
-      <p class="more-links"><a href="docs/consoles.html#survives">What survives what</a><a href="docs/performance.html#checkpoints">What it costs</a></p>
     </div>
   </section>
 
-  <section class="showcase" id="layouts">
-    <div class="layouts">
-      <input type="radio" name="layout" id="lay-agent" checked>
-      <input type="radio" name="layout" id="lay-code">
-      <input type="radio" name="layout" id="lay-notebook">
-      <div class="layouts-text">
-        <div class="section-label"><span>Layouts</span><span>one session</span></div>
-        <h2>Three layouts, one key apart.</h2>
-        <p>Switching moves the panes and nothing else: the console, its objects, the script and the agent's conversation stay as they are.</p>
-        <div class="layout-switch">
-          <label for="lay-agent"><b>Agent first</b><span>The agent gets the big pane; the script, the console and your objects share the right.</span></label>
-          <label for="lay-code"><b>Code first</b><span>The script takes the left; the agent sits over the console, with your objects below.</span></label>
-          <label for="lay-notebook"><b>Notebook</b><span>The script over its console, as in RStudio or Positron; the agent and your objects on the right.</span></label>
-        </div>
-        <p class="more-links"><a href="docs/layouts.html">Layouts and panes</a></p>
-      </div>
-      <figure class="browser layout-shot">
-        <div class="browser-bar"><i></i><i></i><i></i><span>herdr · ~/projects/sales</span></div>
-        <div class="layout-frames">
-          <img class="lay-agent" src="assets/shots/layout-agent.webp" width="2000" height="1365" loading="lazy" alt="Corral's agent-first layout: Claude Code on the left, after fitting a model in the R console; on the right, sales.R in the editor, the R console with the agent's request, and the variables">
-          <img class="lay-code" src="assets/shots/layout-code.webp" width="2000" height="1365" loading="lazy" alt="Corral's code-first layout: sales.R in the editor on the left; on the right, the agent over the R console, and the variables below">
-          <img class="lay-notebook" src="assets/shots/layout-notebook.webp" width="2000" height="1365" loading="lazy" alt="Corral's notebook layout: sales.R over the R console on the left; the agent over the variables on the right">
-        </div>
-      </figure>
+  <section class="part cta" id="install">
+    <div class="part-text">
+      <h2>Install</h2>
+      <p class="say"><mark>One line</mark>. It checks everything first.</p>
     </div>
-  </section>
-
-  <div class="section-label"><span>The data science workflow, in your terminal</span><span>ctrl+b a</span></div>
-
-  <article class="feature">
-    <div class="n">01</div>
-    <div><h3><a href="docs/performance.html">A small Rust core.</a></h3>
-      <p>Corral is one small Rust binary with no third-party dependencies: the layout, the consoles, the variables pane, the table viewer, the shortcut palette, Mirador's server and the installer; thin R, Python and editor pieces connect it to your sessions. The engines it drives are Rust too: herdr for the panes, Fresh for the script editor, Ark for R, and Air, Ruff, ty and uv. That's why a whole workspace, editor and language server included, is ready in about half a second.</p></div>
-    <div class="card">
-      <div class="row"><span>layout created</span><span>27 ms</span></div>
-      <div class="row"><span>R console ready</span><span>0.38–0.51 s</span></div>
-      <div class="row"><span>each corral process</span><span>2–3 MB</span></div>
-      <div class="row"><span>whole workspace</span><span>174 MB</span></div>
-      <div class="row"><span>with herdr</span><span>199 MB</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">02</div>
-    <div><h3><a href="docs/editor.html">Write and run, like an IDE.</a></h3>
-      <p><kbd>Ctrl</kbd>+<kbd>R</kbd> runs the line or the selection, <kbd>F5</kbd> the whole file, in R, Python and SQL files and chunk by chunk in Quarto and R Markdown. Completion knows the objects in your live session, Air formats R on save, and every draft is thrown away unless you save it.</p></div>
-    <div class="card">
-      <div class="row"><span>Ctrl+R</span><span>run line or selection</span></div>
-      <div class="row"><span>F5</span><span>run the file</span></div>
-      <div class="row"><span>Ctrl+L / Ctrl+U</span><span>insert &lt;- / |&gt;</span></div>
-      <div class="row"><span>ctrl+b t</span><span>expand script or console</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">03</div>
-    <div><h3><a href="docs/data.html">Big tables, instantly. DuckDB under the hood.</a></h3>
-      <p><code>View(df)</code> saves the table as Parquet, and Corral asks DuckDB only for what's on screen: a page of rows, the count, a sort, a search, a filter in R or SQL, a summary of every column. Each takes milliseconds. With ten million rows, saving the table takes about a second with nanoparquet; from then on a screen takes 10 to 30 ms. The viewer uses about 3 MB, and DuckDB about 55 MB while the table is open (up to about 245 MB after sorting ten million rows); it closes when you stop. Press <kbd>m</kbd> to send the table to Mirador when you want the browser, and the variables pane keeps every object in view as you work.</p></div>
-    <div class="card">
-      <div class="row"><span>10,000,000 rows</span><span>on screen in ~1.1 s</span></div>
-      <div class="row"><span>memory</span><span>viewer ~3 MB, DuckDB ~55–245 MB</span></div>
-      <div class="row"><span>f</span><span>mpg &gt; 20 &amp; cyl == 6, or SQL</span></div>
-      <div class="row"><span>i</span><span>SUMMARIZE every column</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">04</div>
-    <div><h3><a href="docs/sql.html">SQL, first-class. In your session.</a></h3>
-      <p>Write SQL in a <code>.sql</code> file and <kbd>Ctrl</kbd>+<kbd>R</kbd> runs it on DuckDB, in the R or Python console you already have open. Your data frames are its tables, read where they are, and the result comes back as a data frame you keep working with. No database to set up, no second console, and your agent runs SQL too, through the same harness.</p></div>
-    <div class="card">
-      <div class="row"><span>FROM sales</span><span>your data frame, no copy</span></div>
-      <div class="row"><span>-- name: monthly</span><span>the result's name</span></div>
-      <div class="row"><span>GROUP BY, 1M rows</span><span>~20 ms</span></div>
-      <div class="row"><span>corral eval --lang sql</span><span>for your agent</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">05</div>
-    <div><h3><a href="docs/plots.html">Plots that keep up.</a></h3>
-      <p>Mirador shows each new plot about 80 ms after the command that drew it, sized to the window, with its history, SVG or PNG download and a copy button for emails and documents.</p></div>
-    <div class="card">
-      <div class="row"><span><span class="dot" style="background:var(--ok)"></span>new plot</span><span>~80 ms</span></div>
-      <div class="row"><span>← →</span><span>history</span></div>
-      <div class="row"><span>c</span><span>copy as PNG</span></div>
-      <div class="row"><span>100k points</span><span>7.1 MB SVG → 0.7 MB PNG</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">06</div>
-    <div><h3><a href="docs/agents.html">Built for working with agents.</a></h3>
-      <p>Any agent (Claude Code, Codex, Gemini, opencode…) runs R, Python and SQL in your console with <code>corral eval</code> and gets back what it printed, plots included. Corral's skill follows the open Agent Skills standard, so agents know how to use it. Objects stay in your session, where you can see them, instead of in a throwaway script.</p></div>
-    <div class="card">
-      <div class="row"><span>$ corral eval 'nrow(sales)'</span><span></span></div>
-      <div class="row"><span>[1] 1204</span><span>~8 ms</span></div>
-      <div class="row"><span><span class="dot" style="background:var(--busy)"></span>one request at a time</span><span>agents queue</span></div>
-    </div>
-  </article>
-
-  <article class="feature">
-    <div class="n">07</div>
-    <div><h3><a href="docs/consoles.html#checkpoints">Close the terminal, lose nothing. Not even in a crash.</a></h3>
-      <p>Corral lives in <a href="https://herdr.dev/tui/">herdr TUI</a>, herdr's terminal workspace: close the window and your consoles keep running, with the workspace exactly where you left it. If R or Python crashes, your objects come back by themselves about a second later: the tables, the models, the functions you wrote and the packages you loaded. Corral keeps them from the background, so the prompt doesn't feel it, <a href="docs/performance.html#checkpoints">measured</a> over a thousand commands.</p></div>
-    <div class="card">
-      <div class="row"><span>close the window</span><span>consoles keep running</span></div>
-      <div class="row"><span><span class="dot" style="background:var(--ok)"></span>R crashes, objects back</span><span>1.2 s</span></div>
-      <div class="row"><span>the prompt, per command</span><span>+0.3 ms</span></div>
-      <div class="row"><span>after an object changes</span><span>+2–7 ms</span></div>
-      <div class="row"><span>1,000 commands later</span><span>memory steady</span></div>
-    </div>
-  </article>
-
-  <section class="showcase split" id="tables">
-    <div class="show-text">
-      <div class="section-label"><span>Table viewer</span><span>View(df)</span></div>
-      <h2>Ten million rows, on screen in under two seconds.</h2>
-      <p><code>View(df)</code> opens the table in a pane right next to your console. Corral never loads it whole: DuckDB reads the Parquet file and returns only the rows you're looking at, so with ten million rows a page and a sort of every row take milliseconds, and with a hundred million a screen still comes in under a tenth of a second (measured, below). Searching and filtering are DuckDB queries over the same file.</p>
-      <p>Want more room? Press <kbd>m</kbd> and the same table opens in Mirador, in your browser. Only when you ask: the terminal stays the default.</p>
-      <div class="card">
-        <div class="row"><span>10,000,000 rows, saved as Parquet</span><span>1.1 s</span></div>
-        <div class="row"><span>then the first screen</span><span>28 ms</span></div>
-        <div class="row"><span>a page from the middle</span><span>9 ms</span></div>
-        <div class="row"><span>sort every row by a column</span><span>33 ms</span></div>
-        <div class="row"><span>memory while it's open</span><span>viewer ~3 MB, DuckDB ~55–245 MB</span></div>
-      </div>
-    </div>
-    <figure class="tui-shot" role="img" aria-label="Corral's table viewer showing a 10,000,000-row sales table with its column types and the keys at the bottom">
-      <div class="tui-bar"><span>table: sales</span><span>sales.parquet · 176 MB</span></div>
-      <pre> <span style="color:#ffc799;">▸▸</span> <span style="color:#ffffff;font-weight:700;">sales</span>                                                                           <span style="color:#a0a0a0;">10,000,000 rows · 7 columns</span>
-
-          <span style="color:#ffc799;background:#343434;font-weight:700;"> order_id</span>  <span style="color:#ffffff;font-weight:700;">date      </span>  <span style="color:#ffffff;font-weight:700;">region </span>  <span style="color:#ffffff;font-weight:700;">product </span>  <span style="color:#ffffff;font-weight:700;"> units</span>  <span style="color:#ffffff;font-weight:700;">  price</span>  <span style="color:#ffffff;font-weight:700;"> revenue</span>
-          <span style="color:#5c5c5c;">  integer  date        varchar  varchar   integ…   double    double  </span>
-
-<span style="color:#5c5c5c;background:#343434;">        1</span> <span style="color:#ffc799;">        1</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">2025-12-09</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">East   </span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">Headset </span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;">     7</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;"> 241.42</span><span style="background:#343434;">  </span><span style="color:#ffffff;background:#343434;"> 1689.94</span><span style="background:#343434;">                                   </span>
-<span style="color:#5c5c5c;">        2</span> <span style="color:#ffffff;">        2</span>  <span style="color:#ffffff;">2024-09-14</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Monitor </span>  <span style="color:#ffffff;">     3</span>  <span style="color:#ffffff;"> 848.36</span>  <span style="color:#ffffff;"> 2545.08</span>
-<span style="color:#5c5c5c;">        3</span> <span style="color:#ffffff;">        3</span>  <span style="color:#ffffff;">2024-08-17</span>  <span style="color:#ffffff;">East   </span>  <span style="color:#ffffff;">Dock    </span>  <span style="color:#ffffff;">    11</span>  <span style="color:#ffffff;">1335.13</span>  <span style="color:#ffffff;">14686.43</span>
-<span style="color:#5c5c5c;">        4</span> <span style="color:#ffffff;">        4</span>  <span style="color:#ffffff;">2024-10-07</span>  <span style="color:#ffffff;">South  </span>  <span style="color:#ffffff;">Headset </span>  <span style="color:#ffffff;">     1</span>  <span style="color:#ffffff;">1231.24</span>  <span style="color:#ffffff;"> 1231.24</span>
-<span style="color:#5c5c5c;">        5</span> <span style="color:#ffffff;">        5</span>  <span style="color:#ffffff;">2025-12-03</span>  <span style="color:#ffffff;">South  </span>  <span style="color:#ffffff;">Laptop  </span>  <span style="color:#ffffff;">     3</span>  <span style="color:#ffffff;"> 650.69</span>  <span style="color:#ffffff;"> 1952.07</span>
-<span style="color:#5c5c5c;">        6</span> <span style="color:#ffffff;">        6</span>  <span style="color:#ffffff;">2025-07-07</span>  <span style="color:#ffffff;">North  </span>  <span style="color:#ffffff;">Webcam  </span>  <span style="color:#ffffff;">     2</span>  <span style="color:#ffffff;"> 716.53</span>  <span style="color:#ffffff;"> 1433.06</span>
-<span style="color:#5c5c5c;">        7</span> <span style="color:#ffffff;">        7</span>  <span style="color:#ffffff;">2025-03-28</span>  <span style="color:#ffffff;">South  </span>  <span style="color:#ffffff;">Keyboard</span>  <span style="color:#ffffff;">     5</span>  <span style="color:#ffffff;">  532.7</span>  <span style="color:#ffffff;">  2663.5</span>
-<span style="color:#5c5c5c;">        8</span> <span style="color:#ffffff;">        8</span>  <span style="color:#ffffff;">2024-09-05</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Dock    </span>  <span style="color:#ffffff;">     1</span>  <span style="color:#ffffff;"> 657.58</span>  <span style="color:#ffffff;">  657.58</span>
-<span style="color:#5c5c5c;">        9</span> <span style="color:#ffffff;">        9</span>  <span style="color:#ffffff;">2025-09-22</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Keyboard</span>  <span style="color:#ffffff;">    11</span>  <span style="color:#ffffff;"> 559.68</span>  <span style="color:#ffffff;"> 6156.48</span>
-<span style="color:#5c5c5c;">       10</span> <span style="color:#ffffff;">       10</span>  <span style="color:#ffffff;">2025-12-29</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Keyboard</span>  <span style="color:#ffffff;">    10</span>  <span style="color:#ffffff;"> 690.15</span>  <span style="color:#ffffff;">  6901.5</span>
-<span style="color:#5c5c5c;">       11</span> <span style="color:#ffffff;">       11</span>  <span style="color:#ffffff;">2025-03-30</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Dock    </span>  <span style="color:#ffffff;">     9</span>  <span style="color:#ffffff;"> 791.22</span>  <span style="color:#ffffff;"> 7120.98</span>
-<span style="color:#5c5c5c;">       12</span> <span style="color:#ffffff;">       12</span>  <span style="color:#ffffff;">2025-04-26</span>  <span style="color:#ffffff;">Central</span>  <span style="color:#ffffff;">Monitor </span>  <span style="color:#ffffff;">     2</span>  <span style="color:#ffffff;"> 534.37</span>  <span style="color:#ffffff;"> 1068.74</span>
-<span style="color:#5c5c5c;">       13</span> <span style="color:#ffffff;">       13</span>  <span style="color:#ffffff;">2025-10-22</span>  <span style="color:#ffffff;">North  </span>  <span style="color:#ffffff;">Keyboard</span>  <span style="color:#ffffff;">     4</span>  <span style="color:#ffffff;">1092.59</span>  <span style="color:#ffffff;"> 4370.36</span>
-<span style="color:#5c5c5c;">       14</span> <span style="color:#ffffff;">       14</span>  <span style="color:#ffffff;">2025-07-17</span>  <span style="color:#ffffff;">North  </span>  <span style="color:#ffffff;">Monitor </span>  <span style="color:#ffffff;">     8</span>  <span style="color:#ffffff;"> 106.77</span>  <span style="color:#ffffff;">  854.16</span>
-<span style="color:#5c5c5c;">       15</span> <span style="color:#ffffff;">       15</span>  <span style="color:#ffffff;">2024-06-04</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Webcam  </span>  <span style="color:#ffffff;">    12</span>  <span style="color:#ffffff;">1068.48</span>  <span style="color:#ffffff;">12821.76</span>
-<span style="color:#5c5c5c;">       16</span> <span style="color:#ffffff;">       16</span>  <span style="color:#ffffff;">2024-06-30</span>  <span style="color:#ffffff;">East   </span>  <span style="color:#ffffff;">Monitor </span>  <span style="color:#ffffff;">     7</span>  <span style="color:#ffffff;">1485.02</span>  <span style="color:#ffffff;">10395.14</span>
-<span style="color:#5c5c5c;">       17</span> <span style="color:#ffffff;">       17</span>  <span style="color:#ffffff;">2024-06-13</span>  <span style="color:#ffffff;">North  </span>  <span style="color:#ffffff;">Headset </span>  <span style="color:#ffffff;">     8</span>  <span style="color:#ffffff;">1421.45</span>  <span style="color:#ffffff;"> 11371.6</span>
-<span style="color:#5c5c5c;">       18</span> <span style="color:#ffffff;">       18</span>  <span style="color:#ffffff;">2025-04-22</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Keyboard</span>  <span style="color:#ffffff;">     3</span>  <span style="color:#ffffff;">  688.5</span>  <span style="color:#ffffff;">  2065.5</span>
-<span style="color:#5c5c5c;">       19</span> <span style="color:#ffffff;">       19</span>  <span style="color:#ffffff;">2024-01-11</span>  <span style="color:#ffffff;">South  </span>  <span style="color:#ffffff;">Mouse   </span>  <span style="color:#ffffff;">     5</span>  <span style="color:#ffffff;">1734.62</span>  <span style="color:#ffffff;">  8673.1</span>
-<span style="color:#5c5c5c;">       20</span> <span style="color:#ffffff;">       20</span>  <span style="color:#ffffff;">2024-08-25</span>  <span style="color:#ffffff;">West   </span>  <span style="color:#ffffff;">Monitor </span>  <span style="color:#ffffff;">     3</span>  <span style="color:#ffffff;"> 1070.4</span>  <span style="color:#ffffff;">  3211.2</span>
- <span style="color:#5c5c5c;">/ search · f filter · = equal to the cell · x clear filters · s sort · Enter row · i summary · m Mirador · Sh…</span></pre>
-    </figure>
-  </section>
-
-  <section class="showcase" id="mirador">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Mirador</span><span>ctrl+b f</span></div>
-        <h2>Mirador: every plot, a glance away.</h2>
-        <p>Corral's own viewer in the browser, written from scratch and exclusive to Corral: a Rust server inside the <code>corral</code> binary, with DuckDB behind its tables. Every plot from R or Python lands here about 80 ms after the command that drew it, sized to the window, with the session's history underneath.</p>
-        <ul class="points">
-          <li><b>~80 ms<span class="sr-only">: </span></b><span>from the command to the plot on screen</span></li>
-          <li><b>History<span class="sr-only">: </span></b><span>every plot of the session, <kbd>←</kbd> <kbd>→</kbd></span></li>
-          <li><b>SVG, PNG, copy<span class="sr-only">: </span></b><span>straight into emails and documents</span></li>
-          <li><b>Tables too<span class="sr-only">: </span></b><span>when you send them (<kbd>m</kbd>, or <code>View(df, mirador = TRUE)</code>), with the same search, filters and keys as the terminal</span></li>
-        </ul>
-      </div>
-      <figure class="browser">
-        <div class="browser-bar"><i></i><i></i><i></i><span>127.0.0.1 · Mirador</span></div>
-        <img src="assets/shots/mirador-plots.webp" width="2880" height="1800" loading="lazy" alt="Mirador showing a ggplot2 scatter plot of the Palmer penguins, flipper length against body mass by species, with the session's plot history below">
-      </figure>
-    </div>
-  </section>
-
-  <section class="showcase" id="palette">
-    <div class="mirador-grid">
-      <div class="show-text">
-        <div class="section-label"><span>Command palette</span><span>everything in one place</span></div>
-        <h2>Corral's command center, one key away.</h2>
-        <p>Every shortcut and action in one searchable list, from any pane: the layouts, the editor, the consoles and their R or Python version, the tables and Mirador, the agents, the theme and the language. Each entry starts with its category, so typing <code>agents</code> or <code>editor</code> lists just those; a few letters and it runs.</p>
-        <p>Change any shortcut right there, and your keys stay when Corral updates.</p>
-        <p>Settings have a window of their own, an entry away: tabs as in herdr (agents, security, review, audit, layout, general), the option in effect ticked, <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd> to change it. Your profile, what the agent sees, and who reviews its work with which model are all there; from an agent's pane it changes nothing.</p>
-        <p class="more-links"><a href="docs/keys.html">Shortcuts</a><a href="docs/config.html#window">The settings window</a></p>
-      </div>
-      <figure class="browser palette-shot">
-        <div class="browser-bar"><i></i><i></i><i></i><span>Corral: shortcuts</span></div>
-        <img src="assets/shots/palette.webp" width="2000" height="1484" loading="lazy" alt="Corral's palette open over the IDE: 83 shortcuts and actions grouped by part of the IDE, starting with the layouts">
-      </figure>
-    </div>
-  </section>
-
-  <section class="compare" id="measured">
-    <div class="measured-head">
-      <h2>Measured, not promised.</h2>
-      <button type="button" class="btn moves replay">Replay</button>
-    </div>
-    <p>Same machine, same project, R in WSL. Positron and Cursor are capable editors; Corral gives you the same everyday loop (write, run, look at your data and plots) without the weight of a desktop application. The start and the memory set their best runs, from November 2026, against Corral's worst, from December. Corral's memory counts herdr here and leaves out the terminal app; Positron's includes its window. <a href="docs/performance.html">How it was measured →</a></p>
-    <!-- Drawn finished: site.js only plays it, once each card is on screen. Bars are as long
-         as their --ms, and take that long to fill (the agent's, 20 times as long). -->
-    <div class="measured">
-      <article>
-        <h3>Start</h3>
-        <div class="figure">0.51 <small>s</small></div>
-        <p>From opening the layout to R ready</p>
-        <div class="drawing race" data-slow="1">
-          <div class="lane"><span>Corral</span><span class="bar"><i class="mine" style="--ms: 506"></i></span><b>0.51 s</b></div>
-          <div class="lane"><span>Cursor, no R</span><span class="bar"><i style="--ms: 12900"></i></span><b>12.9 s</b></div>
-          <div class="lane"><span>Positron</span><span class="bar"><i style="--ms: 13300"></i></span><b>13.3 s</b></div>
-          <div class="under moves" aria-hidden="true"><span>In real time</span><span class="clock">13.3 s</span></div>
-        </div>
-      </article>
-      <article>
-        <h3>Memory</h3>
-        <div class="figure">199 <small>MB</small></div>
-        <p>The editor, R, the variables pane and herdr</p>
-        <div class="drawing">
-          <div class="squares" aria-hidden="true"><i class="mine"></i><i class="mine"></i><i class="mine"></i><i class="mine"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <div class="under"><span><span class="c-acc">Corral 199 MB</span> · Positron 3.2 GB</span><span>one square, 50 MB</span></div>
-        </div>
-      </article>
-      <article>
-        <h3>Large tables</h3>
-        <div class="figure">51 <small>ms</small></div>
-        <p>A page from the middle of 100 million rows in <code>View()</code></p>
-        <div class="drawing pages" aria-hidden="true">
-          <div class="rows first">
-            <div><span>1</span><span>East</span><span>Headset</span><span>15,110.15</span></div>
-            <div><span>2</span><span>North</span><span>Headset</span><span>5,898.48</span></div>
-            <div><span>3</span><span>South</span><span>Mouse</span><span>2,529.56</span></div>
-            <div><span>4</span><span>West</span><span>Tablet</span><span>4,025.73</span></div>
-            <div><span>5</span><span>North</span><span>Tablet</span><span>3,129.60</span></div>
-            <div><span>6</span><span>North</span><span>Tablet</span><span>536.51</span></div>
-          </div>
-          <div class="rows middle">
-            <div><span>50,000,001</span><span>East</span><span>Webcam</span><span>5,289.20</span></div>
-            <div><span>50,000,002</span><span>West</span><span>Laptop</span><span>1,099.66</span></div>
-            <div><span>50,000,003</span><span>South</span><span>Keyboard</span><span>8,660.58</span></div>
-            <div><span>50,000,004</span><span>East</span><span>Mouse</span><span>5,402.08</span></div>
-            <div><span>50,000,005</span><span>East</span><span>Tablet</span><span>1,839.32</span></div>
-            <div><span>50,000,006</span><span>West</span><span>Headset</span><span>1,384.27</span></div>
-          </div>
-          <div class="scrollbar"><i></i></div>
-        </div>
-      </article>
-      <article>
-        <h3>Your agent</h3>
-        <div class="figure">8 <small>ms</small></div>
-        <p>A request to your live R, there and back</p>
-        <div class="drawing asks" data-slow="20">
-          <div class="lane"><span>One line</span><span class="bar"><i class="mine" style="--ms: 8.2"></i></span><b>8 ms</b></div>
-          <div class="lane"><span>60 lines</span><span class="bar"><i class="mine" style="--ms: 50"></i></span><b>50 ms</b></div>
-          <div class="lane"><span>plot()</span><span class="bar"><i class="mine" style="--ms: 75.4"></i></span><b>75 ms</b></div>
-          <div class="lane"><span>ggplot</span><span class="bar"><i class="mine" style="--ms: 133.4"></i></span><b>133 ms</b></div>
-          <div class="under moves" aria-hidden="true"><span>Slowed down 20 times</span></div>
-        </div>
-      </article>
-    </div>
-    <div class="section-label day-label"><span>Over a day's work</span><span>measured in long sessions</span></div>
-    <div class="stats day-stats">
-      <div><b>1.1 s<span class="sr-only">: </span></b><span>10 million rows in View()</span><small><span class="sr-only"> · </span>then 10 to 30 ms a screen · DuckDB closes when idle</small></div>
-      <div><b>~80 ms<span class="sr-only">: </span></b><span>From command to plot</span><small><span class="sr-only"> · </span>in Mirador, sized to the window</small></div>
-      <div><b>0.7 ms<span class="sr-only">: </span></b><span>Corral's work per command</span><small><span class="sr-only"> · </span>keeping your objects safe · memory steady over 1,000 commands</small></div>
-      <div><b>1.2 s<span class="sr-only">: </span></b><span>Back after R crashes</span><small><span class="sr-only"> · </span>with your objects and packages</small></div>
-    </div>
-  </section>
-
-  <section class="showcase" id="why">
-    <div class="show-text">
-      <div class="section-label"><span>Why Corral</span><span>the idea</span></div>
-      <h2>A corral for the herd.</h2>
-      <p>Corral runs on herdr, and a herd needs a corral: one place where you gather the consoles, the editor, the data, the plots and your agent, and work with them under rules you set. Behind it is one idea: in data science the work happens in a live session, so the agent should work there too, where you can see it.</p>
-      <ul class="points">
-        <li><b>The session<span class="sr-only">: </span></b><span>the agent works in your live session, not in a script you run again to get its objects back</span></li>
-        <li><b>A harness<span class="sr-only">: </span></b><span>no chat and no model of its own: the agent you already use, with rules around it</span></li>
-        <li><b>Seen, and your call<span class="sr-only">: </span></b><span>every request is typed in your console; by default, only those Corral reads as high risk wait for your approval and say why</span></li>
-        <li><b>Evidence<span class="sr-only">: </span></b><span>a rerun from scratch and a second agent's review, not the agent's word for it</span></li>
-        <li><b>Light<span class="sr-only">: </span></b><span>made for a day's work: it opens in milliseconds and stays steady until evening</span></li>
-        <li><b>Where it fits<span class="sr-only">: </span></b><span>exploring, iterating with the agent, validating, and checking models already in use (performance, bias, drift); your repository, tests and pipelines keep the rest</span></li>
-      </ul>
-      <p class="more-links"><a href="docs/philosophy.html">Why Corral</a></p>
-    </div>
-  </section>
-
-  <section class="cta">
-    <h2>One line to install. It checks everything first.</h2>
-    <p>The installer checks everything first and brings what is missing by itself. At a terminal it asks only when it needs you, such as whether to install R if you don't have it, with your password. Every file it touches is backed up, and <code>corral uninstall</code> takes Corral out again; an R it installed for you stays yours. Already have Corral? <code>corral update</code> brings the latest version, and so does this line run again (<a href="docs/install.html#new-versions">new versions</a>).</p>
-    <div class="install">
+    <div class="part-demo">
+      <div class="install">
       <code>curl -LsSf <span class="nw">https://corral-term.dev/install.sh</span> | sh</code>
       <button class="copy" type="button">Copy</button>
     </div>
-    <p class="phone-note">On a phone? Corral installs on a computer. <a class="share" href="mailto:?subject=Corral&amp;body=https%3A%2F%2Fcorral-term.dev%2F">Send yourself the link</a></p>
-    <ul class="platforms" aria-label="Platforms">
-      <li class="ok">Linux</li>
-      <li class="ok"><a href="docs/install.html#windows">Windows · WSL</a></li>
-      <li class="ok"><a href="docs/install.html#macos">macOS</a></li>
-    </ul>
-  </section>
-
-  <section class="faq" id="faq">
-    <div class="section-label"><span>FAQ</span><span>questions</span></div>
-    <h2>Questions people ask.</h2>
-    <details>
-      <summary>Which agents does it work with?</summary>
-      <p>Any agent that can run shell commands: Claude Code, Codex, Antigravity, Gemini CLI, opencode and others. They run code in your console with <code>corral eval</code>, and Corral's skill follows the open Agent Skills standard, so the installer puts it where they look for it (<code>~/.agents/skills</code>, <code>~/.claude/skills</code> for Claude Code and <code>~/.gemini/skills</code> for Gemini CLI).</p>
-    </details>
-    <details>
-      <summary>Does it replace Positron, RStudio or VS Code?</summary>
-      <p>No. Positron, RStudio, VS Code and its forks (Cursor, Windsurf…) are still the right tools for heavier work, and Corral doesn't touch them. Corral is for working with agents on your data without losing control of the data or the code: the agent runs its code in your console, where you watch every line, and what it creates stays in your session, in plain sight.</p>
-      <p>None of them has to be installed: Corral runs R on Ark, the kernel Positron uses, on its own, and the installer downloads it.</p>
-    </details>
-    <details>
-      <summary>Why not just Claude Code or Codex in a terminal?</summary>
-      <p>Corral works with the agent you already use, and adds what sits between it and your data. On its own, an agent runs R or Python in a new process each time (<code>Rscript</code>, <code>python -c</code>): each call loads the data again, and what it creates is gone when the call ends. Through Corral it runs in your live console, and its objects stay there for you to look at and build on.</p>
-      <p>The agent's own permissions see the command, <code>Rscript analysis.R</code>, and allow it or not as a whole. Corral reads the R, Python or SQL itself, and only what is high risk, such as deleting your files, reading credentials or reaching the network, waits for your yes. The agent's transcript keeps what it wrote; Corral's audit log keeps what ran, what it changed in the data and the files it wrote. In a sensitive project the agent gets the shape of results without their values. And a second agent with clean context reviews each turn that did more than look at the data: Claude Code, or Gemini through Antigravity, whichever agent does the work (<a href="docs/review.html#reviewer">who reviews</a>). It is on by default; <code>corral config turn_review off</code> turns it off, and a sensitive project is never reviewed, since a review sends the code to a model.</p>
-      <p>What the agent runs with its own tools, outside Corral, stays under its own permissions; at the end of each turn, Corral notes the R, Python or DuckDB it ran that way (<a href="docs/harness.html">how the harness works</a>).</p>
-    </details>
-    <details>
-      <summary>Is Python as complete as R?</summary>
-      <p>Both get the whole workbench: the editor, the console, the variables pane, <code>View()</code>, plots in Mirador and agents. A new layout starts in your project's language, by its files (a <code>pyproject.toml</code> for Python, an <code>.Rproj</code> for R), and in a project with both the console follows what you run. R's language server knows your live objects; Python runs in IPython inside your project's uv environment, with ty and Ruff in the editor.</p>
-    </details>
-    <details>
-      <summary>How big can my data be?</summary>
-      <p>Looking at it scales: <code>View()</code> saves the table as Parquet and DuckDB reads only what's on screen, so ten million rows take about a second to open with nanoparquet, and then 10 to 30 ms a screen; a hundred million rows, about 13 seconds to save and under 0.1 s a screen. Computing is up to your code, as in any IDE: data frames live in memory, while arrow, duckdb, polars or data.table let you go further.</p>
-    </details>
-    <details>
-      <summary>Does it run on macOS or Windows?</summary>
-      <p>Both, and Linux. On macOS, Apple silicon or Intel, the same line installs it, with nothing to set up first (<a href="docs/install.html#macos">on a Mac</a>; without R, it offers to install it). On Windows it runs in WSL, which takes about ten minutes to set up and no Linux knowledge: <a href="docs/install.html#windows">step by step</a>.</p>
-    </details>
-    <details>
-      <summary>Does my data leave my machine?</summary>
-      <p>Corral runs everything locally: your sessions, files and data stay on your machine, and Mirador listens only on 127.0.0.1, behind a token. Code that runs in your console, yours or an agent's you let through, has your user's permissions and can use the network like any R or Python: Corral isn't a sandbox, and its output controls only limit what goes back to the agent. What your agent reads (results, errors, plots, previews of variables, the script draft) goes to its model provider, under that provider's terms. Corral decides what comes back through its harness (review, results without values, sensitive projects); what the agent reads with its own tools is up to its own permissions. For sensitive data, use a local or approved model and limit the agent's permissions (<a href="docs/security.html#for-sensitive-data">setup</a>). A second agent's review sends what it reviews to the reviewer's model provider, through your Claude Code, Antigravity or a command of yours, on your account: your request and the code the agent ran, or a script and what its run measured, with the shape of your objects and not their values, beyond those the code or your request spell out (with full output, the text of a warning or of a failed check can carry one too); it never runs in a sensitive project, and <code>corral config turn_review off</code> and <code>corral config approval_review off</code> turn off the ones that run by themselves, while a review you start (<code>corral review</code>, or from the palette) sends a script the same way (<a href="docs/security.html#net-reviewer">what it sends</a>). Besides that, Corral itself sends two things. The installer sends an anonymous ping when it installs, updates, stops or uninstalls (version, system, country and coarse categories such as the agent and herdr's version, no IP), and opening the workspace sends one a week at most that says the installation is in use (version, system, country, how long it has been installed and on how many days it was opened, no identifier); <code>corral config telemetry off</code> or <code>CORRAL_NO_TELEMETRY=1</code> turns both off (<a href="docs/install.html#install-count">details</a>). And once a day, opening the workspace asks GitHub which version is the latest, which carries nothing about you; <code>corral config update_check off</code> stops it.</p>
-    </details>
-    <details>
-      <summary>Can I use it with sensitive data?</summary>
-      <p>Corral gives you the controls, and tells you plainly what they cover. By default only requests Corral reads in the code as high risk wait for your approval (deleting or overwriting your files, the network, packages, credentials, code it can't see), and everyday steps, such as removing missing values, are noted in the audit log instead; the classifier covers an agent's ordinary work, not code written to get past it. You can require approval for every request (<code>corral config agents ask</code>), review each result before the agent sees it (<code>agent_output review</code>) or let it see only the shape of results, without their values (<code>agent_output structure</code>, together with <code>ask</code>, since the agent writes the code), set all of that in one step with a profile, for all your work or for one project folder (<code>corral profile sensitive --project</code>: every session there asks and gets no values, and the stricter profile wins), mark a single session as sensitive (<code>corral_sensitive()</code>), and review everything with <code>corral audit</code>. What the agent reads still goes to its model provider, so for data such as health records pair this with a local model or an approved provider, and with the agent's own permissions. A sensitive project is never sent to a second agent's review. On a shared server, other users can't read your sessions, and turning checkpoints off deletes the copies of your objects. The <a href="docs/security.html">Security model</a> has the details and a checklist; the <a href="docs/threats.html">Threat model</a> says what each control holds against.</p>
-    </details>
-    <details>
-      <summary>Can I use it in Spanish?</summary>
-      <p>Yes. Corral speaks English by default; <code>corral config language es</code>, or "español" in the settings window, switches its windows, messages and Mirador to Spanish. Commands stay in English.</p>
-    </details>
-    <details>
-      <summary>How do I remove it?</summary>
-      <p><code>corral uninstall</code> takes Corral out of herdr, R, the editor and your agents, with the programs it keeps for itself. What is yours stays: R and rig (also if the installer installed them for you), Python, uv and herdr. The copies of the files it changed stay too, in case you want them.</p>
-    </details>
+      <p class="phone-note">On a phone? Corral installs on a computer. <a class="share" href="mailto:?subject=Corral&amp;body=https%3A%2F%2Fcorral-term.dev%2F">Send yourself the link</a></p>
+      <p>It brings what is missing, asks only when it needs you and backs up every file it touches; <code>corral uninstall</code> takes it out again. <a href="docs/install.html">Install, step by step</a></p>
+    </div>
   </section>
 </div>
+
+<section class="closing">
+  <p>Agents do the work. <span>You decide.</span> <small>(and get the blame)</small></p>
+  <!-- The last scene of the presentation video: he can see it. Drawn by tools/site-art/make.py and dog.mjs. -->
+  <svg class="flock" viewBox="0 -560 1920 1260" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+    <use href="assets/art.svg#sun" x="-102" y="-782" width="2125" height="1449"/>
+    <use href="assets/art.svg#hill" x="0" y="290" width="1920" height="460"/>
+    <!-- On a wide screen the field goes on at both sides. -->
+    <g transform="scale(-1 1)"><use href="assets/art.svg#hill" x="0" y="290" width="1920" height="460"/><use href="assets/art.svg#tree" x="196" y="268" width="161" height="205"/><use href="assets/art.svg#sheep-right" x="330" y="238" width="458" height="324"/><use href="assets/art.svg#fence" x="0" y="400" width="1920" height="300"/></g>
+    <g transform="translate(3840 0) scale(-1 1)"><use href="assets/art.svg#hill" x="0" y="290" width="1920" height="460"/><use href="assets/art.svg#tree" x="1100" y="268" width="161" height="205"/><use href="assets/art.svg#sheep-right" x="1290" y="238" width="458" height="324"/><use href="assets/art.svg#fence" x="0" y="400" width="1920" height="300"/></g>
+    <use href="assets/art.svg#tree" x="1530" y="188" width="239" height="304"/><use href="assets/art.svg#tree" x="1731" y="268" width="161" height="205"/><use href="assets/art.svg#tree" x="81" y="246" width="182" height="231"/>
+    <use href="assets/art.svg#sheep-right" x="19" y="238" width="458" height="324"/><use href="assets/art.svg#sheep-violet" x="363" y="238" width="458" height="324"/><use href="assets/art.svg#sheep-dollar" x="1169" y="238" width="458" height="324"/><use href="assets/art.svg#sheep-shorn" x="1489" y="238" width="458" height="324"/>
+    <image data-href="assets/dog-end.webp" x="727.5" y="49.7" width="440.9" height="562.1"/>
+    <use href="assets/art.svg#fence" x="0" y="400" width="1920" height="300"/>
+    <image data-href="assets/dog-end-paws.webp" x="727.5" y="49.7" width="440.9" height="562.1"/>
+    <use href="assets/art.svg#sheep-eating" x="1112" y="398" width="440" height="330"/>
+  </svg>
+</section>
 </main>
 
-<footer class="foot">
-  <span>Corral · R, Python and SQL, in Rust, with DuckDB</span>
-  <span><a href="docs/">Docs</a><a href="docs/install.html">Install</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a><a href="https://herdr.dev/tui/">herdr</a></span>
+<footer class="foot foot-wide">
+  <span>R, Python and SQL, in Rust, with DuckDB</span>
+  <span><a href="docs/">Docs</a><a href="docs/install.html">Install</a><a href="docs/faq.html">Questions</a><a href="https://github.com/paulovillarroel/corral-term">GitHub</a><a href="https://herdr.dev/tui/">herdr</a></span>
 </footer>
 
-<script>
-  // The demo loads and plays only while it's on screen: a phone that never scrolls down
-  // to it doesn't download it, and off screen it stops drawing. With reduced motion or a
-  // data saver on, it waits to be played. AV1 where the browser decodes it (1.3 MB),
-  // H.264 elsewhere (2.2 MB).
-  (() => {
-    const v = document.querySelector(".hero-video video");
-    if (!v) return;
-    let follow = true, ours = false;
-    try { follow = !matchMedia("(prefers-reduced-motion: reduce)").matches && !(navigator.connection && navigator.connection.saveData); } catch (e) {}
-    if (!("IntersectionObserver" in window)) { if (follow) v.play().catch(() => {}); return; }
-    // A pause the reader makes holds until they play it again.
-    v.addEventListener("pause", () => { if (!ours) follow = false; ours = false; });
-    v.addEventListener("play", () => { follow = true; });
-    // isIntersecting is true from the first pixel: play from a quarter on screen, pause
-    // once it has left entirely. Several entries can come at once: the last one counts.
-    new IntersectionObserver((entries) => {
-      const e = entries[entries.length - 1];
-      if (e.intersectionRatio >= 0.25) { if (follow && v.paused) v.play().catch(() => {}); }
-      else if (!e.isIntersecting && !v.paused) { ours = true; v.pause(); }
-    }, { threshold: [0, 0.25] }).observe(v);
-  })();
-</script>
 <script src="assets/site.js"></script>
 </body>
 </html>

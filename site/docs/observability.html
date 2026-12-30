@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <!-- Paint the page's own background from the first frame (no white flash between pages);
      the saved theme applies before the stylesheets load. -->
-<style>html { background: #17191d; color-scheme: dark; } html[data-theme="paper"] { background: #fbfbfa; color-scheme: light; }</style>
+<style>html { background: #120d19; color-scheme: dark; } html[data-theme="paper"] { background: #f1e7d3; color-scheme: light; }</style>
 <script>try { const t = localStorage.getItem("corral-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Observability · Corral docs</title>
 <meta name="description" content="What your agent did and what ran in your session, in the tools your organization already uses: Corral's audit log as OpenTelemetry records, in the trace of the agent's tool call.">
@@ -24,6 +24,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/woodcut-6851aaa7.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/style.css">
 <!-- Vercel Web Analytics: page views, no cookies. -->
@@ -73,7 +74,7 @@
     <h3 id="advantages">What it gives you</h3>
     <p>The agent does the work and you direct it. You can't do that if every step waits for you, and you shouldn't take its word for what it did. With Grafana running, you see what happened without watching it happen:</p>
     <figure class="browser">
-      <div class="browser-bar"><i></i><i></i><i></i><span>localhost:3000 · Grafana · Corral</span></div>
+      <div class="browser-bar"><span>localhost:3000 · Grafana · Corral</span></div>
       <img src="../assets/shots/observability-dashboard.webp" width="2200" height="1978" loading="lazy" alt="Corral's dashboard in Grafana over three hours of two projects: 30 requests ran, 5 asked, 2 refused or not answered, 12 outside Corral; a bar chart of lines by outcome; the list of what asked and why (a file overwritten, a package installed, files deleted, credentials read); the two refused; and the R, Python and DuckDB commands the agent ran in its own shell">
     </figure>
     <ul>
