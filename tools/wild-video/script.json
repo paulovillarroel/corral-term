@@ -1,0 +1,10 @@
+[
+  {"id": "family", "take": 0, "at": 1.6,  "say": "It had... a family.", "cap": "It had a family."},
+  {"id": "no", "take": 1,     "at": 4.45, "say": "No."},
+  {"id": "sorry", "take": 0,  "at": 9.35, "say": "My condolences."},
+  {"id": "prayer", "take": 4, "at": 21.45, "say": "Prayer did not scale."},
+  {"id": "read", "take": 4,   "at": 35.95, "say": "Nobody will read them."},
+  {"id": "today", "take": 1,  "at": 43.42, "say": "Not today."},
+  {"id": "blame", "take": 1,  "at": 49.2, "say": "And get the blame."},
+  {"id": "see", "take": 1,    "at": 52.35, "say": "I can see you.", "cap": "I can see you."}
+]
