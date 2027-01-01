@@ -16,7 +16,11 @@ permissions:
 
 jobs:
   live:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # The server Mirador's Database tab is tested on (CORRAL_TEST_PG, in the live tests).
     services:
@@ -43,12 +47,13 @@ jobs:
         with:
           use-public-rspm: true
 
-      # httpgd's system libraries, as pak::pkg_sysreqs("httpgd") lists them for Ubuntu 24.04:
-      # without them its binary installs but doesn't load.
+      # httpgd's system libraries, as pak::pkg_sysreqs("httpgd") lists them for Ubuntu 24.04
+      # (libfreetype-dev there and on 26.04, which has no libfreetype6-dev of its own): without
+      # them its binary installs but doesn't load.
       - name: System libraries for httpgd
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q libfontconfig1-dev libfreetype6-dev libcairo2-dev libpng-dev libtiff-dev zlib1g-dev strace
+          sudo apt-get install -y -q libfontconfig1-dev libfreetype-dev libcairo2-dev libpng-dev libtiff-dev zlib1g-dev strace
 
       - name: R packages
         run: |
@@ -118,6 +123,15 @@ jobs:
             package: corral-term-x86_64-linux.tar.gz
             r: rig
           - os: ubuntu-24.04
+            package: corral-term-x86_64-linux.tar.gz
+            r: declined
+          - os: ubuntu-26.04
+            package: corral-term-x86_64-linux.tar.gz
+            r: cran
+          - os: ubuntu-26.04
+            package: corral-term-x86_64-linux.tar.gz
+            r: rig
+          - os: ubuntu-26.04
             package: corral-term-x86_64-linux.tar.gz
             r: declined
     runs-on: ${{ matrix.os }}
