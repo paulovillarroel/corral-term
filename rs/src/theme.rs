@@ -148,6 +148,22 @@ const OWN_THEMES: &[Own] = &[Own {
              ("overlay0", "#706980"), ("overlay1", "#9a94a6"), ("text", "#cccccc"), ("subtext0", "#9a94a6"),
              ("mauve", "#da70d6"), ("green", "#00bd9c"), ("yellow", "#e6c62f"), ("red", "#ff6b7f"), ("blue", "#22e8df"),
              ("teal", "#56b6c2"), ("peach", "#e07d13")],
+}, Own {
+    // Neutral panes beside a darker sidebar, pastel syntax and a violet accent, which also
+    // tints the current line and the selection. green is for states; strings have their own.
+    name: "amethyst",
+    colours: ["#171719", "#111113", "#252529", "#35354f", "#2f2f31", "#e0e0e4", "#a6a6aa", "#86868b", "#8a8cf2",
+              "#46dc80", "#e9c282", "#ef7b84", "#93b6f7", "#dc8eb8", "#e8a984", "#7fd2c8"],
+    extra: &[("current_line", "#20212c"), ("syn_keyword", "#dc8eb8"), ("syn_string", "#b3da8f"),
+             ("syn_comment", "#86868b"), ("syn_function", "#93b6f7"), ("syn_type", "#e9c282"),
+             ("syn_variable", "#e0e0e4"), ("syn_variable_builtin", "#e8a984"), ("syn_constant", "#e8a984"),
+             ("syn_number", "#e8a984"), ("syn_operator", "#e0e0e4"), ("syn_property", "#7fd2c8"),
+             ("syn_attribute", "#8a8cf2")],
+    herdr: &[("accent", "#8a8cf2"), ("panel_bg", "#171719"), ("sidebar_bg", "#111113"), ("surface_dim", "#111113"),
+             ("active_row_bg", "#252529"), ("selection_bg", "#35354f"), ("surface0", "#252529"), ("surface1", "#2f2f31"),
+             ("overlay0", "#86868b"), ("overlay1", "#a6a6aa"), ("text", "#e0e0e4"), ("subtext0", "#a6a6aa"),
+             ("mauve", "#dc8eb8"), ("green", "#46dc80"), ("yellow", "#e9c282"), ("red", "#ef7b84"), ("blue", "#93b6f7"),
+             ("teal", "#7fd2c8"), ("peach", "#e8a984")],
 }];
 
 /// herdr [theme.custom] tokens -> palette keys, paired as dark-2026 pairs them above.
@@ -490,9 +506,10 @@ fn fresh_theme(p: &Value) -> Value {
         ])
     };
     let line_number = if p.get("line_number").str().is_some() { c("line_number") } else { c("dim") };
+    let current_line = if p.get("current_line").str().is_some() { c("current_line") } else { c("raised") };
     let mut editor = obj(vec![
         ("bg", d()), ("fg", c("text")), ("cursor", c("accent")), ("inactive_cursor", c("dim")),
-        ("selection_bg", c("selection")), ("current_line_bg", c("raised")), ("line_number_fg", line_number),
+        ("selection_bg", c("selection")), ("current_line_bg", current_line), ("line_number_fg", line_number),
         ("line_number_bg", d()), ("current_line_number_fg", c("accent")), ("gutter_separator_fg", c("border")),
         ("diff_add_bg", c("raised")), ("diff_remove_bg", c("raised")), ("diff_add_highlight_bg", c("selection")),
         ("diff_remove_highlight_bg", c("selection")), ("diff_modify_bg", c("raised")),

@@ -162,6 +162,8 @@ const TABS: &[Tab] = &[
             Opt("theme-spacegray", &["config", "theme", "spacegray"], "SpaceGray (blue-gray, muted colors)", "SpaceGray (gris azulado, colores apagados)"),
             Opt("theme-banana-blueberry", &["config", "theme", "banana-blueberry"], "Banana Blueberry (dark purple, bright colors)",
                 "Banana Blueberry (morado oscuro, colores vivos)"),
+            Opt("theme-amethyst", &["config", "theme", "amethyst"], "Amethyst (neutral grays, pastel colors, violet accent)",
+                "Amatista (grises neutros, colores pastel, acento violeta)"),
             Opt("theme-herdr", &["config", "theme", "herdr"], "herdr's", "el de herdr"),
         ]),
         // Each language in itself.
