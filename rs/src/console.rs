@@ -276,11 +276,12 @@ pub fn session_of(lang: &str, console: Option<String>) -> Result<(String, Value)
 /// The language of code that comes without one (`corral eval` and `corral run -e` without
 /// `--lang`, and where SQL runs): the one of the console in view, or of the only one open.
 /// With none open, the one a layout would start with in this folder. When herdr doesn't say
-/// which are open, which isn't that none is, the one last in view.
-pub fn lang_here(ws: Option<&str>) -> &'static str {
+/// which are open, which isn't that none is, the one last in view. `panes`: what herdr said of
+/// the workspace, so that whoever goes on to use its consoles looks once.
+pub fn lang_here(ws: Option<&str>, panes: &Result<Vec<Value>, String>) -> &'static str {
     let start = || std::env::current_dir().map_or("r", |d| crate::workspace::start_lang(&d));
-    match herdr::panes(ws) {
-        Ok(panes) => lang_among(&panes, || env::active_lang(ws, &panes), start),
+    match panes {
+        Ok(panes) => lang_among(panes, || env::active_lang(ws, panes), start),
         Err(_) => match env::saved_lang(ws).as_deref() {
             Some("python") => "python",
             Some(_) => "r",

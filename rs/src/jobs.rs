@@ -280,7 +280,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let mut text = String::new();
         (!std::io::stdin().is_terminal()).then(|| std::io::stdin().read_to_string(&mut text)).and_then(Result::ok).map(|_| text)
     };
-    let here = || crate::console::lang_here(env::current_workspace().as_deref());
+    let here = || {
+        let ws = env::current_workspace();
+        crate::console::lang_here(ws.as_deref(), &crate::herdr::panes(ws.as_deref()))
+    };
     let Some(mut asked) = parse(args, stdin, here)? else {
         println!("{}", usage());
         return Ok(());
