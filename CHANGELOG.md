@@ -5,6 +5,7 @@ What changed in each version of Corral. The release workflow publishes each vers
 ## Unreleased
 
 - **The record of a request whose `corral eval` was stopped can't get stuck.** When whoever runs the agent kills `corral eval`, or it stops waiting, a copy of it stays to write in the audit log how the code ended. If that copy was made at the instant another thread of `corral eval` was ending, it could hang: that line was never written, and the process stayed. Now those threads have ended before the copy is made. Found in Corral's own tests, not in anyone's use: it took a computer with its processors full and 450,000 copies to see it 16 times.
+- **A password in `DB_PW` or `CLAVE` goes without its value.** The popup, the audit log and `corral jobs` show a `corral run` with the variables its script reads, and hide the value of one that may hold a secret. They knew it by names such as `DB_PASSWORD`, `DB_PASS` or `API_TOKEN`, and one called `DB_PW`, `DB_PSW`, `CLAVE` or `CONTRASENA` went whole. Now it goes as `DB_PW=…` ([corral run](https://corral-term.dev/docs/commands.html#run-variables)). If you gave a password to an agent's `corral run` that way, `corral audit` still has it: change that password.
 
 ## 0.5.4
 
