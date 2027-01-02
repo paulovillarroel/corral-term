@@ -439,8 +439,8 @@ pub fn cmd_doctor(args: &[String]) -> Result<(), String> {
         match crate::install::turn_hooked() {
             h if h.is_empty() => report.warn(turns, tr("on, but no agent has Corral's end-of-turn hook: corral install adds it",
                                                        "activada, pero ningún agente tiene el hook de fin de turno de Corral: corral install lo agrega").into()),
-            h => report.check(true, turns, trf!("a turn that did more than look at the data, in {}; it sends that code and your request to the reviewer",
-                                                "un turno que hizo más que mirar los datos, en {}; envía ese código y tu pedido al revisor", h.join(", "))),
+            h => report.check(true, turns, trf!("a turn that did more than look at the data, in {}; it sends that code, your request and your latest messages before it to the reviewer",
+                                                "un turno que hizo más que mirar los datos, en {}; envía ese código, tu pedido y tus últimos mensajes anteriores al revisor", h.join(", "))),
         }
     }
     // Whether a verification's run can be kept from writing outside its copy (crate::contain).
