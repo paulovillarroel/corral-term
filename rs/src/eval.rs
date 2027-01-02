@@ -830,10 +830,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut o = parse(args);
     let ws = env::current_workspace();
     // SQL runs in the console in view, R or Python, as a corral_sql() call; code that comes
-    // without its language runs there too.
+    // without its language runs there too. What herdr said of the panes then is what the
+    // request goes by: one that didn't answer runs nothing, in either language.
     o.sql = o.lang == "sql";
-    if o.sql || o.lang.is_empty() {
-        o.lang = console::lang_here(ws.as_deref()).into();
+    let looked = (o.sql || o.lang.is_empty()).then(|| herdr::panes(ws.as_deref()));
+    if let Some(panes) = &looked {
+        o.lang = console::lang_here(ws.as_deref(), panes).into();
     }
     if o.check {
         let (pane, s) = console::session(&o.lang, ws.as_deref()).unwrap_or_else(|e| fail(1, &e));
@@ -872,7 +874,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     // The console has to be there, running, and in view: the usual case needs nothing;
     // otherwise it is brought into view, or started, first.
-    let panes = herdr::panes(ws.as_deref()).unwrap_or_else(|e| not_run(&o, &code, access, "-", "herdr not reachable", 1, &e));
+    let panes = looked.unwrap_or_else(|| herdr::panes(ws.as_deref())).unwrap_or_else(|e| not_run(&o, &code, access, "-", "herdr not reachable", 1, &e));
     let current = env::active_lang(ws.as_deref(), &panes);
     let found = herdr::labeled(&panes, &console::label(&o.lang)).map(|t| herdr::pane_id(t).to_string());
     let pane = match found {
