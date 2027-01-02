@@ -2830,8 +2830,8 @@ fn ask_reviewer(before: &Value) -> bool {
     let s = style();
     println!("\n  {}{}{}", s.bold, tr("Who reviews your agents' work? A second agent, apart from the one that works:",
                                          "¿Quién revisa el trabajo de tus agentes? Un segundo agente, aparte del que trabaja:"), s.off);
-    println!("  {}", tr("it can be another provider than your agent's, and it gets the code and Corral's record, never the conversation.",
-                        "puede ser otro proveedor que el de tu agente, y recibe el código y el registro de Corral, nunca la conversación."));
+    println!("  {}", tr("it can be another provider than your agent's, and it gets the code, your messages and Corral's record.",
+                        "puede ser otro proveedor que el de tu agente, y recibe el código, tus mensajes y el registro de Corral."));
     for (i, (_, _, text)) in options.iter().enumerate() {
         println!("    {}. {text}", i + 1);
     }
