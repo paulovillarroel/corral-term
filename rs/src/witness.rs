@@ -55,9 +55,12 @@ impl Witness {
 pub(crate) fn stay(release: &File, to_the_end: impl FnOnce(bool) + Send) -> Option<Witness> {
     let (reader, writer) = std::io::pipe().ok()?;
     // SAFETY: fork copies only this thread. The others there can be are the ones left
-    // behind listing a folder on a drive that doesn't answer (crate::elsewhere), which are
-    // inside a system call and hold no lock; the allocators Corral uses (glibc, musl,
-    // macOS) make themselves usable in the copy.
+    // behind listing a folder on a drive that doesn't answer (crate::elsewhere), and the one
+    // that says a question is waiting, when you answer as it does. They are inside a system
+    // call, or waiting for a program, and hold no lock; the allocators Corral uses (glibc,
+    // musl, macOS) make themselves usable in the copy. One starting or ending would be
+    // different: Rust takes a lock of its own at both, and the copy's first thread would wait
+    // for it forever. So threads that finish their work are joined before this (in_parallel).
     match unsafe { fork() } {
         -1 => None,
         0 => {
