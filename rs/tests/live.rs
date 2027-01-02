@@ -2398,6 +2398,7 @@ fn a_job_s_results_are_approved_without_a_rerun() {
 fn what_a_run_asks_a_database_is_in_its_record() {
     let live = Live::start_full("queries", &[], |proj| {
         std::fs::write(proj.join("visits.R"), r#"library(DBI)
+options(OutDec = ",")
 con <- dbConnect(duckdb::duckdb(), "clinic.duckdb")
 one <- dbGetQuery(con, "SELECT * FROM visits WHERE code = ?", params = list("p7"))
 for (p in c("p8", "p9")) one <- rbind(one, dbGetQuery(con, paste0("SELECT * FROM visits WHERE code = '", p, "' -- for Ana")))
@@ -2474,6 +2475,7 @@ with psycopg.connect(**at) as con:
     got.append(len(c.execute("SELECT code FROM {table}").fetchmany(10)))
     with con.cursor("there") as s:
         got.append(sum(1 for _ in s.execute("SELECT id, code FROM {table}")))
+    got.append(sum(1 for _ in c.stream("SELECT id FROM {table} WHERE id < 0")))
     try:
         c.execute("SELECT * FROM no_table")
     except psycopg.Error as e:
@@ -2499,11 +2501,11 @@ print(got)
     let alone = Command::new(proj.join(".venv/bin/python")).arg("visits.py").current_dir(&proj).output().unwrap();
     let alone = String::from_utf8_lossy(&alone.stdout).into_owned();
     let (code, out, err) = job(&live, &live.agent, &["visits.py"]);
-    assert!(code == 0 && out == alone && alone.contains("[1, 5000, 10, 5000, 'UndefinedTable', ['p8', 'p9'], 'DictCursor', 5000]"), "{code} {err}\n{out}\n{alone}");
+    assert!(code == 0 && out == alone && alone.contains("[1, 5000, 10, 5000, 0, 'UndefinedTable', ['p8', 'p9'], 'DictCursor', 5000]"), "{code} {err}\n{out}\n{alone}");
     let from = format!("[corral] database: {database} on {host}:{port}: ");
     let said: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix(&from)).collect();
     let (all, whole) = (format!("{table}, 5,000 rows"), format!("changed {table}"));
-    assert_eq!(said, [format!("{whole}, 5,000 rows"), format!("{table}, 1 row"), all.clone(), format!("{table}, 10 rows, it didn't fetch them all"), all.clone(),
+    assert_eq!(said, [format!("{whole}, 5,000 rows"), format!("{table}, 1 row"), all.clone(), format!("{table}, 10 rows, it didn't fetch them all"), all.clone(), format!("{table}, 0 rows"),
                       format!("{table}, 2 rows"), all, whole], "{err}");
     // The table is gone: its error is the script's alone, with nothing of Corral's in it.
     std::fs::write(proj.join("gone.py"), std::fs::read_to_string(proj.join("visits.py")).unwrap().split("with psycopg").next().unwrap().to_string()
@@ -2513,7 +2515,7 @@ print(got)
     let log = audit_lines(&live);
     let end = log.iter().find(|l| l.contains(r#""databases":"#)).unwrap();
     let recorded = &end[end.find(r#""databases":"#).unwrap()..];
-    assert!(!["p7", "p8", "no_table", password, &format!("\"{user}\"")].iter().any(|v| recorded.contains(v)), "{recorded}");
+    assert!(!["p7", "p8", "no_table", password].iter().any(|v| recorded.contains(v)) && (user == database || !recorded.contains(user)), "{recorded}");
 }
 
 /// An agent asks for the approval before its turn ends, and the turn is reviewed when it
