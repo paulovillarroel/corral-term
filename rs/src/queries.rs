@@ -94,7 +94,7 @@ fn read(sql: &str, d: &Dialect) -> Option<Vec<(bool, Tok)>> {
                 }
                 // Whether it escapes the quote depends on the server, and on how an old
                 // PostgreSQL is set: no text that ended has a letter right after it.
-                '\\' if close == '\'' && at(j + 1) == '\'' && (!d.plain_backslash || at(j + 2).is_alphanumeric()) => return None,
+                '\\' if matches!(close, '\'' | '"') && at(j + 1) == close && (!d.plain_backslash || at(j + 2).is_alphanumeric()) => return None,
                 q if q == close && at(j + 1) == close => {
                     text.push(q);
                     j += 2;
@@ -271,13 +271,36 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
     let sign = |i: usize, s: char| matches!(get(i), Some(Tok::Sign(c)) if *c == s);
     let before = |i: usize, back: usize| i.checked_sub(back).and_then(get);
     let was = |i: usize, back: usize, words: &[&str]| before(i, back).is_some_and(|b| b.is_any(words));
-    // WITH name AS (…), name (columns) AS (…): a name of the query's own.
-    let mut own: Vec<&str> = Vec::new();
+    // Where each parenthesis ends, and for each word, the one it is in.
+    let (mut ends, mut within, mut opened) = (vec![t.len(); t.len()], vec![t.len(); t.len()], Vec::new());
+    for i in 0..t.len() {
+        if sign(i, ')') {
+            if let Some(o) = opened.pop() {
+                ends[o] = i;
+            }
+        } else if sign(i, '(') {
+            opened.push(i);
+        }
+    }
+    opened.clear();
+    for i in 0..t.len() {
+        if sign(i, ')') {
+            opened.pop();
+        }
+        within[i] = opened.last().map_or(t.len(), |&o: &usize| ends[o]);
+        if sign(i, '(') {
+            opened.push(i);
+        }
+    }
+    // WITH name AS (…), name (columns) AS (…): a name of the query's own, from where its
+    // text ends (or from WITH RECURSIVE) to where the query it is in does. Within its own
+    // text, as in WITH cases AS (SELECT * FROM cases), the name is the table's.
+    let mut own: Vec<(&str, usize, usize)> = Vec::new();
     for i in 1..t.len() {
-        let open = (i + 1..i + 4).find(|&j| !get(j).is_some_and(|w| w.is_any(&["not", "materialized"])));
-        if !t[i].is("as") || !open.is_some_and(|j| sign(j, '(')) {
+        if !t[i].is("as") {
             continue;
         }
+        let Some(body) = (i + 1..i + 4).find(|&j| !get(j).is_some_and(|w| w.is_any(&["not", "materialized"]))).filter(|&j| sign(j, '(')) else { continue };
         let mut k = i - 1;
         if sign(k, ')') {
             while k > 0 && !sign(k, '(') {
@@ -286,7 +309,9 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
             k = k.saturating_sub(1);
         }
         if was(k, 1, &["with", "recursive"]) || (k > 0 && sign(k - 1, ',')) {
-            own.extend(get(k).and_then(Tok::name));
+            let with = (0..k).rev().find(|&w| t[w].is("with") && within[w] == within[k]).unwrap_or(k);
+            let from = if get(with + 1).is_some_and(|w| w.is("recursive")) { with } else { ends[body] };
+            own.extend(get(k).and_then(Tok::name).map(|n| (n, from, within[k])));
         }
     }
     /// What comes next, in its place.
@@ -294,8 +319,8 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
     enum Next { Nothing, Read, Change }
     let mut out = Touched::default();
     // For each parenthesis open: whether it is a function's with a FROM of its own, as in
-    // extract(year FROM day), and whether its FROM's list goes on.
-    let mut open = vec![(false, false)];
+    // extract(year FROM day), and what a comma brings in it, in a FROM's list or a DROP's.
+    let mut open = vec![(false, Next::Nothing)];
     let (mut next, mut i) = (Next::Nothing, 0);
     let starts = |i: usize| i == 0 || sign(i - 1, ';') || sign(i - 1, '(') || sign(i - 1, ')');
     while i < t.len() {
@@ -303,7 +328,7 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
         match tok {
             Tok::Sign('(') => {
                 let inner = was(i, 1, &["extract", "substring", "trim", "overlay", "position"]);
-                open.push((inner, false));
+                open.push((inner, Next::Nothing));
                 // FROM (a JOIN b ON …) goes on with a table; FROM (SELECT …) doesn't.
                 if next == Next::Change {
                     next = Next::Nothing;
@@ -315,8 +340,8 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
                 }
                 next = Next::Nothing;
             }
-            Tok::Sign(',') if open.last().is_some_and(|o| o.1) => next = Next::Read,
-            Tok::Sign(';') => (open, next) = (vec![(false, false)], Next::Nothing),
+            Tok::Sign(',') => next = open.last().map_or(Next::Nothing, |o| o.1),
+            Tok::Sign(';') => (open, next) = (vec![(false, Next::Nothing)], Next::Nothing),
             Tok::Value(Some(file)) if next == Next::Read => {
                 if files {
                     push(&mut out.reads, &file_name(file));
@@ -332,7 +357,7 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
                 } else if !(was(i, 1, &["distinct"]) && was(i, 2, &["is", "not"])) {
                     next = Next::Read;
                     if let Some(o) = open.last_mut() {
-                        o.1 = true;
+                        o.1 = next;
                     }
                 }
             }
@@ -342,18 +367,28 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
                 if !sign(i + 1, '(') {
                     next = Next::Read;
                     if let Some(o) = open.last_mut() {
-                        o.1 = true;
+                        o.1 = next;
                     }
                 }
             }
             Tok::Word(_) if tok.is("into") => next = Next::Change,
-            Tok::Word(_) if (tok.is("update") || tok.is("truncate") || tok.is("copy")) && starts(i) => next = Next::Change,
-            Tok::Word(_) if tok.is("table") => next = if starts(i) { Next::Read } else { Next::Change },
-            Tok::Word(_) if tok.is("view") && !starts(i) => next = Next::Change,
+            Tok::Word(_) if tok.is_any(&["update", "truncate", "copy"]) && starts(i) => {
+                next = Next::Change;
+                if let Some(o) = open.last_mut().filter(|_| tok.is("truncate")) {
+                    o.1 = next;
+                }
+            }
+            Tok::Word(_) if tok.is("table") && starts(i) => next = Next::Read,
+            Tok::Word(_) if tok.is_any(&["table", "view"]) && !starts(i) => {
+                next = Next::Change;
+                if let Some(o) = open.last_mut().filter(|_| was(i, 1, &["drop"])) {
+                    o.1 = next;
+                }
+            }
             Tok::Word(_) if next != Next::Nothing && tok.is_any(&["only", "lateral", "if", "not", "exists", "concurrently"]) => {}
             Tok::Word(_) if tok.is_any(&["where", "group", "order", "having", "limit", "union", "except", "intersect", "set", "select", "returning", "window", "values", "fetch", "offset", "with", "qualify"]) => {
                 if let Some(o) = open.last_mut() {
-                    o.1 = false;
+                    o.1 = Next::Nothing;
                 }
                 next = Next::Nothing;
             }
@@ -380,7 +415,7 @@ fn touched(toks: &[(bool, Tok)], files: bool) -> Touched {
                             }
                         }
                     }
-                } else if next != Next::Nothing && !(parts.len() == 1 && own.iter().any(|o| o.eq_ignore_ascii_case(parts[0]))) {
+                } else if next != Next::Nothing && !(next == Next::Read && parts.len() == 1 && own.iter().any(|(o, from, to)| (*from..*to).contains(&i) && o.eq_ignore_ascii_case(parts[0]))) {
                     push(if next == Next::Read { &mut out.reads } else { &mut out.changes }, &joined(&parts));
                 }
                 next = Next::Nothing;
@@ -466,13 +501,13 @@ pub(crate) fn of(folder: &Path, root: &Path) -> Vec<(&'static str, Value)> {
     let mut files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     files.sort();
     let (mut found, mut unwatched, mut over): (Vec<(Source, Vec<Asked>)>, bool, u64) = (Vec::new(), false, 0);
-    let mut read = Vec::new();
+    let (mut sources, mut all) = (Vec::new(), Vec::new());
     for f in files {
         let text = String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()).into_owned();
-        let (mut sources, mut asked, mut past) = (Vec::new(), Vec::new(), 0);
+        let (mut asked, mut past) = (Vec::new(), 0);
         for line in text.lines().filter_map(|l| crate::json::parse(l).ok()) {
             if !line.get("source").is_null() {
-                sources.push((line.get("source").num(), source(&line, root)));
+                sources.push((line.get("source").clone(), source(&line, root)));
             } else if let Some(n) = whole(line.get("over")) {
                 past = n;
             } else if line.get("unwatched") == &Value::Bool(true) {
@@ -488,22 +523,19 @@ pub(crate) fn of(folder: &Path, root: &Path) -> Vec<(&'static str, Value)> {
             }
         }
         over += past;
-        read.push((sources, asked));
+        all.extend(asked);
     }
-    for (sources, asked) in &read {
-        for e in asked {
-            // A fork that asks on a connection made before it has said where it is in the
-            // file of the process that made it.
-            let from = e.get("from").num();
-            let Some((_, source)) = sources.iter().chain(read.iter().flat_map(|(s, _)| s)).find(|(n, _)| *n == from) else { continue };
-            let Some(one) = query(e, source) else { continue };
-            let at = found.iter().position(|(s, _)| s == source).unwrap_or_else(|| {
-                let Source { driver, host, port, database } = source;
-                found.push((Source { driver: driver.clone(), host: host.clone(), port: port.clone(), database: database.clone() }, Vec::new()));
-                found.len() - 1
-            });
-            add(&mut found[at].1, one);
-        }
+    for e in &all {
+        // A fork that asks on a connection made before it: the process that made it said
+        // where it is, in its own file.
+        let Some((_, source)) = sources.iter().find(|(name, _)| name == e.get("from")) else { continue };
+        let Some(one) = query(e, source) else { continue };
+        let at = found.iter().position(|(s, _)| s == source).unwrap_or_else(|| {
+            let Source { driver, host, port, database } = source;
+            found.push((Source { driver: driver.clone(), host: host.clone(), port: port.clone(), database: database.clone() }, Vec::new()));
+            found.len() - 1
+        });
+        add(&mut found[at].1, one);
     }
     let _ = std::fs::remove_dir_all(folder);
     let mut out = Vec::new();
@@ -795,6 +827,7 @@ mod tests {
         // Where "…" can be a text, a backslash can escape a quote, and # starts a comment.
         assert_eq!(said("RMariaDB", r#"select `edad` from t where n = "Juan""#).as_deref(), Some(r#"select "edad" from t where n = ?"#));
         assert_eq!(said("RMariaDB", r"select 'it\'s Juan'"), None);
+        assert_eq!(said("RMariaDB", r#"select * from t where n = "a\"Juan\"b""#), None);
         assert_eq!(said("RMariaDB", "select 1 # Juan"), None);
         assert_eq!(said("odbc", "select [Nombre Paciente] from [dbo].[pacientes] where n = 'Juan'").as_deref(), Some(r#"select "Nombre Paciente" from "dbo"."pacientes" where n = ?"#));
     }
@@ -816,7 +849,12 @@ mod tests {
             ("WITH v AS (SELECT 1) UPDATE casos SET a = 1", &[], &["casos"]),
             ("CREATE TABLE IF NOT EXISTS nueva AS SELECT * FROM casos", &["casos"], &["nueva"]),
             ("CREATE TEMP TABLE \"tmp-1\" (a int)", &[], &["\"tmp-1\""]),
-            ("DROP TABLE vieja; TRUNCATE otra", &[], &["vieja", "otra"]),
+            ("DROP TABLE IF EXISTS vieja, s.mas CASCADE; TRUNCATE otra, tercera", &[], &["vieja", "s.mas", "otra", "tercera"]),
+            ("ALTER TABLE casos ADD COLUMN a int, ADD COLUMN b int", &[], &["casos"]),
+            ("WITH casos AS (SELECT * FROM casos WHERE a) SELECT * FROM casos", &["casos"], &[]),
+            ("WITH RECURSIVE r AS (SELECT * FROM raiz UNION ALL SELECT * FROM r JOIN hojas ON x) SELECT * FROM r", &["raiz", "hojas"], &[]),
+            ("SELECT * FROM casos WHERE EXISTS (WITH casos AS (SELECT * FROM otros) SELECT 1 FROM casos)", &["casos", "otros"], &[]),
+            ("WITH v AS (SELECT 1) INSERT INTO v SELECT * FROM v", &[], &["v"]),
             ("SELECT * FROM casos FOR UPDATE", &["casos"], &[]),
             ("COPY casos TO STDOUT", &["casos"], &[]),
             ("COPY casos FROM STDIN", &[], &["casos"]),
@@ -840,30 +878,30 @@ mod tests {
         let gone = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-queries-{}", std::process::id())));
         let folder = gone.0.join("queries");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("10.jsonl"), r#"{"source":1,"driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic"}
-{"n":1,"from":1,"at":1798900000.5,"sql":"SELECT * FROM visits WHERE day >= '2026-09-01' AND id = '12345678-9'","rows":100}
-{"n":2,"from":1,"at":1798900005.5,"sql":"SELECT * FROM visits WHERE day >= '2026-10-01' AND id = '11111111-1'","rows":150}
-{"n":3,"from":1,"at":1798900006,"sql":"SELECT id FROM people"}
+        std::fs::write(folder.join("10.jsonl"), r#"{"source":"10.1","driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic"}
+{"n":1,"from":"10.1","at":1798900000.5,"sql":"SELECT * FROM visits WHERE day >= '2026-09-01' AND id = '12345678-9'","rows":100}
+{"n":2,"from":"10.1","at":1798900005.5,"sql":"SELECT * FROM visits WHERE day >= '2026-10-01' AND id = '11111111-1'","rows":150}
+{"n":3,"from":"10.1","at":1798900006,"sql":"SELECT id FROM people"}
 {"n":3,"rows":1000,"all":false}
 {"n":3,"rows":2500,"all":false}
-{"n":4,"from":1,"at":1798900007,"sql":"SET TIME ZONE 'UTC'"}
-{"n":5,"from":1,"at":1798900007,"sql":"SELECT * FROM visits AS q01 WHERE (0 = 1)","rows":0}
-{"n":6,"from":1,"at":1798900007,"sql":"SELECT oid FROM pg_type","rows":600}
-{"n":7,"from":1,"at":1798900008,"sql":"UPDATE visits SET done = true WHERE id = '12345678-9'","changed":3}
-{"n":8,"from":1,"at":1798900008,"sql":"SELECT 'Juan","rows":4}
-{"n":9,"from":1,"at":1798900009,"table":"lookup","reads":true,"rows":12}
-{"n":10,"from":1,"at":1798900009,"sql":"SELECT * FROM big"}
+{"n":4,"from":"10.1","at":1798900007,"sql":"SET TIME ZONE 'UTC'"}
+{"n":5,"from":"10.1","at":1798900007,"sql":"SELECT * FROM visits AS q01 WHERE (0 = 1)","rows":0}
+{"n":6,"from":"10.1","at":1798900007,"sql":"SELECT oid FROM pg_type","rows":600}
+{"n":7,"from":"10.1","at":1798900008,"sql":"UPDATE visits SET done = true WHERE id = '12345678-9'","changed":3}
+{"n":8,"from":"10.1","at":1798900008,"sql":"SELECT 'Juan","rows":4}
+{"n":9,"from":"10.1","at":1798900009,"table":"lookup","reads":true,"rows":12}
+{"n":10,"from":"10.1","at":1798900009,"sql":"SELECT * FROM big"}
 not a line
 {"over":7}
 "#).unwrap();
-        std::fs::write(folder.join("11.jsonl"), r#"{"source":2,"driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic"}
-{"n":1,"from":2,"at":1798900001,"sql":"SELECT * FROM visits WHERE day >= '2026-11-01' AND id = '1-9'","rows":50,"all":true}
-{"source":3,"driver":"duckdb","host":null,"port":null,"database":":memory:"}
-{"n":2,"from":3,"at":1798900001,"sql":"SELECT avg(x) FROM df","rows":1}
-{"n":3,"from":3,"at":1798900001,"sql":"FROM 'raw/a.parquet'","rows":8}
-{"source":4,"driver":"duckdb","host":null,"port":null,"database":"md:sales?motherduck_token=abc"}
-{"n":4,"from":4,"at":1798900001,"sql":"FROM orders","rows":8}
-{"n":5,"from":1,"at":1798900001,"table":"lookup","reads":true,"rows":1}
+        std::fs::write(folder.join("11.jsonl"), r#"{"source":"11.1","driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic"}
+{"n":1,"from":"11.1","at":1798900001,"sql":"SELECT * FROM visits WHERE day >= '2026-11-01' AND id = '1-9'","rows":50,"all":true}
+{"source":"11.2","driver":"duckdb","host":null,"port":null,"database":":memory:"}
+{"n":2,"from":"11.2","at":1798900001,"sql":"SELECT avg(x) FROM df","rows":1}
+{"n":3,"from":"11.2","at":1798900001,"sql":"FROM 'raw/a.parquet'","rows":8}
+{"source":"11.3","driver":"duckdb","host":null,"port":null,"database":"md:sales?motherduck_token=abc"}
+{"n":4,"from":"11.3","at":1798900001,"sql":"FROM orders","rows":8}
+{"n":5,"from":"10.1","at":1798900001,"table":"lookup","reads":true,"rows":1}
 "#).unwrap();
         let facts = of(&folder, &gone.0);
         assert!(!folder.exists(), "the queries as they were sent stay on disk");

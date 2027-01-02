@@ -703,6 +703,9 @@ fn manifest(a: &Value) -> Value {
             for k in ["reads", "changes"].into_iter().filter(|k| !q.get(k).is_null()).collect::<Vec<_>>() {
                 q.set(k, Value::Arr(q.get(k).arr().iter().map(named).collect()));
             }
+            if !q.get("sql").is_null() {
+                q.set("sql", named(q.get("sql")));
+            }
             q
         }).collect()));
         d
@@ -1098,7 +1101,7 @@ mod tests {
         assert!(manifest(&a).get("databases").is_null() && !t.contains(tr(DATABASES[0], DATABASES[1])), "{t}");
         a.set("databases", crate::json::parse(r#"[{"driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic","queries":[
             {"reads":["visits"],"times":2,"rows":2500,"first":"2026-12-26 10:00:01","last":"2026-12-26 10:00:02","sql":"SELECT * FROM visits WHERE id = ?"}]},
-            {"driver":"duckdb","database":"/mnt/c/Users/ana/Shared/x.duckdb","queries":[{"reads":["/mnt/c/Users/ana/in.csv"],"times":1,"rows":3,"first":"2026-12-26 10:00:03"}]}]"#).unwrap());
+            {"driver":"duckdb","database":"/mnt/c/Users/ana/Shared/x.duckdb","queries":[{"reads":["/mnt/c/Users/ana/in.csv"],"times":1,"rows":3,"first":"2026-12-26 10:00:03","sql":"FROM \"/mnt/c/Users/ana/in.csv\""}]}]"#).unwrap());
         let m = manifest(&a);
         assert_eq!(m.get("databases").get("from").str(), Some("recorded by Corral"));
         assert!(!m.to_json().contains("ana"), "a user's name: {}", m.to_json());

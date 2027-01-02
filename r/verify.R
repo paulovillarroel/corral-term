@@ -86,7 +86,7 @@ invisible(local({
     most <- 10000L           # noted one by one; past them, only counted
     longest <- 1000000L      # of a query, in bytes
     asked <- 0L
-    sources <- list()
+    sources <- list()        # each connection seen, with its name in the notes
     paged <- list()          # results the script reads by pages, until it clears them
     to_the_end <- NA         # whether the last fetch reached its result's end
     quiet <- function(expr) tryCatch(expr, error = function(e) NULL)
@@ -96,18 +96,21 @@ invisible(local({
       writeBin(charToRaw(paste0("{", paste(c(...), collapse = ","), "}\n")), f)
     }
     one <- function(x) if (length(x)) as.character(x)[[1L]] else NA_character_
-    whole <- function(x) if (length(x) == 1L && !is.na(x)) format(as.numeric(x), scientific = FALSE) else "null"
+    # sprintf(), not format(): the script's options (OutDec, scipen) don't reach it.
+    whole <- function(x) if (length(x) == 1L && !is.na(x)) sprintf("%.0f", as.numeric(x)) else "null"
     yes <- function(x) if (isTRUE(x)) "true" else "false"
-    # The place of a connection among the ones seen, said the first time.
+    # The name of a connection, said the first time: with the process that saw it, since a
+    # fork goes on with the ones its parent had, and with others of its own.
     source_of <- function(conn) {
-      for (i in seq_along(sources)) if (identical(sources[[i]], conn)) return(i)
+      for (s in sources) if (identical(s$conn, conn)) return(s$name)
       about <- tryCatch(DBI::dbGetInfo(conn), error = function(e) list())
       host <- if (length(about$host) && nzchar(one(about$host))) about$host else about$servername
       i <- length(sources) + 1L
-      sources[[i]] <<- conn
-      say(sprintf("\"source\":%d", i), sprintf("\"driver\":%s", str(one(attr(class(conn), "package")))),
+      name <- str(paste0(Sys.getpid(), ".", i))
+      sources[[i]] <<- list(conn = conn, name = name)
+      say(sprintf("\"source\":%s", name), sprintf("\"driver\":%s", str(one(attr(class(conn), "package")))),
           sprintf("\"host\":%s", str(one(host))), sprintf("\"port\":%s", str(one(about$port))), sprintf("\"database\":%s", str(one(about$dbname))))
-      i
+      name
     }
     # Whether a call on `conn` is DBI's or its driver's own. A pool passes the script's on
     # to one of its connections, and that one counts.
@@ -140,7 +143,7 @@ invisible(local({
       said <- if (!f %in% tables) paste(as.character(what), collapse = "; ") else if (methods::is(what, "Id")) paste(what@name, collapse = ".") else one(what)
       rows <- if (is.data.frame(value)) nrow(value)
       changed <- if (f == "dbExecute") value else if (f %in% c("dbWriteTable", "dbAppendTable")) NROW(put)
-      say(sprintf("\"n\":%d,\"from\":%d,\"at\":%s", n, from, format(as.numeric(at), nsmall = 3L)),
+      say(sprintf("\"n\":%d,\"from\":%s,\"at\":%.3f", n, from, as.numeric(at)),
           if (f %in% tables) sprintf("\"table\":%s,\"reads\":%s", str(said), yes(startsWith(f, "dbRead")))
           else if (nchar(said, "bytes") <= longest) sprintf("\"sql\":%s", str(said)),
           if (!is.null(rows)) sprintf("\"rows\":%s", whole(rows)), if (identical(ended, FALSE)) "\"all\":false",

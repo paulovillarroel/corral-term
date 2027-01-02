@@ -29,7 +29,7 @@ LONGEST = 1_000_000  # of a query, in characters
 
 _folder = ""
 _asked = 0
-_sources: list = []
+_sources: dict = {}  # each database seen, with its name in the notes
 # Each cursor with the query it is reading. A cursor the script lets go of goes from here,
 # and what it had read is said then (_Rows.__del__).
 _reading: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
@@ -64,14 +64,15 @@ class _Rows:
                 self.say()
 
 
-def _source(cursor) -> int:
-    """The place of a cursor's database among the ones seen, said the first time."""
+def _source(cursor) -> str:
+    """The name of a cursor's database, said the first time: with the process that saw it,
+    since a fork goes on with the ones its parent had, and with others of its own."""
     about = cursor.connection.info
     source = (getattr(cursor, "corral_driver", "psycopg"), about.host, about.port, about.dbname)
     if source not in _sources:
-        _sources.append(source)
-        _say(source=len(_sources), driver=source[0], host=source[1], port=str(source[2]), database=source[3])
-    return _sources.index(source) + 1
+        _sources[source] = f"{os.getpid()}.{len(_sources) + 1}"
+        _say(source=_sources[source], driver=source[0], host=source[1], port=str(source[2]), database=source[3])
+    return _sources[source]
 
 
 def _text(query, cursor) -> str:
@@ -80,9 +81,9 @@ def _text(query, cursor) -> str:
     return query if isinstance(query, str) else query.as_string(cursor)
 
 
-def _note(cursor, query, at: float, table: str = "", reads: bool = True, copied: bool = False) -> None:
-    """A query that ended well. The rows it gives come later, as the script fetches them; a
-    COPY's are all there."""
+def _note(cursor, query, at: float, table: str = "", reads: bool = True, gives=None) -> None:
+    """A query that ended well. The rows it gives come later, as the script fetches them;
+    `gives`: whether it gives any, where its cursor doesn't say."""
     global _asked
     with contextlib.suppress(Exception):
         _end(cursor)
@@ -99,7 +100,8 @@ def _note(cursor, query, at: float, table: str = "", reads: bool = True, copied:
             if len(text) <= LONGEST:
                 line["sql"] = text
         # One with a name is the server's, and says what it gives with its first rows.
-        gives = not copied and (cursor.description is not None or bool(getattr(cursor, "name", None)))
+        if gives is None:
+            gives = cursor.description is not None or bool(getattr(cursor, "name", None))
         if gives:
             none = cursor.rowcount == 0
             if none:
@@ -231,10 +233,12 @@ def _psycopg(m) -> None:
         at, n = time.time(), 0
         for row in stream(self, query, *a, **k):
             if n == 0:
-                _note(self, query, at)
+                _note(self, query, at, gives=True)
             n += 1
             _rows(self, 1, False)
             yield row
+        if n == 0:
+            _note(self, query, at, gives=True)
         _rows(self, 0, True)
 
     m.Cursor.stream = streaming
@@ -245,7 +249,7 @@ def _psycopg(m) -> None:
         at = time.time()
         with copy(self, statement, *a, **k) as c:
             yield c
-        _note(self, statement, at, copied=True)
+        _note(self, statement, at, gives=False)
 
     m.Cursor.copy = functools.wraps(copy)(copying)
 
@@ -263,17 +267,17 @@ def _psycopg2(m) -> None:
         def copy_expert(self, sql, *a, **k):
             at = time.time()
             super().copy_expert(sql, *a, **k)
-            _note(self, sql, at, copied=True)
+            _note(self, sql, at, gives=False)
 
         def copy_from(self, file, table, *a, **k):
             at = time.time()
             super().copy_from(file, table, *a, **k)
-            _note(self, "", at, table, False, copied=True)
+            _note(self, "", at, table, False, gives=False)
 
         def copy_to(self, file, table, *a, **k):
             at = time.time()
             super().copy_to(file, table, *a, **k)
-            _note(self, "", at, table, copied=True)
+            _note(self, "", at, table, gives=False)
 
     for name, (count, ended) in _FETCHES.items():
         setattr(Cursor, name, _gives(getattr(base, name), count, ended))
