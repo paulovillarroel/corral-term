@@ -121,13 +121,14 @@ const VALUE_MOST: usize = 100;
 
 /// Whether a variable may hold a secret, and is named without its value. Wider than what
 /// asks (crate::risk::is_secret_name): these values were in no log before, and one hidden
-/// for nothing costs little. By its name; an address with a user in it; or a long run of
-/// letters and digits, as tokens are.
+/// for nothing costs little. By its name, in Spanish too, or one that ends in PW (DB_PW,
+/// PGPW); an address with a user in it; or a long run of letters and digits, as tokens are.
 fn may_be_secret(name: &str, value: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let user_in_it = value.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@')));
     let token = |run: &str| run.len() >= 20 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
-    crate::risk::is_secret_name(name) || ["PASS", "KEY", "AUTH", "CRED", "DSN", "CONN"].iter().any(|w| upper.contains(w))
+    crate::risk::is_secret_name(name) || ["PASS", "KEY", "AUTH", "CRED", "DSN", "CONN", "CLAVE", "CONTRASE"].iter().any(|w| upper.contains(w))
+        || upper.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.ends_with("PW") || w == "PSW")
         || user_in_it || value.split(|c: char| !c.is_ascii_alphanumeric()).any(token)
 }
 
@@ -1566,6 +1567,18 @@ mod tests {
         let mut a = asked(&["weekly.R", "2026"]).unwrap().unwrap();
         a.variables = vars[..2].to_vec();
         assert_eq!(a.command(), "REGISTER=1 OUT='results/week 51.rds' corral run weekly.R 2026");
+    }
+
+    /// A password goes without its value whatever its variable is called, and what only looks
+    /// like one keeps it.
+    #[test]
+    fn a_password_s_variable_is_named_without_its_value() {
+        for name in ["DB_PW", "PGPW", "pw", "DB_PW_2026", "DB_PSW", "CLAVE_BASE", "CONTRASENA", "contraseña"] {
+            assert!(may_be_secret(name, "hunter2"), "{name}");
+        }
+        for name in ["REGISTER", "PWR_LEVEL", "UPWARD", "SPWN", "YEAR"] {
+            assert!(!may_be_secret(name, "1"), "{name}");
+        }
     }
 
     /// The script's own arguments are its own, --help and -e among them; code is given with
