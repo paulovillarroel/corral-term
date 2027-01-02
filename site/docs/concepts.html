@@ -225,6 +225,17 @@
     <h3 id="release">Approval to go out</h3>
     <p>Your decision that a script's results may go out, held to the files it was made on. <code>corral approve SCRIPT</code> takes the script's latest <a href="#receipt">receipt</a>, only when it is <code>verified</code>, each file it wrote is in the project as the run made it and the project hasn't changed since; it keeps the SHA-256 of every file in the project, the data it may read included, and each link there by where it points (a linked file by its SHA-256 too; what is inside a linked folder isn't held). Only you approve: an agent's <code>corral approve</code> asks you in the <a href="#approval">approval popup</a>, with what the verification and a second agent's <a href="#review">review</a> found; the approval names that review. It holds while those files stay as they were and no later verification of it ends other than verified; <code>corral approve --status</code> says whether it still holds and, if not, what changed (exit code 1). R's history, a saved workspace, the system's folder files and editors' lock files aren't held (<code>renv.lock</code> and <code>uv.lock</code> are), nor tools' folders (<code>.git</code>, <code>renv</code>, <code>.venv</code>, <code>node_modules</code>…), and neither are the installed packages: <code>--status</code> says which of those its verification ran with are another version now, without voiding it. A script that can't be rerun (it reads a live database, it writes in a shared folder) is approved by its run instead: <code>corral approve --job ID</code> holds what that <code>corral run</code> left, says it wasn't rerun, and leaves a <a href="commands.html#approve-job">manifest</a>. <a href="commands.html#corral-approve">corral approve</a>.</p>
 
+    <h3 id="guarantees">What Corral can guarantee</h3>
+    <p>That a result ran, that it comes out the same again and that it is right are three different things. Corral records the first and can test the second; the third is yours.</p>
+    <table>
+    <thead><tr><th>What is said</th><th>Where it comes from</th><th>What it doesn't say</th></tr></thead>
+    <tbody>
+    <tr><td><strong>It ran</strong></td><td><a href="commands.html#corral-run"><code>corral run</code></a>: this script, by its SHA-256, ran to its end, wrote these files and read these tables at this time</td><td>That another run gives the same: a live database changes</td></tr>
+    <tr><td><strong>It comes out the same</strong></td><td><a href="commands.html#corral-verify"><code>corral verify</code></a>: rerun from scratch, in a copy of its project, the script made the same files</td><td>That it is right: a wrong filter is wrong every time</td></tr>
+    <tr><td><strong>It is right</strong></td><td>You. The <a href="#check">checks</a> in its code and a second agent's <a href="#review">review</a> help you decide; neither proves it</td><td></td></tr>
+    </tbody>
+    </table>
+
     <h2 id="settings">Settings and the palette</h2>
 
     <h3 id="config">Settings</h3>

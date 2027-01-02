@@ -22,7 +22,8 @@
 #   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral
 #     looks for what it wrote outside the project;
 #   - with VERIFY_KEEP (corral run --keep), the objects it names, saved in the kept folder
-#     next to the result, for the console's corral_kept().
+#     next to the result, for the console's corral_kept();
+#   - with VERIFY_QUERIES (corral run), what it asks databases through DBI, as it asks it.
 # R reads a script as it runs it, so one edited meanwhile would go on with its new lines:
 # corral run gives R a copy, and VERIFY_SCRIPT is the script's own path, which commandArgs()
 # then gives, as with Rscript.
@@ -40,7 +41,8 @@ invisible(local({
   want_paths <- nzchar(Sys.getenv("VERIFY_PATHS"))
   keep <- strsplit(Sys.getenv("VERIFY_KEEP"), ",", fixed = TRUE)[[1L]]
   script <- Sys.getenv("VERIFY_SCRIPT")
-  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "VERIFY_KEEP", "VERIFY_SCRIPT", "R_PROFILE_USER"))
+  queries <- Sys.getenv("VERIFY_QUERIES")
+  Sys.unsetenv(c("VERIFY_RESULT", "VERIFY_PROFILE", "VERIFY_CHECKS", "VERIFY_PATHS", "VERIFY_KEEP", "VERIFY_SCRIPT", "VERIFY_QUERIES", "R_PROFILE_USER"))
   # So corral verify can stop this R at its time limit, whatever started it.
   writeLines(as.character(Sys.getpid()), file.path(dirname(result), "pid"))
   if (nzchar(script)) local({
@@ -55,6 +57,153 @@ invisible(local({
       args
     }, envir = baseenv())
     lockBinding("commandArgs", baseenv())
+  })
+  # JSON by hand: strings escaped as JSON wants them, other control characters dropped.
+  str <- function(x) {
+    x <- enc2utf8(as.character(x))
+    x <- gsub("\\", "\\\\", x, fixed = TRUE)
+    x <- gsub("\"", "\\\"", x, fixed = TRUE)
+    x <- gsub("\n", "\\n", x, fixed = TRUE)
+    x <- gsub("\r", "\\r", x, fixed = TRUE)
+    x <- gsub("\t", "\\t", x, fixed = TRUE)
+    x <- gsub("[\\x01-\\x1f\\x7f]", "", x, perl = TRUE)
+    ifelse(is.na(x), "null", paste0("\"", x, "\""))
+  }
+
+  # What the script asks databases, for rs/src/queries.rs: each call to DBI that read or
+  # wrote, whatever the driver, noted as it ends in the folder VERIFY_QUERIES, one file for
+  # each process (parallel's forks inherit this). One that failed gave the script nothing
+  # and isn't noted. Nor are those DBI and the driver make themselves: dbGetQuery() sends
+  # and fetches through others, and a driver asks for its types as it connects. A
+  # connection is known by what it says of itself (dbGetInfo), once; dbConnect()'s
+  # arguments, with the password, aren't looked at, nor are a query's parameters, and
+  # nothing is asked of the server. The query goes as it was sent, in a folder only the user
+  # reads: Corral takes its values out and deletes it.
+  # DBI is traced as it loads, before any driver copies its functions, and a script that
+  # never loads it pays nothing. An error in here is never the script's.
+  end_queries <- function() NULL
+  if (nzchar(queries)) local({
+    most <- 10000L           # noted one by one; past them, only counted
+    longest <- 1000000L      # of a query, in bytes
+    asked <- 0L
+    sources <- list()        # each connection seen, with its name in the notes
+    paged <- list()          # results the script reads by pages, until it clears them
+    to_the_end <- NA         # whether the last fetch reached its result's end
+    quiet <- function(expr) tryCatch(expr, error = function(e) NULL)
+    say <- function(...) {
+      f <- file(file.path(queries, paste0(Sys.getpid(), ".jsonl")), "ab")
+      on.exit(close(f))
+      writeBin(charToRaw(paste0("{", paste(c(...), collapse = ","), "}\n")), f)
+    }
+    one <- function(x) if (length(x)) as.character(x)[[1L]] else NA_character_
+    # sprintf(), not format(): the script's options (OutDec, scipen) don't reach it.
+    whole <- function(x) if (length(x) == 1L && !is.na(x)) sprintf("%.0f", as.numeric(x)) else "null"
+    yes <- function(x) if (isTRUE(x)) "true" else "false"
+    # The name of a connection, said the first time: with the process that saw it, since a
+    # fork goes on with the ones its parent had, and with others of its own.
+    source_of <- function(conn) {
+      for (s in sources) if (identical(s$conn, conn)) return(s$name)
+      about <- tryCatch(DBI::dbGetInfo(conn), error = function(e) list())
+      host <- if (length(about$host) && nzchar(one(about$host))) about$host else about$servername
+      i <- length(sources) + 1L
+      name <- str(paste0(Sys.getpid(), ".", i))
+      sources[[i]] <<- list(conn = conn, name = name)
+      say(sprintf("\"source\":%s", name), sprintf("\"driver\":%s", str(one(attr(class(conn), "package")))),
+          sprintf("\"host\":%s", str(one(host))), sprintf("\"port\":%s", str(one(about$port))), sprintf("\"database\":%s", str(one(about$dbname))))
+      name
+    }
+    # Whether a call on `conn` is DBI's or its driver's own. A pool passes the script's on
+    # to one of its connections, and that one counts.
+    theirs <- function(conn, caller) {
+      inherits(conn, "Pool") || isNamespace(caller) && getNamespaceName(caller) %in% c("DBI", attr(class(conn), "package"))
+    }
+    # Where the code that made a call is from: the script's environment, or a package's.
+    # trace() evaluates in the call's own frame, so parent.frame() there is trace()'s.
+    caller <- function(call) {
+      frames <- sys.frames()
+      for (i in seq_along(frames)) if (identical(frames[[i]], call)) break
+      up <- sys.parents()[[i]]
+      topenv(if (up) frames[[up]] else globalenv())
+    }
+    tables <- c("dbReadTable", "dbReadTableArrow", "dbWriteTable", "dbAppendTable", "dbCreateTable", "dbRemoveTable")
+    # A call that ended well: `what`, its query or its table; `value`, what it gave; `put`,
+    # the data frame it was given.
+    note <- function(f, conn, what, value, put, at, caller) quiet({
+      if (theirs(conn, caller)) return(NULL)
+      ended <- to_the_end
+      to_the_end <<- NA
+      asked <<- asked + 1L
+      n <- asked
+      if (n > most) {
+        if (n %% 1000L == 1L) say(sprintf("\"over\":%d", n - most))
+        return(NULL)
+      }
+      from <- source_of(conn)
+      pages <- f == "dbSendQuery"
+      said <- if (!f %in% tables) paste(as.character(what), collapse = "; ") else if (methods::is(what, "Id")) paste(what@name, collapse = ".") else one(what)
+      rows <- if (is.data.frame(value)) nrow(value)
+      changed <- if (f == "dbExecute") value else if (f %in% c("dbWriteTable", "dbAppendTable")) NROW(put)
+      say(sprintf("\"n\":%d,\"from\":%s,\"at\":%.3f", n, from, as.numeric(at)),
+          if (f %in% tables) sprintf("\"table\":%s,\"reads\":%s", str(said), yes(startsWith(f, "dbRead")))
+          else if (nchar(said, "bytes") <= longest) sprintf("\"sql\":%s", str(said)),
+          if (!is.null(rows)) sprintf("\"rows\":%s", whole(rows)), if (identical(ended, FALSE)) "\"all\":false",
+          if (is.numeric(changed)) sprintf("\"changed\":%s", whole(changed)))
+      if (pages) paged[[length(paged) + 1L]] <<- list(result = value, n = n, rows = 0, all = FALSE, said = Sys.time())
+    })
+    # The rows a result read by pages has given: said at its end, and each second until then.
+    say_pages <- function(p) say(sprintf("\"n\":%d,\"rows\":%s,\"all\":%s", p$n, whole(p$rows), yes(p$all)))
+    place <- function(res) {
+      for (i in seq_along(paged)) if (identical(paged[[i]]$result, res)) return(i)
+      0L
+    }
+    fetched <- function(res, value) quiet({
+      to_the_end <<- isTRUE(DBI::dbHasCompleted(res))
+      i <- place(res)
+      if (i) {
+        p <- paged[[i]]
+        p$rows <- p$rows + NROW(value)
+        p$all <- to_the_end
+        to_the_end <<- NA
+        if (p$all || as.numeric(Sys.time() - p$said, units = "secs") >= 1) {
+          say_pages(p)
+          p$said <- Sys.time()
+        }
+        paged[[i]] <<- p
+      }
+    })
+    cleared <- function(res) quiet({
+      i <- place(res)
+      if (i) {
+        if (!paged[[i]]$all) say_pages(paged[[i]])
+        paged[[i]] <<- NULL
+      }
+    })
+    end_queries <<- function() quiet({
+      for (p in paged) if (!p$all) say_pages(p)
+      if (asked > most) say(sprintf("\"over\":%d", asked - most))
+    })
+    watch <- function(...) {
+      ns <- asNamespace("DBI")
+      failed <- new.env()
+      # `then` runs only once the call gave its value: its arguments were evaluated by then,
+      # and evaluating one here first would change the error it ends in.
+      put <- function(f, then) {
+        if (exists(f, envir = ns, inherits = FALSE)) suppressMessages(trace(f, print = FALSE, where = ns,
+          tracer = bquote({ .corral_at <- Sys.time(); .corral_by <- .(caller)(environment()) }),
+          exit = bquote({ .corral_gave <- returnValue(.(failed)); if (!identical(.corral_gave, .(failed))) .(then) })))
+      }
+      tryCatch({
+        for (f in c("dbGetQuery", "dbSendQuery", "dbExecute", "dbSendStatement", "dbGetQueryArrow", "dbSendQueryArrow")) {
+          put(f, bquote(.(note)(.(f), conn, statement, .corral_gave, NULL, .corral_at, .corral_by)))
+        }
+        for (f in tables) {
+          put(f, bquote(.(note)(.(f), conn, name, .corral_gave, .(if (f %in% c("dbWriteTable", "dbAppendTable")) quote(value)), .corral_at, .corral_by)))
+        }
+        put("dbFetch", bquote(.(fetched)(res, .corral_gave)))
+        put("dbClearResult", bquote(.(cleared)(res)))
+      }, error = function(e) quiet(say("\"unwatched\":true")))
+    }
+    setHook(packageEvent("DBI", "onLoad"), watch)
   })
   # As R reads a profile: in the global environment, an error in it said and R going on.
   if (nzchar(profile)) {
@@ -115,17 +264,6 @@ invisible(local({
   status <- "ok"
   error <- NULL
 
-  # JSON by hand: strings escaped as JSON wants them, other control characters dropped.
-  str <- function(x) {
-    x <- enc2utf8(as.character(x))
-    x <- gsub("\\", "\\\\", x, fixed = TRUE)
-    x <- gsub("\"", "\\\"", x, fixed = TRUE)
-    x <- gsub("\n", "\\n", x, fixed = TRUE)
-    x <- gsub("\r", "\\r", x, fixed = TRUE)
-    x <- gsub("\t", "\\t", x, fixed = TRUE)
-    x <- gsub("[\\x01-\\x1f\\x7f]", "", x, perl = TRUE)
-    ifelse(is.na(x), "null", paste0("\"", x, "\""))
-  }
   arr <- function(x) paste0("[", paste(x, collapse = ","), "]")
   num <- function(x) if (length(x) == 1L && is.numeric(x) && is.finite(x)) format(x, scientific = FALSE) else "null"
   # An object by its shape alone, 60 columns of a data frame's.
@@ -223,6 +361,7 @@ invisible(local({
   write_result <- function() {
     if (written) return(invisible())
     written <<- TRUE
+    end_queries()
     fields <- c(sprintf("\"status\":%s", str(status)), sprintf("\"version\":%s", str(paste(R.version$major, R.version$minor, sep = "."))))
     if (!is.null(error)) fields <- c(fields, sprintf("\"error\":%s", str(error)))
     rows <- c(checked, if (!is.null(last_failed)) list(last_failed))

@@ -990,6 +990,11 @@ fn r_profile(cwd: &Path) -> Option<PathBuf> {
     [cwd.join(".Rprofile"), env::home().join(".Rprofile")].into_iter().find(|p| p.is_file())
 }
 
+/// Where a run notes what it asks databases (crate::queries), next to its `result`.
+fn queries(result: &Path) -> PathBuf {
+    result.with_file_name("queries")
+}
+
 /// The command that runs it: Rscript's or python's, with Corral's r/verify.R or
 /// py/verify.py noting what it does. `copy`: the script as it was judged, which runs in its
 /// place and under its name.
@@ -1022,7 +1027,7 @@ fn command(request: &Value, copy: Option<&Path>, result: &Path) -> Result<Comman
             c.env("VERIFY_SOURCE", copy);
         }
     }
-    c.env("VERIFY_RESULT", result).env("VERIFY_PATHS", "1").current_dir(&cwd);
+    c.env("VERIFY_RESULT", result).env("VERIFY_PATHS", "1").env("VERIFY_QUERIES", queries(result)).current_dir(&cwd);
     let keep = crate::kept::names_in(request.get("keep"));
     if !keep.is_empty() {
         c.env("VERIFY_KEEP", keep.join(","));
@@ -1088,6 +1093,7 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
     if !keep.is_empty() {
         env::make_private(&crate::kept::folder(&job.dir));
     }
+    env::make_private(&queries(&result));
     let files = || -> std::io::Result<(File, File)> {
         let out = env::append_private(&job.dir.join("out.log"))?;
         let err = if job.request.get("together") == &Value::Bool(true) { out.try_clone()? } else { env::append_private(&job.dir.join("err.log"))? };
@@ -1181,7 +1187,7 @@ fn see_through(job: &mut Job, caller: &Caller, slot: File, input: Option<OwnedFd
             facts.push(("alongside", Value::Arr(others.into_iter().map(Value::from).collect())));
         }
     }
-    for (k, v) in facts.into_iter().chain(crate::eval::runtime_facts(&outcome)) {
+    for (k, v) in facts.into_iter().chain(crate::eval::runtime_facts(&outcome)).chain(crate::queries::of(&queries(&result), &root)) {
         end.set(k, v);
     }
     let (kept, not_kept) = crate::kept::of(&outcome, &keep, &lang, stopped.is_some());

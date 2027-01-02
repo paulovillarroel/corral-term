@@ -2389,6 +2389,135 @@ fn a_job_s_results_are_approved_without_a_rerun() {
     assert!(!out.status.success() && said(&out).contains("changed since it wrote it"), "{}", said(&out));
 }
 
+/// What a script asks a database is in its record as it happened, and nothing of its values:
+/// the rows it fetched, by pages or only some, and no query that failed. The script gets the
+/// same as without Corral, its errors too. An approval of the run shows it, so that the data
+/// it read isn't missing from its manifest.
+#[test]
+#[ignore]
+fn what_a_run_asks_a_database_is_in_its_record() {
+    let live = Live::start_full("queries", &[], |proj| {
+        std::fs::write(proj.join("visits.R"), r#"library(DBI)
+options(OutDec = ",")
+con <- dbConnect(duckdb::duckdb(), "clinic.duckdb")
+one <- dbGetQuery(con, "SELECT * FROM visits WHERE code = ?", params = list("p7"))
+for (p in c("p8", "p9")) one <- rbind(one, dbGetQuery(con, paste0("SELECT * FROM visits WHERE code = '", p, "' -- for Ana")))
+all <- 0
+res <- dbSendQuery(con, "SELECT id FROM visits ORDER BY id")
+while (nrow(page <- dbFetch(res, 30)) > 0) all <- all + nrow(page)
+dbClearResult(res)
+res <- dbSendQuery(con, "SELECT day FROM visits")
+some <- nrow(dbFetch(res, 10))
+dbClearResult(res)
+failed <- tryCatch(dbGetQuery(con, "SELECT * FROM no_table"), error = conditionMessage)
+dbDisconnect(con, shutdown = TRUE)
+write.csv(one, "one.csv", row.names = FALSE)
+cat(nrow(one), all, some, failed, "\n")
+"#).unwrap();
+    });
+    live.link_plugin();
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    let rscript = |args: &[&str]| {
+        let out = live.command("Rscript").args(args).current_dir(&proj).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    rscript(&["-e", r#"con <- DBI::dbConnect(duckdb::duckdb(), "clinic.duckdb")
+invisible(DBI::dbExecute(con, "CREATE TABLE visits AS SELECT i AS id, 'p' || i AS code, DATE '2026-01-01' + i::INT AS day FROM range(100) t(i)"))
+DBI::dbDisconnect(con, shutdown = TRUE)"#]);
+    let alone = rscript(&["visits.R"]);
+    std::fs::remove_file(proj.join("one.csv")).unwrap();
+
+    let (code, out, err) = job(&live, &live.agent, &["visits.R"]);
+    assert!(code == 0 && out == alone && alone.starts_with("3 100 10 "), "{code} {err}\n{out}\n{alone}");
+    let said: Vec<&str> = err.lines().filter(|l| l.starts_with("[corral] database: ")).collect();
+    assert_eq!(said, ["[corral] database: clinic.duckdb: visits, 3 rows, 3 queries", "[corral] database: clinic.duckdb: visits, 100 rows",
+                      "[corral] database: clinic.duckdb: visits, 10 rows, it didn't fetch them all"], "{err}");
+    let log = audit_lines(&live);
+    let end = log.iter().find(|l| l.contains(r#""databases":"#)).unwrap();
+    let recorded = &end[end.find(r#""databases":"#).unwrap()..];
+    assert!(recorded.contains("SELECT * FROM visits WHERE code = ?\"") && !["p7", "p8", "Ana", "no_table"].iter().any(|v| recorded.contains(v)), "{recorded}");
+    let id = field(end, "request").unwrap();
+    assert!(!live.dir.join("state/corral/jobs").join(&id).join("queries").exists(), "the queries as they were sent stay on disk");
+
+    let mut cmd = live.command("corral");
+    cmd.env("HERDR_PANE_ID", &live.agent).stdin(Stdio::null()).args(["approve", "--job", &id, "--population", "Visits of 2026", "--manifest", "visits.manifest.md"]);
+    let asking = std::thread::spawn(move || cmd.output().unwrap());
+    let request = live.answer_popup(&[], "run");
+    assert!(asking.join().unwrap().status.success());
+    assert!(request.contains("Databases it queried:") && request.contains("clinic.duckdb: visits, 100 rows") && !request.contains("Data it read"), "{request}");
+    let manifest = std::fs::read_to_string(proj.join("visits.manifest.md")).unwrap();
+    assert!(manifest.contains("| clinic.duckdb | visits | 3 rows, 3 queries | 20"), "{manifest}");
+}
+
+/// The same for Python, with both drivers of PostgreSQL and the cursors a script can choose.
+/// It needs CORRAL_TEST_PG, as the test of Mirador's Database tab does.
+#[test]
+#[ignore]
+fn what_python_asks_postgresql_is_in_its_record() {
+    let Ok(server) = std::env::var("CORRAL_TEST_PG") else {
+        eprintln!("skipped: CORRAL_TEST_PG isn't set");
+        return;
+    };
+    let v: Vec<&str> = server.split_whitespace().collect();
+    let [host, port, user, password, database] = v[..] else { panic!("CORRAL_TEST_PG is \"host port user password database\"") };
+    let table = format!("corral_visits_{}", std::process::id());
+    let live = Live::start_full("python-queries", &[], |proj| {
+        std::fs::write(proj.join("visits.py"), format!(r#"import psycopg, psycopg2, psycopg2.extras
+at = dict(host="{host}", port={port}, user="{user}", password="{password}", dbname="{database}")
+got = []
+with psycopg.connect(**at) as con:
+    c = con.cursor()
+    c.execute("CREATE TABLE {table} AS SELECT i AS id, 'p' || i AS code FROM generate_series(1, 5000) i")
+    con.commit()
+    got.append(len(c.execute("SELECT id FROM {table} WHERE code = %s", ["p7"]).fetchall()))
+    got.append(sum(1 for _ in c.execute("SELECT id FROM {table}")))
+    got.append(len(c.execute("SELECT code FROM {table}").fetchmany(10)))
+    with con.cursor("there") as s:
+        got.append(sum(1 for _ in s.execute("SELECT id, code FROM {table}")))
+    got.append(sum(1 for _ in c.stream("SELECT id FROM {table} WHERE id < 0")))
+    try:
+        c.execute("SELECT * FROM no_table")
+    except psycopg.Error as e:
+        got.append(type(e).__name__)
+con = psycopg2.connect(**at, connection_factory=psycopg2.extras.DictConnection)
+c = con.cursor()
+c.execute("SELECT * FROM {table} WHERE code IN ('p8', 'p9')")
+got += [[r["code"] for r in c], type(c).__name__]
+c = con.cursor("there")
+c.execute("SELECT code, id FROM {table}")
+got.append(len(c.fetchall()))
+c.close()
+c = con.cursor()
+c.execute("DROP TABLE {table}")
+con.commit()
+print(got)
+"#)).unwrap();
+    });
+    let proj = live.dir.join("proj").canonicalize().unwrap();
+    for args in [&["venv", "-q", ".venv"][..], &["pip", "install", "-q", "psycopg[binary]==3.3.11", "psycopg2-binary==2.9.13"]] {
+        assert!(Command::new("uv").args(args).current_dir(&proj).status().unwrap().success(), "uv {args:?}");
+    }
+    let alone = Command::new(proj.join(".venv/bin/python")).arg("visits.py").current_dir(&proj).output().unwrap();
+    let alone = String::from_utf8_lossy(&alone.stdout).into_owned();
+    let (code, out, err) = job(&live, &live.agent, &["visits.py"]);
+    assert!(code == 0 && out == alone && alone.contains("[1, 5000, 10, 5000, 0, 'UndefinedTable', ['p8', 'p9'], 'DictCursor', 5000]"), "{code} {err}\n{out}\n{alone}");
+    let from = format!("[corral] database: {database} on {host}:{port}: ");
+    let said: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix(&from)).collect();
+    let (all, whole) = (format!("{table}, 5,000 rows"), format!("changed {table}"));
+    assert_eq!(said, [format!("{whole}, 5,000 rows"), format!("{table}, 1 row"), all.clone(), format!("{table}, 10 rows, it didn't fetch them all"), all.clone(), format!("{table}, 0 rows"),
+                      format!("{table}, 2 rows"), all, whole], "{err}");
+    // The table is gone: its error is the script's alone, with nothing of Corral's in it.
+    std::fs::write(proj.join("gone.py"), std::fs::read_to_string(proj.join("visits.py")).unwrap().split("with psycopg").next().unwrap().to_string()
+        + &format!("psycopg2.connect(**at).cursor().execute('SELECT * FROM {table}')\n")).unwrap();
+    let (code, _, err) = job(&live, &live.agent, &["gone.py"]);
+    assert!(code == 1 && err.contains("UndefinedTable") && !err.contains("corral_queries") && !err.contains("[corral] database"), "{err}");
+    let log = audit_lines(&live);
+    let end = log.iter().find(|l| l.contains(r#""databases":"#)).unwrap();
+    let recorded = &end[end.find(r#""databases":"#).unwrap()..];
+    assert!(!["p7", "p8", "no_table", password].iter().any(|v| recorded.contains(v)) && (user == database || !recorded.contains(user)), "{recorded}");
+}
+
 /// An agent asks for the approval before its turn ends, and the turn is reviewed when it
 /// does: the popup says no review is there yet, and what it finds is added to the approval,
 /// to its manifest and to the copy next to the report, and the agent and you hear it. A

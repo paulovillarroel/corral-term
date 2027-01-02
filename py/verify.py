@@ -20,7 +20,8 @@ and sys.argv[0] is -c. Meanwhile it records what corral eval records about an ag
   - with VERIFY_PATHS (corral run), the whole paths its variables hold, where Corral looks
     for what it wrote outside the project;
   - with VERIFY_KEEP (corral run --keep), the objects it names, saved in the kept folder
-    next to the result, for the console's corral_kept().
+    next to the result, for the console's corral_kept();
+  - with VERIFY_QUERIES (corral run), what it asks databases, as it asks it (corral_queries).
 With VERIFY_CHECKS, a folder of checks a reviewer proposed (corral review), each file
 runs after the script, on its own, in a process forked for it, so what one changes no
 other sees: whether it held (no exception), and its message if not.
@@ -41,6 +42,10 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
 import corral_py  # noqa: E402
 
+corral_queries = None
+if os.environ.get("VERIFY_QUERIES"):
+    import corral_queries  # noqa: E402
+
 sys.path.remove(here)
 
 
@@ -48,7 +53,7 @@ def loaded() -> dict:
     """The packages imported, with their versions, and Python's first."""
     std = getattr(sys, "stdlib_module_names", set())
     names, versions = ["Python"], [platform.python_version()]
-    for n in sorted({m.split(".")[0] for m in list(sys.modules)} - std - corral_py.NOT_LISTED - {"corral_py"}):
+    for n in sorted({m.split(".")[0] for m in list(sys.modules)} - std - corral_py.NOT_LISTED - {"corral_py", "corral_queries"}):
         v = getattr(sys.modules.get(n), "__version__", None)
         if not n.startswith("_") and isinstance(v, str) and v:
             names.append(n)
@@ -176,6 +181,7 @@ def main() -> int:
     checks_dir = os.environ.pop("VERIFY_CHECKS", "")
     want_paths = bool(os.environ.pop("VERIFY_PATHS", ""))
     keep = [n for n in os.environ.pop("VERIFY_KEEP", "").split(",") if n]
+    queries = os.environ.pop("VERIFY_QUERIES", "")
     inline = bool(os.environ.pop("VERIFY_INLINE", ""))
     # The copy corral run checked: the script may have been edited since.
     copy = os.environ.pop("VERIFY_SOURCE", "")
@@ -228,6 +234,8 @@ def main() -> int:
     sys.argv = ["-c" if inline else script, *sys.argv[3:]]
     sys.path[0] = os.getcwd() if inline else os.path.dirname(os.path.abspath(script))
     corral_py._checking = corral_py._Checked()
+    if corral_queries is not None:
+        corral_queries.watch(queries)
     exit_code = 0
     try:
         exec(code, main_module.__dict__)
@@ -241,10 +249,14 @@ def main() -> int:
         status["error"] = f"{type(e).__name__}: {e}"
         # As python prints it, from the script's own frames on.
         tb = e.__traceback__.tb_next if e.__traceback__ is not None else None
+        if corral_queries is not None:
+            corral_queries.out_of(e)
         traceback.print_exception(type(e), e, tb)
         exit_code = 1
     finally:
         warnings.showwarning = show
+        if corral_queries is not None:
+            corral_queries.end()
         checks = corral_py._checking.status() if corral_py._checking is not None else None
         corral_py._checking = None
         if checks:
