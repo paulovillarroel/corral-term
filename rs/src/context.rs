@@ -250,7 +250,7 @@ fn start_text(ctx: &Value) -> String {
     };
     let data = sensitive_start(ctx);
     format!("Corral is open in this herdr workspace: {session}. The user sees what runs there. \
-             Run R, Python and SQL in it with `corral eval`, following the corral skill (load it before the first request), \
+             Run code in it with `corral eval --lang r|python|sql`, following the corral skill (load it before the first request), \
              not with Rscript, python or an R of your own: each request then shows in the user's console, its objects and plots \
              stay in their session, and Corral's audit log keeps it for them to review. \
              The project's scripts, and what takes minutes, run apart with `corral run scripts/build.R`, not Rscript. \

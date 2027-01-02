@@ -273,6 +273,24 @@ pub fn session_of(lang: &str, console: Option<String>) -> Result<(String, Value)
     }
 }
 
+/// The language of code that comes without one (`corral eval` and `corral run -e` without
+/// `--lang`, and where SQL runs): the one of the console in view, or of the only one open.
+/// With none open, the one a layout would start with in this folder.
+pub fn lang_here(ws: Option<&str>) -> &'static str {
+    let panes = herdr::panes(ws).unwrap_or_default();
+    lang_among(&panes, || env::active_lang(ws, &panes), || std::env::current_dir().map_or("r", |d| crate::workspace::start_lang(&d)))
+}
+
+fn lang_among(panes: &[Value], in_view: impl Fn() -> String, start: impl Fn() -> &'static str) -> &'static str {
+    let open = |lang: &str| herdr::labeled(panes, &label(lang)).is_some();
+    match (open("r"), open("python")) {
+        (true, true) if in_view() == "python" => "python",
+        (true, _) => "r",
+        (false, true) => "python",
+        (false, false) => start(),
+    }
+}
+
 /// The session for this place: CORRAL_SESSION, the active console, the workspace, the newest.
 pub fn pick_session() -> Option<Value> {
     let mut all = env::sessions();
@@ -615,6 +633,22 @@ mod tests {
     }
 
     use super::*;
+
+    /// Code without a language goes to the console in view, or to the only one open; with
+    /// none, to the one a layout would start with: R isn't above Python.
+    #[test]
+    fn code_without_a_language_follows_the_console_in_view() {
+        let pane = |lang: &str| crate::json::obj(vec![("pane_id", "w1:p1".into()), ("label", label(lang).into())]);
+        let among = |open: &[&str], in_view: &str, start: &'static str| {
+            lang_among(&open.iter().map(|l| pane(l)).collect::<Vec<_>>(), || in_view.to_string(), || start)
+        };
+        assert_eq!(among(&["r", "python"], "python", "r"), "python");
+        assert_eq!(among(&["r", "python"], "r", "python"), "r");
+        assert_eq!(among(&["python"], "r", "r"), "python");
+        assert_eq!(among(&["r"], "python", "python"), "r");
+        assert_eq!(among(&[], "r", "python"), "python");
+        assert_eq!(among(&[], "r", "r"), "r");
+    }
 
     #[test]
     fn sql_goes_in_a_raw_string_of_the_console_language() {

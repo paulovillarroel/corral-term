@@ -176,7 +176,8 @@ fn environment() -> Vec<(String, String)> {
 }
 
 /// None when it asked for help. What comes after the script is the script's, `--help` too.
-fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Option<Asked>, String> {
+/// `here`: the language of code given without one (console::lang_here).
+fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>, here: impl Fn() -> &'static str) -> Result<Option<Asked>, String> {
     let (mut lang, mut purpose, mut keep, mut code, mut rest) = (None, None, Vec::new(), Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -193,7 +194,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
             "-" if code.is_empty() => {
                 code.push(stdin().unwrap_or_default());
                 rest.extend(it.by_ref().cloned());
-                return inline(lang, code, rest, purpose, &keep).map(Some);
+                return inline(lang.unwrap_or_else(here), code, rest, purpose, &keep).map(Some);
             }
             o if o.starts_with('-') && rest.is_empty() => return Err(trf!("unknown option {o}\n{}", "opción desconocida {o}\n{}", usage())),
             _ => {
@@ -206,7 +207,7 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
         code.extend(stdin());
     }
     if !code.is_empty() {
-        return inline(lang, code, rest, purpose, &keep).map(Some);
+        return inline(lang.unwrap_or_else(here), code, rest, purpose, &keep).map(Some);
     }
     if rest.is_empty() {
         return Err(usage().into());
@@ -219,12 +220,11 @@ fn parse(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Result<Opti
     Ok(Some(Asked { lang, script: Some(script), code: String::new(), args: rest, purpose, variables: Vec::new(), keep, mark: None }))
 }
 
-fn inline(lang: Option<&'static str>, code: Vec<String>, args: Vec<String>, purpose: Option<String>, keep: &[String]) -> Result<Asked, String> {
+fn inline(lang: &'static str, code: Vec<String>, args: Vec<String>, purpose: Option<String>, keep: &[String]) -> Result<Asked, String> {
     let code = code.join("\n");
     if code.trim().is_empty() {
         return Err(tr("no code to run", "no hay código que ejecutar").into());
     }
-    let lang = lang.unwrap_or("r");
     Ok(Asked { lang, script: None, code, args, purpose, variables: Vec::new(), keep: crate::kept::names(keep, lang)?, mark: None })
 }
 
@@ -280,7 +280,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let mut text = String::new();
         (!std::io::stdin().is_terminal()).then(|| std::io::stdin().read_to_string(&mut text)).and_then(Result::ok).map(|_| text)
     };
-    let Some(mut asked) = parse(args, stdin)? else {
+    let here = || crate::console::lang_here(env::current_workspace().as_deref());
+    let Some(mut asked) = parse(args, stdin, here)? else {
         println!("{}", usage());
         return Ok(());
     };
@@ -1456,7 +1457,7 @@ mod tests {
     use super::*;
 
     fn asked(words: &[&str]) -> Result<Option<Asked>, String> {
-        parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), || Some("1 + 1\n".into()))
+        parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), || Some("1 + 1\n".into()), || "r")
     }
 
     /// The mark of a job's deletes: the same while it is the same run, another when its code, its
@@ -1579,6 +1580,9 @@ mod tests {
         let a = asked(&["--lang", "python", "-", "one"]).unwrap().unwrap();
         assert_eq!((a.lang, a.code.as_str(), a.args), ("python", "1 + 1\n", vec!["one".to_string()]));
         assert_eq!(asked(&[]).unwrap().unwrap().code, "1 + 1\n");
+        // Code without --lang is in the language of the console in view; a script's, its own.
+        let in_python = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), || Some("1 + 1\n".into()), || "python").unwrap().unwrap().lang;
+        assert_eq!((in_python(&["-e", "1"]), in_python(&[]), in_python(&["--lang", "r", "-e", "1"]), in_python(&["fit.R"])), ("python", "python", "r", "r"));
         // Before the script, what to keep is Corral's; after it, the script's.
         let a = asked(&["--keep", "fit,sales", "--keep", "fit", "fit.R", "--keep", "x"]).unwrap().unwrap();
         assert_eq!((a.keep.join(" ").as_str(), a.command().as_str()), ("fit sales", "corral run --keep fit,sales fit.R --keep x"));
