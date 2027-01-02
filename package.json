@@ -3,6 +3,6 @@
   "type": "module",
   "description": "Only for the website's install counter (api/installed.js) on Vercel.",
   "dependencies": {
-    "@vercel/blob": "2.9.0"
+    "@vercel/blob": "3.0.1"
   }
 }
