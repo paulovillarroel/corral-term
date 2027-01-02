@@ -5,7 +5,8 @@
 //! the project. A script that reads a live database gives something else the next day, and
 //! one that writes in a shared folder isn't rerun at all: on a real log, a month of analyses
 //! had no approval. What such a run left is known all the same: the script by its SHA-256,
-//! the files it wrote, its checks and its packages (crate::jobs). That is what is approved
+//! the files it wrote, what it asked databases (crate::queries), its checks and its packages
+//! (crate::jobs). That is what is approved
 //! here, and every place that shows it says it wasn't rerun.
 //!
 //! It holds the script, the project's code it loads, the files it wrote and the data named
@@ -74,7 +75,7 @@ impl Declared {
     }
 }
 
-/// The parts `declared` lacks, by name; the data too, when none was named.
+/// The parts `declared` lacks, by name; the data too, when none was named nor seen.
 fn missing(declared: &Value, data: bool) -> Vec<&'static str> {
     PARTS.iter().filter(|(_, key, ..)| declared.get(key).arr().is_empty()).map(|(_, _, en, es)| tr(en, es))
         .chain((!data).then(|| tr("Data it read", "Datos que leyó"))).collect()
@@ -368,6 +369,13 @@ impl Run {
         if j.get("random").str() == Some("unseeded") {
             out.push(tr("it drew random numbers with no seed set", "usó números aleatorios sin fijar una semilla").into());
         }
+        let unseen = crate::queries::unseen(j);
+        if !unseen.is_empty() {
+            out.push(trf!("it loaded {}, whose queries Corral doesn't see: what it read with it isn't here", "cargó {}, cuyas consultas Corral no ve: lo que leyó con eso no está aquí", unseen.join(", ")));
+        }
+        if j.get("databases_unwatched") == &Value::Bool(true) {
+            out.push(tr("its queries to databases couldn't be noted: what it read there isn't here", "no se pudieron anotar sus consultas a bases de datos: lo que leyó ahí no está aquí").into());
+        }
         out
     }
 
@@ -395,7 +403,7 @@ impl Run {
             }
         };
         list(&mut out, &format!("  {}:", tr("Data it read", "Datos que leyó")), &self.data);
-        let lacks = missing(declared, !self.data.is_empty());
+        let lacks = missing(declared, !self.data.is_empty() || crate::queries::any(j));
         if !lacks.is_empty() {
             out.push(format!("! {}: {}", tr("Not declared", "Sin declarar"), lacks.join(", ")));
         }
@@ -403,6 +411,11 @@ impl Run {
         out.push(tr("What Corral recorded:", "Lo que anotó Corral:").into());
         list(&mut out, &format!("  {}:", tr("Files it wrote", "Archivos que escribió")), &self.wrote);
         list(&mut out, &format!("  {}:", tr("Code it loads", "Código que carga")), &self.loads);
+        let asked = crate::queries::lines(j);
+        if !asked.is_empty() {
+            out.push(format!("  {}:", tr(DATABASES[0], DATABASES[1])));
+            out.extend(asked.into_iter().map(|l| format!("    {l}")));
+        }
         let checks = checks(j);
         if checks.is_empty() {
             out.push(format!("! {}", tr("No check in its code (stopifnot, assert)", "Ninguna comprobación en su código (stopifnot, assert)")));
@@ -466,6 +479,11 @@ impl Run {
             ("gaps", Value::Arr(self.gaps().into_iter().map(Value::from).collect())),
             ("loaded", j.get("loaded").clone()),
         ]);
+        for k in ["databases", "databases_more"] {
+            if !j.get(k).is_null() {
+                a.set(k, j.get(k).clone());
+            }
+        }
         if let Some((commit, same)) = committed(&self.root, &self.rel, &self.script.sha256) {
             a.set("git", obj(vec![("commit", commit.into()), ("script_as_committed", same.into())]));
         }
@@ -673,6 +691,26 @@ fn manifest(a: &Value) -> Value {
     // Which files are its data is declared; what they are, measured when it was approved.
     let data = short(a.get("data"));
     m.set("data", if data.arr().is_empty() { Value::Null } else { obj(vec![("from", whose.into()), ("value", data)]) });
+    let asked = Value::Arr(a.get("databases").arr().iter().map(|d| {
+        let mut d = d.clone();
+        // A database in a file, and the files DuckDB reads, have paths too.
+        let named = |v: &Value| Value::from(unnamed(v.str().unwrap_or(""), &home));
+        if !d.get("database").is_null() {
+            d.set("database", named(d.get("database")));
+        }
+        d.set("queries", Value::Arr(d.get("queries").arr().iter().map(|q| {
+            let mut q = q.clone();
+            for k in ["reads", "changes"].into_iter().filter(|k| !q.get(k).is_null()).collect::<Vec<_>>() {
+                q.set(k, Value::Arr(q.get(k).arr().iter().map(named).collect()));
+            }
+            q
+        }).collect()));
+        d
+    }).collect());
+    m.set("databases", if crate::queries::any(a) { recorded(asked) } else { Value::Null });
+    if !a.get("databases_more").is_null() {
+        m.set("databases_more", a.get("databases_more").clone());
+    }
     let mut code = obj(vec![("script", a.get("script").clone()), ("sha256", a.get("script_sha256").clone()), ("command", unnamed(a.get("command").str().unwrap_or(""), &home).into()),
                             ("ran", a.get("ran").clone()), ("seconds", a.get("seconds").clone()), ("loads", short(a.get("loads")))]);
     if !a.get("git").is_null() {
@@ -693,6 +731,9 @@ fn manifest(a: &Value) -> Value {
     }
     m
 }
+
+/// What a run asked databases, as the popup and the manifest call it.
+const DATABASES: [&str; 2] = ["Databases it queried", "Bases de datos que consultó"];
 
 /// The first line of a manifest's text, which tells one from another file (may_write).
 const HEADING: [&str; 2] = ["# Analysis manifest: ", "# Manifiesto del análisis: "];
@@ -729,10 +770,28 @@ fn text(m: &Value) -> String {
     }
     let data = tr("Data it read", "Datos que leyó");
     if m.get("data").is_null() {
-        o.extend([String::new(), format!("## {data}"), String::new(), nothing.into()]);
+        let none = if m.get("databases").is_null() { nothing } else { tr("No file was named as its data; what it asked databases is next.", "No se nombró ningún archivo como sus datos; lo que consultó en bases de datos va a continuación.") };
+        o.extend([String::new(), format!("## {data}"), String::new(), none.into()]);
     } else {
         title(&mut o, data, whose(m.get("data")));
         files(&mut o, value("data"));
+    }
+    if !m.get("databases").is_null() {
+        title(&mut o, tr(DATABASES[0], DATABASES[1]), recorded);
+        o.extend([tr("| Database | Tables | Rows | When |", "| Base de datos | Tablas | Filas | Cuándo |").to_string(), "|---|---|---|---|".into()]);
+        for d in value("databases").arr() {
+            o.extend(d.get("queries").arr().iter().map(|q| {
+                let when = [q.get("first"), q.get("last")].into_iter().filter(|w| !w.is_null()).map(s).collect::<Vec<_>>().join(" – ");
+                format!("| {} | {} | {} | {when} |", plain(&crate::queries::place(d)), plain(&crate::queries::tables(q)), plain(&crate::queries::rows(q)))
+            }));
+        }
+        let more = m.get("databases_more").num().unwrap_or(0.0) + value("databases").arr().iter().filter_map(|d| d.get("more").num()).sum::<f64>();
+        o.push(String::new());
+        if more > 0.0 {
+            o.push(trf!("And {} more queries.", "Y {} consultas más.", more as u64));
+        }
+        o.push(tr("As it ran, through DBI in R or psycopg in Python: what another library or a process of its own asked isn't here. It says what was read and when, not whether the data is the same today.",
+                  "Lo que se vio mientras corría, por DBI en R o psycopg en Python: lo que pidió otra librería u otro proceso no está aquí. Dice qué se leyó y cuándo, no si los datos siguen iguales hoy.").into());
     }
     title(&mut o, tr("Code", "Código"), recorded);
     o.push(format!("- `{}`", code.get("command").str().unwrap_or("").replace('`', "'").replace('\n', " ")));
@@ -1036,6 +1095,17 @@ mod tests {
         a.set("concerns", crate::json::parse(r#"[{"decision":"the filter","verdict":"doubtful","why":"no reason given"}]"#).unwrap());
         let t = text(&manifest(&a));
         assert!(t.contains(tr("after the user approved it", "después de que el usuario lo aprobó")) && t.contains("- **the filter**: no reason given"), "{t}");
+        assert!(manifest(&a).get("databases").is_null() && !t.contains(tr(DATABASES[0], DATABASES[1])), "{t}");
+        a.set("databases", crate::json::parse(r#"[{"driver":"RPostgres","host":"db.example.org","port":"5432","database":"clinic","queries":[
+            {"reads":["visits"],"times":2,"rows":2500,"first":"2026-12-26 10:00:01","last":"2026-12-26 10:00:02","sql":"SELECT * FROM visits WHERE id = ?"}]},
+            {"driver":"duckdb","database":"/mnt/c/Users/ana/Shared/x.duckdb","queries":[{"reads":["/mnt/c/Users/ana/in.csv"],"times":1,"rows":3,"first":"2026-12-26 10:00:03"}]}]"#).unwrap());
+        let m = manifest(&a);
+        assert_eq!(m.get("databases").get("from").str(), Some("recorded by Corral"));
+        assert!(!m.to_json().contains("ana"), "a user's name: {}", m.to_json());
+        let t = text(&m);
+        assert!(t.contains(&format!("| {} | visits | {} | 2026-12-26 10:00:01 – 2026-12-26 10:00:02 |", tr("clinic on db.example.org:5432", "clinic en db.example.org:5432"),
+            tr("2,500 rows, 2 queries", "2.500 filas, 2 consultas"))), "{t}");
+        assert!(t.contains(tr("not whether the data is the same today", "no si los datos siguen iguales hoy")) && t.contains(tr("No file was named as its data", "No se nombró ningún archivo como sus datos")), "{t}");
         a.set("asked_by", "you".into());
         assert_eq!(manifest(&a).get("population").get("from").str(), Some("declared by the user"));
     }

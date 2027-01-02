@@ -44,6 +44,7 @@ mod problem;
 mod profile;
 mod proxy;
 mod quarto;
+mod queries;
 mod risk;
 mod send;
 mod settings;

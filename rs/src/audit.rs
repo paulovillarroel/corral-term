@@ -1758,9 +1758,10 @@ pub(crate) fn recorded_for_review(e: &Value, restricted: bool) -> Vec<String> {
 }
 
 /// Everything measured about an entry's request, for the reports and the script: shape
-/// changes, files, the checks that held, and the session's facts.
+/// changes, files, the databases a run asked, the checks that held, and the session's facts.
 fn measured_lines(e: &Value) -> Vec<String> {
-    change_lines(e).into_iter().chain(file_lines(e)).chain(check_lines_that(e, true)).chain(fact_lines(e)).collect()
+    let databases = crate::queries::lines(e).into_iter().map(|l| trf!("database: {l}", "base de datos: {l}"));
+    change_lines(e).into_iter().chain(file_lines(e)).chain(databases).chain(check_lines_that(e, true)).chain(fact_lines(e)).collect()
 }
 
 /// The packages the session saw in use over `entries`, each "name version" once, in the

@@ -1505,8 +1505,8 @@ pub(crate) fn end_line(whole: &Value) -> Value {
 
 /// What the agent hears after its request, besides its output: what Corral noted for the
 /// user's review (files written, rows dropped, a model fitted), how the tables that were
-/// there before changed shape, the project's files it wrote, and random numbers drawn with
-/// no seed set. It would otherwise reach the user only in the audit log, and the agent's
+/// there before changed shape, the project's files it wrote, what a `corral run` asked
+/// databases, and random numbers drawn with no seed set. It would otherwise reach the user only in the audit log, and the agent's
 /// summary would depend on its remembering each one. Only names, shapes and sizes, never
 /// values, so restricted output gets it too.
 /// `restricted`: the agent doesn't get the result's values, so not the checks' messages either.
@@ -1518,6 +1518,7 @@ pub(crate) fn agent_notes(noted: &[String], changes: Option<&Value>, entry: &Val
         out.extend(audit::changes_for_agent(c).into_iter().map(|l| trf!("[corral] data: {l}", "[corral] datos: {l}")));
     }
     out.extend(audit::file_lines(entry).into_iter().map(|l| trf!("[corral] file: {l}", "[corral] archivo: {l}")));
+    out.extend(crate::queries::lines(entry).into_iter().map(|l| trf!("[corral] database: {l}", "[corral] base de datos: {l}")));
     out.extend(audit::checks_for_agent(entry, restricted));
     if entry.get("random").str() == Some("unseeded") {
         out.push(tr("[corral] it drew random numbers with no seed set in this session: its result won't come out the same when run again",
