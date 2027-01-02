@@ -31,8 +31,8 @@ struct Setting(&'static str, &'static str, &'static [Opt]);
 fn note(heading: &str) -> &'static [(&'static str, &'static str)] {
     match heading {
         "Who reviews, and with which model" => &[
-            ("It can be another provider than your agent's: it gets the code and Corral's record, never the conversation.",
-             "Puede ser otro proveedor que el de tu agente: recibe el código y el registro de Corral, nunca la conversación."),
+            ("It can be another provider than your agent's: it gets the code, your messages and Corral's record.",
+             "Puede ser otro proveedor que el de tu agente: recibe el código, tus mensajes y el registro de Corral."),
             ("Those installed here: Enter on one lists the models it offers.", "Los instalados aquí: Enter en uno muestra los modelos que ofrece."),
             ("Any other, with a command of yours: corral config review_agent '…'",
              "Cualquier otro, con un comando tuyo: corral config review_agent '…'"),
