@@ -2,6 +2,10 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
+## Unreleased
+
+- **The record of a request whose `corral eval` was stopped can't get stuck.** When whoever runs the agent kills `corral eval`, or it stops waiting, a copy of it stays to write in the audit log how the code ended. If that copy was made at the instant another thread of `corral eval` was ending, it could hang: that line was never written, and the process stayed. Now those threads have ended before the copy is made. Found in Corral's own tests, not in anyone's use: it took a computer with its processors full and 450,000 copies to see it 16 times.
+
 ## 0.5.4
 
 Code that doesn't name its language runs in the console in view, a script run with `corral run` that deletes files can ask once per session instead of every time, and Corral has seven more themes of its own.
