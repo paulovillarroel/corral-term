@@ -160,6 +160,21 @@ mod tests {
         done()
     }
 
+    /// Whether this is a process where only the test `name` runs: if not, runs it in one.
+    /// The copy is made with fork, and the threads of the other tests, which start and end
+    /// all the time, can leave it waiting for a lock forever. `corral eval` has none then.
+    fn alone(name: &str) -> bool {
+        const ALONE: &str = "CORRAL_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("witness::tests::{name}"), "--test-threads", "1"]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        false
+    }
+
     fn leave(dir: &Path, name: &str) -> (Option<Witness>, std::path::PathBuf) {
         let (said, held) = (dir.join(name), File::create(dir.join("lock")).unwrap());
         let file = said.clone();
@@ -170,6 +185,9 @@ mod tests {
     /// happened: its `corral eval` stopped waiting, or was gone without a word.
     #[test]
     fn the_copy_acts_only_when_the_request_was_left_unrecorded() {
+        if !alone("the_copy_acts_only_when_the_request_was_left_unrecorded") {
+            return;
+        }
         let dir = crate::testdir::Gone::empty(std::env::temp_dir().join(format!("corral-witness-{}", std::process::id())));
         let (w, recorded) = leave(&dir.0, "recorded");
         w.unwrap().recorded();
@@ -187,6 +205,9 @@ mod tests {
     /// the process it was copied from did, as `corral eval` does for code that can write.
     #[test]
     fn the_copy_can_wait_for_threads_after_a_wait_before_it() {
+        if !alone("the_copy_can_wait_for_threads_after_a_wait_before_it") {
+            return;
+        }
         let wait = || crate::elsewhere::in_parallel(vec![1, 2], Instant::now() + Duration::from_secs(5), |n| {
             std::thread::sleep(Duration::from_millis(50));
             *n
