@@ -55,7 +55,7 @@
 
   <main class="content">
     <h1>The second agent's review</h1>
-    <p class="intro">The agent that did the work is anchored on its own choices: it wrote the filter, so the filter looks right to it. A second agent, which never saw your conversation and gets only what Corral recorded, reads that work with clean context and says, for each decision, whether it holds. Corral runs it at two points of <a href="workflow.html">the agentic workflow</a>: at the end of each of your agent's turns, before it answers you, and before you approve a result to go out. Its verdict is evidence for your decision, never the decision.</p>
+    <p class="intro">The agent that did the work is anchored on its own choices: it wrote the filter, so the filter looks right to it. A second agent, which never saw what yours told you and gets only what Corral recorded and, for a turn, your own messages, reads that work with clean context and says, for each decision, whether it holds. Corral runs it at two points of <a href="workflow.html">the agentic workflow</a>: at the end of each of your agent's turns, before it answers you, and before you approve a result to go out. Its verdict is evidence for your decision, never the decision.</p>
 
     <h2 id="stages">Where it comes in</h2>
     <figure class="arch" tabindex="0" aria-label="Diagram: Where the second agent comes in">
@@ -315,7 +315,7 @@ your-model --system "$CORRAL_REVIEW_SYSTEM" --schema "$CORRAL_REVIEW_SCHEMA" "$b
 
     <h2 id="limits">What it can't do</h2>
     <ul>
-      <li><strong>It is a model's reading.</strong> The second agent can miss an error, and call a sound choice doubtful. It sees the code and what Corral measured, not your conversation nor your data's values, beyond what the code and your request spell out (and with full output, the text of warnings and of a failed check's message, which can carry one).</li>
+      <li><strong>It is a model's reading.</strong> The second agent can miss an error, and call a sound choice doubtful. It sees the code and what Corral measured and, for a turn, your own messages, not what your agent said nor your data's values, beyond what the code and your request spell out (and with full output, the text of warnings and of a failed check's message, which can carry one).</li>
       <li><strong>It doesn't decide.</strong> Its verdict is evidence for your decision: a review with no concerns doesn't approve anything, and one with problems doesn't stop you from approving.</li>
       <li><strong>It reviews what Corral recorded.</strong> The code that went through <code>corral eval</code>, or the script as verified. What the agent did with its own tools, and the choices it made in the conversation without running code, aren't in it.</li>
       <li><strong>It sends code to a model.</strong> The code it reviews, and for a turn your request, go to the reviewer's provider: Anthropic through your Claude Code, Google through your agy, or wherever your command sends them (<a href="security.html#network">every connection Corral makes</a>).</li>
