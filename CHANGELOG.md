@@ -2,7 +2,9 @@
 
 What changed in each version of Corral. The release workflow publishes each version's section as its release notes on GitHub, so add one here before you tag a version.
 
-## Unreleased
+## 0.5.4
+
+Code that doesn't name its language runs in the console in view, a script run with `corral run` that deletes files asks once per session while it stays the same, and Corral has seven more themes of its own.
 
 - **Code without `--lang` runs in the console in view, not always in R.** In a Python project, where Corral opens Python, a `corral eval` that didn't name its language opened an R console and ran there, and so did the SQL that came next; `corral run -e` used R too. Now both use the console in view, as SQL and `corral vars` did, and with none open, the one a layout would start with in that folder. Scripts that send R code with `corral eval` and may run with Python in view should name it: `--lang r`. The skill now tells agents to name the language every time ([Working with agents](https://corral-term.dev/docs/agents.html)).
 - **A script that deletes files asks once while it doesn't change.** Deleting always asked, and an agent runs the same script again and again: on a day of real use, 9 of 21 questions repeated a delete already approved in the same script, and 3 of them were the same run. Now a yes to a script run with `corral run` holds for the session while the script is the same, with the scripts it loads, its arguments, its folder, the variables it reads and the project's settings files. Any change in one asks again: another line in the script, or a variable such as `REGISTER=1`. So does any delete in the console or in the agent's own shell, every time, as before ([What you allow](https://corral-term.dev/docs/profiles.html#allow-session)).
