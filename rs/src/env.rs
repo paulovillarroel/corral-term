@@ -298,10 +298,14 @@ pub fn ws_key(ws: Option<&str>) -> String {
     ws.unwrap_or("default").to_string()
 }
 
+/// The language the layout's console spot last had, as the layout's state keeps it.
+pub fn saved_lang(ws: Option<&str>) -> Option<String> {
+    read_json(&layout_file()).get(&ws_key(ws)).get("active").str().map(String::from)
+}
+
 /// The language of the console in the layout's console spot: R unless you switched.
 pub fn active_lang(ws: Option<&str>, panes: &[Value]) -> String {
-    let saved = read_json(&layout_file());
-    let lang = saved.get(&ws_key(ws)).get("active").str().unwrap_or("r").to_string();
+    let lang = saved_lang(ws).unwrap_or_else(|| "r".into());
     if lang != "r" && herdr::labeled(panes, &format!("corral:{lang}")).is_none() {
         return "r".into();
     }

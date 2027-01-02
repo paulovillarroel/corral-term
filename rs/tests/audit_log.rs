@@ -33,6 +33,26 @@ fn corral(home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// When herdr doesn't answer, code without `--lang` keeps to the console last in view in its
+/// workspace, whatever a layout would start with; with none known, to that.
+#[test]
+fn code_without_a_language_keeps_to_the_last_console_when_herdr_doesnt_answer() {
+    let home = empty_home("lang-no-herdr");
+    let (state, config) = (home.join(".local/state/corral"), home.join(".config/corral"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.json"), r#"{"start":"python"}"#).unwrap();
+    std::fs::write(state.join("layout.json"), r#"{"w1":{"active":"r"}}"#).unwrap();
+    for (workspace, lang) in [("w1", "r"), ("w2", "python")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_corral")).args(["eval", "1 + 1"]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin")
+            .env("HERDR_WORKSPACE_ID", workspace).env("HERDR_SOCKET_PATH", home.join("none.sock")).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+        let log = std::fs::read_to_string(state.join("audit.jsonl")).unwrap();
+        let last = log.lines().last().unwrap();
+        assert!(last.contains(&format!(r#""lang":"{lang}""#)) && last.contains("herdr not reachable"), "{workspace}: {last}");
+    }
+}
+
 fn doctor_row(home: &Path) -> String {
     let out = String::from_utf8_lossy(&corral(home, &["doctor"]).stdout).to_string();
     out.lines().find(|l| l.contains("audit log")).unwrap_or_else(|| panic!("no audit log row in:\n{out}")).to_string()

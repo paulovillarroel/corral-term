@@ -275,10 +275,18 @@ pub fn session_of(lang: &str, console: Option<String>) -> Result<(String, Value)
 
 /// The language of code that comes without one (`corral eval` and `corral run -e` without
 /// `--lang`, and where SQL runs): the one of the console in view, or of the only one open.
-/// With none open, the one a layout would start with in this folder.
+/// With none open, the one a layout would start with in this folder. When herdr doesn't say
+/// which are open, which isn't that none is, the one last in view.
 pub fn lang_here(ws: Option<&str>) -> &'static str {
-    let panes = herdr::panes(ws).unwrap_or_default();
-    lang_among(&panes, || env::active_lang(ws, &panes), || std::env::current_dir().map_or("r", |d| crate::workspace::start_lang(&d)))
+    let start = || std::env::current_dir().map_or("r", |d| crate::workspace::start_lang(&d));
+    match herdr::panes(ws) {
+        Ok(panes) => lang_among(&panes, || env::active_lang(ws, &panes), start),
+        Err(_) => match env::saved_lang(ws).as_deref() {
+            Some("python") => "python",
+            Some(_) => "r",
+            None => start(),
+        },
+    }
 }
 
 fn lang_among(panes: &[Value], in_view: impl Fn() -> String, start: impl Fn() -> &'static str) -> &'static str {
