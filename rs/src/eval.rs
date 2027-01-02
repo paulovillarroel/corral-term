@@ -89,11 +89,12 @@ fn usage() -> &'static str {
 }
 
 fn parse(args: &[String]) -> Opts {
-    let mut o = Opts { code: Vec::new(), lang: "r".into(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
+    let mut o = Opts { code: Vec::new(), lang: String::new(), sql: false, file: None, timeout: 300.0, wait_idle: 20.0,
                        max_chars: 20000, check: false, replace: false, risk: None, noted: Vec::new(), models: Vec::new(), code_outside: Vec::new(),
                        allowed: Vec::new(), granted: Vec::new(), lasts: false, asked: false, why: Vec::new(), purpose: None, session: None,
                        session_started: None, project: None, sensitive: false };
     let mut it = args.iter();
+    let mut lang = None;
     let mut rest = false;
     while let Some(a) = it.next() {
         if rest {
@@ -108,7 +109,7 @@ fn parse(args: &[String]) -> Opts {
         };
         match a.as_str() {
             "--" => rest = true,
-            "--lang" => o.lang = value("--lang"),
+            "--lang" => lang = Some(value("--lang")),
             "--file" => o.file = Some(value("--file")),
             "--why" => o.purpose = purpose_line(&value("--why")),
             "--timeout" => o.timeout = value("--timeout").parse().unwrap_or(300.0),
@@ -128,9 +129,10 @@ fn parse(args: &[String]) -> Opts {
             _ => o.code.push(a.clone()),
         }
     }
-    if o.lang != "r" && o.lang != "python" && o.lang != "sql" {
+    if lang.as_ref().is_some_and(|l| !["r", "python", "sql"].contains(&l.as_str())) {
         fail(2, usage());
     }
+    o.lang = lang.unwrap_or_default();
     o
 }
 
@@ -827,10 +829,11 @@ fn decide(o: &mut Opts, edir: &Path, rid: &str, code: &str, access: &str, output
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut o = parse(args);
     let ws = env::current_workspace();
-    // SQL runs in the console in view, R or Python, as a corral_sql() call.
-    if o.lang == "sql" {
-        o.sql = true;
-        o.lang = env::active_lang(ws.as_deref(), &herdr::panes(ws.as_deref()).unwrap_or_default());
+    // SQL runs in the console in view, R or Python, as a corral_sql() call; code that comes
+    // without its language runs there too.
+    o.sql = o.lang == "sql";
+    if o.sql || o.lang.is_empty() {
+        o.lang = console::lang_here(ws.as_deref()).into();
     }
     if o.check {
         let (pane, s) = console::session(&o.lang, ws.as_deref()).unwrap_or_else(|e| fail(1, &e));
@@ -2080,6 +2083,7 @@ by coercion", "", "{long}"],
         assert!(long.ends_with('…'));
         assert_eq!(purpose_line("a\x1b[2Jb").as_deref(), Some("a␛[2Jb"));
         let o = parse(&["--why".into(), "Fits the model".into(), "lm(y ~ x)".into()]);
+        assert_eq!(o.lang, "", "no language given: run() takes the console in view's");
         assert_eq!((o.purpose.as_deref(), o.code), (Some("Fits the model"), vec!["lm(y ~ x)".to_string()]));
     }
 

@@ -2566,11 +2566,11 @@ fn what_a_job_keeps_comes_to_the_console() {
     let old = live.kernel_pid();
     crash(old);
     wait_for(Duration::from_secs(60), "a new R session", || live.session("r").is_some_and(|(p, _)| p != old));
-    let (exit, text) = live.eval(&["cat(names(corral_kept('fit')$model), '\\n')"]);
+    let (exit, text) = live.eval(&["--lang", "r", "cat(names(corral_kept('fit')$model), '\\n')"]);
     assert!(exit == 0 && text.contains("mpg wt"), "{text}");
 
     // From a job while the session was sensitive: not into one that isn't.
-    assert_eq!(live.eval(&["corral_sensitive()"]).0, 0);
+    assert_eq!(live.eval(&["--lang", "r", "corral_sensitive()"]).0, 0);
     let (exit, out, err) = std::thread::scope(|s| {
         let asking = s.spawn(|| run(&["--keep", "ids", "-e", "ids <- 4711:4712"]));
         let request = live.answer_popup(&[], "run");
@@ -2580,7 +2580,7 @@ fn what_a_job_keeps_comes_to_the_console() {
     assert!(exit == 0 && err.contains("kept: ids (integer)") && !format!("{out}{err}").contains("4711"), "{out}{err}");
     live.run("herdr", &["pane", "run", &live.console, "corral_sensitive(FALSE)"]);
     live.wait_screen(&live.console, &["no longer marked sensitive"]);
-    let (exit, text) = live.eval(&["print(corral_kept('ids'))"]);
+    let (exit, text) = live.eval(&["--lang", "r", "print(corral_kept('ids'))"]);
     assert!(exit != 0 && text.contains("corral_sensitive()") && !text.contains("4711"), "{text}");
 
     // Closed on purpose: R's go with R, Python's with Python.
@@ -2589,7 +2589,7 @@ fn what_a_job_keeps_comes_to_the_console() {
     live.run("herdr", &["pane", "send-keys", &live.console, "enter"]);
     wait_for(Duration::from_secs(10), "what jobs kept for R to go", || kept_files("rds") == 0);
     assert_eq!(kept_files("pkl"), 3);
-    let (_, text) = live.eval(&["corral_kept('fit')"]);
+    let (_, text) = live.eval(&["--lang", "r", "corral_kept('fit')"]);
     assert!(text.contains("was deleted when the R console closed"), "{text}");
     let (_, python) = live.session("python").unwrap();
     live.run("herdr", &["pane", "send-text", &python, "exit()"]);
@@ -2906,7 +2906,7 @@ fn files_written_while_two_consoles_run_are_doubtful() {
     assert_eq!(live.eval(&["writeLines('a', 'alone.txt')"]).0, 0);
     assert_eq!(live.eval(&["--lang", "python", "y = 1"]).0, 0);
     std::thread::scope(|s| {
-        let slow = s.spawn(|| live.eval(&[&format!("{}; z <- 1", live.hold("r"))]));
+        let slow = s.spawn(|| live.eval(&["--lang", "r", &format!("{}; z <- 1", live.hold("r"))]));
         live.wait_held("r");
         let (code, text) = live.eval(&["--lang", "python", "n = open('py.txt', 'w').write('abc')"]);
         live.release("r");
@@ -3601,6 +3601,44 @@ fn vars_follow_the_console_in_view() {
     assert!(text.contains("py_only") && !text.contains("r_only"), "{text}");
 }
 
+/// In a Python project, code and SQL without `--lang` run in the Python console its layout
+/// opens, in `corral run -e` too, and no R console starts; `--lang r` starts one, and then
+/// what comes without a language goes there, until Python is back in view.
+#[test]
+#[ignore]
+fn code_without_a_language_follows_the_project_and_the_console_in_view() {
+    let mut live = Live::start("nolang");
+    let proj = live.dir.join("pyproj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("requirements.txt"), "").unwrap();
+    let created = live.run("herdr", &["workspace", "create", "--cwd", proj.to_str().unwrap()]);
+    live.workspace = field(&created, "workspace_id").expect("no workspace");
+    let corral = |args: &[&str]| {
+        let out = live.command("corral").current_dir(&proj).args(args).output().unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (code, text) = corral(&["layout", "--editor", ""]);
+    assert!(code == Some(0) && text.contains(r#""lang":"python""#), "{text}");
+    wait_for(Duration::from_secs(90), "the Python console", || corral(&["eval", "--check"]).0 == Some(0));
+    let python = "import sys; print('in', sys.implementation.name)";
+    let (code, text) = corral(&["eval", python]);
+    assert!(code == Some(0) && text.contains("in cpython"), "{text}");
+    let (code, text) = corral(&["eval", "--lang", "sql", "SELECT 6 * 7 AS answer"]);
+    assert!(code == Some(0) && text.contains("42"), "{text}");
+    let (code, text) = corral(&["run", "-e", python]);
+    assert!(code == Some(0) && text.contains("in cpython"), "{text}");
+    let panes = || live.run("herdr", &["pane", "list", "--workspace", &live.workspace]);
+    assert!(panes().contains("corral:python") && !panes().contains("corral:r\""), "an R console started: {}", panes());
+    let (code, text) = corral(&["eval", "--lang", "r", "cat('in', R.version$language, '\\n')"]);
+    assert!(code == Some(0) && text.contains("in R"), "{text}");
+    let (code, text) = corral(&["eval", "cat('still in', R.version$language, '\\n')"]);
+    assert!(code == Some(0) && text.contains("still in R"), "{text}");
+    let (code, text) = corral(&["switch", "python"]);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = corral(&["eval", python]);
+    assert!(code == Some(0) && text.contains("in cpython"), "{text}");
+}
+
 /// In the variables pane a search keeps letters for itself, so `m` is part of what you
 /// type there: Ctrl+O opens the table the search selected in Mirador (Ctrl+M can't, a
 /// terminal sends it as Enter), and the search ends with its filter kept.
@@ -3964,13 +4002,13 @@ fn checkpoints_off_leaves_no_copy_on_disk() {
     assert!(!root.join("r-w9-p9-999999999").exists() && !root.join("py-w9-p9-999999998").exists(),
             "the copies of consoles that ended go at once");
     assert!(r_dir.is_dir() && py_dir.is_dir(), "a running console's copy waits for its next command");
-    assert_eq!(live.eval(&["invisible(1)"]).0, 0);
+    assert_eq!(live.eval(&["--lang", "r", "invisible(1)"]).0, 0);
     assert_eq!(live.eval(&["--lang", "python", "1"]).0, 0);
     wait_for(Duration::from_secs(10), "each console's own copy gone", || !r_dir.exists() && !py_dir.exists());
     // On again: every object, the ones from before included.
     let out = live.corral(&["config", "checkpoints", "on"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(live.eval(&["new_r <- 2"]).0, 0);
+    assert_eq!(live.eval(&["--lang", "r", "new_r <- 2"]).0, 0);
     live.wait_checkpoint("r", &["kept_r", "other_r", "new_r"]);
     assert_eq!(live.eval(&["--lang", "python", "new_py = 3"]).0, 0);
     live.wait_checkpoint("python", &["kept_py", "new_py"]);
@@ -6258,7 +6296,7 @@ fn the_audit_keeps_what_the_session_measured() {
     live.config(r#"{"agents":"on","agent_output":"review","update_check":"off"}"#);
     let proj = live.dir.join("proj");
     let (code, text) = std::thread::scope(|s| {
-        let asking = s.spawn(|| live.eval(&["writeLines('abc', 'results/r.txt')\nprint(1)"]));
+        let asking = s.spawn(|| live.eval(&["--lang", "r", "writeLines('abc', 'results/r.txt')\nprint(1)"]));
         live.wait_popup(&[]);
         std::fs::write(proj.join("results/r.txt"), "edited").unwrap();
         std::fs::write(proj.join("mine.txt"), "x").unwrap();
@@ -6963,7 +7001,7 @@ fn recorded_checks_keep_the_failure_and_what_output_keeps() {
     // in the user's console, even for a check the code caught.
     live.config(r#"{"agent_output":"structure","update_check":"off"}"#);
     let caught = "totals <- c(99, 1)\ninvisible(try(stopifnot(all.equal(sum(totals), 1300)), silent = TRUE))";
-    let (code, text) = live.eval(&[caught]);
+    let (code, text) = live.eval(&["--lang", "r", caught]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("[corral] check failed: all.equal(sum(totals), 1300)") && !text.contains("relative difference"), "{text}");
     let checks = live.run("corral", &["audit", "--checks", "--today"]);
@@ -6972,7 +7010,7 @@ fn recorded_checks_keep_the_failure_and_what_output_keeps() {
     assert!(!raw.contains("relative difference") && raw.contains("all.equal"), "{raw}");
     // With full output the agent sees the result, and what R said with it.
     live.config(r#"{"agent_output":"full","update_check":"off"}"#);
-    let (_, text) = live.eval(&[caught]);
+    let (_, text) = live.eval(&["--lang", "r", caught]);
     assert!(text.contains("Mean relative difference"), "{text}");
 }
 

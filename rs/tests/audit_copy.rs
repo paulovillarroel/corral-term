@@ -206,7 +206,7 @@ fn each_new_line_goes_to_an_opentelemetry_collector() {
     // isn't there, or follow a redirect, if it read this.
     std::fs::write(home.join(".curlrc"), "proxy = \"http://127.0.0.1:9\"\nlocation\n").unwrap();
     let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    corral_with(&home, &["eval", "cat('to the collector')"], ("TRACEPARENT", traceparent));
+    corral_with(&home, &["eval", "--lang", "r", "cat('to the collector')"], ("TRACEPARENT", traceparent));
     let (head, body) = got.recv_timeout(Duration::from_secs(20)).expect("the collector got nothing");
     assert!(head.starts_with("POST /v1/logs HTTP/1.1"), "{head}");
     assert!(head.to_ascii_lowercase().contains("content-type: application/json"), "{head}");
