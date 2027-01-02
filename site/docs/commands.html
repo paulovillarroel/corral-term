@@ -157,7 +157,7 @@
     <table>
     <thead><tr><th>Option</th><th>What it does</th></tr></thead>
     <tbody>
-    <tr><td><code>--lang r|python|sql</code></td><td>The console to use; <code>sql</code> runs SQL in the console in view</td></tr>
+    <tr><td><code>--lang r|python|sql</code></td><td>The console to use, by default the one in view (with none open, the one a layout would start with in that folder); <code>sql</code> runs SQL in it</td></tr>
     <tr><td><code>--file FILE</code></td><td>Run a file</td></tr>
     <tr><td><code>--why TEXT</code></td><td>What the code does and what for, in one line (up to 300 characters), starting with the high-risk step when there is one, what it touches and why the task needs it: when the request asks, the approval popup shows it first, as the agent's words, and the audit log keeps it</td></tr>
     <tr><td><code>--timeout S</code></td><td>Seconds to wait for the result (300)</td></tr>
@@ -178,7 +178,7 @@
     <thead><tr><th>Option</th><th>What it does</th></tr></thead>
     <tbody>
     <tr><td><code>-e CODE</code></td><td>Code to run, one or more times, in place of a script; <code>-</code>, or nothing, reads it from the input</td></tr>
-    <tr><td><code>--lang r|python</code></td><td>The language of the code, R by default, or of a script without <code>.R</code> or <code>.py</code></td></tr>
+    <tr><td><code>--lang r|python</code></td><td>The language of the code, by default that of the console in view, as in <code>corral eval</code>; or of a script without <code>.R</code> or <code>.py</code></td></tr>
     <tr><td><code>--why TEXT</code></td><td>What it does and what for, as in <code>corral eval</code></td></tr>
     <tr><td><code>--keep NAME</code></td><td>Saves that object as the job ends, for <a href="#run-keep"><code>corral_kept("NAME")</code></a> to bring it to the console; several with commas, or repeating it</td></tr>
     </tbody>

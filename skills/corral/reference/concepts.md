@@ -12,7 +12,7 @@ The model behind Corral, in short: what each part is, how the parts relate, whic
 | Console | A pane where R (on Ark by default) or Python (IPython through uv) runs with Corral on. One R and one Python per workspace; one in view. | `corral context --json` |
 | Session | One R or Python process with Corral on. Its folder, `~/.local/state/corral/sessions/<id>/`, holds `meta.json` and `vars.json`; the id is the pane's herdr id and the pid (`w1-p3-162502`). A new one after each restart; the folder goes when the console ends. | `corral context --json` (`session`) |
 | Sensitive session | A session marked stricter: every request asks, and output is never `full`. `corral_sensitive()`, or a project whose profile is `sensitive`. | `corral context --json` (`sensitive`) |
-| Language | Of a request: `r`, `python` or `sql`. SQL runs on DuckDB in the console in view; its result lands as `sql_result` or the `-- name:` given. | `corral eval --lang` |
+| Language | Of a request: `r`, `python` or `sql`; without one, that of the console in view. SQL runs on DuckDB in the console in view; its result lands as `sql_result` or the `-- name:` given. | `corral eval --lang` |
 | Objects | What the session holds: name, kind (`data`, `value`, `function`, `plotobj`, `other`), class, preview, size. No preview for values that look like secrets. | `corral vars --json` |
 | Tables, plots | `View()` opens a table in the terminal viewer or Mirador; nothing is stored. Plots go to Mirador; you get each new one as a PNG. | `View()`, `corral eval --replace` |
 | Mirador | Corral's browser view for plots and tables, on `127.0.0.1` with a token. | `corral mirador --url` |

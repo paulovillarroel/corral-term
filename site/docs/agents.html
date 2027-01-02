@@ -81,7 +81,7 @@
     </table>
 
     <h2>corral eval</h2>
-    <p><code>corral eval</code> runs code in your console and prints what it printed. R is the default; <code>--lang python</code> runs Python, and starts the Python console if it isn't there yet. You see each command appear in the console after a <code># corral eval</code> line, and the objects, plots and tables stay in your session.</p>
+    <p><code>corral eval</code> runs code in your console and prints what it printed. <code>--lang</code> names the language, <code>r</code>, <code>python</code> or <code>sql</code>, and the first <code>--lang python</code> starts the Python console if it isn't there yet. Without it, the code runs in the console in view; a layout opens with the one of <a href="layouts.html">the project's language</a>. Corral's skill tells your agent to name it every time, since you can switch consoles while it works. You see each command appear in the console after a <code># corral eval</code> line, and the objects, plots and tables stay in your session.</p>
     <p>It works from any terminal or script, too:</p>
     <pre><code><span class="p">$ </span>corral eval 'summary(mtcars)'
 <span class="p">$ </span>corral eval --file analysis.R
@@ -141,7 +141,7 @@
     <table>
     <thead><tr><th>Option</th><th>What it does</th></tr></thead>
     <tbody>
-    <tr><td><code>--lang r|python|sql</code></td><td>The console to use (<code>r</code> by default); <code>sql</code> runs SQL on DuckDB in the console in view, where the session's data frames are tables (<a href="sql.html">SQL</a>)</td></tr>
+    <tr><td><code>--lang r|python|sql</code></td><td>The console to use (by default, the one in view); <code>sql</code> runs SQL on DuckDB in the console in view, where the session's data frames are tables (<a href="sql.html">SQL</a>)</td></tr>
     <tr><td><code>--file FILE</code></td><td>Run a file</td></tr>
     <tr><td><code>--timeout S</code></td><td>Seconds to wait for the result (300)</td></tr>
     <tr><td><code>--wait-idle S</code></td><td>Seconds to wait for a busy console (20)</td></tr>
