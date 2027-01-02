@@ -83,7 +83,7 @@ name = "tokyo-night"
 accent = "#ff9e64"</code></pre>
 
     <h2>Corral's own themes</h2>
-    <p>herdr doesn't let you install themes, but Corral brings seven of its own, all dark:</p>
+    <p>herdr doesn't let you install themes, but Corral brings eight of its own, all dark:</p>
     <ul>
     <li><strong><code>dark-2026</code></strong>: VS Code's new dark theme, Dark 2026, with its exact interface and syntax colors.</li>
     <li><strong><code>graphite</code></strong>: near black, with neutral grays and a blue accent.</li>
@@ -92,11 +92,12 @@ accent = "#ff9e64"</code></pre>
     <li><strong><code>nvim-dark</code></strong>: the grays and pastel colors of Neovim's default dark theme.</li>
     <li><strong><code>spacegray</code></strong>: SpaceGray, from ryentzer's terminal palette: blue-gray, with muted colors and a yellow accent.</li>
     <li><strong><code>banana-blueberry</code></strong>: Banana Blueberry, from ReagentX's terminal palette: dark purple, with bright colors and a turquoise accent.</li>
+    <li><strong><code>amethyst</code></strong>: neutral grays and a darker sidebar, with pastel colors and a violet accent.</li>
     </ul>
     <pre><code><span class="p">$ </span>corral config theme dark-2026
 <span class="p">$ </span>corral config theme herdr</code></pre>
     <p>The first dresses the editor, the console, the variables and Mirador. The second goes back to following herdr's theme.</p>
-    <p>You can also pick one in the settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the general tab): "Dark 2026 (VS Code's and Positron's)", "Graphite", "Ink", "Moonlight II", "Nvim Dark", "SpaceGray", "Banana Blueberry" or "herdr's". If you turned on herdr's notices (they are off by default), one confirms the change.</p>
+    <p>You can also pick one in the settings window (<kbd>ctrl+b</kbd> <kbd>space</kbd> → Settings, the general tab): "Dark 2026 (VS Code's and Positron's)", "Graphite", "Ink", "Moonlight II", "Nvim Dark", "SpaceGray", "Banana Blueberry", "Amethyst" or "herdr's". If you turned on herdr's notices (they are off by default), one confirms the change.</p>
 
     <h3>What it does to herdr</h3>
     <p><code>corral config theme dark-2026</code> dresses Corral and herdr at once: it adds a <code>[theme.custom]</code> with the theme's colors to <code>~/.config/herdr/config.toml</code>, marked with a Corral comment. Before writing, Corral asks herdr to check the new configuration, and leaves the file as it was if herdr wouldn't accept it.</p>
