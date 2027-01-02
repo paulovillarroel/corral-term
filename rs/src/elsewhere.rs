@@ -35,6 +35,7 @@ use crate::json::Value;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -237,7 +238,8 @@ fn real_path(path: &Path) -> PathBuf {
 /// `f` of each item, by THREADS threads of their own; None for the ones not done by `end`.
 /// It never waits past it: a folder on a network drive that stopped answering can hold a
 /// call for minutes, and that thread is left behind, with what it needs, to end on its own
-/// or with the process.
+/// or with the process. When all is done in time no thread is left, not even one ending:
+/// `corral eval` makes its copy right after (crate::witness).
 pub(crate) fn in_parallel<T, R, F>(items: Vec<T>, end: Instant, f: F) -> Vec<(T, Option<R>)>
 where
     T: Clone + Send + Sync + 'static,
@@ -247,10 +249,11 @@ where
     let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
     let work = Arc::new((items.clone(), f, AtomicUsize::new(0)));
     let (done, results) = std::sync::mpsc::channel();
+    let mut threads = Vec::new();
     for _ in 0..THREADS.min(items.len()) {
         let (work, done) = (work.clone(), done.clone());
         // One that can't be started leaves its items to the others.
-        let _ = std::thread::Builder::new().spawn(move || {
+        threads.extend(std::thread::Builder::new().spawn(move || {
             let (items, f, next) = &*work;
             while Instant::now() < end {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -259,12 +262,20 @@ where
                     break;
                 }
             }
-        });
+        }));
     }
     // Only the threads hold it now: the wait ends when the last one does.
     drop(done);
-    while let Ok((i, r)) = results.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        out[i] = Some(r);
+    loop {
+        match results.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok((i, r)) => out[i] = Some(r),
+            // Each has done its work and only has to end.
+            Err(RecvTimeoutError::Disconnected) => {
+                threads.into_iter().for_each(|t| drop(t.join()));
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => break,
+        }
     }
     items.into_iter().zip(out).collect()
 }
